@@ -46,12 +46,9 @@ ENTRA = {"tenant-id": "t1", "client-id": "e1", "client-secret": "s3cr3t", "hr-de
 FILES = {DNS_PATH: DNS_KEY, ENTRA_PATH: ENTRA}
 WRITES = {"create", "update"}
 JWT_PATH = "srdp/srdp-openmetadata-jwt"
-SHARED_S3_PATHS = {"srdp/srdp-ducklake-s3-writer", "srdp/srdp-ducklake-s3-reader"}
 TOFU: dict[str, dict[str, object]] = {
     "srdp/srdp-postgres": {"password": "tofu-pw", "username": "avnadmin", "host": "pg.example.test"},
     "srdp/postgres-ca": {"ca.crt": "tofu-ca"},
-    "srdp/srdp-ducklake-s3-writer": {"key-id": "w-id", "secret": "w-secret"},
-    "srdp/srdp-ducklake-s3-reader": {"key-id": "r-id", "secret": "r-secret"},
     "srdp/srdp-chart-values": {"postgres-host": "pg.example.test", "postgres-port": 20184},
     **{f"srdp/srdp-ducklake-s3-{name}": {"key-id": f"{name}-id", "secret": f"{name}-secret"} for name in LAKE_SERVICES},
     "mesh/routes": {"routes": ["10.10.0.0/20"], "ops_lb_ip": "10.10.15.254"},
@@ -313,18 +310,14 @@ def test_hr_cdc_path_is_optional() -> None:
     assert "srdp/srdp-hr-cdc" not in read_tofu_secrets(json.dumps(TOFU))
 
 
-def test_shared_s3_paths_are_optional() -> None:
-    """The JSON of stage and prod has no shared writer or reader key, and that is valid."""
-    data = {path: value for path, value in TOFU.items() if path not in SHARED_S3_PATHS}
-    assert read_tofu_secrets(json.dumps(data)) == data
-
-
 @pytest.mark.parametrize(
     ("text", "match"),
     [
         (json.dumps({p: d for p, d in TOFU.items() if p != "srdp/postgres-ca"}), "srdp/postgres-ca"),
         (json.dumps({p: d for p, d in TOFU.items() if p != "srdp/srdp-ducklake-s3-hr"}), "srdp/srdp-ducklake-s3-hr"),
         (json.dumps({**TOFU, "srdp/srdp-zitadel": {"masterkey": "leak"}}), "srdp/srdp-zitadel"),
+        (json.dumps({**TOFU, "srdp/srdp-ducklake-s3-writer": {"secret": "leak"}}), "srdp/srdp-ducklake-s3-writer"),
+        (json.dumps({**TOFU, "srdp/srdp-ducklake-s3-reader": {"secret": "leak"}}), "srdp/srdp-ducklake-s3-reader"),
         (json.dumps({**TOFU, "srdp/postgres-ca": {}}), "srdp/postgres-ca"),
         (json.dumps({**TOFU, "srdp/postgres-ca": {"ca.crt": None}}), "srdp/postgres-ca"),
         (json.dumps({**TOFU, "srdp/postgres-ca": "x"}), "srdp/postgres-ca"),

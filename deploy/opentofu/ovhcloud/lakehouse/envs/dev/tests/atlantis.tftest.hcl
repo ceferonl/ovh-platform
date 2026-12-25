@@ -37,19 +37,6 @@ override_module {
 }
 
 override_module {
-  target = module.storage
-  outputs = {
-    s3_host                           = "s3.gra.io.cloud.ovh.net"
-    s3_region                         = "gra"
-    ducklake_bucket                   = "bucket"
-    ducklake_writer_access_key_id     = "w"
-    ducklake_writer_secret_access_key = "w"
-    ducklake_reader_access_key_id     = "r"
-    ducklake_reader_secret_access_key = "r"
-  }
-}
-
-override_module {
   target = module.storage_per_service
   outputs = {
     s3_host   = "s3.rbx.io.cloud.ovh.net"

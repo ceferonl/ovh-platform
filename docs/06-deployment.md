@@ -458,15 +458,6 @@ Do not leave it out when a change renames the DNS policy, such as the change to 
 Then run `just padc-hub-plan` without `-exclude`, with a hub account that has `iam/policy/edit`.
 You can run the recipe again after each failure.
 
-Do this change before the first `just padc-up stage` or `just padc-up prod`.
-
-- Remove the ExternalSecrets `srdp-ducklake-s3-writer` and `srdp-ducklake-s3-reader` from `deploy/gitops/srdp/ovhcloud/externalsecrets.yaml`.
-
-Dev shares this file and needs both until its bucket switch (#388).
-The recipe waits until every ExternalSecret is ready.
-Stage and prod do not have the two paths of the shared keys.
-Without this change, the recipe fails at this wait.
-
 Do not run `just padc-up <env>` or `just padc-apply <env>` after a change of a resource name.
 The plan guard stops a plan that replaces a protected object, but these recipes can still apply false replacements of other types.
 Follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource) instead.
@@ -608,14 +599,10 @@ The recipe does these steps.
 8. It checks that `origin/main` and origin hold no open destroy of the environment.
    It copies the lake bucket to `~/.local/share/platform/lake-<env>-<UTC>/<bucket>/`, with the key of the bucket owner.
    It empties the bucket.
-   On dev, it does the same for the old bucket `ducklake_bucket`, with the writer key.
    It opens a pull request from `platform-deploy-agent` that adds `envs/<env>/DESTROY`.
 
-After the merge of the keys per service, run `just padc-apply dev` before the first `just padc-down dev`.
-Without that apply, step 8 fails after the drain, because the output `lake_bucket` does not exist.
-
 Each run of `just padc-down <env>` makes a new copy folder.
-Keep the folders of earlier runs, because an earlier run can already have emptied a bucket.
+Keep the folders of earlier runs, because an earlier run can already have emptied the bucket.
 
 Both `padc-down` and `padc-up` stop with a clear message when `git fetch origin main` fails.
 After step 8, the cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money.
@@ -1525,11 +1512,11 @@ The first pass applies only the network and the cluster.
 The second pass reads the nodes of the cluster and saves a plan of the rest.
 Both passes apply a saved plan that the recipe checks first.
 The recipe stops when the plan creates an object that is already in the state.
-It also stops when the plan deletes anything in `module.storage` or `module.storage_per_service`, as part of a replace too.
+It also stops when the plan deletes anything in `module.storage_per_service`, as part of a replace too.
 Each recipe with the plan guard also stops when the plan deletes or replaces a protected object.
 The protected types are cluster, database, network, subnet, load balancer and bucket.
 `PROTECTED_TYPES` in `src/srdp/setup/plan_guard.py` is the list.
-Atlantis has the same guard, and the VM knows the second module only after a `just padc-hub-apply`.
+Atlantis has the same guard, and the VM knows `module.storage_per_service` only after a `just padc-hub-apply`.
 Only `just padc-s3-key-replace <env> <service>` can replace the S3 user of one service, as the [runbook for a leaked key](12-leaked-s3-key.md) describes.
 In a new environment the state holds no objects, so the first create goes on.
 The recipes `just padd-apply <env>` and `just padc-hub-apply` also apply a saved plan.
@@ -2387,7 +2374,6 @@ The root module has these outputs.
 The module `deploy/opentofu/ovhcloud/lakehouse/modules/secrets` builds the data of the Postgres secrets of the environment.
 Secret `srdp/srdp-postgres` has the keys `password`, `username` and `host`.
 Secret `srdp/postgres-ca` has the key `ca.crt`.
-On dev, it also builds `srdp/srdp-ducklake-s3-writer` and `srdp/srdp-ducklake-s3-reader`, with the keys `key-id` and `secret`.
 The same module builds `srdp/srdp-chart-values` with the keys `postgres-host`, `postgres-port`, `s3-host`, `s3-region`, `ducklake-bucket`, `public-ip` and `subnet-cidr`.
 The `valuesFrom` of the HelmRelease `srdp` reads this secret (#131).
 OpenTofu does not write these secrets.
@@ -2434,12 +2420,18 @@ The recipe `just padc-s3-key-check <env>` measures which layers each key opens.
 It reads, lists and writes test objects with each key.
 It succeeds when all answers match the rights for five minutes, and it fails after 20 minutes.
 
-Dev uses the shared keys `srdp-ducklake-s3-writer` and `srdp-ducklake-s3-reader` until its bucket switch (#388).
-Until then, dev has the old module `storage` next to the new module.
-Before that switch, do not pin dev to a chart that knows `ducklakeStorage.s3.keySecrets`.
-Such a chart uses the new keys, and they do not open the old bucket.
-Stage and prod have only the new module.
-Offline tests cover the module and the recipes, and no live run exists yet.
+Dev, stage and prod use only this module.
+
+Dev switched to these keys on 2026-12-25, as an upgrade from chart `0.1.0-rc.9` to `0.1.0-rc.11`.
+The switch moved the data files to the new lake bucket.
+
+- The writers stood still from 11:14 to 11:29 UTC.
+- The copy held 1281 objects and 13552255 bytes, with equal checksums.
+- The 27 lake tables were equal before and after the switch.
+- The job `chain_job` of `hr` succeeded in run `f2836096-8ff5-4415-abcb-58e859e050be`.
+- `just padc-s3-key-check dev` passed after the switch.
+
+Stage and prod did not run live.
 
 The stacks on other clouds also load `values-padc.yaml`, and they keep one writer key and one reader key.
 There, `ducklakeStorage.s3.keySecrets` names the reader Secret for each app.
