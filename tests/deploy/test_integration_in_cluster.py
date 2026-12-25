@@ -39,7 +39,10 @@ PLATFORM_SOURCES = {
         "UC3_PASSWORD": ("srdp-uc3", "db-password"),
         "GRAVITEE_DB_PASSWORD": ("srdp-gravitee", "db-password"),
     },
-    "integration-gravitee": {key: ("srdp-gravitee", key) for key in ("admin-password", "jwt-secret", "node-password")},
+    "integration-gravitee": {
+        key: ("srdp-gravitee", key)
+        for key in ("admin-password", "jwt-secret", "node-password", "properties-encryption-secret")
+    },
 }
 # The keys that Strimzi writes to the Secret of a TLS user and to the CA Secret of the cluster.
 STRIMZI_USER_KEYS = {"ca.crt", "user.crt", "user.key", "user.p12", "user.password"}

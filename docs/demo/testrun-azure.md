@@ -106,9 +106,11 @@ Het recept doet deze stappen.
 5. Het installeert Strimzi en Kafka in de namespace `kafka-profile`.
 6. Het kopieert de certificaten en wachtwoorden met External Secrets naar de clients.
 7. Het maakt de Secrets van UC3 en SOAP in de namespace `integration`.
-8. Het installeert Gravitee en daarna de `integration-chart`.
-9. Het wacht tot de connector van Debezium draait.
-10. Het wist de oude CDC-tabellen in het lakehouse en herstart `hr`.
+8. Het installeert Gravitee.
+9. Het publiceert de brontabellen voor Debezium met `seed cdc-publication`.
+10. Het installeert de `integration-chart`.
+11. Het wacht tot de connector van Debezium draait.
+12. Het wist de oude CDC-tabellen in het lakehouse en herstart `hr`.
 
 De wijziging van `wal_level` herstart de Postgres-server.
 Het lakehouse heeft in die tijd geen database.

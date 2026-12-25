@@ -306,10 +306,13 @@ def test_integration_is_off_by_default() -> None:
 
 
 def test_keyvault_holds_integration_keys() -> None:
-    """Key Vault generates the CDC password and the three keys of Gravitee."""
+    """Key Vault generates the CDC password and the four keys that Gravitee reads from integration-gravitee."""
     declared = json.loads((AZURE_DIR / "keyvault-secrets.json").read_text())
     assert "cdc-password" in declared["srdp-hr-source"]
-    assert {"admin-password", "jwt-secret", "node-password"} <= declared["srdp-gravitee"].keys()
+    gravitee = declared["srdp-gravitee"]
+    assert {"admin-password", "jwt-secret", "node-password", "properties-encryption-secret"} <= gravitee.keys()
+    # Gravitee uses the value as an AES key of 32 bytes.
+    assert gravitee["properties-encryption-secret"] == "alnum:32"
 
 
 # The code locations of path C each name their own S3 Secret. Both read the one writer key of this cloud.

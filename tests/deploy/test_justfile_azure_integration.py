@@ -81,7 +81,7 @@ case "$*" in
       for kind in kafkas kafkanodepools kafkatopics kafkausers; do crd "$kind.kafka.strimzi.io"; done
     fi ;;
   *"get secret srdp-hr-source"*) own "$@"; secret_key srdp-hr-source cdc-password ;;
-  *"get secret srdp-gravitee"*) own "$@"; secret_key srdp-gravitee admin-password ;;
+  *"get secret srdp-gravitee"*) own "$@"; secret_key srdp-gravitee properties-encryption-secret ;;
   *"get pv"*"-o json"*) own "$@"
     if [ -f "$STUB_DIR/pvs.json" ]; then cat "$STUB_DIR/pvs.json"; else echo '{"items":[]}'; fi ;;
   *"get pv"*"-o name"*) own "$@"; if [ -f "$STUB_DIR/pvs-left" ]; then cat "$STUB_DIR/pvs-left"; fi ;;
@@ -455,7 +455,7 @@ def test_down_fails_on_left_volume(cluster: Stubs) -> None:
 
 
 def test_integration_up_waits_for_new_keys(cluster: Stubs) -> None:
-    """The role Job starts only after srdp-hr-source holds cdc-password and srdp-gravitee holds admin-password."""
+    """The role Job starts only after both Secrets hold their newest key: cdc-password and properties-encryption-secret."""
     result = run_recipe(with_env(cluster, STUB_KEY_READS=str(KEY_READS)).env, UP)
     assert result.returncode == 0, result.stderr
     lines = read_log(cluster.log)

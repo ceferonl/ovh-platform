@@ -5684,7 +5684,7 @@ azure-integration-up:
 		done
 	}
 	wait_key srdp-hr-source cdc-password
-	wait_key srdp-gravitee admin-password
+	wait_key srdp-gravitee properties-encryption-secret
 	kubectl delete job hr-cdc-role --namespace {{namespace}} --ignore-not-found --timeout=120s
 	kubectl apply -f deploy/kubernetes/azure/hr-cdc-role-job.yaml
 	kubectl wait --for=condition=Complete job/hr-cdc-role --namespace {{namespace}} --timeout=300s \
