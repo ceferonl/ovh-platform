@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Read-only access of the OEAPI router to the ODS through a lazily built connection pool."""
+"""Read-only access to the ODS through a lazily built connection pool."""
 
 import threading
 from collections.abc import Callable, Mapping

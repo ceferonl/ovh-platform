@@ -25,6 +25,8 @@ from tests.oeapi.conftest import ISSUER, KID, PROJECT, ROLE_CLAIM, FakeKeys, min
 
 from srdp.oeapi.auth import OeapiProblemError, TokenValidator, jwks_client
 
+REQUIRED_ROLE = "hr-reader"
+
 
 def b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
@@ -47,7 +49,7 @@ def status_of(validator: TokenValidator, authorization: str | None) -> OeapiProb
 
 @pytest.fixture
 def validator(rsa_key: rsa.RSAPrivateKey) -> TokenValidator:
-    return TokenValidator(settings(), FakeKeys(rsa_key))
+    return TokenValidator(settings(), FakeKeys(rsa_key), REQUIRED_ROLE)
 
 
 def test_valid_token_with_role_passes(validator: TokenValidator, rsa_key: rsa.RSAPrivateKey) -> None:
@@ -134,17 +136,24 @@ def test_token_without_role_is_403(
     assert status_of(validator, "Bearer " + mint(claims, rsa_key)).status == 403
 
 
+def test_other_role_is_forbidden(rsa_key: rsa.RSAPrivateKey) -> None:
+    """A token with only hr-reader gives 403 when the API requires edu-reader."""
+    validator = TokenValidator(settings(), FakeKeys(rsa_key), required_role="edu-reader")
+    token = mint({ROLE_CLAIM: {"hr-reader": {}}}, rsa_key)
+    assert status_of(validator, "Bearer " + token).status == 403
+
+
 def test_unknown_kid_is_401(rsa_key: rsa.RSAPrivateKey) -> None:
     """An unknown kid gives 401, not 503."""
     keys = FakeKeys(error=jwt.PyJWKClientError('Unable to find a signing key that matches: "x"'))
-    err = status_of(TokenValidator(settings(), keys), "Bearer " + mint(None, rsa_key))
+    err = status_of(TokenValidator(settings(), keys, REQUIRED_ROLE), "Bearer " + mint(None, rsa_key))
     assert err.status == 401
 
 
 def test_unreachable_keys_is_503(rsa_key: rsa.RSAPrivateKey) -> None:
     """A connection error to the key source gives 503."""
     keys = FakeKeys(error=jwt.PyJWKClientConnectionError("down"))
-    err = status_of(TokenValidator(settings(), keys), "Bearer " + mint(None, rsa_key))
+    err = status_of(TokenValidator(settings(), keys, REQUIRED_ROLE), "Bearer " + mint(None, rsa_key))
     assert err.status == 503
 
 
@@ -218,14 +227,14 @@ def test_tls_failure_is_503(jwks_server: JwksServer, tmp_path: Path, rsa_key: rs
     """A server certificate outside the CA bundle gives 503."""
     other_cert, _ = self_signed(tmp_path, "other")
     cfg = settings(jwks_url=f"https://127.0.0.1:{jwks_server.port}/keys", ca_bundle=other_cert)
-    err = status_of(TokenValidator(cfg, jwks_client(cfg)), "Bearer " + mint(None, rsa_key))
+    err = status_of(TokenValidator(cfg, jwks_client(cfg), REQUIRED_ROLE), "Bearer " + mint(None, rsa_key))
     assert err.status == 503
 
 
 def test_trusted_ca_passes(jwks_server: JwksServer, rsa_key: rsa.RSAPrivateKey) -> None:
     """A server certificate in the CA bundle gives a valid login."""
     cfg = settings(jwks_url=f"https://127.0.0.1:{jwks_server.port}/keys", ca_bundle=jwks_server.cert)
-    TokenValidator(cfg, jwks_client(cfg)).authorize("Bearer " + mint(None, rsa_key))
+    TokenValidator(cfg, jwks_client(cfg), REQUIRED_ROLE).authorize("Bearer " + mint(None, rsa_key))
 
 
 def test_closed_port_is_503(rsa_key: rsa.RSAPrivateKey) -> None:
@@ -234,5 +243,5 @@ def test_closed_port_is_503(rsa_key: rsa.RSAPrivateKey) -> None:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     cfg = settings(jwks_url=f"https://127.0.0.1:{port}/keys")
-    err = status_of(TokenValidator(cfg, jwks_client(cfg)), "Bearer " + mint(None, rsa_key))
+    err = status_of(TokenValidator(cfg, jwks_client(cfg), REQUIRED_ROLE), "Bearer " + mint(None, rsa_key))
     assert err.status == 503

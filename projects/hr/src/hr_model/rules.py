@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Business rules shared by the gold and platinum layers."""
+"""HR rules and codes that the HR chain and the OEAPI API share."""
 
 import uuid
 from datetime import date

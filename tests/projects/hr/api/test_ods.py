@@ -30,7 +30,8 @@ def test_router_reads_with_reader_role(gold_tables, ods_roles: OdsRoles, rsa_key
     app = create_app(
         extra_routers=[
             build_router(
-                TokenValidator(settings(), FakeKeys(rsa_key)), OdsReader(pool, threading.BoundedSemaphore(POOL_SIZE))
+                TokenValidator(settings(), FakeKeys(rsa_key), "hr-reader"),
+                OdsReader(pool, threading.BoundedSemaphore(POOL_SIZE)),
             )
         ]
     )

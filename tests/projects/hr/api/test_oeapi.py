@@ -35,6 +35,7 @@ from srdp.oeapi.router import build_router, reference_date
 COLLECTION_SCHEMA = "/get/responses/200/content/application~1vnd.oeapi+json/schema"
 LATEST_CHANGE = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 CHANGED_EMPLOYEE_INDEX = 5
+REQUIRED_ROLE = "hr-reader"
 UNKNOWN_ID = "00000000-0000-4000-8000-000000000000"
 
 Get = Callable[..., httpx.Response]
@@ -85,7 +86,7 @@ def app(rsa_key: rsa.RSAPrivateKey, ods: OdsSettings) -> Iterator[FastAPI]:
     """Core app with the OEAPI router, a fake key source and the seed reference date."""
     pool = open_pool(ods)
     reader = OdsReader(pool, threading.BoundedSemaphore(POOL_SIZE))
-    app = create_app(extra_routers=[build_router(TokenValidator(settings(), FakeKeys(rsa_key)), reader)])
+    app = create_app(extra_routers=[build_router(TokenValidator(settings(), FakeKeys(rsa_key), REQUIRED_ROLE), reader)])
     app.dependency_overrides[reference_date] = lambda: REFERENCE_DATE
     yield app
     pool().closeall()
@@ -285,7 +286,7 @@ def app_with_vanishing(rsa_key: rsa.RSAPrivateKey, ods: OdsSettings) -> Iterator
     """App whose by-key reads find no row, after the key lookup found one."""
     pool = open_pool(ods)
     reader = VanishingReader(pool, threading.BoundedSemaphore(POOL_SIZE))
-    app = create_app(extra_routers=[build_router(TokenValidator(settings(), FakeKeys(rsa_key)), reader)])
+    app = create_app(extra_routers=[build_router(TokenValidator(settings(), FakeKeys(rsa_key), REQUIRED_ROLE), reader)])
     app.dependency_overrides[reference_date] = lambda: REFERENCE_DATE
     yield app
     pool().closeall()
@@ -375,7 +376,9 @@ def test_ods_error_is_a_problem(oeapi_schema, rsa_key, caplog, monkeypatch):
     monkeypatch.setattr(ods_module, "ThreadedConnectionPool", failing_pool)
     unreachable = OdsSettings(host="127.0.0.1", port=1, user="ods_reader", password=SecretStr("s3cret"))
     app = create_app(
-        extra_routers=[build_router(TokenValidator(settings(), FakeKeys(rsa_key)), reader_of(unreachable))]
+        extra_routers=[
+            build_router(TokenValidator(settings(), FakeKeys(rsa_key), REQUIRED_ROLE), reader_of(unreachable))
+        ]
     )
     token = "Bearer " + mint(None, rsa_key)
 
@@ -417,7 +420,7 @@ def test_core_routes_keep_their_errors(client: Get, core_catalog):
 def test_unreachable_keys_give_503_problem(ods, oeapi_schema):
     """A key source that cannot connect gives a 503 problem."""
     keys = FakeKeys(error=jwt.PyJWKClientConnectionError("down"))
-    app = create_app(extra_routers=[build_router(TokenValidator(settings(), keys), reader_of(ods))])
+    app = create_app(extra_routers=[build_router(TokenValidator(settings(), keys, REQUIRED_ROLE), reader_of(ods))])
 
     async def run() -> httpx.Response:
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)

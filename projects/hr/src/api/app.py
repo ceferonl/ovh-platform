@@ -9,6 +9,8 @@ from srdp.ods.tables import OdsSettings
 from srdp.oeapi.auth import OeapiAuthSettings, TokenValidator, jwks_client
 from srdp.oeapi.router import build_router
 
+REQUIRED_ROLE = "hr-reader"
+
 settings = OeapiAuthSettings()
 ods = OdsReader(open_pool(OdsSettings()), threading.BoundedSemaphore(POOL_SIZE))
-app = create_app(extra_routers=[build_router(TokenValidator(settings, jwks_client(settings)), ods)])
+app = create_app(extra_routers=[build_router(TokenValidator(settings, jwks_client(settings), REQUIRED_ROLE), ods)])
