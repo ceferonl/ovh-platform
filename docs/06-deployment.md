@@ -2431,6 +2431,8 @@ Turn on the [nightly backup outside the cluster](#nightly-backup-outside-the-clu
 
 Both dumps hold all roles and all six databases: `zitadel`, `dagster`, `marquez`, `ducklake`, `ods` and `hr`.
 The database `hr` exists only with the HR layer.
+With `lakekeeper.enabled: true`, the dumps also hold the databases `lakekeeper` and `openfga`.
+No backup of the chart holds the files of the Iceberg warehouse.
 The databases share one PostgreSQL instance.
 
 The rest of this section is about the dump on the volume.
@@ -2539,9 +2541,9 @@ No file that the dump names can therefore disappear before its copy is complete.
 A cleanup by hand in a SQL client does not take the lock, so do not run one during the backup.
 
 The CronJob is off by default.
-It needs `ducklakeStorage.backend: s3` and the PostgreSQL of the chart (`zitadel-db.enabled: true`).
-The chart refuses the setting without these two values.
-It also refuses the data bucket as backup bucket.
+It needs `lake.format: ducklake`, `ducklakeStorage.backend: s3` and the PostgreSQL of the chart (`zitadel-db.enabled: true`).
+The chart refuses the setting without these three values.
+It also refuses the data bucket and the bucket of the Iceberg warehouse as backup bucket.
 The Compose stack has no backup.
 
 #### Rights for the backup bucket
@@ -2605,7 +2607,7 @@ Without a new state bucket, the recipe does not work in that project.
 
 4. Use a platform release that contains [#422](https://github.com/ceferonl/polder/issues/422) for the chart and for `setup.image.tag`.
    The Job runs in the image `srdp-platform-setup`.
-   The releases up to `0.1.0-rc.7` do not have the backup module.
+   The releases up to `0.1.0-rc.9` do not have the backup module.
 5. Deploy with `just prod-full-platform <version>`, or with `just prod-full` without the platform layer.
 6. Make sure that DuckLake has data files, because the Job fails on an empty data bucket.
 7. Start the first backup by hand.
@@ -2795,6 +2797,9 @@ Copy the old dumps to a place outside the cluster before a new platform runs on 
   [Save the Secrets](#save-the-secrets) yourself.
 - A managed PostgreSQL, such as path C.
   Use the backup of the provider for its databases.
+- The files of the Iceberg warehouse.
+  With `lake.format: iceberg`, the chart refuses the backup.
+  With `lake.format: ducklake` and `lakekeeper.enabled: true`, the backup runs and leaves the warehouse out.
 - The data files with `ducklakeStorage.backend: local`.
 - A dump or a data file larger than 5 GiB.
   Such a file makes the whole backup fail.
@@ -2831,6 +2836,7 @@ Without `login-client`, the login page does not start.
 Without `iam-admin-pat`, `just prod-demo-accounts` fails, and the API does not start.
 Keep the `masterkey` of `srdp-zitadel`, because Zitadel needs it to decrypt the secrets in its database.
 The need for the `masterkey` follows from the design, and no test left it out.
+Nobody has tested a restore with Lakekeeper and OpenFGA.
 
 ### Restore in an empty environment
 

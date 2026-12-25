@@ -184,7 +184,7 @@ deployment {
             description 'A nightly dump of the databases to its own volume in the cluster.'
           }
           offsite-backup = tool 'Off-site backup' {
-            description 'A nightly dump and a copy of the data files to the backup bucket. Off by default.'
+            description 'A nightly dump and a copy of the DuckLake data files to the backup bucket. Off by default, and refused with Iceberg.'
           }
         }
 

@@ -3411,6 +3411,7 @@ def test_offsite_containers_share_the_work_folder() -> None:
         ("zitadel-db.enabled=false", "zitadel-db.enabled: true"),
         ("offsiteBackup.s3.bucket=", "offsiteBackup.s3.bucket"),
         ("offsiteBackup.s3.bucket=lake-example", "offsiteBackup.s3.bucket must differ from ducklakeStorage.s3.bucket"),
+        ("lakekeeper.s3.bucket=backup-example", "offsiteBackup.s3.bucket must differ from lakekeeper.s3.bucket"),
         ("offsiteBackup.s3.endpoint=", "offsiteBackup.s3.endpoint"),
         ("offsiteBackup.s3.region=", "offsiteBackup.s3.region"),
     ],

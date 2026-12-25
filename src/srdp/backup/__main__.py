@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from srdp.backup.job import STOP, BackupPlan, run_backup
 from srdp.backup.settings import BackupBucketSettings, BackupSettings
-from srdp.backup.store import open_store
+from srdp.backup.store import BackupError, open_store
 from srdp.io.lake import LakeSettings, get_lake_catalog
 from srdp.io.storage import S3StorageBackend, S3StorageSettings
 
@@ -27,12 +27,17 @@ def build_plan(settings: BackupSettings) -> BackupPlan:
     """Build the plan from ``BACKUP_S3_*``, ``DUCKLAKE_S3_*`` and the lake settings.
 
     Raises:
+        BackupError: If the table format of the lake is not DuckLake.
         pydantic.ValidationError: If a setting is missing or wrong.
     """
+    lake_settings = LakeSettings()
+    if lake_settings.format != "ducklake":
+        msg = f"the backup needs LAKE_FORMAT=ducklake, not {lake_settings.format}"
+        raise BackupError(msg)
     bucket = BackupBucketSettings()
     lake = S3StorageSettings()
     return BackupPlan(
-        catalog=get_lake_catalog(LakeSettings()),
+        catalog=get_lake_catalog(lake_settings),
         lake=open_store(lake),
         backup=open_store(bucket),
         source_prefix=_folder_prefix(lake.prefix),

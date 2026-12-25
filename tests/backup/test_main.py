@@ -80,3 +80,13 @@ def test_failed_backup_gives_exit_code_1(monkeypatch, tmp_path):
     assert result.returncode == 1, result.stderr
     assert "BackupError: synthetic failure" in result.stderr
     assert (tmp_path / "stop").exists()
+
+
+def test_iceberg_lake_is_refused(monkeypatch, tmp_path):
+    """With `LAKE_FORMAT=iceberg` the job ends with exit code 1 before the lock, also without `DUCKLAKE_*`."""
+    monkeypatch.setenv("BACKUP_WORK_DIR", str(tmp_path))
+    monkeypatch.setenv("LAKE_FORMAT", "iceberg")
+    result = subprocess.run([sys.executable, "-m", "srdp.backup"], capture_output=True, text=True, check=False)
+    assert result.returncode == 1, result.stderr
+    assert "BackupError: the backup needs LAKE_FORMAT=ducklake, not iceberg" in result.stderr
+    assert {path.name for path in tmp_path.iterdir()} == {"stop"}

@@ -922,9 +922,9 @@ garage:
   size: 4Gi
 
 # Nightly copy of the Postgres dump and the DuckLake data files to a bucket outside the cluster,
-# see templates/offsite-backup-cronjob.yaml. Only with ducklakeStorage.backend: s3 and
-# zitadel-db.enabled: true. The key of the bucket comes from the Secret srdp-backup-s3-writer
-# (keys key-id, secret).
+# see templates/offsite-backup-cronjob.yaml. Only with lake.format: ducklake, ducklakeStorage.backend: s3
+# and zitadel-db.enabled: true. It does not copy the warehouse of lakekeeper.s3. The key of the bucket
+# comes from the Secret srdp-backup-s3-writer (keys key-id, secret).
 offsiteBackup:
   enabled: false
   # UTC, before the local dump (02:00) and the lake maintenance (04:30 Europe/Amsterdam).
@@ -934,7 +934,7 @@ offsiteBackup:
   # So it must be larger than the largest of these files.
   workSize: 10Gi
   s3:
-    # Must differ from ducklakeStorage.s3.bucket.
+    # Must differ from ducklakeStorage.s3.bucket and lakekeeper.s3.bucket.
     bucket: ""
     prefix: ""
     # Bare host[:port], no scheme; useSsl picks https or http.

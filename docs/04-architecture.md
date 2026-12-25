@@ -493,6 +493,8 @@ Drop the table to continue, which also ends its history.
 - A schema or table that was created with the check of privileges off is not visible after the check is on again.
 - One backup must hold the databases `lakekeeper` and `openfga` from the same moment, and `encryption-key` of the Secret `srdp-lakekeeper` (`LAKEKEEPER_ENCRYPTION_KEY` in Compose).
   Without that key, Lakekeeper cannot read the S3 key that it stored.
+- The nightly backup outside the cluster does not copy the Iceberg warehouse, and the chart refuses that backup with `lake.format: iceberg`.
+  See [What the backup does not hold](06-deployment.md#what-the-backup-does-not-hold).
 - kind does not support Iceberg, because `curl` in the wait containers sends names on `.localhost` to loopback.
 - The templates for Iceberg in the chart are tested as renders, and they never ran in a cluster.
   The Compose stack did run on Iceberg, as [the live run](reference/iceberg-probe.md#live-op-de-beelink) of 25 December 2026 shows.

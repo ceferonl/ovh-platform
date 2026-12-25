@@ -79,6 +79,9 @@
 {{- end }}
 {{- /* The off-site backup dumps the bundled Postgres and copies the data files from the lake bucket. */ -}}
 {{- if .Values.offsiteBackup.enabled }}
+{{- if ne $v.lake.format "ducklake" }}
+{{- fail (printf "offsiteBackup.enabled needs lake.format: ducklake, not %s. The backup does not copy the Iceberg warehouse." $v.lake.format) }}
+{{- end }}
 {{- if ne .Values.ducklakeStorage.backend "s3" }}
 {{- fail "offsiteBackup.enabled needs ducklakeStorage.backend: s3, it copies the data files from the bucket." }}
 {{- end }}
@@ -87,5 +90,8 @@
 {{- end }}
 {{- if eq (required "offsiteBackup.s3.bucket must be set" .Values.offsiteBackup.s3.bucket) .Values.ducklakeStorage.s3.bucket }}
 {{- fail "offsiteBackup.s3.bucket must differ from ducklakeStorage.s3.bucket." }}
+{{- end }}
+{{- if eq .Values.offsiteBackup.s3.bucket $icebergBucket }}
+{{- fail "offsiteBackup.s3.bucket must differ from lakekeeper.s3.bucket, the bucket of the Iceberg warehouse." }}
 {{- end }}
 {{- end }}
