@@ -8,6 +8,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import time
 import tomllib
@@ -3675,6 +3676,8 @@ def local_backup_cronjob() -> Manifest:
 
 def run_local_dump(work: Path, hostname: str = "pod-a", dumpall_exit: int = 0) -> subprocess.CompletedProcess[str]:
     """Run the rendered local dump script on `work/dumps`, with the clock at 2026-12-25 02:00:07."""
+    if sys.platform != "linux":
+        pytest.skip("the script runs in a Linux container and needs GNU date and timeout")
     [(_, spec)] = workload_pod_specs([local_backup_cronjob()])
     (work / "bin").mkdir(exist_ok=True)
     (work / "dumps").mkdir(exist_ok=True)
