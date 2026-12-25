@@ -146,3 +146,18 @@ def test_carry_over_needs_old_state(source_dsn, ducklake_settings, pipeline):
         _carry(pipeline, source_dsn)
 
     assert _new_state_rows(ducklake_settings) == 0
+
+
+def test_cdc_state_is_refused(ducklake_settings, pipeline):
+    """A loaded CDC pipeline stops the carry-over, seen from an empty working directory."""
+    pipeline("hhs_hr_cdc").run([{"id": 1}], table_name="change").raise_on_failed_jobs()
+
+    with pytest.raises(CarryOverError, match="hhs_hr_cdc"):
+        script.refuse_cdc_state(pipeline("hhs_hr_cdc"))
+
+
+def test_cdc_without_state_passes(source_dsn, ducklake_settings, pipeline):
+    """A CDC pipeline that never loaded passes, also when the ingest pipeline has a state."""
+    _load_old(pipeline, source_dsn)
+
+    script.refuse_cdc_state(pipeline("hhs_hr_cdc"))

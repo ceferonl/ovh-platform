@@ -8,10 +8,13 @@ import copy
 import logging
 import sys
 import tempfile
+from typing import TYPE_CHECKING
 
 import dlt
-from dlt.common.pipeline import LoadInfo
-from dlt.extract import DltResource
+
+if TYPE_CHECKING:
+    from dlt.common.pipeline import LoadInfo
+    from dlt.extract import DltResource
 
 OLD_PIPELINE_NAME = "hhs_hr_ingest"
 OLD_CDC_PIPELINE_NAME = "hhs_hr_cdc"
@@ -22,12 +25,12 @@ class CarryOverError(RuntimeError):
     """The destination is not in a state from which the carry-over can start."""
 
 
-def _has_cursor(resource_state: dict) -> bool:
+def _has_cursor(resource_state: dict[str, dict[str, dict[str, object]]]) -> bool:
     """Return whether a resource state holds the last value of an incremental cursor."""
     return any(cursor.get("last_value") is not None for cursor in resource_state.get("incremental", {}).values())
 
 
-def carry_over(old: dlt.Pipeline, new: dlt.Pipeline, resources: list[DltResource]) -> LoadInfo:
+def carry_over(old: dlt.Pipeline, new: dlt.Pipeline, resources: "list[DltResource]") -> "LoadInfo":
     """Copy the resource state and the schema of ``old`` to ``new`` and load them, without source rows.
 
     Args:
@@ -64,6 +67,21 @@ def carry_over(old: dlt.Pipeline, new: dlt.Pipeline, resources: list[DltResource
     return load_info
 
 
+def refuse_cdc_state(cdc: dlt.Pipeline) -> None:
+    """Refuse the carry-over when the CDC pipeline has a state in the destination.
+
+    Args:
+        cdc: The CDC pipeline with the old name, with an empty working directory.
+
+    Raises:
+        CarryOverError: If the destination holds a state of this pipeline.
+    """
+    cdc.sync_destination()
+    if cdc.default_schema_name is not None:
+        msg = f"pipeline {cdc.pipeline_name} has a state, and this script does not carry it over"
+        raise CarryOverError(msg)
+
+
 def _row_count(pipeline: dlt.Pipeline, table: str) -> int:
     """Return the number of rows of a table in the dataset of the pipeline."""
     # dlt annotates the client without an __exit__ that ty accepts, and a count query always returns a row.
@@ -77,7 +95,7 @@ def _run() -> None:
     """Build the pipelines with the modules of image 0.1.0-rc.5 and carry the state over.
 
     Raises:
-        CarryOverError: If the CDC pipeline has a state, or ``carry_over`` refuses.
+        CarryOverError: If ``refuse_cdc_state`` or ``carry_over`` refuses.
     """
     # These modules exist in the image of rc.5. ducklake_destination is gone from this repository.
     from etl.ingest import (  # noqa: PLC0415
@@ -101,10 +119,7 @@ def _run() -> None:
             )
             for name in (OLD_PIPELINE_NAME, NEW_PIPELINE_NAME, OLD_CDC_PIPELINE_NAME)
         )
-        cdc.sync_destination()
-        if cdc.default_schema_name is not None:
-            msg = f"pipeline {OLD_CDC_PIPELINE_NAME} has a state, and this script does not carry it over"
-            raise CarryOverError(msg)
+        refuse_cdc_state(cdc)
         resources = [make_resource(source_dsn, table) for table in TABLES]
         load_info = carry_over(old, new, resources)
         sys.stdout.write(f"carried {OLD_PIPELINE_NAME} to {NEW_PIPELINE_NAME}\n")
