@@ -22,13 +22,14 @@ import duckdb
 import httpx
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.io.lake import LAKE_ALIAS, TECHNICAL_SCHEMA, LakeSettings, get_lake_catalog
 from srdp.io.storage import sql_identifier
 
 logger = logging.getLogger("srdp.api")
 
-DAGSTER_GRAPHQL_URL = os.environ.get("DAGSTER_GRAPHQL_URL", "http://dagster-webserver:3000/graphql")
 DAGSTER_REPOSITORY_LOCATION = os.environ.get("DAGSTER_REPOSITORY_LOCATION", "cbs-example")
 DAGSTER_REPOSITORY_NAME = os.environ.get("DAGSTER_REPOSITORY_NAME", "__repository__")
 
@@ -36,6 +37,22 @@ router = APIRouter()
 
 _conn: duckdb.DuckDBPyConnection | None = None
 _conn_lock = threading.Lock()
+
+
+class PlatformSettings(BaseSettings):
+    """Base domain of the environment, set with ``SRDP_DOMAIN``. A missing or empty value fails when the settings are read."""
+
+    model_config = SettingsConfigDict(env_prefix="SRDP_")
+
+    domain: str = Field(min_length=1)
+
+
+class DagsterSettings(BaseSettings):
+    """GraphQL address of Dagster, set with ``DAGSTER_GRAPHQL_URL``. A missing or empty value fails when the settings are read."""
+
+    model_config = SettingsConfigDict(env_prefix="DAGSTER_")
+
+    graphql_url: str = Field(min_length=1)
 
 
 def open_lake() -> duckdb.DuckDBPyConnection:
@@ -87,8 +104,9 @@ async def dagster_graphql(query: str, variables: dict | None = None) -> dict:
     Raises:
         HTTPException: 502 if Dagster returns GraphQL errors.
     """
+    url = DagsterSettings().graphql_url
     async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(DAGSTER_GRAPHQL_URL, json={"query": query, "variables": variables or {}})
+        response = await client.post(url, json={"query": query, "variables": variables or {}})
         response.raise_for_status()
         payload = response.json()
     if "errors" in payload:
@@ -130,7 +148,8 @@ def token_page(request: Request) -> str:
     if not token:
         body = "<p>No access token on this request. Reload after signing in via the hub.</p>"
     else:
-        example = f'curl -H "Authorization: Bearer {token}" \\\n  https://api.srdp.localhost/catalog/tables'
+        tables_url = f"https://api.{PlatformSettings().domain}/catalog/tables"
+        example = f'curl -H "Authorization: Bearer {token}" \\\n  {tables_url}'
         body = f"""
         <p>Signed in as <strong>{escape(email)}</strong>.</p>
         <p>This is your own Zitadel access token, short-lived (Zitadel's default token lifetime).

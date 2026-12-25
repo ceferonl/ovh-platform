@@ -551,6 +551,7 @@ services:
       DUCKLAKE_DATA_PATH: /data/ducklake
       <<: [*ducklake-reader, *iceberg-reader]
       DAGSTER_GRAPHQL_URL: http://dagster-webserver:3000/graphql
+      SRDP_DOMAIN: "${SRDP_DOMAIN:?set it in srdp.toml, use just docker-up}"
     networks:
       - app
       - db
