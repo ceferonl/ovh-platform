@@ -85,13 +85,22 @@ module "public_lb" {
   node_addresses = local.node_addresses
 }
 
-# TODO(#388): name_prefix becomes local.name. Until then a new prefix replaces the live bucket.
+# TODO(#388): remove after the switch to module.storage_per_service. A new prefix or owner replaces the live bucket.
 module "storage" {
   source = "../../modules/storage"
 
   service_name   = var.service_name
   storage_region = "RBX"
   name_prefix    = "srdp-hhs-dev"
+}
+
+module "storage_per_service" {
+  source = "../../modules/storage-per-service"
+
+  service_name   = var.service_name
+  storage_region = "RBX"
+  name_prefix    = local.name
+  lake_prefix    = "dev"
 }
 
 module "postgres" {

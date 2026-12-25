@@ -141,7 +141,8 @@ deploy/opentofu/ovhcloud/pad-c/
     network/       vRack-koppeling, privé-netwerk, subnet, gateway
     cluster/       MKS standard, nodepool, API-IP-restrictie
     postgres/      managed PostgreSQL op het subnet, admin-gebruiker
-    storage/       DuckLake-bucket, writer- en reader-gebruiker
+    storage/       DuckLake-bucket, writer- en reader-gebruiker, alleen nog op dev tot de bucketwissel van #388
+    storage-per-service/  lake-bucket met een eigen eigenaar, en een S3-gebruiker per dienst (#388)
     secrets/       schrijft outputs en externe secrets naar Secret Manager
     mesh-router/   VM op het subnet, zonder publiek IP
     flux/          flux2 en flux2-sync, zoals deploy/opentofu/ovhcloud/flux.tf
@@ -165,11 +166,14 @@ Met het vaste pad van nu (`Justfile`, recept `prod-bootstrap`) zou een tweede pr
 OpenTofu geeft deze waarden als gevoelige output `okms_secrets` van `envs/<env>`, een map van pad naar data *(uitkomst #229)*:
 
 - de admin-gegevens van managed Postgres,
-- de S3-sleutels van DuckLake (writer en reader),
+- de S3-sleutels van DuckLake (writer en reader), alleen nog op dev tot de bucketwissel van #388,
 - de niet-geheime outputs die de chart nodig heeft, zoals de Postgres-host en de bucketnamen,
 - `mesh/routes`, alleen als `mesh_router` aan staat.
 
-`just padc-secrets <env>` leest die output met het plan-account en schrijft de paden met het apply-account.
+De S3-sleutels per dienst staan in een eigen gevoelige output `lake_service_secrets`, met zes paden `srdp/srdp-ducklake-s3-<dienst>` *(uitkomst #388)*.
+De sleutel van de eigenaar van de bucket gaat niet naar Secret Manager.
+
+`just padc-secrets <env>` leest beide outputs met het plan-account en schrijft de paden met het apply-account.
 OpenTofu schrijft ze zelf niet, want `ovh_okms_secret` kent geen import en weigert een bestaand pad.
 Het apply-account houdt zo geen delete-recht.
 

@@ -154,14 +154,17 @@ Lake connection env for the apps that read the catalog, the Kubernetes
 equivalent of the block on each app in docker-compose.yml. lake.format picks
 DUCKLAKE_* or ICEBERG_*. The TLS env stays on both, because the API also reads
 the ODS in Postgres.
+With DuckLake the S3 key comes from the app's own Secret, see srdp.ducklakeKeySecret.
+Usage: {{ include "srdp.ducklakeEnv" (dict "root" . "app" "api") }}
+A workload that is not an app names its Secret: (dict "root" . "secret" "srdp-ducklake-s3-reader").
 */}}
 {{- define "srdp.ducklakeEnv" -}}
-{{- if eq .Values.lake.format "iceberg" }}
-{{- include "srdp.icebergReaderEnv" . }}
+{{- if eq .root.Values.lake.format "iceberg" }}
+{{- include "srdp.icebergReaderEnv" .root }}
 {{- else -}}
 - name: DUCKLAKE_PG_HOST
-  value: {{ .Values.global.postgresqlHost | quote }}
-{{- with .Values.global.postgresqlPort }}
+  value: {{ .root.Values.global.postgresqlHost | quote }}
+{{- with .root.Values.global.postgresqlPort }}
 - name: DUCKLAKE_PG_PORT
   value: {{ . | quote }}
 {{- end }}
@@ -177,19 +180,23 @@ the ODS in Postgres.
 - name: DUCKLAKE_READ_ONLY
   value: "true"
 - name: DUCKLAKE_DATA_PATH
-  value: {{ .Values.ducklakeData.mountPath | quote }}
-{{ include "srdp.ducklakeS3Key" "srdp-ducklake-s3-reader" }}
+  value: {{ .root.Values.ducklakeData.mountPath | quote }}
+{{- if .secret }}
+{{ include "srdp.ducklakeS3Key" .secret }}
+{{- else }}
+{{ include "srdp.ducklakeS3Key" (include "srdp.ducklakeKeySecret" .) }}
 {{- end }}
-{{- if .Values.global.postgresqlSslMode }}
-{{- include "srdp.postgresTlsEnv" . | nindent 0 }}
+{{- end }}
+{{- if .root.Values.global.postgresqlSslMode }}
+{{- include "srdp.postgresTlsEnv" .root | nindent 0 }}
 {{- end }}
 {{- end -}}
 
 {{/*
-DUCKLAKE_S3_KEY_ID and DUCKLAKE_S3_SECRET from the given role Secret. The
-apps pass srdp-ducklake-s3-reader: a SQL console runs with the full authority
-of its S3 key, so only Dagster gets the writer key (values.yaml). Optional, so
-local storage needs no such Secret.
+DUCKLAKE_S3_KEY_ID and DUCKLAKE_S3_SECRET from the given Secret. The apps
+pass their entry of ducklakeStorage.s3.keySecrets, see srdp.ducklakeKeySecret.
+A SQL console runs with the full authority of its S3 key, so no app gets a key
+that writes. Optional, so local storage needs no such Secret.
 */}}
 {{- define "srdp.ducklakeS3Key" -}}
 - name: DUCKLAKE_S3_KEY_ID
@@ -204,6 +211,16 @@ local storage needs no such Secret.
       name: {{ . }}
       key: secret
       optional: true
+{{- end -}}
+
+{{/*
+Name of the S3 Secret of one app, from ducklakeStorage.s3.keySecrets. An empty
+entry stops the render, because the optional refs would hide it as an empty key.
+Only DuckLake reads it, so Iceberg renders with an empty entry.
+Usage: {{ include "srdp.ducklakeKeySecret" (dict "root" . "app" "api") }}
+*/}}
+{{- define "srdp.ducklakeKeySecret" -}}
+{{- required (printf "ducklakeStorage.s3.keySecrets.%s must name a Secret" .app) (get (.root.Values.ducklakeStorage.s3.keySecrets | default dict) .app) -}}
 {{- end -}}
 
 {{/*
@@ -338,13 +355,15 @@ http://garage:3903
 {{/*
 What an app waits for before it starts: the DuckLake catalog and bucket, or
 lakekeeper-init on Iceberg, where the catalog tables of DuckLake never exist.
+The bucket wait uses the app's own S3 Secret, see srdp.ducklakeKeySecret.
+Usage: {{ include "srdp.waitForLake" (dict "root" . "app" "api") }}
 */}}
 {{- define "srdp.waitForLake" -}}
-{{- if eq .Values.lake.format "iceberg" }}
-{{- include "srdp.waitForLakekeeperInit" . }}
+{{- if eq .root.Values.lake.format "iceberg" }}
+{{- include "srdp.waitForLakekeeperInit" .root }}
 {{- else }}
-{{- include "srdp.waitForDucklakeDb" . }}
-{{ include "srdp.waitForDucklakeBucket" (dict "root" . "secret" "srdp-ducklake-s3-reader") }}
+{{- include "srdp.waitForDucklakeDb" .root }}
+{{ include "srdp.waitForDucklakeBucket" (dict "root" .root "secret" (include "srdp.ducklakeKeySecret" .)) }}
 {{- end }}
 {{- end -}}
 

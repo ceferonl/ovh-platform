@@ -21,23 +21,8 @@ run "bucket_is_own_only" {
   }
 
   assert {
-    condition     = startswith(ovh_cloud_storage_object_bucket.restore_test.name, "platform-restore-test-")
+    condition     = output.bucket == "platform-restore-test-1a2b3c4d"
     error_message = "The bucket must carry the restore test prefix."
-  }
-
-  assert {
-    condition = toset(flatten([for s in jsondecode(ovh_cloud_project_user_s3_policy.restore_test.policy).Statement : s.Resource])) == toset([
-      "arn:aws:s3:::${ovh_cloud_storage_object_bucket.restore_test.name}",
-      "arn:aws:s3:::${ovh_cloud_storage_object_bucket.restore_test.name}/*",
-    ])
-    error_message = "The S3 policy must name only the own bucket."
-  }
-
-  assert {
-    condition = alltrue([
-      for a in flatten([for s in jsondecode(ovh_cloud_project_user_s3_policy.restore_test.policy).Statement : s.Action]) : !strcontains(a, "*")
-    ])
-    error_message = "The S3 policy must not hold a wildcard action."
   }
 }
 

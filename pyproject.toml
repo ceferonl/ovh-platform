@@ -32,6 +32,9 @@ ducklake = [
     "pydantic-settings>=2.9.0",
     "pyarrow>=23.0.0",
 ]
+backup = [
+    "boto3>=1.43",
+]
 dlt = [
     "dlt[ducklake,pyiceberg,s3]",
     "pyiceberg>=0.12.0",
@@ -89,7 +92,7 @@ dev = [
 # The extras that the project tests import, so a bare `uv run pytest` works. The group
 # is part of dev, because `uv sync --no-dev` in the images skips only the dev group.
 projects = [
-    "srdp[api,dbt,ducklake,platform,openlineage]",
+    "srdp[api,backup,dbt,ducklake,platform,openlineage]",
     { include-group = "hub" },
 ]
 lint = [

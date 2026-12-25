@@ -32,6 +32,8 @@ import rt_film  # noqa: E402
 import rt_stand  # noqa: E402
 from tests.spikes import restore_film_site  # noqa: E402
 
+from srdp.orchestration.chain import CHAIN_JOB_NAME  # noqa: E402
+
 COMPOSE_FILE = SPIKE / "compose.yml"
 PROBE_FILE = SPIKE / "probe_stand.py"
 DOCKER = shutil.which("docker")
@@ -53,12 +55,12 @@ SECRET_NAMES = (
 )
 OLD = {"REHEARSAL_DB_HOST": "db-old", "REHEARSAL_BUCKET": "lake-old"}
 NEW = {"REHEARSAL_DB_HOST": "db-new", "REHEARSAL_BUCKET": "lake-new"}
-# backup.cronjob.command of the subchart postgresql 18.1.11, with a fixed file name.
+# The options of the container `dump` of srdp-offsite-backup, and of the CronJob of the subchart postgresql 18.1.11.
 DUMP_COMMAND = (
     'PGPASSWORD="${PGPASSWORD:-$(< "$PGPASSWORD_FILE")}" pg_dumpall --clean --if-exists --load-via-partition-root'
     ' --quote-all-identifiers --no-password --file="${PGDUMP_DIR}/rehearsal.pgdump"'
 )
-CHAIN = ("dagster", "job", "execute", "-m", "etl.definitions", "-j", "chain_job")
+CHAIN = ("dagster", "job", "execute", "-m", "etl.definitions", "-j", CHAIN_JOB_NAME)
 # The ATTACH of the platform without its override, like a DuckLake client that knows only the new bucket.
 ATTACH_WITHOUT_OVERRIDE = """
 import os
@@ -95,7 +97,7 @@ run_coordinator:
 telemetry:
   enabled: false
 """
-DAGSTER_DEFS = """
+DAGSTER_DEFS = f"""
 import dagster as dg
 
 
@@ -105,11 +107,11 @@ def nothing():
 
 
 @dg.job
-def hr_chain_job():
+def {CHAIN_JOB_NAME}():
     nothing()
 
 
-defs = dg.Definitions(jobs=[hr_chain_job])
+defs = dg.Definitions(jobs=[{CHAIN_JOB_NAME}])
 """
 LAUNCH_RUN = """
 mutation($params: ExecutionParams!) {
@@ -205,7 +207,7 @@ def dagster_query(url: str, text: str, variables: dict[str, object]) -> dict[str
 
 def launch_run(url: str) -> None:
     """Run the chain job of the local Dagster and wait until it succeeds."""
-    selector = {"repositoryLocationName": "defs.py", "repositoryName": "__repository__", "jobName": "hr_chain_job"}
+    selector = {"repositoryLocationName": "defs.py", "repositoryName": "__repository__", "jobName": CHAIN_JOB_NAME}
     launched = dagster_query(url, LAUNCH_RUN, {"params": {"selector": selector, "runConfigData": {}}})["launchRun"]
     assert launched["__typename"] == "LaunchRunSuccess", launched
     run = launched["run"]

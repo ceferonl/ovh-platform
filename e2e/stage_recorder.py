@@ -146,15 +146,22 @@ class HidingFormatter(logging.Formatter):
         return text
 
 
-def run_command(argv: Sequence[str]) -> str:
+def run_command(argv: Sequence[str], timeout_seconds: float = TOOL_TIMEOUT_SECONDS) -> str:
     """Run a program and return its standard output.
+
+    Args:
+        argv: Program and arguments.
+        timeout_seconds: Time after which the call fails.
+
+    Returns:
+        Standard output of the program.
 
     Raises:
         RuntimeError: The program failed or timed out. The error holds the name of the program, without its
             arguments and its output.
     """
     try:
-        output = run_tool(argv, TOOL_TIMEOUT_SECONDS)
+        output = run_tool(argv, timeout_seconds)
     except RuntimeError as err:
         # The cause of a timeout quotes all arguments, and those can hold an ID.
         raise RuntimeError(str(err)) from None

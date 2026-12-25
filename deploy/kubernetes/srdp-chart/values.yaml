@@ -159,6 +159,22 @@ zitadel-db:
     enabled: true
     cronjob:
       schedule: "0 2 * * *"
+      concurrencyPolicy: Forbid
+      # Days that a dump stays on the PVC, at least 1. A run deletes older dumps after its own dump succeeds.
+      retentionDays: 14
+      command:
+        - /bin/bash
+        - -c
+        - |
+          set -euo pipefail
+          dump="${PGDUMP_DIR}/pg_dumpall-$(date '+%Y-%m-%d-%H-%M-%S')-${HOSTNAME}.pgdump"
+          # A failed run removes its partial file, so retries cannot fill the volume.
+          trap 'rm -f "${dump}.part"' EXIT
+          # With Forbid, a dump that hangs blocks every later one, and the Job has no deadline of its own.
+          PGPASSWORD="${PGPASSWORD:-$(< "$PGPASSWORD_FILE")}" timeout 3600 pg_dumpall --clean --if-exists --load-via-partition-root --quote-all-identifiers --no-password --file="${dump}.part"
+          mv "${dump}.part" "$dump"
+          # -mtime counts whole days, so +13 deletes from an age of 14 days.
+          find "$PGDUMP_DIR" -maxdepth 1 -type f \( -name 'pg_dumpall-*.pgdump' -o -name 'pg_dumpall-*.part' \) -mtime +{{ sub (int .Values.backup.cronjob.retentionDays) 1 }} -delete
       resources:
         requests:
           cpu: 100m
@@ -811,7 +827,7 @@ ducklakeData:
   storageClassName: ""
 
 # Where DuckLake keeps its Parquet files. `local` uses the volume above, `s3` the bucket below.
-# Dagster gets the S3 writer key, the apps the reader key.
+# Dagster gets the S3 writer key, the apps the key of their keySecrets Secret.
 ducklakeStorage:
   backend: local
   s3:
@@ -825,6 +841,13 @@ ducklakeStorage:
     urlStyle: path
     region: ""
     useSsl: true
+    # The Secret with the S3 key (key-id, secret) of each app. No app may get a key that writes.
+    # Only lake.format ducklake reads these names.
+    keySecrets:
+      api: srdp-ducklake-s3-reader
+      duckdbUi: srdp-ducklake-s3-reader
+      marimo: srdp-ducklake-s3-reader
+      streamlit: srdp-ducklake-s3-reader
 
 # Table format of the lake: ducklake or iceberg. All data lives in one format, and a change moves no data.
 # iceberg needs lakekeeper.enabled and the code locations of values-iceberg.yaml, so load that file.
@@ -904,6 +927,44 @@ garage:
     tag: "v2.4.1@sha256:9c96caa2612d3411acc5b0e6701fb238dbfba33e533a6d7d3d811a4b12d0d020"
     pullPolicy: IfNotPresent
   size: 4Gi
+
+# Nightly copy of the Postgres dump and the DuckLake data files to a bucket outside the cluster,
+# see templates/offsite-backup-cronjob.yaml. Only with lake.format: ducklake, ducklakeStorage.backend: s3
+# and zitadel-db.enabled: true. It does not copy the warehouse of lakekeeper.s3. The key of the bucket
+# comes from the Secret srdp-backup-s3-writer (keys key-id, secret).
+offsiteBackup:
+  enabled: false
+  # UTC, before the local dump (02:00) and the lake maintenance (04:30 Europe/Amsterdam).
+  schedule: "0 1 * * *"
+  activeDeadlineSeconds: 7200
+  # Size limit of the work volume. It holds one file at a time: first the dump, then each data file.
+  # So it must be larger than the largest of these files.
+  workSize: 10Gi
+  s3:
+    # Must differ from ducklakeStorage.s3.bucket and lakekeeper.s3.bucket.
+    bucket: ""
+    prefix: ""
+    # Bare host[:port], no scheme; useSsl picks https or http.
+    endpoint: ""
+    urlStyle: path
+    region: ""
+    useSsl: true
+  # The container that copies to the bucket.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 192Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  # The container that runs pg_dumpall.
+  dumpResources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 256Mi
 
 # Optional monitoring, the counterpart of the Compose profile monitoring:
 # Prometheus, Loki, Alloy and Grafana. Prometheus and Loki keep

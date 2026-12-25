@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 from tests.deploy.hcl import SENSITIVE_OUTPUT_NAME, policy_actions, sensitive_outputs
-from tests.deploy.test_chart import PADC_FILES, PADC_SCALARS, find
+from tests.deploy.test_chart import PADC_FILES, PADC_SCALARS, S3_WRITER_ALIASES, find, s3_secret_names
 from tests.deploy.test_gitops import StrictLoader, chart_with_layers, kustomize_build
 from tests.deploy.test_ovhcloud import run_just, write_stub
 
@@ -267,10 +267,12 @@ def test_leaf_values_from_has_no_nodeport_keys(leaf_build: list[dict]) -> None:
 def test_leaf_external_secrets_use_scaleway_store(leaf_build: list[dict]) -> None:
     """Each ExternalSecret reads the Scaleway store and the store is usable only in namespace srdp."""
     secrets = leaf_documents(leaf_build, "ExternalSecret")
-    assert {d["spec"]["target"]["name"] for d in secrets} == SECRET_MANAGER_NAMES
+    assert {d["spec"]["target"]["name"] for d in secrets} == SECRET_MANAGER_NAMES | S3_WRITER_ALIASES
     for secret in secrets:
+        name = secret["spec"]["target"]["name"]
+        source = "srdp-ducklake-s3-writer" if name in S3_WRITER_ALIASES else name
         assert secret["spec"]["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": STORE_NAME}
-        assert secret["spec"]["dataFrom"] == [{"extract": {"key": f"name:{secret['spec']['target']['name']}"}}]
+        assert secret["spec"]["dataFrom"] == [{"extract": {"key": f"name:{source}"}}], name
     assert "template" not in next(d for d in secrets if d["metadata"]["name"] == "srdp-chart-values")["spec"]["target"]
     store = leaf_documents(leaf_build, "ClusterSecretStore")[0]
     assert store["metadata"]["name"] == STORE_NAME
@@ -295,18 +297,38 @@ def test_setup_admin_matches_postgres_stack(leaf_build: list[dict]) -> None:
     assert leaf_release(leaf_build)["spec"]["values"]["setup"]["pgUser"] == user[1]
 
 
-def test_scaleway_leaf_render_has_unique_keys(tmp_path: Path, leaf_build: list[dict]) -> None:
-    """The packaged chart renders with the leaf values without a duplicate key, and Traefik is a LoadBalancer."""
+@pytest.fixture(scope="module")
+def leaf_render(tmp_path_factory: pytest.TempPathFactory, leaf_build: list[dict]) -> list[dict]:
+    """Render the packaged chart with the leaf values, and fail on a duplicate key."""
     if not shutil.which("helm"):
         pytest.skip("needs helm")
+    tmp_path = tmp_path_factory.mktemp("scaleway")
     values_file = tmp_path / "leaf-values.yaml"
     values_file.write_text(json.dumps(leaf_release(leaf_build)["spec"]["values"]))
     args = ["helm", "template", "srdp", str(chart_with_layers(tmp_path)), "--namespace", "srdp", "-f", str(values_file)]
     for scalar in PADC_SCALARS:
         args += ["--set", scalar]
     result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
-    docs = [doc for doc in yaml.load_all(result.stdout, Loader=StrictLoader) if doc]
-    assert find(docs, "Service", "srdp-traefik")["spec"]["type"] == "LoadBalancer"
+    return [doc for doc in yaml.load_all(result.stdout, Loader=StrictLoader) if doc]
+
+
+def test_scaleway_leaf_render_has_unique_keys(leaf_render: list[dict]) -> None:
+    """The packaged chart renders with the leaf values without a duplicate key, and Traefik is a LoadBalancer."""
+    assert find(leaf_render, "Service", "srdp-traefik")["spec"]["type"] == "LoadBalancer"
+
+
+def test_scaleway_delivers_every_s3_secret(leaf_build: list[dict], leaf_render: list[dict]) -> None:
+    """ESO delivers every S3 Secret a workload names, because a missing optional Secret leaves an empty key."""
+    delivered = {d["spec"]["target"]["name"] for d in leaf_documents(leaf_build, "ExternalSecret")}
+    names = s3_secret_names(leaf_render)
+    assert names >= S3_WRITER_ALIASES
+    assert names <= delivered, names - delivered
+
+
+def test_scaleway_up_waits_for_every_external_secret(leaf_build: list[dict]) -> None:
+    """scaleway-up counts as many ExternalSecrets as the leaf holds."""
+    expected = len(leaf_documents(leaf_build, "ExternalSecret"))
+    assert f"es_expected={expected}\n" in run_just("--show", "scaleway-up")
 
 
 PRELUDE_VARIABLE = re.compile(r"\{\{\s*(_[a-z_]+)\s*\}\}")

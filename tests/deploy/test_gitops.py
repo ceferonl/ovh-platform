@@ -31,7 +31,7 @@ from tests.deploy.test_integration_chart import (
 
 from srdp.hub.catalog import ENTRIES, Component
 from srdp.setup.okms_integration import COPIES
-from srdp.setup.okms_secrets import LAKEKEEPER_SECRETS
+from srdp.setup.okms_secrets import LAKE_SERVICES, LAKEKEEPER_SECRETS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GITOPS = REPO_ROOT / "deploy" / "gitops"
@@ -267,10 +267,10 @@ def test_srdp_base_builds() -> None:
 
 SECRETS_TOML = REPO_ROOT / "deploy/secrets.toml"
 SRDP_OVHCLOUD = GITOPS / "srdp/ovhcloud"
-NO_PADC_SECRETS = {"srdp-garage"}
+NO_PADC_SECRETS = {"srdp-garage", "srdp-backup-s3-writer"}
 # The dev component of the monitoring holds the ExternalSecrets of these, not srdp/ovhcloud.
 DEV_MONITORING_SECRETS = {"srdp-postgres-monitoring", "srdp-monitoring-write"}
-EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"}
+EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"} | {f"srdp-ducklake-s3-{name}" for name in LAKE_SERVICES}
 KAFKA_SECRETS = {"kafka-cdc-reader": "cdc-reader", "kafka-publisher": "publisher", "kafka-lineage": "lineage"}
 DOMAIN_ROOT = "hhs.demo-platform.eu"
 

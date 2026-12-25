@@ -3,8 +3,9 @@
 import tomllib
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RUNBOOK = REPO_ROOT / "docs" / "11-operator-mesh.md"
 
 
 def _nav_files(nav: list) -> list[str]:
@@ -18,8 +19,9 @@ def _nav_files(nav: list) -> list[str]:
     return files
 
 
-def test_runbook_in_nav() -> None:
-    """The operator mesh runbook exists and has an entry in the zensical.toml nav."""
+@pytest.mark.parametrize("name", ["11-operator-mesh.md", "12-leaked-s3-key.md"])
+def test_runbook_in_nav(name: str) -> None:
+    """Each operator runbook exists and has an entry in the zensical.toml nav."""
     config = tomllib.loads((REPO_ROOT / "zensical.toml").read_text(encoding="utf-8"))
-    assert RUNBOOK.is_file()
-    assert "11-operator-mesh.md" in _nav_files(config["project"]["nav"])
+    assert (REPO_ROOT / "docs" / name).is_file()
+    assert name in _nav_files(config["project"]["nav"])

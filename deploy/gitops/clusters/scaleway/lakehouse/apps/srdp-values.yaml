@@ -38,6 +38,12 @@ spec:
     ducklakeStorage:
       s3:
         prefix: lakehouse
+        # This cloud has one reader key. values-padc.yaml names one Secret per app.
+        keySecrets:
+          api: srdp-ducklake-s3-reader
+          duckdbUi: srdp-ducklake-s3-reader
+          marimo: srdp-ducklake-s3-reader
+          streamlit: srdp-ducklake-s3-reader
     # The Zitadel and oauth2-proxy subcharts cannot template global.domain.
     zitadel:
       zitadel:
