@@ -28,6 +28,7 @@ COMPOSE_FILE = SPIKE / "compose.yml"
 PROBE_FILE = SPIKE / "probe_stand.py"
 DOCKER = shutil.which("docker")
 COMMAND_TIMEOUT_S = 420
+BUILD_TIMEOUT_S = 1800
 LAKE_PREFIX = "ducklake"
 OLD_PATH = rt_dump.lake_path("lake-old", LAKE_PREFIX)
 NEW_PATH = rt_dump.lake_path("lake-new", LAKE_PREFIX)
@@ -52,13 +53,16 @@ DUMP_COMMAND = (
 CHAIN = ("dagster", "job", "execute", "-m", "etl.definitions", "-j", "hr_chain_job")
 # The ATTACH of the platform without its override, like a DuckLake client that knows only the new bucket.
 ATTACH_WITHOUT_OVERRIDE = """
+import os
+
 import duckdb
 from srdp.io.ducklake import ducklake_catalog_from_env
 
 OVERRIDE = ", OVERRIDE_DATA_PATH TRUE"
 statements = [item.get_secret_value() for item in ducklake_catalog_from_env().dlt_credentials().attach_statements]
 assert sum(OVERRIDE in statement for statement in statements) == 1
-with duckdb.connect() as conn:
+baked = {"extension_directory": os.environ["DUCKLAKE_EXTENSION_DIRECTORY"], "autoinstall_known_extensions": False}
+with duckdb.connect(config=baked) as conn:
     for statement in statements:
         conn.execute(statement.replace(OVERRIDE, ""))
 """
@@ -85,17 +89,21 @@ class ObjectCounts(NamedTuple):
     changed: int
 
 
-def run_compose(*args: str, stdin: str | None = None, target: dict[str, str] = OLD) -> subprocess.CompletedProcess[str]:
-    """Run docker compose on the rehearsal file for one database host and bucket."""
+def run_compose(
+    *args: str, stdin: str | None = None, target: dict[str, str] = OLD, limit: float = COMMAND_TIMEOUT_S
+) -> subprocess.CompletedProcess[str]:
+    """Run docker compose on the rehearsal file for one database host and bucket, for at most `limit` seconds."""
     return subprocess.run(  # noqa: S603
         [DOCKER or "docker", "compose", "-f", str(COMPOSE_FILE), "--profile", "run", *args],
-        capture_output=True, text=True, input=stdin, env={**os.environ, **target}, timeout=COMMAND_TIMEOUT_S, check=False,
+        capture_output=True, text=True, input=stdin, env={**os.environ, **target}, timeout=limit, check=False,
     )  # fmt: skip
 
 
-def compose(*args: str, stdin: str | None = None, target: dict[str, str] = OLD) -> str:
+def compose(
+    *args: str, stdin: str | None = None, target: dict[str, str] = OLD, limit: float = COMMAND_TIMEOUT_S
+) -> str:
     """Run docker compose and return stdout; fail the test on a non-zero exit."""
-    result = run_compose(*args, stdin=stdin, target=target)
+    result = run_compose(*args, stdin=stdin, target=target, limit=limit)
     if result.returncode != 0:
         pytest.fail(f"docker compose {' '.join(args)} exited {result.returncode}: {result.stderr[-3000:]}")
     return result.stdout
@@ -155,7 +163,7 @@ def stack() -> Iterator[None]:
         for name in SECRET_NAMES:
             patch.setenv(name, secrets.token_hex(16))
         compose("down", "-v", "--remove-orphans")
-        compose("build", "setup", "hr")
+        compose("build", "setup", "hr", limit=BUILD_TIMEOUT_S)
         try:
             compose("up", "-d", "--wait", "db-old", "db-new", "s3")
             yield
