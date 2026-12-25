@@ -2249,6 +2249,8 @@ Let's Encrypt gives 50 certificates per week for `demo-platform.eu`, for all env
 
 The recipe `just restore-test-up` checks the programs, the keys, the region and the zone.
 It stops when one of them is not correct.
+It does not check `ffmpeg`, `ffprobe` or `git`.
+The recipe `just restore-test-film` checks these three programs.
 
 #### Run the test
 
@@ -2261,7 +2263,7 @@ Only one recipe can run at a time.
 |:---|:---|:---|:---|
 | 1 | `just restore-test-up <version>` | Creates the temporary client, the backup bucket, the cluster and the DNS records. Installs the chart, runs the HR chain and checks the platform | 35 min in three attempts |
 | 2 | `just restore-test-backup` | Records the state of all tables and makes the backup | 138 s |
-| 3 | `just restore-test-film before` | [Films](#film-the-test) the platform before the loss | Not measured in the run |
+| 3 | `just restore-test-film before` | [Films](#film-the-test) the platform before the loss. [Look at this part](#film-the-test) before step 4 | Not measured in the run |
 | 4 | `just restore-test-lose` | Changes data after the backup. Then it destroys the cluster and the data bucket | 361 s |
 | 5 | `just restore-test-restore` | Builds an empty cluster and restores the backup | 937 s |
 | 6 | `just restore-test-check` | Compares all tables with the backup, runs the HR chain, checks the OEAPI and the login, and writes the report | 159 s |
@@ -2309,6 +2311,15 @@ You film it in two parts.
 | `just restore-test-film after` | The loss, the restore steps, the comparison with the backup, the login page, a new run, the API and the closing page | After step 6 |
 
 The recipe stores the part `before` in `~/.config/platform/restore-test/film/before/`.
+It stops when a file is not a video or is shorter than its subtitles.
+
+Look at the part `before` before you run `just restore-test-lose`:
+
+1. Open the five `.webm` files in `~/.config/platform/restore-test/film/before/`.
+2. Make sure that each file shows its scene from the table above.
+3. If a file is wrong, run `just restore-test-film before` again.
+4. Then look at the new files.
+
 The part `after` joins both parts into one video.
 The video is `~/.local/share/srdp-hhs/opname/<time>/hersteltest-platform.webm`, with its subtitles in `hersteltest-platform.srt`.
 The recipe logs the path of the video.

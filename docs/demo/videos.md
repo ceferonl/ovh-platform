@@ -179,8 +179,11 @@ Op de pagina van het verlies komt alleen de duur uit die bestanden, en de andere
 | na | slot | geen |
 
 Vóór elk deel logt de opname buiten beeld in met de testgebruiker, en stopt als dat mislukt.
+Na de laatste scène van het deel vóór het verlies meet de opname elk filmbestand.
+Zij stopt als een bestand geen video is of korter duurt dan zijn ondertitels, en laat een eerder deel dan staan.
+Bij het samenvoegen meet de opname de bestanden van beide delen op dezelfde manier.
 
-De ondertitels bevatten ook uitspraken zonder controle:
+De ondertitels en de pagina's in beeld bevatten ook uitspraken zonder controle:
 
 - De data is verzonnen.
 - Het platform draait bij OVHcloud.
