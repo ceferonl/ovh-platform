@@ -198,7 +198,7 @@ def test_event_headers_are_cloudevents(spike) -> None:
     assert headers["ce_id"] == b"R"
     assert headers["ce_specversion"] == b"1.0"
     assert headers["ce_source"] == b"/srdp/kafka-spike"
-    assert headers["ce_type"] == b"nl.hhs.kafka-spike.check"
+    assert headers["ce_type"] == spike.EVENT_TYPE.encode()
     assert headers["content-type"] == b"application/json"
 
 

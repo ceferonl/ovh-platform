@@ -47,7 +47,7 @@ ALERT = "error:0A00045C:SSL routines:ssl3_read_bytes:alert:rec_layer_s3.c:918:SS
 def make_targets(nodeport: int | None = 30443, kafka_bootstrap: str | None = None) -> Targets:
     """Return targets with documentation addresses."""
     return Targets(
-        api_url="https://api.dev.hhs.example.org/persons",
+        api_url="https://api.dev.example.org/persons",
         data_node_ip=IPv4Address("192.0.2.10"),
         ops_lb_ip=IPv4Address("192.0.2.20"),
         data_api_url="https://data-api.example.org",

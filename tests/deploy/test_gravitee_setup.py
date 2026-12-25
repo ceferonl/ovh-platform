@@ -282,19 +282,19 @@ def test_old_version_needs_publish() -> None:
 
 def test_portal_access_url_is_the_gateway() -> None:
     """General information shows the gateway of the stack domain as Access URL."""
-    portal = gs.portal_settings("hhs.example")["portal"]
-    assert portal["entrypoint"] == "https://gateway.hhs.example"
+    portal = gs.portal_settings("stack.example")["portal"]
+    assert portal["entrypoint"] == "https://gateway.stack.example"
 
 
 def test_portal_catalog_opens_all_apis() -> None:
     """Without category mode the portal sends Explore APIs to the list of all APIs."""
-    portal = gs.portal_settings("hhs.example")["portal"]
+    portal = gs.portal_settings("stack.example")["portal"]
     assert portal["apis"]["categoryMode"] == {"enabled": False}
 
 
 def test_portal_keeps_registration_off() -> None:
     """Nobody can create an account in the portal."""
-    portal = gs.portal_settings("hhs.example")["portal"]
+    portal = gs.portal_settings("stack.example")["portal"]
     assert portal["userCreation"] == {"enabled": False}
 
 
@@ -307,8 +307,8 @@ def test_rerun_posts_the_same_settings() -> None:
             calls.append((method, path, body))
             return {}
 
-    gs.configure_portal(Recorder(), "hhs.example")
-    gs.configure_portal(Recorder(), "hhs.example")
+    gs.configure_portal(Recorder(), "stack.example")
+    gs.configure_portal(Recorder(), "stack.example")
     assert calls[0] == calls[1]
     assert calls[0][:2] == ("POST", f"{gs.MGMT_V1}/settings")
 

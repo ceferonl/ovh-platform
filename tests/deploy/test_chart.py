@@ -53,7 +53,7 @@ PADC_SCALARS = (
     "ducklakeStorage.s3.endpoint=s3.example.internal",
     "ducklakeStorage.s3.region=gra",
     "ducklakeStorage.s3.bucket=lake-example",
-    "global.domain=dev.hhs.example.test",
+    "global.domain=dev.example.test",
 )
 CHART_VALUES_NAME = "srdp-chart-values"
 NO_SLASH = "srdp-no-encoded-slash@kubernetescrd"

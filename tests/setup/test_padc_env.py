@@ -23,7 +23,7 @@ from srdp.setup.padc_env import (
     sync,
 )
 
-ZONE = "stage.hhs.example.test"
+ZONE = "stage.example.test"
 KIND_NAMES = {
     KUSTOMIZATION: "kustomization",
     HELM_RELEASE: "release",

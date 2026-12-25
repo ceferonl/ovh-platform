@@ -128,7 +128,7 @@ def new_run_id(now: datetime) -> str:
 
 def domain(run_id: str) -> str:
     """Return the domain name of a run."""
-    return f"rt-{run_id}.stage.hhs.demo-platform.eu"
+    return f"rt-{run_id}.stage.platform.cefero.nl"
 
 
 def write_private(path: Path, content: str) -> None:

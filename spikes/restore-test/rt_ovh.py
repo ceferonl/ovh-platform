@@ -20,7 +20,7 @@ GET = "GET"
 CURSOR = "X-Pagination-Cursor"
 NEXT_CURSOR = "X-Pagination-Cursor-Next"
 
-DNS_ZONE = "stage.hhs.demo-platform.eu"
+DNS_ZONE = "stage.platform.cefero.nl"
 ZONE_PATH = f"/v1/domain/zone/{DNS_ZONE}"
 RECORD_TTL = 60
 APEX_TYPES = frozenset({"NS", "SOA"})

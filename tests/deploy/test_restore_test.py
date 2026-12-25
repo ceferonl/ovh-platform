@@ -174,7 +174,7 @@ def test_run_id_is_month_day_time() -> None:
 
 
 def test_domain_holds_run_id() -> None:
-    assert rt_state.domain("12241930") == "rt-12241930.stage.hhs.demo-platform.eu"
+    assert rt_state.domain("12241930") == "rt-12241930.stage.platform.cefero.nl"
 
 
 def test_run_state_is_frozen() -> None:
@@ -1120,7 +1120,7 @@ PROJECT = "proj-0123"
 CLOUD = f"/v1/cloud/project/{PROJECT}"
 REGION = f"{CLOUD}/region/GRA11"
 BUCKETS = f"/v2/publicCloud/project/{PROJECT}/storage/object/bucket"
-ZONE = "/v1/domain/zone/stage.hhs.demo-platform.eu"
+ZONE = "/v1/domain/zone/stage.platform.cefero.nl"
 LB = f"{REGION}/loadbalancing/loadbalancer"
 
 
