@@ -189,6 +189,7 @@ Haal het slot daarom weg voordat je een commit zonder `wal_level=logical` uitrol
 
 ### Terug naar de oude namen
 
+Deze stappen gelden voor elk pad.
 Een uitrol van een commit van vóór de namen zonder `hr_` brengt `hr_chain_schedule` terug.
 Die schedule staat nog uit als je hem vóór de uitrol van de nieuwe namen uitzette.
 Dagster bewaart die stand.
@@ -196,6 +197,7 @@ Dagster bewaart die stand.
 1. Zet je worktree op de oude commit.
 2. Rol de commit uit met `just beelink-up`.
 3. Zet de schedule weer aan met `just beelink-run uc3-schedule on`.
+4. Geef de lease vrij met `just beelink-release`.
 
 ## Monitoring van het platform
 
