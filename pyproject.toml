@@ -59,6 +59,7 @@ dbt = [
 ]
 platform = [
     "confluent-kafka>=2.16.2",
+    "cryptography>=50.0.2",
     "faker>=40.83.0",
     "srdp[dlt]",
 ]
