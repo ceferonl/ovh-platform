@@ -846,9 +846,9 @@ lakekeeper:
   warehouse: lake
   # ID of the Zitadel project of the three accounts, between quotes. Lakekeeper accepts only tokens for this project.
   projectId: ""
-  # A ConfigMap with key ca.pem, for an auth.<domain> with a private certificate. Empty uses the public CAs.
+  # srdp-iceberg-ca, a ConfigMap with key ca.pem, for an auth.<domain> with a private certificate. Empty uses the public CAs.
   # The file replaces the public CAs, so it must also hold those of an S3 endpoint with a public certificate.
-  # The Dagster code locations mount the fixed name srdp-iceberg-ca (values-iceberg.yaml).
+  # The Dagster code locations mount this fixed name (values-iceberg.yaml), so the chart refuses another one.
   caConfigMap: ""
   # The bucket of the warehouse. The Job lakekeeper-init refuses a change of an existing warehouse.
   s3:

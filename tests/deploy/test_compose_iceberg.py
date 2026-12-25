@@ -14,13 +14,15 @@ from tests.deploy.test_compose_beelink import PLATFORM_REQUIRED_ENV, beelink_fil
 from srdp.io.iceberg import IcebergSettings
 from srdp.io.lake import LakeSettings
 from srdp.io.storage import IcebergS3Settings
+from srdp.setup import lakekeeper as lakekeeper_init
 from srdp.setup.garage import GarageTarget
 from srdp.setup.lakekeeper import LakekeeperInitSettings
 
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="needs docker compose")
 
 PROD_FILE = COMPOSE_FILE.parent / "docker-compose.prod.yml"
-LAKEKEEPER_SERVICES = {"openfga-migrate", "openfga", "lakekeeper-migrate", "lakekeeper", "lakekeeper-init"}
+LAKEKEEPER_SERVERS = {"openfga-migrate", "openfga", "lakekeeper-migrate", "lakekeeper"}
+LAKEKEEPER_SERVICES = LAKEKEEPER_SERVERS | {"lakekeeper-init"}
 WRITERS = {"dagster-code", "dagster-code-hr"}
 READERS = {"marimo", "streamlit", "api", "duckdb-ui"}
 CLIENTS = WRITERS | READERS
@@ -100,10 +102,33 @@ def use_env(monkeypatch: pytest.MonkeyPatch, service: dict[str, Any]) -> None:
         monkeypatch.setenv(name, str(value))
 
 
-def test_lakekeeper_only_in_iceberg_profile(ducklake: Services, iceberg: Services) -> None:
-    """Without COMPOSE_PROFILES=iceberg no Lakekeeper service runs."""
-    assert not LAKEKEEPER_SERVICES & set(ducklake)
+def test_lakekeeper_only_in_iceberg_profile(
+    ducklake: Services, iceberg: Services, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without COMPOSE_PROFILES=iceberg no server runs, and lakekeeper-init ends well."""
+    assert set(ducklake) & LAKEKEEPER_SERVICES == {"lakekeeper-init"}
     assert set(iceberg) >= LAKEKEEPER_SERVICES
+
+    caplog.set_level("INFO")
+    use_env(monkeypatch, ducklake["lakekeeper-init"])
+    lakekeeper_init.main()
+    assert "Lakekeeper is off" in caplog.text
+
+
+def test_init_turns_on_with_the_profile(iceberg: Services, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the profile, lakekeeper-init sees the same switch as srdp-setup."""
+    use_env(monkeypatch, iceberg["lakekeeper-init"])
+    assert LakekeeperInitSettings().lakekeeper.enabled is True
+    profiles = {iceberg[name]["environment"]["COMPOSE_PROFILES"] for name in ("srdp-setup", "lakekeeper-init")}
+    assert profiles == {"iceberg,s3"}
+
+
+@pytest.mark.parametrize("key", ["LAKEKEEPER_ENCRYPTION_KEY", "OPENFGA_PRESHARED_KEY"])
+def test_setup_sees_only_that_a_key_is_set(iceberg: Services, tmp_path: Path, key: str) -> None:
+    """srdp-setup gets a flag per key, which is empty for an empty key."""
+    empty = render(tmp_path, {**ICEBERG_ENV, key: ""})
+    assert iceberg["srdp-setup"]["environment"][f"{key}_SET"] == "true"
+    assert empty["srdp-setup"]["environment"][f"{key}_SET"] == ""
 
 
 def test_default_clients_run_on_ducklake(ducklake: Services) -> None:
@@ -185,6 +210,15 @@ def test_openfga_migrates_before_run(iceberg: Services) -> None:
     assert migrate == {"srdp-setup": "service_completed_successfully", "openfga": "service_healthy"}
 
 
+@pytest.mark.parametrize("stack", ["ducklake", "iceberg"])
+def test_failed_init_blocks_every_client(stack: str, request: pytest.FixtureRequest) -> None:
+    """The dependency is required, because Compose starts a client after an optional one that failed."""
+    services = request.getfixturevalue(stack)
+    wanted = {"condition": "service_completed_successfully", "required": True}
+    for name in CLIENTS:
+        assert services[name]["depends_on"]["lakekeeper-init"] == wanted, name
+
+
 def test_clients_wait_for_lakekeeper_init(iceberg: Services) -> None:
     """Lakekeeper starts after its migration and the issuer, then lakekeeper-init, then every client."""
     assert conditions(iceberg["lakekeeper"]) == {
@@ -192,7 +226,10 @@ def test_clients_wait_for_lakekeeper_init(iceberg: Services) -> None:
         "openfga": "service_healthy",
         "traefik": "service_healthy",
     }
-    assert conditions(iceberg["lakekeeper-init"]) == {"lakekeeper": "service_healthy"}
+    # Optional, because Lakekeeper is absent without the profile. The step checks the health itself.
+    assert iceberg["lakekeeper-init"]["depends_on"] == {
+        "lakekeeper": {"condition": "service_healthy", "required": False}
+    }
     for name in CLIENTS:
         assert conditions(iceberg[name])["lakekeeper-init"] == "service_completed_successfully", name
 
@@ -231,7 +268,7 @@ def test_setup_gives_garage_the_client_keys(iceberg: Services) -> None:
 
 
 def test_iceberg_clients_trust_root_ca(iceberg: Services) -> None:
-    """Every service with ICEBERG_CATALOG_URL mounts the mkcert root CA and is on app, as is Lakekeeper."""
+    """Every service with ICEBERG_CATALOG_URL mounts the mkcert root CA, as does Lakekeeper."""
     trust = {n: s["environment"]["ICEBERG_CA_CERT_FILE"] for n, s in iceberg.items() if n in CLIENTS}
     trust["lakekeeper-init"] = iceberg["lakekeeper-init"]["environment"]["ICEBERG_CA_CERT_FILE"]
     trust["lakekeeper"] = iceberg["lakekeeper"]["environment"]["SSL_CERT_FILE"]
@@ -240,7 +277,28 @@ def test_iceberg_clients_trust_root_ca(iceberg: Services) -> None:
         assert ca_file == ROOT_CA, name
         assert mounts[ROOT_CA]["source"].endswith("/certs/mkcert-root-ca.pem"), name
         assert mounts[ROOT_CA]["read_only"] is True, name
-        assert {"app", "db"} <= set(iceberg[name]["networks"]), name
+
+
+@pytest.mark.parametrize("stack", ["ducklake", "iceberg"])
+def test_issuer_network_holds_only_its_services(stack: str, request: pytest.FixtureRequest) -> None:
+    """The code servers and Lakekeeper reach the issuer over a network of their own, and never join app."""
+    services = request.getfixturevalue(stack)
+    members = {name for name, service in services.items() if "issuer" in (service.get("networks") or {})}
+    assert members == {"traefik", *WRITERS, "lakekeeper", "lakekeeper-init"} & set(services)
+    for name in members - {"traefik"}:
+        assert set(services[name]["networks"]) == {"db", "issuer"}, name
+    for name in READERS:
+        assert set(services[name]["networks"]) >= {"app", "db"}, name
+    for name in ("app", "issuer"):
+        assert f"auth.{DOMAIN}" in services["traefik"]["networks"][name]["aliases"], name
+
+
+def test_prod_keeps_code_servers_off_app(tmp_path: Path) -> None:
+    """No service that faces the users reaches the gRPC port of a code server in production."""
+    env = {"ACME_EMAIL": "ops@example.test"}
+    services = render_project(tmp_path, env, files=(COMPOSE_FILE, PROD_FILE))["services"]
+    assert set(services["dagster-code"]["networks"]) == {"db", "issuer"}
+    assert set(services["traefik"]["networks"]) == {"app", "issuer"}
 
 
 def test_lakekeeper_checks_the_audience(iceberg: Services, tmp_path: Path) -> None:

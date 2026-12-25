@@ -315,12 +315,39 @@ def test_openfga_and_lakekeeper_migrate_first(iceberg: list[Manifest]) -> None:
     """Each server migrates its database after the login works, and Lakekeeper also waits for its issuer."""
     openfga, lakekeeper = pod(iceberg, "openfga"), pod(iceberg, "lakekeeper")
     assert [c["name"] for c in openfga["initContainers"]] == ["wait-for-openfga-db", "migrate"]
-    assert [c["name"] for c in lakekeeper["initContainers"]] == ["wait-for-lakekeeper-db", "wait-for-issuer", "migrate"]
+    waits = ["check-encryption-key", "wait-for-lakekeeper-db", "wait-for-issuer"]
+    assert [c["name"] for c in lakekeeper["initContainers"]] == [*waits, "migrate"]
     for spec, server in ((openfga, "run"), (lakekeeper, "serve")):
         migrate, main = spec["initContainers"][-1], spec["containers"][0]
         assert (migrate["args"], main["args"]) == (["migrate"], [server])
         assert migrate["image"] == main["image"]
         assert "readinessProbe" in main
+
+
+def test_chart_refuses_another_ca_name() -> None:
+    """The code locations mount a fixed name, so another ConfigMap would leave Dagster without the CA."""
+    error = render_error((*ICEBERG_VALUES, "lakekeeper.caConfigMap=other-ca"))
+    assert "lakekeeper.caConfigMap" in error
+    assert "srdp-iceberg-ca" in error
+
+
+@pytest.mark.parametrize(("key", "code"), [("", 1), ("synthetic", 0)])
+def test_lakekeeper_pod_refuses_an_empty_key(iceberg: list[Manifest], key: str, code: int) -> None:
+    """Lakekeeper accepts an empty encryption key, so the pod checks it before the first other container."""
+    check = pod(iceberg, "lakekeeper")["initContainers"][0]
+    [entry] = check["env"]
+    assert entry["valueFrom"]["secretKeyRef"] == {"name": "srdp-lakekeeper", "key": "encryption-key"}
+
+    done = subprocess.run(  # noqa: S603  # the command of the chart
+        check["command"],
+        env={"PATH": os.environ["PATH"], entry["name"]: key},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert done.returncode == code
+    assert ("encryption-key" in done.stderr) is (code == 1)
 
 
 def test_lakekeeper_checks_tokens_of_the_issuer(iceberg: list[Manifest]) -> None:
@@ -350,7 +377,11 @@ def test_iceberg_workloads_run_hardened(iceberg: list[Manifest], name: str) -> N
         ("lakekeeper.resources", "lakekeeper", {"migrate", "lakekeeper"}),
         ("lakekeeper.openfga.resources", "openfga", {"migrate", "openfga"}),
         ("setup.resources", "lakekeeper-init", {"lakekeeper-init"}),
-        ("waitContainers.resources", "lakekeeper", {"wait-for-lakekeeper-db", "wait-for-issuer"}),
+        (
+            "waitContainers.resources",
+            "lakekeeper",
+            {"check-encryption-key", "wait-for-lakekeeper-db", "wait-for-issuer"},
+        ),
         ("waitContainers.resources", "api", {WAIT}),
     ],
 )
@@ -380,7 +411,8 @@ def test_private_ca_reaches_every_client() -> None:
         spec = pod(manifests, name)
         [volume] = [v for v in spec["volumes"] if v["name"] == "iceberg-ca"]
         assert volume["configMap"]["name"] == "srdp-iceberg-ca", name
-        trusting = [c for c in containers(spec) if c["name"] not in {"migrate", "wait-for-lakekeeper-db"}]
+        no_issuer = {"check-encryption-key", "migrate", "wait-for-lakekeeper-db"}
+        trusting = [c for c in containers(spec) if c["name"] not in no_issuer]
         for container in trusting:
             env = container_env(manifests, container)
             # The curl image sets CURL_CA_BUNDLE, which wins over SSL_CERT_FILE, so its waits pass the file themselves.
@@ -420,8 +452,11 @@ def test_lakekeeper_verifies_external_db() -> None:
     for spec in (lakekeeper, openfga):
         [volume] = [v for v in spec["volumes"] if v["name"] == "postgres-ca"]
         assert volume["secret"]["secretName"] == "postgres-ca"
-        for container in (spec["initContainers"][0], spec["initContainers"][-1], spec["containers"][0]):
-            assert "postgres-ca" in {m["name"] for m in container["volumeMounts"]}, container["name"]
+        mounting = {
+            c["name"] for c in containers(spec) if "postgres-ca" in {m["name"] for m in c.get("volumeMounts", [])}
+        }
+        server = spec["containers"][0]["name"]
+        assert mounting == {f"wait-for-{server}-db", "migrate", server}
 
 
 def test_api_keeps_tls_to_its_ods() -> None:

@@ -23,6 +23,8 @@ SERVICES = {
     "postgres": {"environment": None},
     "oauth2-proxy": {},
 }
+# The services that start again before the clients, in order.
+RESTART = ["srdp-setup", "lakekeeper", "lakekeeper-init"]
 CONFIG_FILES = "/stack/docker-compose.yml,/stack/docker-compose.platform.yml"
 # The stub logs each call to docker with the variables that Compose needs, and answers from files.
 STUB_DOCKER = """#!/bin/sh
@@ -34,7 +36,10 @@ case "$*" in
   "compose config --format json") cat "$STUBS/config.json" ;;
   "compose config --services") cat "$STUBS/services" ;;
   "compose ps -aq lakekeeper-init") echo init-id ;;
+  "compose ps -aq srdp-setup") echo setup-id ;;
   "wait init-id") cat "$STUBS/exit-code" ;;
+  "wait setup-id") cat "$STUBS/setup-exit-code" ;;
+  "compose up"*" srdp-setup") exit "$(cat "$STUBS/setup-up-code")" ;;
 esac
 """
 # just itself runs uv to read srdp.toml, so only the step of local_secrets.py is a stub.
@@ -76,7 +81,8 @@ def stack(tmp_path: Path) -> Stack:
         stub.write_text(text)
         stub.chmod(0o755)
     (tmp_path / "containers").write_text("lakekeeper-id\n")
-    (tmp_path / "exit-code").write_text("0\n")
+    for code in ("exit-code", "setup-exit-code", "setup-up-code"):
+        (tmp_path / code).write_text("0\n")
     ambient = {key: value for key, value in os.environ.items() if not key.startswith(("COMPOSE_", "SRDP_"))}
     env = {
         **ambient,
@@ -91,7 +97,7 @@ def stack(tmp_path: Path) -> Stack:
 
 
 def test_accounts_come_before_the_restart(stack: Stack) -> None:
-    """The recipe stores the accounts, then starts Lakekeeper, its init step and the clients in that order."""
+    """The recipe stores the accounts, then starts srdp-setup, Lakekeeper, its init step and the clients in that order."""
     result = stack.run()
 
     assert result.returncode == 0, result.stderr
@@ -99,6 +105,7 @@ def test_accounts_come_before_the_restart(stack: Stack) -> None:
     assert "local_secrets.py lakekeeper-compose deploy/docker/.env srdp.localhost" in log[0]
     ups = [line.split(" [")[0] for line in log if line.startswith("compose up")]
     assert ups == [
+        "compose up -d --no-deps --no-build srdp-setup",
         "compose up -d --no-deps --no-build --wait lakekeeper",
         "compose up -d --no-deps --no-build lakekeeper-init",
         "compose up -d --no-deps --no-build api dagster-code",
@@ -151,7 +158,7 @@ def test_no_clients_still_restarts_lakekeeper(stack: Stack) -> None:
 
     assert result.returncode == 0, result.stderr
     assert "profile iceberg is off" not in result.stdout
-    assert [call.split(" [")[0].split()[-1] for call in stack.calls("compose up")] == ["lakekeeper", "lakekeeper-init"]
+    assert [call.split(" [")[0].split()[-1] for call in stack.calls("compose up")] == RESTART
 
 
 def test_clients_on_ducklake_keep_running(stack: Stack) -> None:
@@ -162,7 +169,7 @@ def test_clients_on_ducklake_keep_running(stack: Stack) -> None:
     result = stack.run()
 
     assert result.returncode == 0, result.stderr
-    assert [call.split(" [")[0].split()[-1] for call in stack.calls("compose up")] == ["lakekeeper", "lakekeeper-init"]
+    assert [call.split(" [")[0].split()[-1] for call in stack.calls("compose up")] == RESTART
 
 
 def test_beelink_fails_orphaned_runs_last(stack: Stack) -> None:
@@ -184,12 +191,26 @@ def test_beelink_failed_restart_keeps_runs(stack: Stack) -> None:
     assert not stack.calls("exec -i")
 
 
+@pytest.mark.parametrize("code", ["setup-exit-code", "setup-up-code"])
+def test_refused_setup_keeps_lakekeeper(stack: Stack, code: str) -> None:
+    """When srdp-setup refuses the settings, or does not start, no Lakekeeper runs with them."""
+    (stack.stubs / code).write_text("1\n")
+
+    result = stack.run()
+
+    assert result.returncode != 0
+    assert "srdp-setup failed, so Lakekeeper did not restart." in result.stderr
+    assert stack.calls("compose logs --tail 20 srdp-setup")
+    assert [call.split(" [")[0].split()[-1] for call in stack.calls("compose up")] == ["srdp-setup"]
+
+
 def test_failed_init_stops_the_clients(stack: Stack) -> None:
-    """The recipe fails with the log of lakekeeper-init, and no client starts on a catalog that is not ready."""
+    """The recipe fails with the log of lakekeeper-init, stops Lakekeeper, and starts no client."""
     (stack.stubs / "exit-code").write_text("1\n")
 
     result = stack.run()
 
     assert result.returncode != 0
     assert stack.calls("compose logs --tail 20 lakekeeper-init")
+    assert stack.calls("compose stop lakekeeper ")
     assert not stack.calls("dagster-code")

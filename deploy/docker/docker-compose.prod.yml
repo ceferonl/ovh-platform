@@ -93,6 +93,7 @@ services:
 
   # The issuer has a certificate of Let's Encrypt here, and a CA file replaces the public CAs. So the services
   # that log in to Lakekeeper, and Lakekeeper itself, trust no mkcert CA and mount no file of just docker-tls.
+  # dagster-code-hr extends the base file, and this overlay does not reset the mkcert CA there.
   dagster-code:
     environment:
       ICEBERG_CA_CERT_FILE: !reset null

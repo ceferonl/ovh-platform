@@ -17,7 +17,7 @@ from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, Settings
 
 from srdp.setup.config import CONFIG_PATH, setup_sources
 from srdp.setup.garage import GarageTarget
-from srdp.setup.lakekeeper import LAKEKEEPER_PROFILE, OPENFGA, LakekeeperSetup, profile_active
+from srdp.setup.lakekeeper import OPENFGA, LakekeeperSetup
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +106,9 @@ class SetupSettings(BaseSettings):
     compose_profiles: str | None = Field(default=None, validation_alias="COMPOSE_PROFILES")
     # The same variable configures Lakekeeper itself, see check_authz_backend.
     lakekeeper_authz_backend: str = Field(default=OPENFGA, validation_alias="LAKEKEEPER_AUTHZ_BACKEND")
+    # Empty when the key is empty, see check_lakekeeper_keys. Setup gets no key.
+    lakekeeper_encryption_key_set: str = Field(default="", validation_alias="LAKEKEEPER_ENCRYPTION_KEY_SET")
+    openfga_preshared_key_set: str = Field(default="", validation_alias="OPENFGA_PRESHARED_KEY_SET")
 
     @classmethod
     def settings_customise_sources(
@@ -123,8 +126,7 @@ class SetupSettings(BaseSettings):
     @model_validator(mode="after")
     def _turn_on_lakekeeper(self) -> "SetupSettings":
         """Turn on Lakekeeper with its Compose profile, and its databases and Garage keys with Lakekeeper."""
-        if profile_active(self.compose_profiles, LAKEKEEPER_PROFILE):
-            self.lakekeeper = self.lakekeeper.model_copy(update={"enabled": True})
+        self.lakekeeper = self.lakekeeper.with_profiles(self.compose_profiles)
         if not self.lakekeeper.enabled:
             return self
         missing = sorted(set(LAKEKEEPER_DATABASES) - {target.name for target in self.databases})

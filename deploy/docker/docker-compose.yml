@@ -20,7 +20,6 @@ x-ducklake-depends: &ducklake-depends
       condition: service_healthy
     lakekeeper-init:
       condition: service_completed_successfully
-      required: false
 
 # The table format, and DuckLake storage, the same for every consumer. Defaults point to the bundled Garage.
 x-ducklake-storage: &ducklake-storage
@@ -47,7 +46,7 @@ x-ducklake-reader: &ducklake-reader
   DUCKLAKE_S3_SECRET: "${DUCKLAKE_S3_READER_SECRET:-}"
 
 # The Iceberg catalog and the bucket of its warehouse, the same for every client. Only LAKE_FORMAT=iceberg reads them.
-# The CA file replaces the public CAs. The issuer is Traefik, through its alias on the network app.
+# The CA file replaces the public CAs. The issuer is Traefik, through its alias on the networks app and issuer.
 x-iceberg: &iceberg
   ICEBERG_CATALOG_URL: http://lakekeeper:8181/catalog
   # Equal to warehouse in [setup.lakekeeper] of srdp.toml.
@@ -148,6 +147,9 @@ services:
       # Only the profile iceberg needs these. Setup refuses LAKE_FORMAT=iceberg without the profiles iceberg and s3.
       COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"
       LAKEKEEPER_AUTHZ_BACKEND: "${LAKEKEEPER_AUTHZ_BACKEND:-openfga}"
+      # Only whether each key has a value, never the key.
+      LAKEKEEPER_ENCRYPTION_KEY_SET: "${LAKEKEEPER_ENCRYPTION_KEY:+true}"
+      OPENFGA_PRESHARED_KEY_SET: "${OPENFGA_PRESHARED_KEY:+true}"
       SETUP_PASSWORDS__LAKEKEEPER: "${LAKEKEEPER_DB_PASSWORD:-}"
       SETUP_PASSWORDS__OPENFGA: "${OPENFGA_DB_PASSWORD:-}"
       # The catalog keeps the data path it is created with, so this must match the services.
@@ -217,6 +219,9 @@ services:
       retries: 5
     networks:
       app:
+        aliases:
+          - auth.${SRDP_DOMAIN:?set it in srdp.toml, use just docker-up}
+      issuer:
         aliases:
           - auth.${SRDP_DOMAIN:?set it in srdp.toml, use just docker-up}
     depends_on:
@@ -452,10 +457,10 @@ services:
       timeout: 5s
       start_period: 10s
       retries: 10
-    # On app it reaches the issuer of the Iceberg login, the alias auth.<domain> of Traefik.
+    # On issuer it reaches the login of Iceberg. It stays off app, because its gRPC port has no login.
     networks:
-      - app
       - db
+      - issuer
     volumes:
       - ducklake-data:/data/ducklake
       - dagster-compute-logs:/app/compute_logs
@@ -467,7 +472,6 @@ services:
         condition: service_healthy
       lakekeeper-init:
         condition: service_completed_successfully
-        required: false
     command:
       [
         "dagster", "code-server", "start",
@@ -608,7 +612,8 @@ services:
   # Lakekeeper: the Iceberg catalog for LAKE_FORMAT=iceberg, with OpenFGA for
   # its privileges. Only with the profile iceberg, next to s3
   # (COMPOSE_PROFILES=iceberg,s3 and SETUP_GARAGE_ENABLED=true). No service
-  # has a host port or a route, so only the networks app and db reach them.
+  # has a host port or a route, so only the networks issuer and db reach them.
+  # lakekeeper-init runs in every deploy, because the clients wait for it.
   # ---------------------------------------------
   openfga-migrate:
     profiles: [iceberg]
@@ -692,8 +697,8 @@ services:
     volumes:
       - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
     networks:
-      - app
       - db
+      - issuer
     healthcheck:
       # The image has no shell, so the exec form calls the binary directly.
       test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
@@ -710,8 +715,8 @@ services:
 
   # Bootstrap, warehouse and privileges, on each start (src/srdp/setup/lakekeeper.py). It gets the
   # account of the administrator, and of the writer and the reader only the user ID.
+  # Without the profile iceberg it ends at once with code 0.
   lakekeeper-init:
-    profiles: [iceberg]
     image: ${SRDP_PLATFORM_REGISTRY:-ghcr.io/srdp-hub}/srdp-setup:${SRDP_VERSION:-dev}
     build:
       context: ../../
@@ -723,6 +728,7 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       <<: *iceberg
+      COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"
       LAKEKEEPER_AUTHZ_BACKEND: "${LAKEKEEPER_AUTHZ_BACKEND:-openfga}"
       LAKEKEEPER_WRITER_USER_ID: "${LAKEKEEPER_WRITER_USER_ID:-}"
       LAKEKEEPER_READER_USER_ID: "${LAKEKEEPER_READER_USER_ID:-}"
@@ -734,11 +740,13 @@ services:
       - "../../srdp.toml:/etc/srdp/srdp.toml:ro"
       - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
     networks:
-      - app
       - db
+      - issuer
     depends_on:
+      # Absent without the profile. The step waits for the health of Lakekeeper itself.
       lakekeeper:
         condition: service_healthy
+        required: false
 
   # ---------------------------------------------
   # Optional monitoring, only with the monitoring profile
@@ -983,6 +991,9 @@ networks:
     name: srdp-app
   db:
     name: srdp-db
+  # The way of the code servers, Lakekeeper and lakekeeper-init to the issuer, which is Traefik.
+  issuer:
+    name: srdp-issuer
   monitoring:
     name: srdp-monitoring
   # Only socket-proxy and alloy join it, because the proxy has no login.

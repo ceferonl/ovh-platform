@@ -125,7 +125,7 @@ Standalone is rejected because SRDP fronts several apps on separate hostnames be
 
 ### Traefik is the north-south edge only
 
-Traefik handles **external** traffic (client → platform). It is **not** in the path for **east-west** service-to-service calls, which run directly on the internal network. Traefik is only on `srdp-app` and cannot even reach PostgreSQL on `srdp-db`.
+Traefik handles **external** traffic (client → platform). It is **not** in the path for **east-west** service-to-service calls, which run directly on the internal network. Traefik is only on `srdp-app` and `srdp-issuer`, and cannot even reach PostgreSQL on `srdp-db`.
 
 This is why edge authentication is not sufficient on its own:
 
@@ -282,6 +282,7 @@ Every container has an explicit `container_name` in `docker-compose.yml` to prev
 |:---|:---|
 | `srdp-app` | Services exposed via Traefik (HTTP traffic) |
 | `srdp-db` | Database access (PostgreSQL only) |
+| `srdp-issuer` | Way of the Dagster code servers and Lakekeeper to the login on Traefik |
 | `srdp-monitoring` | Traffic between Prometheus, Loki, Alloy, Grafana and the two exporters, with the `monitoring` profile |
 | `srdp-socket` | Internal network for `socket-proxy` and Alloy only, with the `monitoring` profile |
 

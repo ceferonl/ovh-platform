@@ -24,6 +24,31 @@ spec:
       automountServiceAccountToken: false
       {{- include "srdp.podSecurityContext" . | nindent 6 }}
       initContainers:
+        # Lakekeeper accepts an empty key, and would then store the S3 key of the warehouse with it.
+        - name: check-encryption-key
+          image: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+          resources:
+            {{- toYaml .Values.waitContainers.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 100
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: LAKEKEEPER__PG_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-lakekeeper
+                  key: encryption-key
+          command:
+            - sh
+            - -c
+            - |
+              if [ -n "$LAKEKEEPER__PG_ENCRYPTION_KEY" ]; then exit 0; fi
+              echo "The key encryption-key of the Secret srdp-lakekeeper is empty. Give it a value." >&2
+              exit 1
         {{- include "srdp.waitForDbLogin" (dict "root" $ "db" "lakekeeper" "user" "lakekeeper" "secretName" "srdp-lakekeeper" "secretKey" "db-password") | nindent 8 }}
         # Lakekeeper reads the discovery document once, at its start, and stops without it.
         - name: wait-for-issuer

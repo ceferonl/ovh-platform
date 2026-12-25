@@ -15,7 +15,12 @@ from srdp.setup.bootstrap import SetupSettings, bootstrap_databases
 from srdp.setup.catalog import check_catalogs, setup_catalogs
 from srdp.setup.config import log_config_error
 from srdp.setup.garage import setup_garage
-from srdp.setup.lakekeeper import check_authz_backend, check_garage_step, check_lake_format
+from srdp.setup.lakekeeper import (
+    check_authz_backend,
+    check_garage_step,
+    check_lake_format,
+    check_lakekeeper_keys,
+)
 from srdp.setup.volume import VolumeNotWritableError, check_data_dir
 
 logger = logging.getLogger(__name__)
@@ -29,6 +34,14 @@ def main() -> None:
         lake = LakeSettings()
         check_lake_format(lake, settings.lakekeeper, settings.compose_profiles)
         check_garage_step(settings.garage, settings.compose_profiles)
+        check_lakekeeper_keys(
+            settings.lakekeeper,
+            settings.compose_profiles,
+            {
+                "LAKEKEEPER_ENCRYPTION_KEY": settings.lakekeeper_encryption_key_set,
+                "OPENFGA_PRESHARED_KEY": settings.openfga_preshared_key_set,
+            },
+        )
         check_authz_backend(settings.lakekeeper, settings.lakekeeper_authz_backend)
         check_catalogs(settings, lake.format)
     except ValueError as exc:

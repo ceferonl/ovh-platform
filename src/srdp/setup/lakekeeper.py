@@ -1,7 +1,8 @@
 """Lakekeeper part of setup: the config checks of ``srdp-setup``, and the step ``lakekeeper-init``.
 
-``python -m srdp.setup.lakekeeper`` runs the step when Lakekeeper is up. It bootstraps the server as
-``lakekeeper-admin``, creates the warehouse, and gives the writer and the reader their privileges.
+``python -m srdp.setup.lakekeeper`` runs the step when Lakekeeper is up, and ends at once when this deploy runs none.
+It bootstraps the server as ``lakekeeper-admin``, creates the warehouse, and gives the writer and the reader their
+privileges.
 Each run sends the S3 key of Lakekeeper, and further changes only what is missing or too much, so it is safe to repeat.
 """
 
@@ -16,7 +17,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, Secret, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, Secret, ValidationError, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from srdp.io.iceberg import IcebergSettings
@@ -68,6 +69,12 @@ class LakekeeperSetup(BaseModel):
     url: str = ""
     warehouse: str = ""
 
+    def with_profiles(self, compose_profiles: str | None) -> "LakekeeperSetup":
+        """Return this table, turned on when ``COMPOSE_PROFILES`` holds the profile of Lakekeeper."""
+        if not profile_active(compose_profiles, LAKEKEEPER_PROFILE):
+            return self
+        return self.model_copy(update={"enabled": True})
+
 
 def profile_active(compose_profiles: str | None, profile: str) -> bool:
     """Tell whether ``COMPOSE_PROFILES`` turns on a profile. It is None outside Compose."""
@@ -118,6 +125,24 @@ def check_garage_step(garage: GarageTarget, compose_profiles: str | None) -> Non
         raise ValueError(msg)
 
 
+def check_lakekeeper_keys(setup: LakekeeperSetup, compose_profiles: str | None, keys_set: dict[str, str]) -> None:
+    """Refuse an empty key of Lakekeeper or OpenFGA in Compose, because Lakekeeper itself accepts an empty one.
+
+    Args:
+        setup: The Lakekeeper config.
+        compose_profiles: ``COMPOSE_PROFILES`` in Compose, or None in the chart, which checks this in its own pod.
+        keys_set: Per variable of a key a flag that is empty when the key is. Setup never gets the key.
+
+    Raises:
+        ValueError: If Lakekeeper is on and a key is empty.
+    """
+    empty = [name for name, is_set in keys_set.items() if not is_set]
+    if not setup.enabled or compose_profiles is None or not empty:
+        return
+    msg = f"{', '.join(empty)} is empty, and Lakekeeper needs it. Run just docker-secrets, which fills it in .env."
+    raise ValueError(msg)
+
+
 def check_authz_backend(setup: LakekeeperSetup, backend: str) -> None:
     """Refuse a Lakekeeper that checks no privileges, unless ``srdp.toml`` allows it.
 
@@ -162,6 +187,7 @@ class LakekeeperInitSettings(BaseSettings):
     )
 
     lakekeeper: LakekeeperSetup = Field(default_factory=LakekeeperSetup)
+    compose_profiles: str | None = Field(default=None, validation_alias="COMPOSE_PROFILES")
     authz_backend: str = Field(default=OPENFGA, validation_alias="LAKEKEEPER_AUTHZ_BACKEND")
     writer_user_id: str = Field(default="", validation_alias="LAKEKEEPER_WRITER_USER_ID")
     reader_user_id: str = Field(default="", validation_alias="LAKEKEEPER_READER_USER_ID")
@@ -177,6 +203,12 @@ class LakekeeperInitSettings(BaseSettings):
     ) -> tuple[PydanticBaseSettingsSource, ...]:
         """Read init kwargs, then env vars, then the TOML config file."""
         return setup_sources(settings_cls, init_settings)
+
+    @model_validator(mode="after")
+    def _turn_on_lakekeeper(self) -> "LakekeeperInitSettings":
+        """Turn on Lakekeeper with its Compose profile, as in ``srdp-setup``."""
+        self.lakekeeper = self.lakekeeper.with_profiles(self.compose_profiles)
+        return self
 
 
 def _check_init(settings: LakekeeperInitSettings, iceberg: IcebergSettings) -> None:
@@ -602,10 +634,14 @@ def run_lakekeeper_init(settings: LakekeeperInitSettings, iceberg: IcebergSettin
 
 
 def main() -> None:
-    """Read the settings and run ``lakekeeper-init``."""
+    """Read the settings and run ``lakekeeper-init``, or end when this deploy runs no Lakekeeper."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     try:
-        run_lakekeeper_init(LakekeeperInitSettings(), IcebergSettings(), IcebergS3Settings())
+        settings = LakekeeperInitSettings()
+        if not settings.lakekeeper.enabled:
+            logger.info("Lakekeeper is off, so there is nothing to prepare.")
+            return
+        run_lakekeeper_init(settings, IcebergSettings(), IcebergS3Settings())
     except ValueError as err:
         log_config_error(logger, err)
         sys.exit(1)

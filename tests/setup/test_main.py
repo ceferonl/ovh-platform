@@ -160,6 +160,8 @@ ICEBERG_ENV = {
     "SETUP_GARAGE__ICEBERG_READER_SECRET": "2" * 64,
     "SETUP_GARAGE__LAKEKEEPER_KEY_ID": "GK" + "3" * 24,
     "SETUP_GARAGE__LAKEKEEPER_SECRET": "3" * 64,
+    "LAKEKEEPER_ENCRYPTION_KEY_SET": "true",
+    "OPENFGA_PRESHARED_KEY_SET": "true",
 }
 
 
@@ -176,6 +178,8 @@ ICEBERG_ENV = {
         ({"LAKEKEEPER_AUTHZ_BACKEND": "Allow-All"}, "[setup.lakekeeper] authorization"),
         ({"LAKEKEEPER_AUTHZ_BACKEND": "allowall", "SETUP_LAKEKEEPER__AUTHORIZATION": "false"}, "srdp.toml"),
         ({"LAKE_FORMAT": "Iceberg"}, "'ducklake' or 'iceberg'"),
+        ({"LAKEKEEPER_ENCRYPTION_KEY_SET": ""}, "LAKEKEEPER_ENCRYPTION_KEY is empty"),
+        ({"OPENFGA_PRESHARED_KEY_SET": ""}, "OPENFGA_PRESHARED_KEY is empty"),
     ],
 )
 def test_bad_lake_config_stops_setup(

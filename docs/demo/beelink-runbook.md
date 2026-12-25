@@ -84,7 +84,7 @@ De stack draait uit de eigenaar-clone en niet uit je worktree.
    ```
 
    Elke dienst moet `running` tonen.
-   De eenmalige diensten `srdp-setup`, `zitadel-init` en `zitadel-trusted-domain` tonen `exited` met code 0.
+   De eenmalige diensten `srdp-setup`, `lakekeeper-init`, `zitadel-init` en `zitadel-trusted-domain` tonen `exited` met code 0.
    Onder Podman toont `docker compose ps` geen healthstatus.
    Toon die per container met `podman inspect srdp-zitadel --format '{{.State.Health.Status}}'`.
 3. Stel de OIDC-app van oauth2-proxy in met `just beelink-oidc`.

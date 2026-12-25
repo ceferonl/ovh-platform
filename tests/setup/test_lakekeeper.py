@@ -26,6 +26,7 @@ from srdp.setup.lakekeeper import (
     check_authz_backend,
     check_garage_step,
     check_lake_format,
+    check_lakekeeper_keys,
     profile_active,
     run_lakekeeper_init,
     warehouse_request,
@@ -165,6 +166,33 @@ def test_unknown_backend_always_fails(backend: str) -> None:
 def test_backend_openfga_passes() -> None:
     """The default passes."""
     check_authz_backend(lakekeeper_setup(), "openfga")
+
+
+KEY_FLAGS = {"LAKEKEEPER_ENCRYPTION_KEY": "true", "OPENFGA_PRESHARED_KEY": "true"}
+
+
+@pytest.mark.parametrize("name", KEY_FLAGS)
+def test_lakekeeper_needs_its_keys(name: str) -> None:
+    """In Compose, an empty key names its variable and the recipe that fills it."""
+    with pytest.raises(ValueError, match=rf"^{name} is empty.*just docker-secrets"):
+        check_lakekeeper_keys(lakekeeper_setup(), "iceberg,s3", {**KEY_FLAGS, name: ""})
+
+
+def test_all_empty_keys_are_named() -> None:
+    """One run reports both keys."""
+    with pytest.raises(ValueError, match="LAKEKEEPER_ENCRYPTION_KEY, OPENFGA_PRESHARED_KEY"):
+        check_lakekeeper_keys(lakekeeper_setup(), "iceberg,s3", dict.fromkeys(KEY_FLAGS, ""))
+
+
+@pytest.mark.parametrize(("enabled", "profiles"), [(False, ""), (True, None)])
+def test_no_key_check_outside_iceberg_compose(enabled: bool, profiles: str | None) -> None:  # noqa: FBT001
+    """Without Lakekeeper the keys may be empty, and the chart checks them in the pod of Lakekeeper."""
+    check_lakekeeper_keys(lakekeeper_setup(enabled=enabled), profiles, dict.fromkeys(KEY_FLAGS, ""))
+
+
+def test_set_keys_pass() -> None:
+    """Both keys have a value."""
+    check_lakekeeper_keys(lakekeeper_setup(), "iceberg,s3", KEY_FLAGS)
 
 
 # ---------------------------------------------------------------------------
@@ -727,8 +755,36 @@ def test_errors_and_logs_hold_no_secret(server: FakeLakekeeper, caplog: pytest.L
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("profiles", [None, "", "s3,monitoring"])
+def test_main_ends_without_lakekeeper(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, profiles: str | None
+) -> None:
+    """Without Lakekeeper the step succeeds, with no other setting and with values that Iceberg refuses."""
+    caplog.set_level(logging.INFO)
+    monkeypatch.setenv("LAKEKEEPER_AUTHZ_BACKEND", "cedar")
+    monkeypatch.setenv("ICEBERG_S3_URL_STYLE", "nonsense")
+    if profiles is not None:
+        monkeypatch.setenv("COMPOSE_PROFILES", profiles)
+
+    lakekeeper.main()
+
+    assert "Lakekeeper is off" in caplog.text
+
+
+@pytest.mark.parametrize(("name", "value"), [("COMPOSE_PROFILES", "s3,iceberg"), ("SETUP_LAKEKEEPER__ENABLED", "true")])
+def test_main_runs_with_lakekeeper(monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
+    """The profile in Compose and the switch of the chart each turn the step on, as in srdp-setup."""
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(SystemExit) as exc:
+        lakekeeper.main()
+
+    assert exc.value.code == 1
+
+
 def test_main_reports_config_error(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """A missing setting gives exit code 1 and one line without a secret."""
+    monkeypatch.setenv("COMPOSE_PROFILES", "iceberg,s3")
     monkeypatch.setenv("ICEBERG_CLIENT_SECRET", CLIENT_SECRET)
 
     with pytest.raises(SystemExit) as exc:

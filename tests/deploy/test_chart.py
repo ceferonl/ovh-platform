@@ -264,7 +264,8 @@ def test_compose_and_kind_feed_vars_alike(
         env = service.get("environment") or {}
         pairs = env.items() if isinstance(env, dict) else (item.split("=", 1) for item in env)
         for var, value in pairs:
-            for name in re.findall(r"\$\{(\w+)", str(value)):
+            # ${NAME:+text} gives the text, never the credential.
+            for name in re.findall(r"\$\{(\w+)\b(?!:\+)", str(value)):
                 if name in by_env:
                     compose_vars.setdefault(var, set()).add(by_env[name])
     kind_vars = _kind_credential_vars(local + local_s3 + local_monitoring + iceberg_garage)

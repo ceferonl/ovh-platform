@@ -209,7 +209,7 @@ docker-oidc:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' docker compose up -d --no-deps oauth2-proxy
 
 # Create the project and the service accounts of Lakekeeper in the Compose Zitadel and store them in .env.
-# When Lakekeeper runs, start it, lakekeeper-init and the clients of the lake again with them.
+# When Lakekeeper runs, start srdp-setup, Lakekeeper, lakekeeper-init and the clients of the lake again with them.
 docker-lakekeeper: && _lakekeeper-restart
 	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py lakekeeper-compose deploy/docker/.env '{{domain}}'
 
@@ -227,9 +227,15 @@ _lakekeeper-restart:
 	services=$(docker compose config --services)
 	if ! grep -qx lakekeeper <<< "$services"; then echo "The profile iceberg is off, so nothing restarts."; exit 0; fi
 	clients=$(docker compose config --format json | uv run --no-project python -c 'import json, sys; services = json.load(sys.stdin)["services"]; print(*sorted(n for n, s in services.items() if "ICEBERG_CATALOG_URL" in (env := s.get("environment") or {}) and env.get("LAKE_FORMAT") == "iceberg"))')
+	run_once() {
+		docker compose up -d --no-deps --no-build "$1" && [ "$(docker wait "$(docker compose ps -aq "$1")")" = 0 ] && return
+		docker compose logs --tail 20 "$1" >&2
+		return 1
+	}
+	# srdp-setup refuses settings that make Lakekeeper unsafe, so it goes first.
+	if ! run_once srdp-setup; then echo "srdp-setup failed, so Lakekeeper did not restart." >&2; exit 1; fi
 	docker compose up -d --no-deps --no-build --wait lakekeeper
-	docker compose up -d --no-deps --no-build lakekeeper-init
-	if [ "$(docker wait "$(docker compose ps -aq lakekeeper-init)")" != 0 ]; then docker compose logs --tail 20 lakekeeper-init >&2; echo "lakekeeper-init failed, so the clients did not restart." >&2; exit 1; fi
+	if ! run_once lakekeeper-init; then docker compose stop lakekeeper; echo "lakekeeper-init failed, so Lakekeeper stopped and the clients did not restart." >&2; exit 1; fi
 	if [ -z "$clients" ]; then echo "No service runs on LAKE_FORMAT=iceberg, so no client restarts."; exit 0; fi
 	docker compose up -d --no-deps --no-build $clients
 
