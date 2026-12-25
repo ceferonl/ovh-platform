@@ -24,21 +24,32 @@ spec:
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
           resources:
             {{- toYaml .Values.hub.resources | nindent 12 }}
+          env:
+            - name: HUB_NAME
+              value: {{ .Values.hub.platformName | quote }}
+            - name: HUB_DOMAIN
+              value: {{ .Values.global.domain | quote }}
+            {{- /* OpenMetadata and the portal have no Ingress in this chart, so the start page does not get them. */}}
+            {{- range $component, $enabled := dict
+                  "streamlit" .Values.streamlit.enabled
+                  "quarto" .Values.quarto.enabled
+                  "marimo" .Values.marimo.enabled
+                  "duckdb" .Values.duckdbUi.enabled
+                  "dagster" .Values.dagster.enabled
+                  "marquez" .Values.marquez.enabled
+                  "api" .Values.api.enabled
+                  "zitadel" .Values.zitadel.enabled
+                  "grafana" .Values.monitoring.enabled }}
+            - name: HUB_COMPONENTS__{{ upper $component }}
+              value: {{ $enabled | quote }}
+            {{- end }}
           ports:
             - containerPort: 8080
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-            - name: nginx-cache
-              mountPath: /var/cache/nginx
-            - name: nginx-run
-              mountPath: /run/nginx
       volumes:
         - name: tmp
-          emptyDir: {}
-        - name: nginx-cache
-          emptyDir: {}
-        - name: nginx-run
           emptyDir: {}
 ---
 apiVersion: v1

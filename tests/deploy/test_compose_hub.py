@@ -1,11 +1,10 @@
 """Check which name, domain and components Compose passes to the start page."""
 
-import re
 from pathlib import Path
 
 import pytest
 import yaml
-from tests.deploy.hub_env import hub_active
+from tests.deploy.hub_env import hub_active, serves
 from tests.deploy.test_compose import COMPOSE_FILE, DOCKER, DOMAIN, REPO_ROOT, render_project
 from tests.deploy.test_compose_beelink import PLATFORM_REQUIRED_ENV, beelink_files
 
@@ -85,18 +84,6 @@ def router_rules() -> list[str]:
     return rules
 
 
-def serves(rule: str, host: str, path: str) -> bool:
-    """Tell whether a router rule matches the address of a link."""
-    rule = re.sub(r"!PathPrefix\(`[^`]*`\)", "", rule)
-    if f"Host(`{host}`)" not in rule:
-        return False
-    prefixes = re.findall(r"Path(?:Prefix)?\(`([^`]*)`\)", rule)
-    # A link to a path of the bare domain needs its own router, because the hub answers the rest of that domain.
-    if host == DOMAIN and path:
-        return path in prefixes
-    return not prefixes or any(path.startswith(prefix) for prefix in prefixes)
-
-
 def test_every_link_has_a_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Each link that Compose can turn on has a router for its host and path."""
     env = {**PLATFORM_REQUIRED_ENV, "COMPOSE_PROFILES": "openmetadata"}
@@ -110,4 +97,6 @@ def test_every_link_has_a_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     }
 
     assert active == BASE | {"grafana", "openmetadata", "portal"}
-    assert {(host, path) for host, path in links if not any(serves(rule, host, path) for rule in rules)} == set()
+    assert {
+        (host, path) for host, path in links if not any(serves(rule, host, path, DOMAIN) for rule in rules)
+    } == set()
