@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 """Compare the runs of a route on both lake formats, and write the outcome as Markdown."""
 
-from collections.abc import Mapping, Sequence
-from datetime import datetime
+from collections.abc import Callable, Mapping, Sequence
+from datetime import date, datetime
 
 import polars as pl
 from pydantic import BaseModel
@@ -11,6 +11,7 @@ from tests.parity.compare import TableDiff, compare_tables
 
 DUCKLAKE = "DuckLake"
 ICEBERG = "Iceberg"
+NOT_COMPARABLE = "not comparable, the UTC date changed during the runs"
 
 
 class RouteComparison(BaseModel):
@@ -19,6 +20,37 @@ class RouteComparison(BaseModel):
     route: str
     tables: list[TableDiff]
     problems: list[str]
+
+
+def compare_routes(
+    routes: Mapping[str, tuple[Callable[[], RouteRun], Callable[[], RouteRun]]],
+    publish: Callable[[list[RouteComparison]], None],
+) -> list[RouteComparison]:
+    """Run and compare the routes one by one, and publish the state after each run.
+
+    A run that raises ends the comparison, and the last published state then names every run that did not finish.
+
+    Args:
+        routes: Per route the run on DuckLake and the run on Iceberg.
+        publish: Receives the outcome of every route, also of a route that did not finish yet.
+
+    Returns:
+        The outcome per route.
+    """
+    outcomes = {route: _unfinished(route, DUCKLAKE, ICEBERG) for route in routes}
+    publish(list(outcomes.values()))
+    for route, (run_on_ducklake, run_on_iceberg) in routes.items():
+        ducklake = run_on_ducklake()
+        outcomes[route] = _unfinished(route, ICEBERG)
+        publish(list(outcomes.values()))
+        outcomes[route] = compare_runs(route, ducklake, run_on_iceberg())
+        publish(list(outcomes.values()))
+    return list(outcomes.values())
+
+
+def _unfinished(route: str, *sides: str) -> RouteComparison:
+    """Return the outcome of a route that still misses the run on `sides`."""
+    return RouteComparison(route=route, tables=[], problems=[f"the run on {side} did not finish" for side in sides])
 
 
 def compare_runs(route: str, ducklake: RouteRun, iceberg: RouteRun) -> RouteComparison:
@@ -32,16 +64,33 @@ def compare_runs(route: str, ducklake: RouteRun, iceberg: RouteRun) -> RouteComp
     Returns:
         One entry per table that a run planned or left in its lake. The problems name each difference, and also
         each table that is missing, empty or unknown to the route, each asset that did not run and each empty source.
+        When the UTC date changed during the runs, one problem says so and replaces the differences.
     """
     names = sorted(ducklake.planned | iceberg.planned | set(ducklake.tables) | set(iceberg.tables))
     diffs = [_compare(name, ducklake.tables.get(name), iceberg.tables.get(name)) for name in names]
-    differences = [
-        f"{diff.table}: {diff.first_difference}"
+    different = {
+        diff.table: diff
         for diff in diffs
         if not diff.equal and diff.table in ducklake.tables and diff.table in iceberg.tables
-    ]
+    }
+    differences = [f"{name}: {diff.first_difference}" for name, diff in different.items()]
+    dates = ducklake.dates | iceberg.dates
+    if len(dates) > 1:
+        differences = [_date_problem(dates)]
+        diffs = [
+            diff.model_copy(update={"first_difference": NOT_COMPARABLE}) if diff.table in different else diff
+            for diff in diffs
+        ]
     problems = [*differences, *_run_problems(ducklake, DUCKLAKE), *_run_problems(iceberg, ICEBERG)]
     return RouteComparison(route=route, tables=diffs, problems=problems)
+
+
+def _date_problem(dates: frozenset[date]) -> str:
+    """Say that the runs used more than one date, which makes another value no fault of a format."""
+    return (
+        f"the UTC date changed from {min(dates)} to {max(dates)} during the runs, "
+        "and the assets use the date of today. Run the comparison again"
+    )
 
 
 def _compare(name: str, ducklake: pl.DataFrame | None, iceberg: pl.DataFrame | None) -> TableDiff:

@@ -3,6 +3,7 @@
 
 from collections.abc import Collection, Sequence
 from contextlib import closing
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import NamedTuple
 
@@ -33,6 +34,8 @@ class RouteRun(NamedTuple):
     """The gold and platinum tables that the catalog lists, with their rows."""
     bronze_rows: dict[str, int]
     """The number of rows per bronze table of the route, 0 for a table that does not exist."""
+    dates: frozenset[date]
+    """The UTC date at the start and at the end of the run. Gold and platinum depend on it."""
 
 
 def run_route(catalog: LakeCatalog, route: Sequence[dg.AssetsDefinition], dlt_dir: Path) -> RouteRun:
@@ -47,6 +50,7 @@ def run_route(catalog: LakeCatalog, route: Sequence[dg.AssetsDefinition], dlt_di
         The tables of gold and platinum, and what the run did.
     """
     assets = [*route, *PLATINUM_ASSETS]
+    started_on = datetime.now(UTC).date()
     drop_schemas(catalog)
     with (
         pytest.MonkeyPatch.context() as env,
@@ -62,6 +66,7 @@ def run_route(catalog: LakeCatalog, route: Sequence[dg.AssetsDefinition], dlt_di
                 BRONZE_IO_MANAGER_KEY: DltBronzeIOManager(),
             },
         )
+    dates = frozenset({started_on, datetime.now(UTC).date()})
     planned = [key for asset in assets for key in asset.keys]
     written = [event.asset_key for event in result.get_asset_materialization_events() if event.asset_key]
     with closing(catalog.connect()) as conn:
@@ -78,6 +83,7 @@ def run_route(catalog: LakeCatalog, route: Sequence[dg.AssetsDefinition], dlt_di
                 name: conn.sql(f"SELECT count(*) FROM {LAKE_ALIAS}.{name}").fetchall()[0][0] if name in existing else 0
                 for name in sorted(_names(planned, (BRONZE_SCHEMA,)))
             },
+            dates=dates,
         )
 
 

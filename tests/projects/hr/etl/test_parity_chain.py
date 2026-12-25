@@ -2,11 +2,13 @@
 """The comparison run of ``tests/parity`` on local lakes, without the Compose stack of ``just lake-parity``."""
 
 from contextlib import closing
+from datetime import UTC, date, datetime
 from functools import partial
 from typing import TYPE_CHECKING
 
 import pytest
 from pydantic import Secret
+from tests.parity import chain
 from tests.parity.chain import run_route
 from tests.parity.report import compare_runs
 from tests.projects.hr.etl.cdc_events import SNAPSHOT_TS_MS, EventLog
@@ -73,6 +75,23 @@ def test_empty_topics_are_a_problem(ducklake, tmp_path):
 
     assert "bronze.hr_cdc_employee: no rows from the source on DuckLake" in problems
     assert "gold.hr_employee: the asset did not run on DuckLake" in problems
+
+
+def test_run_notes_the_date_at_start_and_end(ducklake, tmp_path, monkeypatch):
+    """A run over midnight UTC has two dates, because its assets can have used both."""
+    moments = iter([datetime(2026, 12, 25, 23, 59, tzinfo=UTC), datetime(2026, 12, 26, 0, 1, tzinfo=UTC)])
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz is UTC
+            return next(moments)
+
+    monkeypatch.setattr(chain, "datetime", Clock)
+
+    run = run_route(ducklake, pad_d_assets(EventLog().consumer, ducklake), tmp_path)
+
+    assert run.dates == {date(2026, 12, 25), date(2026, 12, 26)}
 
 
 @pytest.mark.lakekeeper

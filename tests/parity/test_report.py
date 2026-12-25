@@ -1,17 +1,21 @@
 # SPDX-License-Identifier: MPL-2.0
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import polars as pl
 import pytest
 from tests.parity.chain import RouteRun
 from tests.parity.compare import TableDiff
-from tests.parity.report import RouteComparison, compare_runs, render_report
+from tests.parity.report import RouteComparison, compare_routes, compare_runs, render_report
 
 EMPLOYEES = pl.DataFrame({"employee_id": ["1", "2"]})
 FTE = pl.DataFrame({"org_unit_id": ["A"], "total_fte": [1.5]})
 TABLES = {"gold.hr_employee": EMPLOYEES, "platinum.fte_per_ou": FTE}
 NAMES = frozenset({"gold.hr_employee", "platinum.fte_per_ou"})
-RUN = RouteRun(planned=NAMES, written=NAMES, tables=TABLES, bronze_rows={"bronze.hr_employee": 2})
+DAY = date(2026, 12, 25)
+NEXT_DAY = date(2026, 12, 26)
+RUN = RouteRun(
+    planned=NAMES, written=NAMES, tables=TABLES, bronze_rows={"bronze.hr_employee": 2}, dates=frozenset({DAY})
+)
 ONLY_FTE = {"platinum.fte_per_ou": FTE}
 
 
@@ -94,6 +98,93 @@ def test_missing_on_both_sides_is_a_problem() -> None:
     assert [diff.table for diff in comparison.tables] == ["gold.hr_employee", "platinum.fte_per_ou"]
     assert "gold.hr_employee: the table is missing on DuckLake" in comparison.problems
     assert "gold.hr_employee: the table is missing on Iceberg" in comparison.problems
+
+
+DATE_PROBLEM = (
+    "the UTC date changed from 2026-12-25 to 2026-12-26 during the runs, and the assets use the date of today. "
+    "Run the comparison again"
+)
+
+
+@pytest.mark.parametrize(
+    ("ducklake", "iceberg"),
+    [
+        (RUN, RUN._replace(dates=frozenset({NEXT_DAY}))),
+        (RUN._replace(dates=frozenset({DAY, NEXT_DAY})), RUN._replace(dates=frozenset({NEXT_DAY}))),
+        (RUN, RUN._replace(dates=frozenset({DAY, NEXT_DAY}))),
+    ],
+)
+def test_new_date_replaces_the_difference(ducklake: RouteRun, iceberg: RouteRun) -> None:
+    """After a change of the date, no table and no problem blames a format for another value."""
+    changed = {**TABLES, "platinum.fte_per_ou": FTE.with_columns(total_fte=pl.lit(2.5))}
+
+    comparison = compare_runs("source", ducklake, iceberg._replace(tables=changed))
+
+    assert comparison.problems == [DATE_PROBLEM]
+    assert [(diff.table, diff.equal, diff.first_difference) for diff in comparison.tables] == [
+        ("gold.hr_employee", True, None),
+        ("platinum.fte_per_ou", False, "not comparable, the UTC date changed during the runs"),
+    ]
+
+
+def test_new_date_keeps_the_missing_table() -> None:
+    """A table that is missing has nothing to do with the date, so its problem stays."""
+    comparison = compare_runs("source", RUN, RUN._replace(tables=ONLY_FTE, dates=frozenset({NEXT_DAY})))
+
+    assert comparison.problems == [DATE_PROBLEM, "gold.hr_employee: the table is missing on Iceberg"]
+
+
+def _crash() -> RouteRun:
+    """Stand in for a run that raises."""
+    msg = "the run crashed"
+    raise RuntimeError(msg)
+
+
+@pytest.mark.parametrize(
+    ("second_route", "unfinished"),
+    [
+        ((_crash, lambda: RUN), ["the run on DuckLake did not finish", "the run on Iceberg did not finish"]),
+        ((lambda: RUN, _crash), ["the run on Iceberg did not finish"]),
+    ],
+)
+def test_crash_keeps_the_finished_route(second_route, unfinished: list[str]) -> None:
+    """The last report before a crash has the finished route, and names each run that did not finish."""
+    written: list[list[RouteComparison]] = []
+
+    with pytest.raises(RuntimeError, match="the run crashed"):
+        compare_routes({"source": (lambda: RUN, lambda: RUN), "CDC": second_route}, written.append)
+
+    assert written[-1] == [
+        compare_runs("source", RUN, RUN),
+        RouteComparison(route="CDC", tables=[], problems=unfinished),
+    ]
+
+
+def test_crash_at_the_start_names_every_run() -> None:
+    """A crash in the first run still gives a report, in which no run finished."""
+    written: list[list[RouteComparison]] = []
+
+    with pytest.raises(RuntimeError, match="the run crashed"):
+        compare_routes({"source": (_crash, lambda: RUN), "CDC": (lambda: RUN, lambda: RUN)}, written.append)
+
+    unfinished = ["the run on DuckLake did not finish", "the run on Iceberg did not finish"]
+    assert [(item.route, item.problems) for item in written[-1]] == [("source", unfinished), ("CDC", unfinished)]
+
+
+def test_finished_routes_are_all_compared() -> None:
+    """Without a crash the last report and the result hold every route, compared in the right order."""
+    written: list[list[RouteComparison]] = []
+    without = RUN._replace(tables=ONLY_FTE)
+
+    result = compare_routes(
+        {"source": (lambda: RUN, lambda: RUN), "CDC": (lambda: RUN, lambda: without)}, written.append
+    )
+
+    assert result == written[-1]
+    assert [(item.route, item.problems) for item in result] == [
+        ("source", []),
+        ("CDC", ["gold.hr_employee: the table is missing on Iceberg"]),
+    ]
 
 
 def test_report_shows_versions_and_differences() -> None:

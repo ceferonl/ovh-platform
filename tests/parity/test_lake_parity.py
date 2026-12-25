@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from tests.parity.chain import run_route
-from tests.parity.report import compare_runs, render_report
+from tests.parity.report import RouteComparison, compare_routes, render_report
 
 from etl.cdc import HR_CDC, cdc_settings
 from etl.routes import pad_a_assets, pad_d_assets
@@ -56,14 +56,18 @@ def test_formats_agree(tmp_path: Path) -> None:
     }
     started_at = datetime.now(UTC)
 
-    comparisons = [
-        compare_runs(
-            name,
-            run_route(ducklake, assets(ducklake), tmp_path / f"{number}-ducklake"),
-            run_route(iceberg, assets(iceberg), tmp_path / f"{number}-iceberg"),
-        )
-        for number, (name, assets) in enumerate(routes.items())
-    ]
-    report.write_text(render_report(started_at, versions, comparisons))
+    def write(comparisons: list[RouteComparison]) -> None:
+        report.write_text(render_report(started_at, versions, comparisons))
+
+    comparisons = compare_routes(
+        {
+            name: (
+                partial(run_route, ducklake, assets(ducklake), tmp_path / f"{number}-ducklake"),
+                partial(run_route, iceberg, assets(iceberg), tmp_path / f"{number}-iceberg"),
+            )
+            for number, (name, assets) in enumerate(routes.items())
+        },
+        write,
+    )
 
     assert [problem for comparison in comparisons for problem in comparison.problems] == []

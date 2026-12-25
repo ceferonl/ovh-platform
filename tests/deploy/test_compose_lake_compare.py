@@ -2,6 +2,7 @@
 """Render the Beelink stack with the comparison overlay and check who reaches Lakekeeper and what `parity` gets."""
 
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,7 @@ PARITY_SECRETS = {
     "HR_SOURCE_PASSWORD",
     "KAFKA_CDC_READER_PASSWORD",
 }
+DOCKERFILE = Path(__file__).resolve().parents[2] / "projects" / "hr" / "Dockerfile"
 Services = dict[str, Any]
 
 
@@ -195,3 +197,34 @@ def test_parity_default_format_is_unset(compare: Services, monkeypatch: pytest.M
     """Parity runs both formats, so its environment does not choose Iceberg."""
     use_env(monkeypatch, compare["parity"])
     assert LakeSettings().format == "ducklake"
+
+
+def stage(name: str) -> str:
+    """Return the instructions of one stage of the image, with each continued line joined."""
+    text = DOCKERFILE.read_text().replace("\\\n", " ")
+    [body] = re.findall(rf"^FROM \S+ AS {name}\n(.*?)(?=^FROM |\Z)", text, re.MULTILINE | re.DOTALL)
+    return body
+
+
+def venv_extras(name: str) -> set[str]:
+    """Return the extras of the venv that a stage copies from its builder."""
+    [builder] = re.findall(r"^COPY --from=(\S+) /app/\.venv ", stage(name), re.MULTILINE)
+    [sync] = re.findall(r"^RUN uv sync (.*)$", stage(builder), re.MULTILINE)
+    return set(re.findall(r"--extra (\S+)", sync))
+
+
+def test_parity_shows_only_short_tracebacks(compare: Services) -> None:
+    """A long traceback shows function arguments, such as the DSN of the source with its password."""
+    [command] = re.findall(r"^CMD (.*)$", stage("parity"), re.MULTILINE)
+
+    assert [part for part in json.loads(command) if part.startswith(("--tb", "-l", "--showlocals"))] == ["--tb=short"]
+    assert compare["parity"].get("command") is None
+    assert compare["parity"].get("entrypoint") is None
+
+
+def test_parity_image_has_the_runtime_extras() -> None:
+    """The comparison runs the assets of the code server, so it needs at least the same extras."""
+    runtime = venv_extras("runtime")
+
+    assert "ducklake" in runtime
+    assert runtime <= venv_extras("parity")

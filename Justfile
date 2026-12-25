@@ -614,7 +614,7 @@ check-lake-access expected:
 	exit $result
 
 # Run the HR chain on DuckLake and on Iceberg and compare gold and platinum. This EMPTIES the lake of the stack and the dlt state in it.
-# The stack must run with docker-compose.lake-compare.yml. The report goes to .lighthouse/work/. Exit code 0 means that both lakes are equal.
+# The stack must run on DuckLake with docker-compose.lake-compare.yml. The report goes to .lighthouse/work/. Exit code 0 means that both lakes are equal.
 lake-parity:
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -642,6 +642,11 @@ lake-parity:
 			exit 2
 		fi
 	done
+	lake_format=$(docker inspect --format '{{{{range .Config.Env}}{{{{$pair := split . "="}}{{{{if eq (index $pair 0) "LAKE_FORMAT"}}{{{{index $pair 1}}{{{{end}}{{{{end}}' srdp-dagster-code-hr)
+	if [ "$lake_format" != ducklake ]; then
+		echo "lake-parity: srdp-dagster-code-hr runs with LAKE_FORMAT='$lake_format', and the comparison needs a stack on DuckLake. Start the stack again with LAKE_FORMAT=ducklake." >&2
+		exit 2
+	fi
 	trap 'code=$?; docker rm --force --volumes "$container" >/dev/null || true; exit $code' EXIT
 	code=0
 	DOCKER_BUILDKIT=0 COMPOSE_BAKE=false $compose --profile parity run --build --no-deps -T --name "$container" parity || code=$?
