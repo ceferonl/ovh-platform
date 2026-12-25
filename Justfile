@@ -2272,6 +2272,8 @@ padc-s3-key-replace env service:
 	  fi
 	}
 	trap on_exit EXIT
+	# Without this trap, a late SIGINT can stop on_exit before its message.
+	trap 'exit 130' INT
 	read_state "$dir/state" "cannot read the state of lakehouse/envs/$env, so this run did not change the S3 user of $service" just _padc-tofu "$env" APPLY state list
 	[ "$state_missing" = no ] || { echo "lakehouse/envs/$env has no state, so there is no S3 user to replace" >&2; exit 1; }
 	# Quotes in an address do not survive the nested just calls, and an environment variable does.
