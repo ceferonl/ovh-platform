@@ -735,12 +735,16 @@ Herhaal het dan tot exitcode 0.
    KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-spike-apply kafka_version=4.3
    ```
 
-9. Wacht tot de upgrade klaar is.
+9. Wacht tot de apply klaar is en daarna tot de upgrade klaar is.
 
    ```bash
    just kafka-spike-bg-wait kafka-spike-apply
+   just kafka-spike-bg kafka-spike-settle 4.3
+   just kafka-spike-bg-wait kafka-spike-settle
    ```
 
+   De API kan kort `READY` melden voordat OVHcloud de eerste broker vervangt.
+   `kafka-spike-settle` vraagt daarom ook een broker naar zijn versie.
 10. Film de upgrade.
 
     ```bash
@@ -786,7 +790,7 @@ Na de afbraak zijn `cluster`, `flow` en `upgrade` niet meer te filmen.
 | Wijziging in de bron | De nieuwste `kafka-spike-run local` startte na het begin van de opname, en Postgres meldt `UPDATE 1`. |
 | Bericht | Het bericht is een update van medewerker 2, met de afdeling van diezelfde run. |
 | Teller | De tweede meting ligt hoger dan de eerste, met minstens vier seconden ertussen. |
-| Upgrade | Het recept startte na het begin van de opname en eindigde met exitcode 0. Beide versies komen uit het plan van OpenTofu, en de duur uit `.start` en `.end`. |
+| Upgrade | Beide recepten startten na het begin van de opname en eindigden met exitcode 0. Beide versies komen uit het plan van OpenTofu. De duur loopt van het begin van `kafka-spike-apply` tot het einde van `kafka-spike-settle`. |
 | Na de upgrade | De API geeft de nieuwe versie uit het plan, en drie nodes hebben de status `READY`. |
 | Telling | Er is minstens één bericht verstuurd, en geen bericht is verloren, dubbel of mislukt. `probe-start` was klaar vóór de upgrade, en `probe-stop` stopte het testprogramma pas erna. |
 

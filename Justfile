@@ -3288,6 +3288,33 @@ kafka-spike-apply *changes:
 		just kafka-spike-cost
 	} 2>&1 | redact | tee "$log"
 
+# Kafka spike (#165): wait until an upgrade is really over: the service and its three nodes are READY, and a broker supports the version. The API can say READY before the first node is replaced. Needs a running probe, whose Connect container asks the broker.
+kafka-spike-settle version:
+	#!/usr/bin/env bash
+	umask 077
+	version={{quote(version)}}
+	[[ "$version" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "bad version '$version'" >&2; exit 1; }
+	{{_kafka_spike_prelude}}
+	id=$(sed -n "s/^KAFKA_SPIKE_KAFKA_ID='\(.*\)'\$/\1/p" "$dir/spike.env")
+	[ -n "$id" ] || { echo "KAFKA_SPIKE_KAFKA_ID missing in spike.env, run kafka-spike-apply" >&2; exit 1; }
+	path="/cloud/project/$TF_VAR_service_name/database/kafka/$id"
+	# Print the highest metadata.version that a broker supports, such as 4.3-IV0.
+	broker_version() { docker compose -f docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml --env-file "$dir/spike.env" exec -T connect bash -c 'c=$(mktemp); grep -E "^(security|ssl)" /secrets/connect-worker.properties > "$c"; /opt/kafka/bin/kafka-features.sh --bootstrap-server "$(sed -n "s/^bootstrap.servers=//p" /secrets/connect-worker.properties)" --command-config "$c" describe; rm -f "$c"' 2>/dev/null | sed -n 's/^Feature: metadata.version.*SupportedMaxVersion: \([^[:space:]]*\).*/\1/p'; }
+	last=""
+	for ((i = 0; i < ${KAFKA_SPIKE_SETTLE_POLLS:-180}; i++)); do
+		[ "$i" = 0 ] || sleep 20
+		# A token can expire during the wait, and one failed call must not end it.
+		service=$(login "$KAFKA_SPIKE_CLIENT_ID" "$KAFKA_SPIKE_CLIENT_SECRET" 2>/dev/null && api GET "$path" 2>/dev/null | jq -r '"\(.version) \(.status)"') || service=unknown
+		nodes=$(api GET "$path/node" 2>/dev/null | jq -r '.[]' | while read -r node; do api GET "$path/node/$node" 2>/dev/null </dev/null | jq -r .status; done | sort | uniq -c | xargs) || nodes=unknown
+		broker=$(broker_version) || broker=unknown
+		line="service $service, nodes $nodes, broker $broker"
+		[ "$line" = "$last" ] || echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $line"
+		last=$line
+		if [ "$service" = "$version READY" ] && [ "$nodes" = "3 READY" ] && [[ "$broker" == "$version"-* ]]; then echo "settled on $version"; exit 0; fi
+	done
+	echo "not settled on $version" >&2
+	exit 1
+
 # Kafka spike (#165): stop the local Compose project, destroy the spike resources and check with the API that nothing is left. Files stay when something is left.
 kafka-spike-destroy:
 	#!/usr/bin/env bash
@@ -3670,22 +3697,22 @@ _kafka-spike-probe-seq:
 	{{_kafka_spike_prelude}}
 	docker compose -f docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml --env-file "$dir/spike.env" exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -At -c "SELECT probe_seq FROM employee WHERE id = 1"
 
-# Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-destroy, kafka-spike-build or kafka-profile-spike-up, -down, -upgrade, -fault) in its own user unit, outside the session
+# Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-settle, kafka-spike-destroy, kafka-spike-build or kafka-profile-spike-up, -down, -upgrade, -fault) in its own user unit, outside the session
 [positional-arguments]
 kafka-spike-bg recipe *args:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	umask 077
 	recipe=$1; shift
-	case "$recipe" in kafka-spike-apply|kafka-spike-destroy|kafka-spike-build|kafka-profile-spike-up|kafka-profile-spike-down|kafka-profile-spike-upgrade|kafka-profile-spike-fault) ;; *) echo "kafka-spike-bg: '$recipe' is not a spike recipe" >&2; exit 1;; esac
+	case "$recipe" in kafka-spike-apply|kafka-spike-settle|kafka-spike-destroy|kafka-spike-build|kafka-profile-spike-up|kafka-profile-spike-down|kafka-profile-spike-upgrade|kafka-profile-spike-fault) ;; *) echo "kafka-spike-bg: '$recipe' is not a spike recipe" >&2; exit 1;; esac
 	logs="$HOME/.config/platform/kafka-spike-logs"
 	mkdir -p "$logs" && chmod 700 "$logs"
 	if [ -f "$logs/$recipe.start" ] && [ ! -f "$logs/$recipe.rc" ]; then echo "$recipe is still running" >&2; exit 1; fi
 	rm -f "$logs/$recipe".{start,end,rc,log}
 	epoch=$(date +%s)
 	echo "$epoch" > "$logs/$recipe.start"
-	# The unit does not inherit the environment of this shell. DOCKER_HOST points the docker CLI to rootless Podman, KAFKA_SPIKE_HIDE_COST keeps amounts out of the log.
-	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" ${DOCKER_HOST:+"--setenv=DOCKER_HOST=$DOCKER_HOST"} ${KAFKA_SPIKE_HIDE_COST:+"--setenv=KAFKA_SPIKE_HIDE_COST=$KAFKA_SPIKE_HIDE_COST"} -p WorkingDirectory="$PWD" \
+	# The unit does not inherit the environment of this shell. DOCKER_HOST points the docker CLI to rootless Podman, KAFKA_SPIKE_HIDE_COST keeps amounts out of the log, COMPOSE_PROJECT_NAME selects the Compose project.
+	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" ${DOCKER_HOST:+"--setenv=DOCKER_HOST=$DOCKER_HOST"} ${KAFKA_SPIKE_HIDE_COST:+"--setenv=KAFKA_SPIKE_HIDE_COST=$KAFKA_SPIKE_HIDE_COST"} ${COMPOSE_PROJECT_NAME:+"--setenv=COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME"} -p WorkingDirectory="$PWD" \
 		bash -c 'umask 077; logs=$1; recipe=$2; shift 2; rc=0; just "$recipe" "$@" > "$logs/$recipe.log" 2>&1 || rc=$?; date +%s > "$logs/$recipe.end"; echo "$rc" > "$logs/$recipe.rc.tmp"; mv "$logs/$recipe.rc.tmp" "$logs/$recipe.rc"' bash "$logs" "$recipe" "$@"; then
 		rm -f "$logs/$recipe.start"
 		exit 1
