@@ -48,6 +48,8 @@ The full list is in section 12 of the [path C spec](specs/2026-12-22-pad-c-ovhcl
 - Run each `headscale` command on the hub VM, for example `ssh -i ~/.config/platform/padc-hub-ssh debian@<hub-ip> sudo headscale users list`.
 - Never put a pre-auth key in a shell argument that stays in history.
   Write it to a file with mode 600.
+- Most hub plans in this file leave out the DNS policy with `-exclude=ovh_iam_policy.dns`.
+  Do not leave it out when a change renames that policy, as [Pad C: build and remove an environment](06-deployment.md#pad-c-build-and-remove-an-environment) describes.
 
 ## Check the firewall on a VM
 
@@ -71,8 +73,6 @@ The cloud-init of an Atlantis VM holds `operator_ssh_cidr` and `github_hook_cidr
 A change of either value replaces the Atlantis VM on the next apply.
 The new VM accepts SSH only from the new operator IP.
 The cloud-init of the Headscale VM does not change after the first boot.
-The hub plans in this file leave out the DNS policy with `-exclude=ovh_iam_policy.dns`.
-Do not leave it out when a change renames that policy, as [Pad C: build and remove an environment](06-deployment.md#pad-c-build-and-remove-an-environment) describes.
 Do these steps in this order.
 
 1. From the old IP, plan and apply the hub without the cloud-init hash of the Atlantis VM.

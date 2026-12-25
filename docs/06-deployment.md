@@ -65,8 +65,10 @@ The recipe keeps the bootstrap state outside the repository, in `~/.config/platf
 That state holds the S3 keys of the state user, so keep the file on your machine.
 
 The recipe names a new state bucket `platform-tfstate-<suffix>`.
-An existing bucket `srdp-hhs-tfstate-<suffix>` does not get a new name.
-A new run for such a bucket plans a replacement, and the recipe stops.
+The recipe cannot rename an existing bucket `srdp-hhs-tfstate-<suffix>`.
+For such a bucket, a new run plans a new bucket in place of the old one.
+The recipe then stops before it changes anything.
+Do not run the recipe again for such a bucket.
 
 Write the S3 keys of the state user into the secrets file.
 The commands read the bootstrap outputs and replace the two `AWS_*` lines in `~/.config/platform/ovhcloud.secrets`.
@@ -837,6 +839,7 @@ Then test the route through the SOCKS5 port of a separate `tailscaled`, as [the 
 1. Add `probe` to `TF_VAR_operators` in `~/.config/platform/ovhcloud-hub.secrets`.
    Without an operator, the ACL lets no client reach the route.
 2. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
+   If a change renames the DNS policy, follow [the rule for the DNS policy](#pad-c-build-and-remove-an-environment) instead.
    The plan replaces only `terraform_data.headscale_files`.
 3. Run `just padc-hub-apply`.
 4. Join the mesh as `probe@` with a separate `tailscaled` and `--accept-routes`.
@@ -845,6 +848,7 @@ Then test the route through the SOCKS5 port of a separate `tailscaled`, as [the 
 6. Delete the node and the Headscale user `probe`.
 7. Remove `probe` from `TF_VAR_operators`.
 8. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, check the plan, and run `just padc-hub-apply`.
+   If a change renames the DNS policy, follow [the rule for the DNS policy](#pad-c-build-and-remove-an-environment) instead.
 
 Before any teardown of pad C, remove pad D first.
 Run `just padd-down <env>` before you destroy pad C.
@@ -1285,8 +1289,12 @@ Do these steps. They are not tested live.
    - Pad D: `just _padd-tofu <env> APPLY state rm <address>`
    - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/lakehouse/hub`
    - Access: if only `~/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate` exists, first rename it to `ovhcloud-access-platform-<env>.tfstate`.
-     Then, in `deploy/opentofu/ovhcloud/lakehouse/access`, run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-platform-<env>.tfstate"`, then `tofu state rm <address>`.
-   - Bootstrap: in `deploy/opentofu/ovhcloud/bootstrap`, run the same `tofu init` with the file `ovhcloud-bootstrap-platform-<env>.tfstate`, or `ovhcloud-bootstrap.tfstate` for pad B, then `tofu state rm <address>`.
+     Go to `deploy/opentofu/ovhcloud/lakehouse/access`.
+     Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-platform-<env>.tfstate"`.
+     Then run `tofu state rm <address>`.
+   - Bootstrap: go to `deploy/opentofu/ovhcloud/bootstrap`.
+     Run the same `tofu init` with the file `ovhcloud-bootstrap-platform-<env>.tfstate`, or `ovhcloud-bootstrap.tfstate` for pad B.
+     Then run `tofu state rm <address>`.
    - Atlantis: run `just _padc-tofu <env> APPLY state rm <address>` on the machine of the operator, because Atlantis does not run `state rm`.
 4. Run the recipe again.
    For the hub, run `just padc-hub-plan` before each new `just padc-hub-apply`, because the saved hub plan is stale after `state rm`.
@@ -1383,6 +1391,7 @@ Do these steps in this order.
    Until step 10, expect no healthy member.
 5. Run `just padc-secrets dev`, which writes `ops-lb-source-cidr`, `ops-lb-ip` and `mesh/routes`.
 6. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns` and review the plan.
+   If a change renames the DNS policy, follow [the rule for the DNS policy](#pad-c-build-and-remove-an-environment) instead.
    Expect a replace of `terraform_data.headscale_files`, which holds the new DNS record.
    Expect also a replace of `terraform_data.atlantis_env["nonprod/dev"]`, because step 1 changed `ovhcloud-dev.secrets`.
 7. If the plan changes the hub, run `just padc-hub-apply`.
