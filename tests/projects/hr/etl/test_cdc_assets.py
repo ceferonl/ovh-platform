@@ -10,8 +10,9 @@ import pytest
 from dlt.common.schema.typing import TTableSchema
 from tests.lake_connection import connect_lake
 
-from etl.cdc import make_cdc_assets
-from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
+from etl.cdc import HR_CDC
+from srdp.cdc import make_cdc_assets
+from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
 from srdp.io.ducklake import DuckLakeSettings, ducklake_catalog_from_env
 from srdp.io.io_manager import lake_io_manager
 from srdp.io.lake import LakeCatalog
@@ -57,7 +58,7 @@ def consumers(fake_consumer):
 
 
 def _materialize(consumers, settings: DuckLakeSettings) -> dg.ExecuteInProcessResult:
-    assets = make_cdc_assets(consumers, ducklake_catalog_from_env())
+    assets = make_cdc_assets(HR_CDC, consumers, ducklake_catalog_from_env())
     resources = {"io_manager": lake_io_manager, BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()}
     return dg.materialize(assets, resources=resources, raise_on_error=True)
 
@@ -120,8 +121,8 @@ def test_bronze_uses_the_table_format(consumers, monkeypatch):
         formats[table["name"]] = table.get("table_format")
 
     target = DltWriteTarget(destination=sink(), table_format="iceberg")
-    monkeypatch.setattr("etl.cdc.dlt_destination", lambda _catalog: target)
-    bronze, *_ = make_cdc_assets(consumers, MagicMock(spec=LakeCatalog))
+    monkeypatch.setattr("srdp.cdc.dlt_destination", lambda _catalog: target)
+    bronze, *_ = make_cdc_assets(HR_CDC, consumers, MagicMock(spec=LakeCatalog))
 
     dg.materialize([bronze], resources={BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()})
 

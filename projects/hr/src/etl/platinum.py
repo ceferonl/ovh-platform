@@ -6,9 +6,10 @@ from datetime import UTC, date, datetime
 import dagster as dg
 import polars as pl
 
-from etl.gold import GOLD_SCHEMA, HIERARCHY_LEVELS, current_rows
+from etl.gold import HIERARCHY_LEVELS
 from etl.platinum_columns import FTE_PER_OU_COLUMNS, PLATINUM_SCHEMA
 from etl.rules import is_active
+from srdp.layers import GOLD_SCHEMA, current_rows
 
 
 def _unit_ancestors(units: pl.DataFrame) -> pl.DataFrame:

@@ -1,0 +1,40 @@
+{{- if .Values.graviteeSetup.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: gravitee-setup
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 2
+  template:
+    metadata:
+      labels:
+        app: gravitee-setup
+    spec:
+      restartPolicy: OnFailure
+      {{- include "integration.podSecurity" . | nindent 6 }}
+      containers:
+        - name: gravitee-setup
+          image: {{ include "integration.image" (list . "gravitee-setup") }}
+          {{- include "integration.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.graviteeSetup.resources | nindent 12 }}
+          env:
+            - name: GRAVITEE_MANAGEMENT_URL
+              value: {{ required "set graviteeSetup.managementUrl" .Values.graviteeSetup.managementUrl | quote }}
+            - name: GRAVITEE_UPSTREAM
+              value: {{ required "set graviteeSetup.upstream" .Values.graviteeSetup.upstream | quote }}
+            - name: OEAPI_SPEC_URL
+              value: file:///opt/gravitee-setup/openapi.json
+            - name: SRDP_DOMAIN
+              value: {{ required "set global.domain" .Values.global.domain | quote }}
+            {{- include "integration.secretEnv" (list "GRAVITEE_ADMIN_PASSWORD" "integration-gravitee" "admin-password") | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}

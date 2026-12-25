@@ -22,6 +22,13 @@ dagster:
           - "-m"
           - "etl.definitions"
         port: 3030
+        resources: &code-location-resources
+          requests:
+            cpu: 100m
+            memory: 512Mi
+          limits:
+            cpu: "1"
+            memory: 1536Mi
         initContainers:
           - &wait-for-lakekeeper-init
             # Same container as srdp.waitForLakekeeperInit in templates/_helpers.tpl, with the writer account.
@@ -160,6 +167,7 @@ dagster:
           - "-m"
           - "etl.definitions"
         port: 3030
+        resources: *code-location-resources
         initContainers:
           - *wait-for-lakekeeper-init
         podSecurityContext: *code-location-pod-security

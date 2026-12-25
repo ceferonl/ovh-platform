@@ -24,6 +24,8 @@ spec:
           image: {{ include "srdp.image" (list . .Values.streamlit.image) }}
           imagePullPolicy: {{ .Values.streamlit.image.pullPolicy }}
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.streamlit.resources | nindent 12 }}
           ports:
             - containerPort: 8000
           envFrom:

@@ -10,9 +10,10 @@ from typing import Protocol
 import polars as pl
 from pydantic import BaseModel, ConfigDict, Field
 
-from etl.freshness import FRESHNESS_SENSOR_NAME
-from etl.orchestration import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
-from etl.orchestration_check import CODE_LOCATION_NAME, REPOSITORY_NAME
+from etl.location import CODE_LOCATION_NAME
+from srdp.orchestration.chain import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
+from srdp.orchestration.check import REPOSITORY_NAME
+from srdp.orchestration.freshness import FRESHNESS_SENSOR_NAME
 
 DAGSTER_CONTAINER = "srdp-dagster-code-hr"
 API_CONTAINER = "srdp-api"
@@ -66,12 +67,13 @@ runpy.run_module("seed", run_name="__main__")
 
 CDC_OFFSETS_SCRIPT = """
 from confluent_kafka import TopicPartition
-from etl.cdc import BROKER_TIMEOUT_SECONDS, TABLES, CdcSettings, kafka_consumer, topic_name
-consumer = kafka_consumer(CdcSettings())
+from etl.cdc import HR_CDC, cdc_settings
+from srdp.cdc import BROKER_TIMEOUT_SECONDS, kafka_consumer
+consumer = kafka_consumer(cdc_settings(), HR_CDC.consumer_group)
 try:
     total = 0
-    for table in TABLES:
-        topic = topic_name(table)
+    for table in HR_CDC.keys:
+        topic = HR_CDC.topic_name(table)
         metadata = consumer.list_topics(topic, BROKER_TIMEOUT_SECONDS)
         for partition in metadata.topics[topic].partitions:
             _, high = consumer.get_watermark_offsets(

@@ -11,16 +11,16 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 import etl.definitions as hr
-from etl.openmetadata import (
+from srdp.io.lake import LakeSettings, lineage_namespace
+from srdp.lineage.openlineage_bridge import build_run_events
+from srdp.openmetadata.client import OpenMetadataClient
+from srdp.openmetadata.sensor import (
     BATCH_PATH,
     BatchSummary,
-    OpenMetadataClient,
     batch_body,
     check_batch_summary,
     ducklake_datasets_only,
 )
-from srdp.io.lake import LakeSettings, lineage_namespace
-from srdp.lineage.openlineage_bridge import build_run_events
 
 DEFAULT_CONTRACTS_DIR = Path("/repo/projects/hr/contracts")
 OM_SENSOR_NAME = "catalog_spike_openmetadata_sensor"

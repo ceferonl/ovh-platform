@@ -1,0 +1,67 @@
+{{- if .Values.kafkaConnect.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-connect
+  labels:
+    app: kafka-connect
+spec:
+  replicas: {{ .Values.kafkaConnect.replicas }}
+  # The worker advertises its REST API on loopback, so two workers cannot reach each other.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: kafka-connect
+  template:
+    metadata:
+      labels:
+        app: kafka-connect
+    spec:
+      {{- include "integration.podSecurity" . | nindent 6 }}
+      containers:
+        - name: kafka-connect
+          image: {{ include "integration.image" (list . "kafka-connect") }}
+          {{- include "integration.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.kafkaConnect.resources | nindent 12 }}
+          env:
+            - name: KAFKA_HEAP_OPTS
+              value: {{ .Values.kafkaConnect.javaOpts | quote }}
+            - name: KAFKA_LOG4J_OPTS
+              value: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
+            - name: KAFKA_GC_LOG_OPTS
+              value: -Xlog:disable -Xlog:all=warning:stderr
+            {{- include "integration.kafkaFileEnv" "kafka-cdc-connect" | nindent 12 }}
+            # Empty, because the worker creates its own topics on the managed Kafka.
+            - name: KAFKA_CONNECT_WAIT_TOPIC
+              value: ""
+            - name: KAFKA_CONNECT_REPLICATION_FACTOR
+              value: {{ .Values.kafkaConnect.replicationFactor | quote }}
+            {{- include "integration.secretEnv" (list "HR_SOURCE_HOST" "integration-db" "PGHOST") | nindent 12 }}
+            {{- include "integration.secretEnv" (list "HR_SOURCE_PORT" "integration-db" "PGPORT") | nindent 12 }}
+            - name: HR_SOURCE_DB
+              value: hr
+            - name: HR_SOURCE_SSLMODE
+              value: verify-full
+            - name: HR_SOURCE_SSLROOTCERT
+              value: /etc/pg/ca.crt
+            {{- include "integration.secretEnv" (list "HR_SOURCE_CDC_PASSWORD" "integration-db" "HR_CDC_PASSWORD") | nindent 12 }}
+          readinessProbe:
+            exec:
+              command: ["bash", "/usr/local/lib/kafka-connect/health.sh"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- include "integration.kafkaVolumeMount" . | nindent 12 }}
+            - name: postgres-ca
+              mountPath: /etc/pg
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- include "integration.kafkaVolume" "kafka-cdc-connect" | nindent 8 }}
+        {{- include "integration.secretVolume" (list "postgres-ca" "integration-db" "ca.crt") | nindent 8 }}
+{{- end }}

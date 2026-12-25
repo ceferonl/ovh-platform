@@ -74,6 +74,9 @@ A namespace on the data cluster shares the control plane, the upgrades and the n
 - The managed Postgres of each environment lets the integration subnet connect by default (`postgres_allow_integration_subnet = true`).
   The role limits the access to `ods` and `uc3`.
 - `just padd-secrets <env>` copies the passwords of `ods_reader` and `uc3` to the integration domain.
+  Since #105 it also copies the password of `hr_cdc` (when that role exists), the secrets of Gravitee, the private SFTP keys and the passwords of the SOAP keystores.
+  It makes the public SFTP keys and the SOAP keystores itself, with `ssh-keygen` and OpenSSL 3.2 or newer.
+  Since #378 it also copies the `dhi.io` login and the password for remote write of the metrics.
   The CA of the managed Postgres goes under the key `ca-crt`, because the OVH provider of External Secrets reads a dot in `property` as a nested path.
 - `just padd-netcheck <env>` runs a short-lived pod in the namespace `integration` and prints for each destination the expected and the measured result.
   The pod runs the community image `wbitt/network-multitool`, pinned by digest.

@@ -180,18 +180,22 @@ services:
       - /home/nonroot:mode=1777
     volumes:
       - "../../config/loki/loki.yml:/etc/loki/loki.yml:ro,z"
-  # Container root is the host user under rootless Podman, who owns the socket.
-  # label=disable lets the socket keep its SELinux label, which z would change.
-  alloy:
+  # Group 0 is the group of the host user under rootless Podman, who owns the
+  # socket. label=disable lets the socket keep its SELinux label, which z would
+  # change.
+  socket-proxy:
     profiles: !reset []
-    user: "0:0"
     security_opt:
       - label=disable
+    volumes:
+      - "${XDG_RUNTIME_DIR:?set XDG_RUNTIME_DIR, use just beelink-up}/podman/podman.sock:/var/run/docker.sock:ro"
+      - "../../config/haproxy/socket-proxy.cfg:/etc/haproxy/haproxy.cfg:ro,z"
+  alloy:
+    profiles: !reset []
     tmpfs: !override
       - /tmp
       - /var/lib/alloy:mode=1777
     volumes:
-      - "${XDG_RUNTIME_DIR:?set XDG_RUNTIME_DIR, use just beelink-up}/podman/podman.sock:/var/run/docker.sock:ro"
       - "../../config/alloy/config.alloy:/etc/alloy/config.alloy:ro,z"
   grafana:
     profiles: !reset []

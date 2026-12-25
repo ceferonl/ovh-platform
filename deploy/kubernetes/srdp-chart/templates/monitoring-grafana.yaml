@@ -5,9 +5,12 @@ monitoring-grafana-ingress in ingress-auth.yaml. Grafana sees every visitor as
 an anonymous viewer. Its own login is off, so the admin password from
 srdp-grafana opens no session. The datasources keep the uids of
 config/grafana/provisioning/datasources/.
-The dashboards of config/grafana/dashboards/ follow in the chart with the OVHcloud issue.
+files/dashboards links to config/grafana/dashboards/, and
+files/dashboards-kubernetes holds the dashboards that only the chart has.
 */ -}}
 {{- if .Values.monitoring.enabled }}
+{{- $dashboards := (.Files.Glob "files/dashboards/*.json").AsConfig }}
+{{- $podLogs := .Files.Get "files/dashboards-kubernetes/logs-per-pod.json" }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -31,6 +34,29 @@ data:
         isDefault: false
         editable: false
 ---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-grafana-dashboard-provider
+data:
+  dashboards.yml: |
+    apiVersion: 1
+    providers:
+      - name: srdp
+        type: file
+        allowUiUpdates: false
+        options:
+          path: /var/lib/grafana/dashboards
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: monitoring-grafana-dashboards
+data:
+  {{- $dashboards | nindent 2 }}
+  logs-per-pod.json: |
+    {{- $podLogs | nindent 4 }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -46,6 +72,8 @@ spec:
     metadata:
       labels:
         app: monitoring-grafana
+      annotations:
+        checksum/dashboards: {{ print $dashboards $podLogs | sha256sum }}
     spec:
       automountServiceAccountToken: false
       {{- include "srdp.imagePullSecrets" . | nindent 6 }}
@@ -90,8 +118,7 @@ spec:
             - name: GF_NEWS_NEWS_FEED_ENABLED
               value: "false"
           resources:
-            limits:
-              memory: 384Mi
+            {{- toYaml .Values.monitoring.grafana.resources | nindent 12 }}
           ports:
             - name: http
               containerPort: 3000
@@ -102,6 +129,12 @@ spec:
             - name: datasources
               mountPath: /etc/grafana/provisioning/datasources
               readOnly: true
+            - name: dashboard-provider
+              mountPath: /etc/grafana/provisioning/dashboards
+              readOnly: true
+            - name: dashboards
+              mountPath: /var/lib/grafana/dashboards
+              readOnly: true
             # Grafana keeps nothing that the provisioning does not bring back.
             - name: data
               mountPath: /var/lib/grafana
@@ -111,6 +144,12 @@ spec:
         - name: datasources
           configMap:
             name: monitoring-grafana-datasources
+        - name: dashboard-provider
+          configMap:
+            name: monitoring-grafana-dashboard-provider
+        - name: dashboards
+          configMap:
+            name: monitoring-grafana-dashboards
         - name: data
           emptyDir: {}
         - name: tmp

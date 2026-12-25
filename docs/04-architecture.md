@@ -282,6 +282,8 @@ Every container has an explicit `container_name` in `docker-compose.yml` to prev
 |:---|:---|
 | `srdp-app` | Services exposed via Traefik (HTTP traffic) |
 | `srdp-db` | Database access (PostgreSQL only) |
+| `srdp-monitoring` | Traffic between Prometheus, Loki, Alloy, Grafana and the two exporters, with the `monitoring` profile |
+| `srdp-socket` | Internal network for `socket-proxy` and Alloy only, with the `monitoring` profile |
 
 ### Volumes
 

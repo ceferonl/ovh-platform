@@ -22,6 +22,9 @@ Garage step's secrets come in as SETUP_GARAGE__* env vars, see setup-job.yaml.
 {{- if .Values.lakekeeper.enabled }}
 {{- $_ := set $setup "lakekeeper" (dict "enabled" true "authorization" .Values.lakekeeper.authorization "url" (include "srdp.lakekeeperUrl" .) "warehouse" .Values.lakekeeper.warehouse) }}
 {{- end }}
+{{- if and .Values.monitoring.enabled .Values.monitoring.postgresExporter.enabled }}
+{{- $_ := set $setup "monitoring_role" "monitoring" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

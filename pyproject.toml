@@ -38,6 +38,7 @@ dlt = [
 ]
 openlineage = [
     "openlineage-python>=1.53.0",
+    "attrs>=24.1.0",
 ]
 api = [
     "fastapi>=0.115.0",
@@ -98,11 +99,12 @@ test = [
     "pytest-cov>=6.0.0",
     "pytest-xdist>=3.8.0",
     "pyyaml>=6.0",
+    { include-group = "recording" },
 ]
 security = [
     "uv-secure>=0.15.4",
 ]
-# Only for `demo-record`, the screen recording of the chain. Not part of dev.
+# For the recipes that drive a browser, such as `demo-record`. Part of test, because the tests of `e2e/` import it.
 recording = [
     "playwright>=1.59",
 ]
@@ -238,6 +240,9 @@ pythonpath = ["projects/hr/src", "projects/hr/probes", "e2e"]
 # A -m on the command line replaces the one below, as `just iceberg-probe-test` does.
 addopts = ["-ra", "-q", "--strict-config", "--strict-markers", "--import-mode=importlib", "-m", "not lakekeeper"]
 xfail_strict = true
+# /tmp can be a tmpfs, where these files count as memory.
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 filterwarnings = ["error"]
 markers = [
     "integration: check of the integration layer, run by just testset <domain> integratie",

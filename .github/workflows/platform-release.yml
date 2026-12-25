@@ -1,10 +1,10 @@
 name: Platform release
 
 # A pushed tag platform-vX.Y.Z or platform-vX.Y.Z-rc.N publishes the project images and the
-# SRDP chart to the project registry, srdp.toml [deploy] project_registry.
+# SRDP and integration charts to the project registry, srdp.toml [deploy] project_registry.
 # Every image is pushed by digest, scanned, signed and attested, and only when
-# all of them pass do they get the version tag. The chart is pushed after the
-# images and signed. A version tag of an image or the chart never moves.
+# all of them pass do they get the version tag. The charts are pushed after the
+# images and signed. A version tag of an image or a chart never moves.
 # A stable tag must point at a commit on main. A release candidate tag can
 # point at any commit.
 #
@@ -23,7 +23,9 @@ concurrency:
 # The images of a release, the names of the build matrix. A matrix cannot read
 # env, so tests/deploy/test_platform_release.py checks that the lists match.
 env:
-  PROJECT_IMAGES: hr srdp-hr-dashboard srdp-oeapi-api srdp-platform-setup
+  PROJECT_IMAGES: >-
+    camel gravitee-setup hr kafka-connect soap-stub srdp-hr-dashboard
+    srdp-oeapi-api srdp-platform-setup uc3 uc3-sftp-receiver
 
 jobs:
   version:
@@ -84,6 +86,24 @@ jobs:
           - name: srdp-hr-dashboard
             context: .
             dockerfile: projects/hr/report/Dockerfile
+          - name: kafka-connect
+            context: deploy/docker/kafka-connect
+            dockerfile: deploy/docker/kafka-connect/Dockerfile
+          - name: uc3
+            context: integration
+            dockerfile: integration/uc3/Dockerfile
+          - name: camel
+            context: integration
+            dockerfile: integration/camel/Dockerfile
+          - name: soap-stub
+            context: integration
+            dockerfile: integration/soap-stub/Dockerfile
+          - name: uc3-sftp-receiver
+            context: deploy/docker/uc3-sftp-receiver
+            dockerfile: deploy/docker/uc3-sftp-receiver/Dockerfile
+          - name: gravitee-setup
+            context: .
+            dockerfile: deploy/docker/gravitee-setup.Dockerfile
     env:
       IMAGE: ${{ needs.version.outputs.registry }}/${{ matrix.name }}
     steps:
@@ -265,8 +285,8 @@ jobs:
             regctl image copy "$image@$digest" "$image:$VERSION"
           done
 
-  # Package the chart with the release version, which the project image tags
-  # follow, push it as an OCI artifact and sign it.
+  # Package both charts with the release version, which the project image tags
+  # follow, push them as OCI artifacts and sign them.
   chart:
     needs: [version, tag]
     runs-on: ubuntu-24.04
@@ -297,8 +317,9 @@ jobs:
       # registry credentials.
       - run: just chart-deps
 
-      # A subchart value cannot read .Chart.Version, so the marked tags in
-      # values-hr.yaml, values-ovhcloud-hr.yaml, values-iceberg.yaml and values-padc.yaml get the release version before packaging.
+      # A values file cannot read .Chart.Version, so the next three steps write the release version
+      # to the marked tags: values-hr.yaml, values-ovhcloud-hr.yaml, values-iceberg.yaml and values-padc.yaml
+      # of srdp-chart, and values.yaml of integration-chart.
       - name: Pin project tags
         run: |
           uv run --no-project python scripts/platform_release.py pin-chart deploy/kubernetes/srdp-chart/values-hr.yaml "$VERSION"
@@ -308,8 +329,14 @@ jobs:
       - name: Pin path C tags
         run: uv run --no-project python scripts/platform_release.py pin-chart deploy/kubernetes/srdp-chart/values-padc.yaml "$VERSION"
 
+      - name: Pin integration tags
+        run: uv run --no-project python scripts/platform_release.py pin-chart deploy/kubernetes/integration-chart/values.yaml "$VERSION"
+
       - name: Package
-        run: helm package deploy/kubernetes/srdp-chart --version "$VERSION" --destination dist
+        run: |
+          for chart in srdp-chart integration-chart; do
+            helm package "deploy/kubernetes/$chart" --version "$VERSION" --destination dist
+          done
 
       # skopeo and cosign read this login.
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
@@ -321,18 +348,21 @@ jobs:
       # A pushed chart version never changes. Only "manifest unknown" (the
       # package exists, the version does not) and "name unknown" (the first
       # release, no package yet) mean the version is free. Any other error stops.
+      # Every chart is checked before the first push.
       - name: Refuse an existing chart version
         run: |
-          chart="$REGISTRY/charts/srdp-chart:$VERSION"
-          if skopeo inspect --raw "docker://$chart" > /dev/null 2> inspect-error.txt; then
-            echo "::error::$chart already exists, refusing to move a version."
-            exit 1
-          fi
-          if ! grep -qE 'manifest unknown|name unknown' inspect-error.txt; then
-            echo "::error::Cannot check whether $chart exists: $(cat inspect-error.txt)"
-            exit 1
-          fi
-          echo "$chart is free"
+          for name in srdp-chart integration-chart; do
+            chart="$REGISTRY/charts/$name:$VERSION"
+            if skopeo inspect --raw "docker://$chart" > /dev/null 2> inspect-error.txt; then
+              echo "::error::$chart already exists, refusing to move a version."
+              exit 1
+            fi
+            if ! grep -qE 'manifest unknown|name unknown' inspect-error.txt; then
+              echo "::error::Cannot check whether $chart exists: $(cat inspect-error.txt)"
+              exit 1
+            fi
+            echo "$chart is free"
+          done
 
       # helm may write the Digest line to stderr, so the push captures both.
       - name: Push and sign
@@ -341,23 +371,25 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           printf '%s' "$GITHUB_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
-          if ! push_output=$(helm push "dist/srdp-chart-$VERSION.tgz" "oci://$REGISTRY/charts" 2>&1); then
+          for chart in srdp-chart integration-chart; do
+            if ! push_output=$(helm push "dist/$chart-$VERSION.tgz" "oci://$REGISTRY/charts" 2>&1); then
+              echo "$push_output"
+              echo "::error::helm push of $chart $VERSION failed."
+              exit 1
+            fi
             echo "$push_output"
-            echo "::error::helm push of srdp-chart $VERSION failed."
-            exit 1
-          fi
-          echo "$push_output"
-          digest=$(sed -n 's/^Digest: //p' <<< "$push_output")
-          if ! grep -qxE 'sha256:[0-9a-f]{64}' <<< "$digest"; then
-            echo "::error::helm push printed no sha256 digest, refusing to sign."
-            exit 1
-          fi
-          cosign sign --yes "$REGISTRY/charts/srdp-chart@$digest"
+            digest=$(sed -n 's/^Digest: //p' <<< "$push_output")
+            if ! grep -qxE 'sha256:[0-9a-f]{64}' <<< "$digest"; then
+              echo "::error::helm push of $chart printed no sha256 digest, refusing to sign."
+              exit 1
+            fi
+            cosign sign --yes "$REGISTRY/charts/$chart@$digest"
+          done
 
-  # A new ghcr package is private, but the chart and its images pull without
-  # credentials. Without any login, check that every image and the chart pull
+  # A new ghcr package is private, but the charts and their images pull without
+  # credentials. Without any login, check that every image and chart pull
   # anonymously, carry a signature of this workflow, and that helm reads the
-  # chart. The log of this job is the evidence of a release.
+  # charts. The log of this job is the evidence of a release.
   verify:
     needs: [version, tag, chart]
     runs-on: ubuntu-24.04
@@ -386,7 +418,7 @@ jobs:
               exit 1
             fi
           done
-          packages+=(charts/srdp-chart)
+          packages+=(charts/srdp-chart charts/integration-chart)
 
           owner="${REGISTRY#ghcr.io/}"
           failed=0
@@ -407,5 +439,8 @@ jobs:
               --certificate-identity "$identity"
           done
 
-      - name: Show the chart
-        run: helm show chart "oci://$REGISTRY/charts/srdp-chart" --version "$VERSION"
+      - name: Show the charts
+        run: |
+          for chart in srdp-chart integration-chart; do
+            helm show chart "oci://$REGISTRY/charts/$chart" --version "$VERSION"
+          done

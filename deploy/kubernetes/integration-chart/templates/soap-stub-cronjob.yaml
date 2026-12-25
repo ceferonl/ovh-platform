@@ -1,0 +1,44 @@
+{{- if .Values.soapStub.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: soap-stub
+spec:
+  # Suspended: only a recipe starts a job from it. The schedule is a required field.
+  schedule: "0 0 1 1 *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            app: soap-stub
+        spec:
+          restartPolicy: Never
+          {{- include "integration.podSecurity" . | nindent 10 }}
+          containers:
+            - name: soap-stub
+              image: {{ include "integration.image" (list . "soap-stub") }}
+              args: ["send", "valid"]
+              {{- include "integration.containerSecurityContext" . | nindent 14 }}
+              resources:
+                {{- toYaml .Values.soapStub.resources | nindent 16 }}
+              env:
+                - name: JDK_JAVA_OPTIONS
+                  value: {{ .Values.soapStub.javaOpts | quote }}
+                - name: SOAP_ENDPOINT
+                  value: http://camel-soap:8080/soap/contractmutatie
+                {{- include "integration.secretEnv" (list "SOAP_SENDER_KEYSTORE_PASSWORD" "integration-soap" "sender-keystore-password") | nindent 16 }}
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: soap-keys
+                  mountPath: /etc/soap/keys
+                  readOnly: true
+          volumes:
+            - name: tmp
+              emptyDir: {}
+            {{- include "integration.secretVolume" (list "soap-keys" "integration-soap" "sender.p12" "untrusted.p12") | nindent 12 }}
+{{- end }}

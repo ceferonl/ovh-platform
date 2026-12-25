@@ -14,8 +14,8 @@ from tests.projects.hr.api.conftest import FakeKeys, OdsRoles, mint, project_gol
 from api.auth import TokenValidator
 from api.ods import POOL_SIZE, OdsReader, open_pool
 from api.oeapi import build_router
-from etl.ods import connect
 from srdp.api.main import create_app
+from srdp.ods.tables import connect
 
 BURST_FACTOR = 3
 WRITE_STATEMENTS = (

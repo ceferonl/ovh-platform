@@ -50,3 +50,7 @@
 {{- fail (printf "lakekeeper.projectId must be the ID of the project in Zitadel, digits between quotes, not '%v'." $v.lakekeeper.projectId) }}
 {{- end }}
 {{- end }}
+{{- /* The bundled Postgres has its own exporter, and both would be the Prometheus job postgres. */ -}}
+{{- if and .Values.monitoring.enabled .Values.monitoring.postgresExporter.enabled (index .Values "zitadel-db" "enabled") }}
+{{- fail "monitoring.postgresExporter needs an external Postgres. With zitadel-db.enabled, set zitadel-db.metrics.enabled instead." }}
+{{- end }}

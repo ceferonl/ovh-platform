@@ -19,6 +19,7 @@ from tests.setup.conftest import ENDPOINT, OKMS_ID, TOKEN, FakeUrlopen, client, 
 from srdp.setup import okms_secrets
 from srdp.setup.local_secrets import load_secrets
 from srdp.setup.okms_secrets import (
+    DHI_PATH,
     DNS_PATH,
     ENTRA_PATH,
     LAKEKEEPER_SECRETS,
@@ -30,6 +31,7 @@ from srdp.setup.okms_secrets import (
     fetch_token,
     platform_secrets,
     put_data,
+    read_dhi_file,
     read_dns_key,
     read_entra_files,
     read_tofu_secrets,
@@ -42,6 +44,7 @@ DNS_KEY = {"client-id": "dns-id-x", "client-secret": "dns-secret-x"}
 ENTRA = {"tenant-id": "t1", "client-id": "e1", "client-secret": "s3cr3t", "hr-demo-user": "hr-demo@tenant.test"}
 FILES = {DNS_PATH: DNS_KEY, ENTRA_PATH: ENTRA}
 WRITES = {"create", "update"}
+JWT_PATH = "srdp/srdp-openmetadata-jwt"
 TOFU: dict[str, dict[str, object]] = {
     "srdp/srdp-postgres": {"password": "tofu-pw", "username": "avnadmin", "host": "pg.example.test"},
     "srdp/postgres-ca": {"ca.crt": "tofu-ca"},
@@ -295,6 +298,13 @@ def test_read_tofu_secrets_accepts_no_mesh() -> None:
     assert read_tofu_secrets(json.dumps(data)) == data
 
 
+def test_hr_cdc_path_is_optional() -> None:
+    """srdp/srdp-hr-cdc is written when present and its absence is no error."""
+    data = {**TOFU, "srdp/srdp-hr-cdc": {"password": "synthetic"}}
+    assert read_tofu_secrets(json.dumps(data)) == data
+    assert "srdp/srdp-hr-cdc" not in read_tofu_secrets(json.dumps(TOFU))
+
+
 @pytest.mark.parametrize(
     ("text", "match"),
     [
@@ -344,7 +354,13 @@ def test_main_rejects_stdin_before_token(monkeypatch: pytest.MonkeyPatch, tmp_pa
 
     monkeypatch.setattr(okms_secrets, "fetch_token", no_token)
     with pytest.raises(ValueError, match="okms_secrets"):
-        okms_secrets.main(["dev", str(dns_file), str(tmp_path / "entra.secrets"), str(tmp_path / "entra-user.secrets")])
+        okms_secrets.main(
+            [
+                "dev",
+                str(dns_file),
+                *(str(tmp_path / name) for name in ("entra.secrets", "entra-user.secrets", "dhi.secrets")),
+            ]
+        )
 
 
 def _entra_files(tmp_path: Path, user_line: str = "ENTRA_USER_HR_DEMO=hr-demo@tenant.test\n") -> tuple[Path, Path]:
@@ -376,7 +392,9 @@ def test_main_rejects_missing_entra_file_before_token(monkeypatch: pytest.Monkey
     user_file = tmp_path / "entra-user.secrets"
     user_file.write_text("ENTRA_USER_HR_DEMO=hr-demo@tenant.test\n")
     with pytest.raises(ValueError, match=r"entra\.secrets missing"):
-        okms_secrets.main(["dev", str(dns_file), str(tmp_path / "entra.secrets"), str(user_file)])
+        okms_secrets.main(
+            ["dev", str(dns_file), str(tmp_path / "entra.secrets"), str(user_file), str(tmp_path / "dhi.secrets")]
+        )
     assert calls == []
 
 
@@ -402,3 +420,59 @@ def test_run_writes_entra_path() -> None:
     written = run(store, load_secrets(), FILES, TOFU)
     assert ENTRA_PATH in written
     assert store.data[ENTRA_PATH] == ENTRA
+
+
+def test_read_dhi_file_maps_fields(tmp_path: Path) -> None:
+    """The local file gives the user name and the token under their OKMS field names."""
+    file = tmp_path / "dhi.secrets"
+    file.write_text("DHI_USERNAME=robot\nDHI_TOKEN=synthetic-token\n")
+    assert read_dhi_file(file) == {"username": "robot", "token": "synthetic-token"}
+
+
+@pytest.mark.parametrize("text", ["DHI_USERNAME=robot\n", "DHI_USERNAME=robot\nDHI_TOKEN=\n"])
+def test_read_dhi_file_names_missing_key(tmp_path: Path, text: str) -> None:
+    """A missing or empty token fails with the key and the file, without a value."""
+    file = tmp_path / "dhi.secrets"
+    file.write_text(text)
+    with pytest.raises(ValueError, match="DHI_TOKEN missing in") as error:
+        read_dhi_file(file)
+    assert "robot" not in str(error.value)
+
+
+def test_read_dhi_file_names_missing_file(tmp_path: Path) -> None:
+    """A missing dhi.secrets raises with its name."""
+    with pytest.raises(ValueError, match=r"dhi\.secrets missing"):
+        read_dhi_file(tmp_path / "dhi.secrets")
+
+
+def test_main_writes_dhi_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Main reads the fifth argument and writes its values to srdp-dhi-pull."""
+    dns_file = tmp_path / "dns.secrets"
+    dns_file.write_text("DNS_DEV_CLIENT_ID=dev-id\nDNS_DEV_CLIENT_SECRET=dev-secret\n")
+    dhi_file = tmp_path / "dhi.secrets"
+    dhi_file.write_text("DHI_USERNAME=robot\nDHI_TOKEN=synthetic-token\n")
+    store = FakeStore({})
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(TOFU)))
+    monkeypatch.setattr(okms_secrets, "fetch_token", lambda *_: "token")
+    monkeypatch.setattr(okms_secrets, "OkmsClient", lambda *_: store)
+    for name in ("OVH_CLIENT_ID", "OVH_CLIENT_SECRET", "OKMS_REST_ENDPOINT", "OKMS_ID"):
+        monkeypatch.setenv(name, "x")
+    okms_secrets.main(["dev", str(dns_file), *map(str, _entra_files(tmp_path)), str(dhi_file)])
+    assert store.data[DHI_PATH] == {"username": "robot", "token": "synthetic-token"}
+
+
+def test_pair_is_kept() -> None:
+    """A stored key pair stays as it is."""
+    pair: dict[str, object] = {"private_key.der": "a", "public_key.der": "b"}
+    store = FakeStore({JWT_PATH: dict(pair)})
+    sync_platform_secrets(store, load_secrets())
+    assert store.data[JWT_PATH] == pair
+
+
+@pytest.mark.parametrize("half", ["private_key.der", "public_key.der"])
+def test_half_pair_writes_nothing(half: str) -> None:
+    """One half of the key pair stops the run before any write and names the path."""
+    store = FakeStore({JWT_PATH: {half: "a"}})
+    with pytest.raises(ValueError, match="srdp-openmetadata-jwt"):
+        sync_platform_secrets(store, load_secrets())
+    assert not store.writes()

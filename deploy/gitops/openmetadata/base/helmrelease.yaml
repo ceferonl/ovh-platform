@@ -1,0 +1,77 @@
+# The OpenMetadata server. It reads the Secrets srdp-openmetadata, srdp-openmetadata-jwt and postgres-ca.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: openmetadata
+  namespace: srdp
+spec:
+  releaseName: openmetadata
+  interval: 30m
+  # The first database migration can take longer than the default of 5 minutes.
+  timeout: 15m
+  # The release srdp creates the database in a post-install hook.
+  dependsOn:
+    - name: openmetadata-search
+      namespace: srdp
+    - name: srdp
+      namespace: srdp
+  install:
+    remediation:
+      retries: 3
+  chart:
+    spec:
+      chart: openmetadata
+      version: "2.1.2"
+      sourceRef:
+        kind: HelmRepository
+        name: openmetadata
+  values:
+    image:
+      repository: docker.io/openmetadata/server
+      tag: "2.1.2@sha256:0a9eebfc52f076373d3e4b2fb7cc9986b638f0ee3d75a2ef532ee3eee2ced515"
+      pullPolicy: IfNotPresent
+    automountServiceAccountToken: false
+    testConnection:
+      enabled: false
+    podSecurityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+    securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+    resources: {requests: {cpu: 250m, memory: 1536Mi}, limits: {memory: 2560Mi}}
+    # Preferred, not required: every node can run an SRDP pod, so a required rule would leave the pod Pending.
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector: {matchLabels: {app.kubernetes.io/instance: srdp}}
+    extraEnvs:
+      # The server reads 20 by default, and the chart has no value for it.
+      - {name: DB_CONNECTION_POOL_MIN_IDLE, value: "5"}
+    extraVolumes:
+      - {name: postgres-ca, secret: {secretName: postgres-ca}}
+      # keysSecret together with extraVolumeMounts renders invalid YAML in chart 2.1.2.
+      - {name: jwt, secret: {secretName: srdp-openmetadata-jwt}}
+    extraVolumeMounts:
+      - {name: postgres-ca, mountPath: /pg-ca, readOnly: true}
+      - {name: jwt, mountPath: /jwt, readOnly: true}
+    openmetadata:
+      config:
+        deployPipelinesConfig: {enabled: false}
+        reindexConfig: {enabled: true, additionalArgs: "--force"}
+        pipelineServiceClientConfig: {enabled: false, airflow: {auth: {enabled: false}}}
+        elasticsearch: {host: openmetadata-search, searchType: opensearch}
+        database:
+          driverClass: org.postgresql.Driver
+          dbScheme: postgresql
+          databaseName: openmetadata
+          auth: {username: openmetadata, password: {secretRef: srdp-openmetadata, secretKey: db-password}}
+          dbParams: sslmode=verify-full&sslrootcert=/pg-ca/ca.crt
+          maxSize: 20
+          minSize: 5
+          initialSize: 5
+        authentication: {enableSelfSignup: false}
+        jwtTokenConfiguration: {rsapublicKeyFilePath: /jwt/public_key.der, rsaprivateKeyFilePath: /jwt/private_key.der}
+        fernetkey: {value: "", secretRef: srdp-openmetadata, secretKey: fernet-key}
+  valuesFrom:
+    - {kind: Secret, name: srdp-chart-values, valuesKey: postgres-host, targetPath: openmetadata.config.database.host}
+    - {kind: Secret, name: srdp-chart-values, valuesKey: postgres-port, targetPath: openmetadata.config.database.port}

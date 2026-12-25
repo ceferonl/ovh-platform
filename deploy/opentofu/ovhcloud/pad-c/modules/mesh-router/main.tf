@@ -83,6 +83,7 @@ resource "ovh_cloud_instance" "this" {
 
   lifecycle {
     replace_triggered_by = [terraform_data.cloud_init]
+    ignore_changes       = [networks[0].auto_assign_public_ip]
 
     precondition {
       condition     = length(local.image_ids) > 0 && length(local.flavor_ids) > 0

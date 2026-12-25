@@ -24,13 +24,15 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 _ALNUM = string.ascii_letters + string.digits
+SCOPES = frozenset({"", "padc"})
+RSA_PAIR = ("rsa-private-der", "rsa-public-der")
 
 
 def _alnum(length: int) -> str:
@@ -62,13 +64,51 @@ def _ssh_ed25519() -> str:
         return base64.b64encode(key.read_bytes()).decode()
 
 
+def _fernet_key() -> str:
+    """Return a new Fernet key, 32 random bytes in URL-safe base64."""
+    return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+
+
+def _openssl(*args: str, stdin: bytes | None = None) -> bytes:
+    """Run one openssl command with data on stdin and stdout only.
+
+    Raises:
+        RuntimeError: When openssl is missing or fails. The message holds no input or output.
+    """
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        msg = "openssl not found, install OpenSSL for the rsa-private-der and rsa-public-der formats"
+        raise RuntimeError(msg)
+    result = subprocess.run([openssl, *args], input=stdin, capture_output=True, check=False)  # noqa: S603
+    if result.returncode != 0:
+        msg = f"openssl {args[0]} failed with exit code {result.returncode}"
+        raise RuntimeError(msg)
+    return result.stdout
+
+
+def _rsa_pair() -> tuple[str, str]:
+    """Return a new RSA 2048 key as base64 of the PKCS#8 private DER and of the SPKI public DER."""
+    pem = _openssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048")
+    private = _openssl("pkcs8", "-topk8", "-nocrypt", "-outform", "DER", stdin=pem)
+    public = _openssl("pkey", "-inform", "DER", "-pubout", "-outform", "DER", stdin=private)
+    return base64.b64encode(private).decode(), base64.b64encode(public).decode()
+
+
 def _generator(fmt: str, env: str) -> Callable[[], str]:
     """Return the generator for a ``format`` from ``deploy/secrets.toml``."""
     kind, _, size = fmt.partition(":")
     if kind in {"alnum", "hex"} and size.isdigit() and int(size) > 0:
         n = int(size)
         return (lambda: _alnum(n)) if kind == "alnum" else (lambda: secrets.token_hex(n))
+
+    def pair_only() -> str:
+        msg = f"Format '{fmt}' of {env} is one half of a key pair, use make_values"
+        raise ValueError(msg)
+
     fixed = {
+        **dict.fromkeys(RSA_PAIR, pair_only),
+        "fernet-key": _fernet_key,
+        "openmetadata-password": _openmetadata_password,
         "garage-key-id": lambda: "GK" + secrets.token_hex(12),
         "zitadel-password": _zitadel_password,
         "placeholder": lambda: f"CHANGE_ME_{env}",
@@ -87,6 +127,7 @@ class LocalSecret:
     secret: str
     key: str
     format: str
+    scope: str = ""
 
     @property
     def env(self) -> str:
@@ -96,6 +137,37 @@ class LocalSecret:
     def make(self) -> str:
         """Generate a new value in this credential's format."""
         return _generator(self.format, self.env)()
+
+
+def without_scope(specs: tuple[LocalSecret, ...]) -> tuple[LocalSecret, ...]:
+    """Drop every credential with a scope, which leaves those of the local stacks."""
+    return tuple(s for s in specs if not s.scope)
+
+
+def make_values(specs: Sequence[LocalSecret]) -> dict[str, str]:
+    """Generate the new values of one Secret, with one RSA key pair for both halves.
+
+    Args:
+        specs: The credentials of one Secret that need a value.
+
+    Returns:
+        The new value per key.
+
+    Raises:
+        ValueError: When ``specs`` has only one half of the RSA key pair.
+        RuntimeError: When openssl is missing or fails.
+    """
+    halves = {s.format: s for s in specs if s.format in RSA_PAIR}
+    if len(halves) == 1:
+        (half,) = halves.values()
+        msg = f"Secret {half.secret} has one half of its RSA key pair, so key {half.key} cannot be made alone"
+        raise ValueError(msg)
+    values = {s.key: s.make() for s in specs if s.format not in RSA_PAIR}
+    if halves:
+        private, public = _rsa_pair()
+        values[halves["rsa-private-der"].key] = private
+        values[halves["rsa-public-der"].key] = public
+    return values
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -114,13 +186,16 @@ def load_secrets(path: Path = SECRETS_FILE) -> tuple[LocalSecret, ...]:
         The credentials in file order.
 
     Raises:
-        ValueError: If an entry has an unknown format, or two entries share a Secret key or a variable.
+        ValueError: If an entry has an unknown format or scope, or two entries share a Secret key or a variable.
     """
     with path.open("rb") as f:
         entries = tomllib.load(f).get("secret", [])
-    specs = tuple(LocalSecret(e["secret"], e["key"], e["format"]) for e in entries)
+    specs = tuple(LocalSecret(e["secret"], e["key"], e["format"], e.get("scope", "")) for e in entries)
     for spec in specs:
         _generator(spec.format, spec.env)
+        if spec.scope not in SCOPES:
+            msg = f"Unknown scope '{spec.scope}' for {spec.env}"
+            raise ValueError(msg)
     if len({(s.secret, s.key) for s in specs}) != len(specs) or len({s.env for s in specs}) != len(specs):
         msg = f"{path} lists a Secret key or a variable twice"
         raise ValueError(msg)
@@ -739,7 +814,16 @@ def ensure_entra_idp(admin: ZitadelApi, entra: str) -> None:
     Args:
         admin: A caller for the Zitadel admin API with an admin token.
         entra: The text of ``entra.secrets``, with the tenant, the client ID and the client secret.
+
+    Raises:
+        RuntimeError: A key is missing or empty. The message names the key and no value.
     """
+    keys = ("ENTRA_TENANT_ID", "ENTRA_CLIENT_ID_ZITADEL", "ENTRA_CLIENT_SECRET_ZITADEL")
+    values = {key: env_value(entra, key) for key in keys}
+    missing = [key for key, value in values.items() if not value]
+    if missing:
+        msg = f"The Entra settings lack {', '.join(missing)}, so Zitadel gets no Entra IdP."
+        raise RuntimeError(msg)
     query = {"queries": [{"idpNameQuery": {"name": LOGIN_IDP, "method": _EQUALS}}]}
     found = admin("POST", "idps/templates/_search", query).get("result") or []
     if found:
@@ -747,9 +831,9 @@ def ensure_entra_idp(admin: ZitadelApi, entra: str) -> None:
     else:
         body = {
             "name": LOGIN_IDP,
-            "clientId": env_value(entra, "ENTRA_CLIENT_ID_ZITADEL"),
-            "clientSecret": env_value(entra, "ENTRA_CLIENT_SECRET_ZITADEL"),
-            "tenant": {"tenantId": env_value(entra, "ENTRA_TENANT_ID")},
+            "clientId": values["ENTRA_CLIENT_ID_ZITADEL"],
+            "clientSecret": values["ENTRA_CLIENT_SECRET_ZITADEL"],
+            "tenant": {"tenantId": values["ENTRA_TENANT_ID"]},
             "emailVerified": True,
             "providerOptions": {
                 "isLinkingAllowed": True,
@@ -764,6 +848,15 @@ def ensure_entra_idp(admin: ZitadelApi, entra: str) -> None:
     if idp_id not in {idp["idpId"] for idp in shown}:
         admin("POST", "policies/login/idps", {"idpId": idp_id})
         logger.info("The IdP %s is on the login screen.", LOGIN_IDP)
+
+
+def _ensure_entra_login(secrets_dir: Path, domain: str, token: str) -> None:
+    """Add the Entra IdP from ``entra.secrets`` in the folder, or log that the file is missing."""
+    entra = _read_private(secrets_dir / "entra.secrets")
+    if entra is None:
+        logger.info("No entra.secrets in %s, so Zitadel gets no Entra IdP.", secrets_dir)
+        return
+    ensure_entra_idp(zitadel_admin_api(domain, token), entra)
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -826,11 +919,7 @@ def ensure_compose_demo_accounts(env_path: Path, domain: str, secrets_dir: Path)
     if changed:
         _replace_env(env_path, set_env(text, uc3))
         logger.info("Saved %s in %s.", ", ".join(changed), env_path)
-    entra = _read_private(secrets_dir / "entra.secrets")
-    if entra is None:
-        logger.info("No entra.secrets in %s, so Zitadel gets no Entra IdP.", secrets_dir)
-        return
-    ensure_entra_idp(_zitadel_api(f"https://auth.{domain}", (_read_private(pat) or "").strip(), "admin/v1"), entra)
+    _ensure_entra_login(secrets_dir, domain, (_read_private(pat) or "").strip())
 
 
 # The project whose ID is the audience of the tokens for Lakekeeper. It is not the project of the apps,
@@ -929,7 +1018,7 @@ def openmetadata_env(text: str, stored: str, mode: str) -> dict[str, str]:
     generators = {
         "OPENMETADATA_DB_PASSWORD": lambda: _alnum(32),
         "OPENMETADATA_ADMIN_PASSWORD": _openmetadata_password,
-        "OPENMETADATA_FERNET_KEY": lambda: base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
+        "OPENMETADATA_FERNET_KEY": _fernet_key,
     }
     values = {
         name: env_value(text, name) or env_value(stored, name) or generators[name]() for name in _OPENMETADATA_SECRETS
@@ -963,12 +1052,16 @@ def ensure_openmetadata_env(env_path: Path, secrets_dir: Path, mode: str) -> Non
     logger.info("Set %s in %s.", ", ".join(values), env_path)
 
 
-def ensure_kind_oidc(namespace: str, domain: str) -> None:
+def ensure_kind_oidc(namespace: str, domain: str, secrets_dir: Path | None = None) -> None:
     """Create or update the oauth2-proxy app, store its client in ``srdp-oauth2-proxy`` and restart oauth2-proxy.
 
     Args:
         namespace: The namespace of the release.
         domain: The base domain from ``srdp.toml``, so Zitadel is ``auth.<domain>``.
+        secrets_dir: The folder with ``entra.secrets`` for the Entra IdP, or None to set no IdP.
+
+    Raises:
+        RuntimeError: A Secret is missing, a key in ``entra.secrets`` is missing or a call fails.
     """
     # Check where the client goes first, because a new secret in Zitadel invalidates the old one.
     if _read_secret(namespace, "srdp-oauth2-proxy") is None:
@@ -989,6 +1082,9 @@ def ensure_kind_oidc(namespace: str, domain: str) -> None:
         store_oidc_client(namespace, *client)
     if client is not None:
         roll_oauth2_proxy(namespace, *client)
+    if secrets_dir is not None:
+        token = (secret_value(namespace, "iam-admin-pat", "pat") or "").strip()
+        _ensure_entra_login(secrets_dir, domain, token)
 
 
 def _configmap_value(namespace: str, name: str, key: str) -> str | None:
@@ -1001,7 +1097,7 @@ def _configmap_value(namespace: str, name: str, key: str) -> str | None:
     return (json.loads(result.stdout).get("data") or {}).get(key)
 
 
-def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, entra_user: str | None) -> None:
+def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, entra_user: str | None) -> DemoSetup:
     """Set the Zitadel settings of the platform, save the service accounts and the project ID.
 
     The project ID goes in ConfigMap ``srdp-oeapi``, without a secret. The API restarts when that ID changes.
@@ -1011,6 +1107,9 @@ def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, en
         namespace: The namespace of the release.
         accounts_path: The private file for the service accounts, made with its folder when missing.
         entra_user: The email of the Entra test user, which gets hr-reader once it has signed in, or None.
+
+    Returns:
+        The project ID and the text of the accounts file.
 
     Raises:
         RuntimeError: When ``kubectl`` fails to restart the API.
@@ -1023,7 +1122,7 @@ def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, en
         logger.info("Saved the service accounts in %s.", accounts_path)
     current = _configmap_value(namespace, OEAPI_CONFIGMAP, "project-id")
     if current == setup.project_id:
-        return
+        return setup
     _apply(
         {
             "apiVersion": "v1",
@@ -1037,6 +1136,7 @@ def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, en
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip())
     logger.info("The API restarts with the new project ID.")
+    return setup
 
 
 def ensure_kind_demo_accounts(namespace: str, domain: str, secrets_dir: Path) -> None:
@@ -1107,13 +1207,15 @@ def main(argv: list[str]) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     match argv:
         case ["compose", env_path, example_path]:
-            write_env(Path(env_path), Path(example_path), load_secrets())
+            write_env(Path(env_path), Path(example_path), without_scope(load_secrets()))
         case ["kind", namespace]:
-            ensure_kind_secrets(namespace, load_secrets())
+            ensure_kind_secrets(namespace, without_scope(load_secrets()))
         case ["oidc-compose", env_path, domain]:
             ensure_compose_oidc(Path(env_path), domain)
         case ["oidc-kind", namespace, domain]:
             ensure_kind_oidc(namespace, domain)
+        case ["oidc-kind", namespace, domain, secrets_dir]:
+            ensure_kind_oidc(namespace, domain, Path(secrets_dir).expanduser())
         case ["lakekeeper-compose", env_path, domain]:
             ensure_compose_lakekeeper(Path(env_path), domain)
         case ["demo-accounts-compose", env_path, domain, secrets_dir]:
@@ -1125,7 +1227,7 @@ def main(argv: list[str]) -> None:
         case _:
             sys.exit(
                 "usage: local_secrets.py compose <env> <example> | kind <namespace>"
-                " | oidc-compose <env> <domain> | oidc-kind <namespace> <domain>"
+                " | oidc-compose <env> <domain> | oidc-kind <namespace> <domain> [<secrets-dir>]"
                 " | lakekeeper-compose <env> <domain>"
                 " | demo-accounts-compose <env> <domain> <secrets-dir> | demo-accounts-kind <namespace> <domain> <secrets-dir>"
                 " | openmetadata-env <env> <secrets-dir> <mode>"

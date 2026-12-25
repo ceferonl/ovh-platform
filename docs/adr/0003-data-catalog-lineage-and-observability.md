@@ -130,11 +130,22 @@ The demo already used Grafana for dashboards, so Loki adds no new vendor.
 Two other options were dropped.
 Promtail is no longer maintained, and Alloy replaces it.
 The Loki Docker log driver needs a Docker logging plugin, and Podman does not support those plugins.
-The Beelink runs rootless Podman, so Alloy reads the logs through the Docker-compatible socket with `loki.source.docker`.
+The Beelink runs rootless Podman, so Alloy reads the logs through the Docker-compatible API with `loki.source.docker`.
 In Kubernetes, Alloy reads them with `loki.source.kubernetes`, limited to the namespace by a Role.
 
-The socket gives Alloy full access to the container API, and a read-only mount does not limit the API.
-This is a known risk, and #392 plans a socket proxy in front of Alloy.
+The container socket gives full access to the container API, and a read-only mount does not limit the API.
+Since issue #392 Alloy therefore has no socket and reads the API through a HAProxy socket proxy.
+Only the proxy mounts the socket.
+The proxy passes `GET` on `/_ping`, `/networks`, `/containers/json`, `/containers/{id}/json` and `/containers/{id}/logs`, with an optional version prefix such as `/v1.44`.
+Here `{id}` is the full 64-character container ID, so a request with a container name gets 403.
+It answers 403 to every other request.
+
+The proxy asks for no login, and the `inspect` data of a container shows its environment variables, including secrets.
+Since issue #459 the proxy is therefore only on the internal network `srdp-socket`, and Alloy is the only other container on it.
+Alloy is also on `srdp-monitoring` to reach Loki.
+The other containers on `srdp-monitoring` cannot reach the proxy.
+Starting, stopping and removing containers and mounting volumes is no longer possible through the proxy.
+
 Host metrics from node-exporter exist only in Compose.
 In Kubernetes the host metrics belong to the operator of the cluster, and the Postgres metrics come from the Bitnami subchart with `zitadel-db.metrics.enabled=true`.
 Alertmanager and tracing stay outside this decision.

@@ -13,8 +13,6 @@ from dlt.pipeline.exceptions import PipelineStepFailed
 from tests.lake_connection import connect_lake
 
 from etl.ingest import (
-    BRONZE_IO_MANAGER_KEY,
-    DltBronzeIOManager,
     bronze_column_schema,
     ingest,
     make_hr_assets,
@@ -25,6 +23,7 @@ from etl.ingest import (
 from seed import source
 from seed.generate import MUTATION_CONTRACT_ID
 from seed.settings import SourceSettings
+from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
 from srdp.io.ducklake import ducklake_catalog_from_env
 from srdp.io.lake import LakeCatalog
 from srdp.io.lake_dlt import DltWriteTarget, dlt_destination
