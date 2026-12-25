@@ -26,11 +26,29 @@ configs:
                 to: "websecure"
                 scheme: "https"
                 permanent: true
+            # Traefik allows these by default. The routers refuse %2F, because Marquez needs it.
+            encodedCharacters:
+              allowEncodedSlash: true
+              allowEncodedBackSlash: false
+              allowEncodedNullCharacter: false
+              allowEncodedSemicolon: false
+              allowEncodedPercent: false
+              allowEncodedQuestionMark: false
+              allowEncodedHash: false
         websecure:
           address: ":443"
           http:
             tls:
               certResolver: "letsencrypt"
+            # Traefik allows these by default. The routers refuse %2F, because Marquez needs it.
+            encodedCharacters:
+              allowEncodedSlash: true
+              allowEncodedBackSlash: false
+              allowEncodedNullCharacter: false
+              allowEncodedSemicolon: false
+              allowEncodedPercent: false
+              allowEncodedQuestionMark: false
+              allowEncodedHash: false
       certificatesResolvers:
         letsencrypt:
           acme:

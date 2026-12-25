@@ -10,3 +10,5 @@ http:
       service: "api"
       rule: 'Host(`api.{{ env "SRDP_DOMAIN" }}`) && (PathPrefix(`/persons`) || PathPrefix(`/organisations`))'
       priority: 1000
+      middlewares:
+        - "no-encoded-slash"

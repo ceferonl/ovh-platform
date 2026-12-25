@@ -46,7 +46,7 @@ Placeholders use the `CHANGE_ME_*` prefix convention.
 - Values layering: `values.yaml` (base) → `values-local.yaml` → `values-prod.yaml` (gitignored).
 - Every template guarded by `{{- if .Values.<component>.enabled }}`.
 - Domain: `global.domain` is the single source of truth.
-- TLS: check `{{ if .Values.traefik.certResolver }}` for ACME vs local cert.
+- TLS: check `{{ if .Values.global.certResolver }}` for ACME vs local cert.
 - IngressClass: `srdp-traefik`.
 
 ### Container images

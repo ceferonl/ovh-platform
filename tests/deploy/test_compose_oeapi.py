@@ -16,10 +16,10 @@ def oeapi_router() -> dict[str, Any]:
     return routing("oeapi.yml")["routers"]["oeapi"]
 
 
-def test_oeapi_router_has_no_middlewares() -> None:
+def test_oeapi_router_runs_no_forward_auth() -> None:
     """The API validates the JWT itself, so no forwardAuth runs before it."""
     router = oeapi_router()
-    assert "middlewares" not in router
+    assert router["middlewares"] == ["no-encoded-slash"]
     assert router["service"] == "api"
 
 

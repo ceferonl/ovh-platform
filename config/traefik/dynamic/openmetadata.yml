@@ -12,16 +12,20 @@ http:
     oauth2-proxy-openmetadata:
       service: "oauth2-proxy"
       rule: 'Host(`openmetadata.{{ env "SRDP_DOMAIN" }}`) && PathPrefix(`/oauth2/`)'
+      middlewares:
+        - "no-encoded-slash"
     openmetadata:
       service: "openmetadata"
       rule: 'Host(`openmetadata.{{ env "SRDP_DOMAIN" }}`)'
       middlewares:
+        - "no-encoded-slash"
         - "zitadel-errors"
         - "zitadel-auth"
     openmetadata-api:
       service: "openmetadata"
       rule: 'Host(`openmetadata.{{ env "SRDP_DOMAIN" }}`) && PathPrefix(`/api/`)'
       middlewares:
+        - "no-encoded-slash"
         - "zitadel-auth"
   services:
     openmetadata:

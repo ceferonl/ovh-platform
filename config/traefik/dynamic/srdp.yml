@@ -29,42 +29,53 @@ http:
         - "websecure"
       service: "zitadel"
       rule: '(Host(`auth.{{ env "SRDP_DOMAIN" }}`) && !PathPrefix(`/ui/v2/login`) && !PathPrefix(`/oauth2/`))'
+      middlewares:
+        - "no-encoded-slash"
     zitadel-login:
       entryPoints:
         - "websecure"
       service: "zitadel-login"
       rule: '(Host(`auth.{{ env "SRDP_DOMAIN" }}`) && PathPrefix(`/ui/v2/login`))'
+      middlewares:
+        - "no-encoded-slash"
     oauth2-proxy:
       service: "oauth2-proxy"
       rule: '(Host(`auth.{{ env "SRDP_DOMAIN" }}`) || Host(`marimo.{{ env "SRDP_DOMAIN" }}`) || Host(`dagster.{{ env "SRDP_DOMAIN" }}`) || Host(`streamlit.{{ env "SRDP_DOMAIN" }}`) || Host(`{{ env "SRDP_DOMAIN" }}`) || Host(`marquez.{{ env "SRDP_DOMAIN" }}`) || Host(`api.{{ env "SRDP_DOMAIN" }}`) || Host(`duckdb.{{ env "SRDP_DOMAIN" }}`)) && PathPrefix(`/oauth2/`)'
+      middlewares:
+        - "no-encoded-slash"
     dagster:
       service: "dagster"
       rule: 'Host(`dagster.{{ env "SRDP_DOMAIN" }}`)'
       middlewares:
+        - "no-encoded-slash"
         - "zitadel-errors"
         - "zitadel-auth"
     marimo:
       service: "marimo"
       rule: 'Host(`marimo.{{ env "SRDP_DOMAIN" }}`)'
       middlewares:
+        - "no-encoded-slash"
         - "zitadel-errors"
         - "zitadel-auth"
     streamlit:
       service: "streamlit"
       rule: 'Host(`streamlit.{{ env "SRDP_DOMAIN" }}`)'
       middlewares:
+        - "no-encoded-slash"
         - "zitadel-errors"
         - "zitadel-auth"
     api:
       service: "api"
       rule: 'Host(`api.{{ env "SRDP_DOMAIN" }}`)'
       middlewares:
+        - "no-encoded-slash"
         - "zitadel-errors"
         - "zitadel-auth-token"
     duckdb-ui:
       service: "duckdb-ui"
       rule: 'Host(`duckdb.{{ env "SRDP_DOMAIN" }}`)'
       middlewares:
+        - "no-encoded-slash"
         - "zitadel-errors"
         - "zitadel-auth"
     # DuckDB UI's frontend makes its own background API calls (/localToken,
@@ -82,10 +93,12 @@ http:
       service: "duckdb-ui"
       rule: 'Host(`duckdb.{{ env "SRDP_DOMAIN" }}`) && (Path(`/localToken`) || Path(`/localEvents`) || PathPrefix(`/ddb/`))'
       middlewares:
+        - "no-encoded-slash"
         - "zitadel-auth"
     marquez:
       service: "marquez-web"
       rule: 'Host(`marquez.{{ env "SRDP_DOMAIN" }}`)'
+      # No no-encoded-slash: the UI puts names such as uc3%2Fhr_csv_delivery in the path.
       middlewares:
         - "zitadel-errors"
         - "zitadel-auth"
@@ -93,6 +106,7 @@ http:
       service: "hub"
       rule: 'Host(`{{ env "SRDP_DOMAIN" }}`)'
       middlewares:
+        - "no-encoded-slash"
         - "zitadel-errors"
         - "zitadel-auth"
   services:
@@ -141,6 +155,9 @@ http:
         servers:
           - url: "http://hub:8080"
   middlewares:
+    no-encoded-slash:
+      encodedCharacters:
+        allowEncodedSlash: false
     zitadel-auth:
       forwardAuth:
         address: "http://oauth2-proxy:4180/oauth2/auth"
