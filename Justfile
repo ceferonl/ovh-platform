@@ -5004,7 +5004,8 @@ azure-up: chart-deps
 		if [ "$attempt" -eq "$attempts" ]; then echo "https://auth.$domain does not answer with a trusted certificate" >&2; exit 1; fi
 		sleep 15
 	done
-	uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind {{namespace}} "$domain"
+	# With entra.secrets in $cfg, oidc-kind also adds the IdP Microsoft. Add the redirect URI of the domain in Entra first.
+	uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind {{namespace}} "$domain" "$cfg"
 	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-demo-accounts "$cfg/azure"
 
 # Tear down the Azure testrun, also after a failed azure-up, and fail when a resource is left.

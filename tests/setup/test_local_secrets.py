@@ -3,6 +3,7 @@
 import base64
 import itertools
 import json
+import logging
 import re
 import shutil
 import stat
@@ -776,6 +777,116 @@ def test_entra_idp_rerun_writes_nothing() -> None:
     local_secrets.ensure_entra_idp(zitadel.admin, ENTRA)
 
     assert zitadel.writes == []
+
+
+class _KindOidc:
+    """Fake cluster side of ensure_kind_oidc, with the OIDC client already stored."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.zitadel = FakeDemoZitadel()
+        self.admin_calls: list[tuple[str, str]] = []
+        self.rolled: list[tuple[str, ...]] = []
+        stored = {"client-id": "c1", "client-secret": "s1", "pat": "pat1\n"}
+        monkeypatch.setattr(local_secrets, "_read_secret", lambda _ns, _name: {"data": {}})
+        monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_a: self.zitadel.management)
+        monkeypatch.setattr(local_secrets, "gated_hosts", lambda _ns: HOSTS)
+        monkeypatch.setattr(local_secrets, "secret_value", lambda _ns, _name, key: stored.get(key))
+        monkeypatch.setattr(local_secrets, "provision_oidc", lambda *_a: None)
+        monkeypatch.setattr(local_secrets, "roll_oauth2_proxy", lambda *a: self.rolled.append(a))
+        monkeypatch.setattr(local_secrets, "zitadel_admin_api", self._admin_api)
+
+    def _admin_api(self, domain: str, token: str) -> local_secrets.ZitadelApi:
+        self.admin_calls.append((domain, token))
+        return self.zitadel.admin
+
+
+def test_kind_oidc_sets_entra_idp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With entra.secrets in the folder, oidc-kind adds Microsoft once, also when the client already exists."""
+    kind = _KindOidc(monkeypatch)
+    (tmp_path / "entra.secrets").write_text(ENTRA)
+
+    local_secrets.main(["oidc-kind", "srdp", "example.test", str(tmp_path)])
+
+    assert kind.rolled == [("srdp", "c1", "s1")]
+    assert kind.admin_calls == [("example.test", "pat1")]
+    assert kind.zitadel.idp_body["name"] == "Microsoft"
+    assert kind.zitadel.idp_body["clientSecret"] == "es1"
+    assert kind.zitadel.login_idps == ["idp1"]
+
+    kind.zitadel.writes.clear()
+    local_secrets.main(["oidc-kind", "srdp", "example.test", str(tmp_path)])
+    assert kind.zitadel.writes == []
+
+
+def test_kind_oidc_reports_missing_entra_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without entra.secrets, oidc-kind succeeds and says that Zitadel gets no Entra IdP."""
+    kind = _KindOidc(monkeypatch)
+    caplog.set_level(logging.INFO)
+
+    local_secrets.main(["oidc-kind", "srdp", "example.test", str(tmp_path)])
+
+    assert f"No entra.secrets in {tmp_path}, so Zitadel gets no Entra IdP." in caplog.messages
+    assert kind.admin_calls == []
+    assert kind.rolled == [("srdp", "c1", "s1")]
+
+
+def test_kind_oidc_without_folder_skips_entra(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a secrets folder, oidc-kind never calls the admin API."""
+    kind = _KindOidc(monkeypatch)
+
+    local_secrets.main(["oidc-kind", "srdp", "example.test"])
+
+    assert kind.admin_calls == []
+    assert kind.rolled == [("srdp", "c1", "s1")]
+
+
+def test_kind_oidc_expands_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A folder that starts with ~ is read from the home folder."""
+    kind = _KindOidc(monkeypatch)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "entra.secrets").write_text(ENTRA)
+
+    local_secrets.main(["oidc-kind", "srdp", "example.test", "~"])
+
+    assert kind.zitadel.login_idps == ["idp1"]
+
+
+@pytest.mark.parametrize("key", ["ENTRA_TENANT_ID", "ENTRA_CLIENT_ID_ZITADEL", "ENTRA_CLIENT_SECRET_ZITADEL"])
+@pytest.mark.parametrize("replacement", ["", "{key}=\n"])
+def test_entra_idp_names_a_missing_key(key: str, replacement: str) -> None:
+    """A missing or empty key stops before any call to Zitadel, and the error holds no value."""
+    changed = replacement.format(key=key)
+    lines = [changed if line.startswith(f"{key}=") else line for line in ENTRA.splitlines(keepends=True)]
+    calls: list[tuple[str, str]] = []
+
+    def admin(method: str, path: str, _body: dict | None = None) -> dict:
+        calls.append((method, path))
+        return {}
+
+    with pytest.raises(RuntimeError, match=key) as error:
+        local_secrets.ensure_entra_idp(admin, "".join(lines))
+
+    assert "es1" not in str(error.value)
+    assert calls == []
+
+
+def test_compose_sets_entra_idp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Compose step still adds Microsoft, with the token from admin.pat."""
+    kind = _KindOidc(monkeypatch)
+    env = tmp_path / "deploy" / "docker" / ".env"
+    env.parent.mkdir(parents=True)
+    env.write_text("A=1\n")
+    pat = tmp_path / "deploy" / "zitadel-admin" / "admin.pat"
+    pat.parent.mkdir()
+    pat.write_text("pat2\n")
+    (tmp_path / "entra.secrets").write_text(ENTRA)
+
+    local_secrets.ensure_compose_demo_accounts(env, "example.test", tmp_path)
+
+    assert kind.admin_calls == [("example.test", "pat2")]
+    assert kind.zitadel.login_idps == ["idp1"]
 
 
 def test_compose_demo_accounts_saves_project_and_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
