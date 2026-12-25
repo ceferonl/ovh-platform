@@ -147,8 +147,11 @@ def test_apps_attach_the_catalog_read_only(tmp_path: Path, name: str) -> None:
 
 
 @pytest.mark.parametrize(("env", "days"), [({}, "7"), ({"LAKE_MAINTENANCE_RETENTION_DAYS": "30"}, "30")])
-def test_dagster_code_gets_retention(tmp_path: Path, env: dict[str, str], days: str) -> None:
+def test_dagster_code_gets_retention(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: dict[str, str], days: str
+) -> None:
     """The retention is 7 days unless .env sets it, and the apps with the read-only key do not get it."""
+    monkeypatch.delenv("LAKE_MAINTENANCE_RETENTION_DAYS", raising=False)
     services = render(tmp_path, env)
     assert services["dagster-code"]["environment"]["LAKE_MAINTENANCE_RETENTION_DAYS"] == days
     for name in READERS:
