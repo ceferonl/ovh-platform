@@ -23,6 +23,7 @@ from tests.deploy.chart_schemas import (
     SCHEMA_COPIES,
     SCHEMA_COPIES_DIR,
     external_schemas,
+    helm_template,
     offline_chart,
     offline_env,
     unpack_chart,
@@ -89,7 +90,7 @@ def render(
 
     The Dagster schema refers to definitions on the internet, so only schema_error checks schemas, on a chart that uses the copy in the repo.
     """
-    args = ["helm", "template", "srdp", str(chart), "--namespace", "srdp", "--skip-schema-validation"]
+    args = ["srdp", str(chart), "--namespace", "srdp", "--skip-schema-validation"]
     for values_file in values_files:
         args += ["-f", str(chart / values_file)]
     for set_value in set_values:
@@ -97,9 +98,7 @@ def render(
     for json_value in set_json:
         args += ["--set-json", json_value]
     args += extra_args
-    # Fixed argv, no shell: every argument comes from this test module.
-    result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
-    return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+    return [doc for doc in yaml.safe_load_all(helm_template(*args)) if doc]
 
 
 def find(manifests: list[Manifest], kind: str, name: str) -> Manifest:
@@ -3832,15 +3831,9 @@ def test_chart_entrypoints_refuse_encoded(local: list[Manifest], entrypoint: str
     )
 
 
-def test_old_cert_resolver_key_fails() -> None:
+def test_old_cert_resolver_key_fails(schema_chart: Path) -> None:
     """The subchart schema refuses traefik.certResolver, so an old values file cannot lose its certificates."""
-    args = ["helm", "template", "srdp", str(CHART_DIR), "--set", "traefik.certResolver=le"]
-    # Without the Dagster schema, which refers to the internet.
-    args += ["--set", "dagster.enabled=false"]
-    # Fixed argv, no shell: every argument comes from this test module.
-    result = subprocess.run(args, capture_output=True, text=True, check=False)  # noqa: S603
-    assert result.returncode != 0
-    assert "certResolver" in result.stderr
+    assert "certResolver" in schema_error(schema_chart, set_values=("traefik.certResolver=le",))
 
 
 def test_traefik_crd_knows_encoded_chars() -> None:

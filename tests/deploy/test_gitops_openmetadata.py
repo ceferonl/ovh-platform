@@ -4,14 +4,13 @@ import base64
 import copy
 import re
 import shutil
-import subprocess
 import tempfile
 import tomllib
 from pathlib import Path
 
 import pytest
 import yaml
-from tests.deploy.chart_schemas import external_schemas, unpack_chart
+from tests.deploy.chart_schemas import external_schemas, helm_template, unpack_chart
 from tests.deploy.test_gitops import (
     DEV_MONITORING_SECRETS,
     DOMAIN_ROOT,
@@ -89,17 +88,10 @@ def render_release(env: str, name: str) -> list[dict]:
         set_path(values, ref["targetPath"], FAKE_CHART_VALUES[ref["valuesKey"]])
     chart = spec["chart"]["spec"]
     archive = CHARTS / f"{chart['chart']}-{chart['version']}.tgz"
-    result = subprocess.run(  # noqa: S603
-        ["helm", "template", spec["releaseName"], str(archive), "--namespace", NAMESPACE, "--values", "-"],  # noqa: S607
-        input=yaml.safe_dump(values),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
+    args = [spec["releaseName"], str(archive), "--namespace", NAMESPACE, "--values", "-"]
+    rendered = helm_template(*args, stdin=yaml.safe_dump(values))
     patches = [p for r in spec.get("postRenderers", []) for p in r["kustomize"]["patches"]]
-    rendered = post_render(result.stdout, patches) if patches else result.stdout
-    return [doc for doc in yaml.safe_load_all(rendered) if doc]
+    return [doc for doc in yaml.safe_load_all(post_render(rendered, patches) if patches else rendered) if doc]
 
 
 def post_render(manifests: str, patches: list[dict]) -> str:

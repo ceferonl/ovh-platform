@@ -11,6 +11,7 @@ from typing import NamedTuple
 
 import pytest
 import yaml
+from tests.deploy.chart_schemas import helm_template
 from tests.deploy.hcl import SENSITIVE_OUTPUT_NAME, policy_actions, sensitive_outputs
 from tests.deploy.test_chart import PADC_FILES, PADC_SCALARS, S3_WRITER_ALIASES, find, s3_secret_names
 from tests.deploy.test_gitops import StrictLoader, chart_with_layers, kustomize_build
@@ -306,11 +307,10 @@ def leaf_render(tmp_path_factory: pytest.TempPathFactory, leaf_build: list[dict]
     tmp_path = tmp_path_factory.mktemp("scaleway")
     values_file = tmp_path / "leaf-values.yaml"
     values_file.write_text(json.dumps(leaf_release(leaf_build)["spec"]["values"]))
-    args = ["helm", "template", "srdp", str(chart_with_layers(tmp_path)), "--namespace", "srdp", "-f", str(values_file)]
+    args = ["srdp", str(chart_with_layers(tmp_path)), "--namespace", "srdp", "-f", str(values_file)]
     for scalar in PADC_SCALARS:
         args += ["--set", scalar]
-    result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
-    return [doc for doc in yaml.load_all(result.stdout, Loader=StrictLoader) if doc]
+    return [doc for doc in yaml.load_all(helm_template(*args), Loader=StrictLoader) if doc]
 
 
 def test_scaleway_leaf_render_has_unique_keys(leaf_render: list[dict]) -> None:
