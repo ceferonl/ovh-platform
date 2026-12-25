@@ -152,7 +152,10 @@ icon: lucide/life-buoy
 
 ### The nightly backup fails because the dump failed
 
-- Read the log of the container `dump` with `kubectl logs job/<name> -n srdp -c dump`.
+- First read the log of the container `backup` with `kubectl logs job/<name> -n srdp -c backup`.
+  It holds the messages `the dump failed`, `no dump after` and `the dump has no closing line`.
+- Then read the log of the container `dump` with `kubectl logs job/<name> -n srdp -c dump`.
+  It holds the error of `pg_dumpall`.
 - `the dump failed, see the log of the dump container`: `pg_dumpall` stopped with an error.
   With `password authentication failed`, compare the password of the user `postgres` with the key `password` in `srdp-postgres`.
 - The pod has the status `Evicted`: The dump or one data file was larger than the work volume.

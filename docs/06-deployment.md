@@ -2415,6 +2415,12 @@ A Job deletes dumps that are `retentionDays` old or older.
 It does this only after its own dump is complete.
 The first good run after an upgrade to this version therefore deletes all dumps of 14 days and older.
 Set `retentionDays` to a whole number of 1 or more.
+The chart refuses any other value.
+
+One dump can take at most 1 hour.
+After 1 hour, the script stops `pg_dumpall` with an error and keeps the old dumps.
+Kubernetes then tries the dump again some times, so the Job can run for several hours before it fails.
+The chart has no setting for this limit.
 
 Make sure that the volume has room for all dumps of the retention period.
 The volume must be larger than `(retentionDays + 2) × the size of one dump`.
@@ -2531,6 +2537,8 @@ Without a new state bucket, the recipe does not work in that project.
 
    The recipe applies the plan without a question.
    The bucket is in region `DE`, outside the region of the cluster.
+   To use another region, set `TF_VAR_backup_region` in `~/.config/platform/ovhcloud.secrets` before the first run.
+   Only the backup bucket uses this variable, so the region of the data bucket stays the same.
    Its OpenTofu state is separate, so `just prod-destroy` keeps the bucket.
    The bucket is in the same OVHcloud project, so it does not protect against the loss of that project.
 2. Create the Secret `srdp-backup-s3-writer` from the outputs `writer_access_key_id` and `writer_secret_access_key`.
@@ -2639,6 +2647,8 @@ kubectl get cronjob srdp-offsite-backup -n srdp -o jsonpath='{.status.lastSucces
 ```
 
 The platform sends no alert for a failed or missed backup.
+Check this time at least once a week.
+The bucket deletes old backups also when no new backup comes, as [Retention period](#retention-period) describes.
 
 #### The keys of the backup bucket
 
@@ -2703,6 +2713,46 @@ The data of a backup is therefore gone after about two times `retention_days`.
 OVHcloud does this cleanup asynchronously, so the data can stay longer.
 Count on this longer period for personal data and for the costs.
 
+**Warning:** The bucket deletes by age only, and it also deletes the last good backup.
+
+- After `retention_days` without a good Job, the bucket has no current backup.
+- After about two times `retention_days` without a good Job, the data of all backups is gone.
+- The period also continues after the loss of the cluster and during the rebuild.
+- An expired folder disappears from a normal listing of the bucket.
+- The platform sends no alert for this.
+
+Check `lastSuccessfulTime` at least once a week, as [See if a backup failed](#see-if-a-backup-failed) shows.
+
+You can read an expired backup as an old version until the bucket deletes that version.
+This command lists each `manifest.json` in the bucket, also of expired backups.
+It uses the key of the owner and needs no folder name.
+
+```bash
+cd deploy/opentofu/ovhcloud/backup
+source ../secrets.sh
+bucket="$(tofu output -raw bucket)"
+endpoint="https://$(tofu output -raw s3_host)"
+region="$(tofu output -raw s3_region)"
+key_id="$(tofu output -raw access_key_id)"
+secret="$(tofu output -raw secret_access_key)"
+AWS_ACCESS_KEY_ID="$key_id" AWS_SECRET_ACCESS_KEY="$secret" AWS_DEFAULT_REGION="$region" \
+  aws s3api list-object-versions --bucket "$bucket" --endpoint-url "$endpoint" \
+  --query "Versions[?ends_with(Key, 'manifest.json')].[Key,VersionId,IsLatest,LastModified]" --output table
+unset key_id secret
+cd -
+```
+
+The third column shows `True` for a current version and `False` for an old version.
+A folder with only `False` is expired.
+To read its objects, use the versions of that folder, as [The keys of the backup bucket](#the-keys-of-the-backup-bucket) shows.
+
+The volume in the cluster works in another way.
+Its Job deletes old dumps only after a good new dump, so the old dumps stay when each dump fails.
+The volume also stays after `helm uninstall`.
+After a loss of PostgreSQL, a new and empty platform on the same volume also makes good dumps.
+Its Job then deletes your old dumps when they are `retentionDays` old.
+Copy the old dumps to a place outside the cluster before a new platform runs on that volume.
+
 #### What the backup does not hold
 
 - The Secrets of the cluster, also not `login-client`, `iam-admin-pat` and `iam-admin` of Zitadel.
@@ -2753,8 +2803,21 @@ The recipe `just restore-test-check` did steps 19 and 20.
 Nobody has done them by hand on another cluster.
 That run used a backup from before the nightly Job, so nobody has restored from a folder of the nightly Job yet.
 
-First choose the backup folder with the key of the owner of the backup bucket.
+First protect the backups, because the bucket also deletes them during the recovery.
+Do one of these two actions before all other work:
+
+- Raise `TF_VAR_retention_days` in `~/.config/platform/ovhcloud.secrets`, and run `just prod-backup-bucket`.
+  Make the period longer than the age of the backup and the time for the recovery together.
+  A backup that already expired stays an old version after this change.
+- Copy the backup folder to a place outside this bucket, with the key of the owner.
+
+If the old volume with dumps still exists, copy its dumps to a place outside the cluster too.
+[Retention period](#retention-period) gives the reasons.
+Nobody has tested these actions at OVHcloud.
+
+Then choose the backup folder with the key of the owner of the backup bucket.
 Take the newest folder with a `manifest.json` from before the loss.
+The command in [Retention period](#retention-period) lists these folders, also the expired ones.
 List the versions of its objects, as [The keys of the backup bucket](#the-keys-of-the-backup-bucket) shows.
 If an object has two or more versions, use the oldest version of each object in the steps below.
 [What a backup folder holds](#what-a-backup-folder-holds) describes its objects.
@@ -2886,8 +2949,7 @@ The recipes start these modules in the published images.
 The recipe refuses the versions `0.1.0-rc.1` to `0.1.0-rc.7`, because #467 moved modules after these releases.
 It also stops before it creates anything when the registry does not have the version.
 Use a release that contains #422, because older charts do not have the CronJob `srdp-offsite-backup`.
-The recipe `just restore-test-up` does not check this.
-With an older chart, `just restore-test-backup` stops after 30 minutes with `new Jobs: none`.
+With an older chart, `just restore-test-up` stops with `has no offsiteBackup` before it creates anything.
 If there is no such release, [make a release](#make-a-release) first.
 
 The recipes print long output, and a recipe can take 35 minutes.
@@ -2976,12 +3038,13 @@ Then run `just restore-test-down` again.
 
 The recipe `just restore-test-down` can stop with `the project differs from before.json`.
 The file `~/.config/platform/restore-test/before.json` holds the clusters, networks, users and buckets from before the test.
-The recipe compares the whole project with this file, so a change for dev during the test also gives this message.
+The recipe compares the whole project with this file, so any other change during the test also gives this message.
+Examples are a change for dev and a first run of `just prod-backup-bucket`.
 The same change then stops each later run of the recipe.
 
 1. Read each item in the message.
    If an item is an error of an API call, such as `GET /v1/...: status 500`, run `just restore-test-down` again.
-2. Find each other item in the OVHcloud Control Panel, and find out if it belongs to this test or to dev.
+2. Find each other item in the OVHcloud Control Panel, and find out if it belongs to this test.
    The message gives only the ID of a user.
    The API call `GET /v1/cloud/project/<project ID>/user` gives the description of each ID.
    The users of this test have the description `platform restore test`, `platform restore test writer`, `platform DuckLake writer (Dagster)` or `platform DuckLake reader (apps)`.
@@ -2998,7 +3061,8 @@ The same change then stops each later run of the recipe.
       Their name is `platform-dev-integration`, or `srdp-hhs-dev-integration` before the rename of #356.
 
 3. If the item belongs to this test, delete it by hand.
-4. If the item belongs to dev, change `before.json` as the table below shows.
+4. If the item does not belong to this test, change `before.json` as the table below shows.
+   This also applies to the users and the bucket of the nightly backups.
 5. Run `jq . ~/.config/platform/restore-test/before.json`, and correct the file if this gives an error.
 6. Run `just restore-test-down` again.
 
