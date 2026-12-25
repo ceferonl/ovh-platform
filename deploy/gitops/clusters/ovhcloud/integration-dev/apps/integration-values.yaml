@@ -4,7 +4,7 @@ metadata:
   name: integration-chart
   namespace: integration
 spec:
-  version: "0.1.0-rc.8"
+  version: "0.1.0-rc.9"
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
