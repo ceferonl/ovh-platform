@@ -809,7 +809,8 @@ For dev it also makes the network.
 It writes the secrets `integration/network`, `integration/postgres` and `integration/api-address` in Secret Manager.
 For dev, it also writes `integration/gateway-edge` and `integration/gateway-entry` for [the public entry of the gateway](#public-entry-of-the-gateway-on-dev).
 For dev, `integration/network` also has the key `ops-lb-ip`, which [the monitoring of dev](#pad-c-monitoring-on-dev) needs.
-The Flux Kustomization `monitoring` of `integration-dev` reads that key as `OPS_LB_IP`.
+The ExternalSecret `integration-network` reads that key as `OPS_LB_IP`.
+The Flux Kustomization `monitoring` of `integration-dev` uses this variable.
 The Postgres CA has the key `ca-crt`, because the OVHcloud provider of External Secrets reads a dot in a key name as a path.
 Flux then syncs the leaf `deploy/gitops/clusters/ovhcloud/integration-<env>`.
 The ClusterSecretStore in the leaves for stage and prod has the ID `CHANGE_ME_OKMS_ID` until you set the ID of the integration domain in it.
@@ -2114,7 +2115,7 @@ This state was measured on 2026-12-25.
 - Both clusters ran Kubernetes v1.35.11.
 - Dev ran `srdp-chart` `0.1.0-rc.12`, and `integration-dev` ran `integration-chart` `0.1.0-rc.9`.
 - The monitoring was a fresh install, and the release `srdp` was an upgrade.
-- All 15 targets had `up` = 1, also after the restart at 17:06 UTC.
+- All 15 targets had `up` = 1, also after the restart of Prometheus, Loki, Alloy and Grafana at 17:06 UTC.
 - All ExternalSecrets of the monitoring were synced, 5 on dev and 3 on `integration-dev`.
 - Loki had the logs of each running pod of `srdp`.
 - `/grafana/` without a cookie answered HTTP 302 to the login.
@@ -2202,7 +2203,8 @@ The kubelet of MKS has a self-signed certificate on port 10250, which the CA of 
 The jobs `kubelet` and `cadvisor` therefore set `insecure_skip_verify`.
 The base of the integration layer turns on the metrics of the gateway, as Compose does.
 They have the labels `method`, `code` and `path`.
-The gateway makes one series for each requested path ([#567](https://github.com/ceferonl/polder/issues/567), open).
+The gateway makes one series for each requested path.
+Issue [#567](https://github.com/ceferonl/polder/issues/567) tracks this.
 UC3 has 0 replicas while [Kafka](#kafka-on-dev) is off, so the job `uc3-camel` then has no target.
 
 `node-exporter` runs in the pod network.
@@ -2328,7 +2330,7 @@ Each series in a result must have the value 1.
 
 Then check the pods, the logs and the access.
 
-1. Check that all pods in `srdp` are `Running`.
+1. Check that each Deployment in `srdp` is available.
 2. Open the dashboard "SRDP logs per pod" and check that it lists each running pod of `srdp`.
 3. Open `https://dev.hhs.demo-platform.eu/grafana/` without a cookie.
    It must send you to the login.
@@ -2356,24 +2358,24 @@ Then check the pods, the logs and the access.
 ### Panels without data
 
 On 2026-12-25, all four dashboards opened, and the three API panels showed data.
-These panels are empty on dev.
+These panels were empty.
 
-| Panel | Reason |
-|:---|:---|
-| "Postgres connections" | The exporter is off, so there is no `postgres` target ([#564](https://github.com/ceferonl/polder/issues/564)). |
-| The three UC3 panels | [Kafka](#kafka-on-dev) is off, so there is no `uc3-camel` target. |
+| Dashboard | Panel | Reason |
+|:---|:---|:---|
+| `SRDP: platform and host` | "Postgres connections" | The exporter is off, so there is no `postgres` target ([#564](https://github.com/ceferonl/polder/issues/564)). |
+| `Pad D: API gateway` | The three UC3 panels | While [Kafka](#kafka-on-dev) is off, there is no `uc3-camel` target. |
 
 The job `uc3-camel` was not measured with Kafka on.
 
 ### Alloy after a restart
 
 Alloy keeps its read positions in an `emptyDir`.
-A new pod therefore reads the logs of all pods again.
+A new pod therefore reads the logs of all pods in `srdp` again.
 This includes finished Dagster runs.
 Kubernetes keeps their pods for 24 hours, which was about 250 pods on 2026-12-25.
 
 Loki stores a repeated line once.
-Loki refuses a line that is over about one hour older than the newest line of its stream.
+Loki refuses a line that is more than about one hour older than the newest line of its stream.
 Alloy then logs `entry too far behind`.
 You lose no logs, because Loki already has these lines.
 
