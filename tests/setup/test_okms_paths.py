@@ -69,6 +69,7 @@ def test_expected_paths_cover_all_owners() -> None:
         "srdp/srdp-zitadel",
         "srdp/srdp-external-dns",
         "srdp/srdp-entra",
+        "srdp/srdp-dhi-pull",
         "srdp/srdp-postgres",
         "srdp/postgres-ca",
         "srdp/srdp-chart-values",

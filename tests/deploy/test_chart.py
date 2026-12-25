@@ -227,8 +227,8 @@ def _kind_credential_vars(node: object) -> dict[str, set[tuple[str, str]]]:
     return found
 
 
-# Compose services that the chart does not run, with the reason at COMPOSE_ONLY_IMAGES.
-COMPOSE_ONLY_SERVICES = {"node-exporter", "postgres-exporter"}
+# Compose services that the bundled renders do not run, with the reason at COMPOSE_ONLY_IMAGES.
+COMPOSE_ONLY_SERVICES = {"node-exporter", "postgres-exporter", "socket-proxy"}
 
 
 def test_compose_and_kind_feed_vars_alike(
@@ -900,6 +900,7 @@ def test_quarto_runs_hardened() -> None:
 
 MONITORING_WORKLOADS = ("monitoring-prometheus", "monitoring-loki", "monitoring-alloy", "monitoring-grafana")
 GRAFANA_DATASOURCES = REPO_ROOT / "config" / "grafana" / "provisioning" / "datasources"
+GRAFANA_DASHBOARDS = REPO_ROOT / "config" / "grafana" / "dashboards"
 # Every app of ingress-auth.yaml except Grafana, to render the login with Grafana alone.
 LOGIN_APPS = ("marimo", "streamlit", "quarto", "dagster", "api", "duckdbUi", "hub", "marquez")
 
@@ -928,6 +929,46 @@ def test_monitoring_renders_four_parts(local_monitoring: list[Manifest]) -> None
     assert find(local_monitoring, "Role", "monitoring-alloy")
     cluster_roles = [m for m in local_monitoring if m["kind"] in {"ClusterRole", "ClusterRoleBinding"}]
     assert [m for m in cluster_roles if m["metadata"]["name"].startswith("monitoring-")] == []
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_monitoring_remote_write_is_opt_in(*, enabled: bool) -> None:
+    """Prometheus accepts pushed metrics only with monitoring.prometheus.remoteWriteReceiver."""
+    values_files, set_values = RENDERS["local-monitoring"]
+    extra = ("monitoring.prometheus.remoteWriteReceiver=true",) if enabled else ()
+    manifests = render(*values_files, set_values=(*set_values, *extra))
+    [container] = find(manifests, "Deployment", "monitoring-prometheus")["spec"]["template"]["spec"]["containers"]
+    assert ("--web.enable-remote-write-receiver" in container["args"]) is enabled
+
+
+def test_monitoring_ships_compose_dashboards(local_monitoring: list[Manifest]) -> None:
+    """Grafana gets every Compose dashboard with equal content, plus the logs per pod."""
+    data = find(local_monitoring, "ConfigMap", "monitoring-grafana-dashboards")["data"]
+    compose = {path.name: path.read_text() for path in GRAFANA_DASHBOARDS.glob("*.json")}
+    assert {"platform.json", "api-gateway.json", "logs.json"} <= set(compose)
+    assert {name: json.loads(data[name]) for name in compose} == {n: json.loads(t) for n, t in compose.items()}
+    assert set(data) == {*compose, "logs-per-pod.json"}
+
+
+def test_monitoring_dashboard_provider(local_monitoring: list[Manifest]) -> None:
+    """The provider of the chart equals the one of Compose, and its path holds the dashboards."""
+    provider = find(local_monitoring, "ConfigMap", "monitoring-grafana-dashboard-provider")["data"]["dashboards.yml"]
+    source = REPO_ROOT / "config/grafana/provisioning/dashboards/dashboards.yml"
+    assert yaml.safe_load(provider) == yaml.safe_load(source.read_text())
+    [container] = find(local_monitoring, "Deployment", "monitoring-grafana")["spec"]["template"]["spec"]["containers"]
+    mounts = {m["name"]: m["mountPath"] for m in container["volumeMounts"]}
+    assert mounts["dashboards"] == "/var/lib/grafana/dashboards"
+    assert mounts["dashboard-provider"] == "/etc/grafana/provisioning/dashboards"
+
+
+def test_monitoring_logs_per_pod(local_monitoring: list[Manifest]) -> None:
+    """The dashboard srdp-logs-per-pod selects on the Loki label pod, which Alloy sets."""
+    data = find(local_monitoring, "ConfigMap", "monitoring-grafana-dashboards")["data"]
+    dashboard = json.loads(data["logs-per-pod.json"])
+    assert dashboard["uid"] == "srdp-logs-per-pod"
+    assert [v["query"] for v in dashboard["templating"]["list"]] == ["label_values(pod)"]
+    exprs = [t["expr"] for p in dashboard["panels"] for t in p["targets"]]
+    assert exprs == ['sum by (pod) (count_over_time({pod=~"$pod"}[$__auto]))', '{pod=~"$pod"}']
 
 
 def test_monitoring_alloy_reads_its_namespace(local_monitoring: list[Manifest]) -> None:
@@ -967,6 +1008,11 @@ def test_monitoring_runs_hardened(local_monitoring: list[Manifest], name: str) -
     """Only Alloy gets a service account token, because it reads the pod logs."""
     spec = find(local_monitoring, "Deployment", name)["spec"]["template"]["spec"]
     assert spec["automountServiceAccountToken"] is (name == "monitoring-alloy")
+    assert_hardened(spec)
+
+
+def assert_hardened(spec: Manifest) -> None:
+    """Assert the pod and container security context of an SRDP workload."""
     assert spec["securityContext"]["runAsNonRoot"] is True
     assert spec["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
     for container in containers(spec):
@@ -975,6 +1021,73 @@ def test_monitoring_runs_hardened(local_monitoring: list[Manifest], name: str) -
             "readOnlyRootFilesystem": True,
             "capabilities": {"drop": ["ALL"]},
         }
+
+
+PADC_MONITORING = (*PADC_SCALARS, "monitoring.enabled=true")
+PADC_EXPORTER = (*PADC_MONITORING, "monitoring.postgresExporter.enabled=true")
+
+
+@pytest.fixture(scope="module")
+def padc_exporter() -> list[Manifest]:
+    """Render pad C with the monitoring component and the postgres-exporter on."""
+    return render(*PADC_FILES, set_values=PADC_EXPORTER)
+
+
+def setup_table(manifests: list[Manifest]) -> Manifest:
+    """Return the [setup] table that srdp-setup loads."""
+    return tomllib.loads(find(manifests, "ConfigMap", "srdp-setup-config")["data"]["srdp.toml"])["setup"]
+
+
+def test_postgres_exporter_reads_external_db(padc_exporter: list[Manifest]) -> None:
+    """The exporter logs in as monitoring on the managed Postgres and verifies its certificate."""
+    env = pod_env(padc_exporter, "Deployment", "monitoring-postgres-exporter")
+    assert env["DATA_SOURCE_URI"]["value"] == (
+        "pg.example.internal:25432/defaultdb?sslmode=verify-full&sslrootcert=/etc/srdp/postgres-ca/ca.crt"
+    )
+    assert env["DATA_SOURCE_USER"]["value"] == "monitoring"
+    assert env["DATA_SOURCE_PASS"]["valueFrom"]["secretKeyRef"] == {
+        "name": "srdp-postgres-monitoring",
+        "key": "password",
+    }
+    assert scrape_targets(padc_exporter)["monitoring-postgres-exporter:9187"]["job_name"] == "postgres"
+    assert 9187 in service_ports(padc_exporter, "monitoring-postgres-exporter")
+    assert setup_table(padc_exporter)["monitoring_role"] == "monitoring"
+
+
+def test_postgres_exporter_runs_hardened(padc_exporter: list[Manifest]) -> None:
+    """The exporter runs as Compose pins it, hardened, without a token, with the CA mounted."""
+    spec = find(padc_exporter, "Deployment", "monitoring-postgres-exporter")["spec"]["template"]["spec"]
+    assert spec["automountServiceAccountToken"] is False
+    assert_hardened(spec)
+    [container] = spec["containers"]
+    compose = yaml.safe_load((REPO_ROOT / "deploy" / "docker" / "docker-compose.yml").read_text())["services"]
+    assert container["image"] == compose["postgres-exporter"]["image"]
+    assert [m["mountPath"] for m in container["volumeMounts"]] == ["/etc/srdp/postgres-ca"]
+    assert [v["name"] for v in spec["volumes"]] == ["postgres-ca"]
+
+
+@pytest.mark.parametrize("name", [*MONITORING_WORKLOADS, "monitoring-postgres-exporter"])
+def test_monitoring_memory_equals_compose(padc_exporter: list[Manifest], name: str) -> None:
+    """Each part has the memory limit of its service in docker-compose.yml."""
+    compose = yaml.safe_load((REPO_ROOT / "deploy" / "docker" / "docker-compose.yml").read_text())["services"]
+    [container] = find(padc_exporter, "Deployment", name)["spec"]["template"]["spec"]["containers"]
+    limit = compose[name.removeprefix("monitoring-")]["mem_limit"]
+    assert container["resources"]["limits"]["memory"] == f"{limit.removesuffix('m')}Mi"
+
+
+def test_postgres_exporter_off_by_default() -> None:
+    """Without the exporter the chart adds no role, no job and no workload."""
+    manifests = render(*PADC_FILES, set_values=PADC_MONITORING)
+    assert "monitoring-postgres-exporter" not in {m["metadata"]["name"] for m in manifests}
+    assert "postgres" not in {job["job_name"] for job in scrape_targets(manifests).values()}
+    assert "monitoring_role" not in setup_table(manifests)
+
+
+def test_postgres_exporter_needs_external_db() -> None:
+    """validate.yaml refuses the exporter next to the bundled Postgres, which has its own exporter."""
+    values_files, set_values = RENDERS["local-monitoring"]
+    error = render_error(*values_files, set_values=(*set_values, "monitoring.postgresExporter.enabled=true"))
+    assert "monitoring.postgresExporter" in error
 
 
 def test_monitoring_grafana_behind_login(local_monitoring: list[Manifest]) -> None:
@@ -1244,8 +1357,9 @@ def test_every_dockerfile_base_is_pinned_by_digest() -> None:
 
 # The render that runs the images of each Compose profile.
 PROFILE_RENDERS = {"s3": "local-s3", "monitoring": "local-monitoring"}
-# Compose images that the chart does not run. Host metrics in Kubernetes are the
-# operator's, and Postgres metrics come from the Bitnami subchart (zitadel-db.metrics).
+# Compose images that no render of this test runs. Host metrics in Kubernetes are the
+# operator's. The bundled Postgres has the exporter of the Bitnami subchart (zitadel-db.metrics),
+# and the chart runs postgres-exporter only next to an external Postgres.
 # In Kubernetes, Alloy reads the logs with loki.source.kubernetes, without a socket,
 # so the chart needs no HAProxy as socket proxy.
 COMPOSE_ONLY_IMAGES = {"dhi.io/haproxy", "dhi.io/node-exporter", "dhi.io/postgres-exporter"}
@@ -2933,6 +3047,7 @@ RESOURCE_RENDERS = {
         (),
     ),
     "padc": (PADC_FILES, PADC_SCALARS),
+    "padc-monitoring": (PADC_FILES, PADC_EXPORTER),
     "azure": (AZURE_FILES, PADC_SCALARS),
 }
 

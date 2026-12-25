@@ -1,0 +1,51 @@
+# The scrape jobs that are equal on every cluster. The agent reads this file as
+# /etc/prometheus/scrape.d/cluster.yml, through scrape_config_files in prometheus.yml.
+# Write a relabel reference as $1 without braces, because Flux substitutes the form with braces.
+scrape_configs:
+  - job_name: monitoring-agent
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: node
+    scrape_interval: 30s
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [monitoring]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app, __meta_kubernetes_pod_container_port_number]
+        regex: node-exporter;9100
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_node_name]
+        target_label: instance
+
+  # The node role gives the kubelet address and port, and sets instance to the node name.
+  - job_name: kubelet
+    scrape_interval: 30s
+    scheme: https
+    kubernetes_sd_configs:
+      - role: node
+    authorization:
+      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    tls_config:
+      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: kubelet_running_pods|kubelet_volume_stats_(available|capacity)_bytes|kubelet_node_name
+        action: keep
+
+  - job_name: cadvisor
+    scrape_interval: 30s
+    scheme: https
+    metrics_path: /metrics/cadvisor
+    kubernetes_sd_configs:
+      - role: node
+    authorization:
+      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    tls_config:
+      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: container_cpu_usage_seconds_total|container_memory_working_set_bytes|container_network_(receive|transmit)_bytes_total|container_spec_memory_limit_bytes
+        action: keep

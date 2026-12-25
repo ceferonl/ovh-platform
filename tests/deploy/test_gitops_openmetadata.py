@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 from tests.deploy.test_gitops import (
+    DEV_MONITORING_SECRETS,
     DOMAIN_ROOT,
     FAKE_CHART_VALUES,
     GITOPS,
@@ -368,7 +369,7 @@ def test_externalsecrets_cover_padc_scope(env: str) -> None:
     """One ExternalSecret reads srdp/<name> for each Secret with scope padc, and only the key pair is decoded."""
     entries = tomllib.loads(SECRETS_TOML.read_text())["secret"]
     docs = component_docs(env, "ExternalSecret")
-    assert set(docs) == {s["secret"] for s in entries if s.get("scope") == "padc"}
+    assert set(docs) == {s["secret"] for s in entries if s.get("scope") == "padc"} - DEV_MONITORING_SECRETS
     for name, doc in docs.items():
         extract = {"key": f"srdp/{name}"}
         if name == "srdp-openmetadata-jwt":

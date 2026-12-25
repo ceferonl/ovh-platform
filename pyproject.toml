@@ -238,5 +238,8 @@ testpaths = ["tests"]
 pythonpath = ["projects/hr/src", "projects/oeapi/src", "e2e"]
 addopts = ["-ra", "-q", "--strict-config", "--strict-markers", "--import-mode=importlib"]
 xfail_strict = true
+# /tmp can be a tmpfs, where these files count as memory.
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 filterwarnings = ["error"]
 markers = ["integration: check of the integration layer, run by just testset <domain> integratie"]

@@ -25,6 +25,16 @@ if TYPE_CHECKING:
     from srdp.events.model import GoldEventSettings
 
 DOCKER = shutil.which("docker")
+MAX_AUTO_WORKERS = 8
+
+
+@pytest.hookimpl(wrapper=True, optionalhook=True)
+def pytest_xdist_auto_num_workers() -> Generator[None, int, int]:
+    """Cap the workers of ``pytest -n auto``, unless PYTEST_XDIST_AUTO_NUM_WORKERS sets a number."""
+    workers = yield
+    if os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "").isdecimal():
+        return workers
+    return min(workers, MAX_AUTO_WORKERS)
 
 
 @pytest.fixture(autouse=True)

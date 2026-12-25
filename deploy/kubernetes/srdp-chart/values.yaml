@@ -848,12 +848,13 @@ garage:
 # monitoring.retention and have no route. Grafana serves /grafana on
 # global.domain behind the login, with its admin password from the
 # srdp-grafana Secret (key admin-password). Host metrics are the operator's.
-# Postgres metrics need zitadel-db.metrics.enabled: true.
+# Postgres metrics need zitadel-db.metrics.enabled: true or postgresExporter.enabled.
 monitoring:
   enabled: false
   # Prometheus takes it as is, Loki in hours (7d is 168h).
   retention: 7d
   # The same images as docker-compose.yml, tests/deploy checks it.
+  # The memory limits are those of docker-compose.yml, tests/deploy checks it.
   prometheus:
     resources:
       requests:
@@ -868,6 +869,8 @@ monitoring:
       digest: sha256:5b4beb4b7d371c60b08712cc6ec2a548620212421ff49e89fc1ba9cbef1af6be
       pullPolicy: IfNotPresent
     size: 4Gi
+    # Accept metrics that another Prometheus or a collector pushes to /api/v1/write.
+    remoteWriteReceiver: false
   loki:
     resources:
       requests:
@@ -907,6 +910,22 @@ monitoring:
       repository: dhi.io/grafana
       tag: "13.4.0"
       digest: sha256:ff2ab6c569f08e33901de8ecb0976b27889db7705d8f86279f0d940a649ed83c
+      pullPolicy: IfNotPresent
+  # Postgres metrics of an external Postgres, as the monitoring role from the Secret
+  # srdp-postgres-monitoring. The bundled Postgres uses zitadel-db.metrics instead.
+  postgresExporter:
+    enabled: false
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 500m
+        memory: 64Mi
+    image:
+      repository: dhi.io/postgres-exporter
+      tag: "0.21.1"
+      digest: sha256:7a1992143600fe0d8ccebf3281b04ad1956c3b29dc6ed7d8c290f7a3c0a418bd
       pullPolicy: IfNotPresent
 
 # Quarto app
