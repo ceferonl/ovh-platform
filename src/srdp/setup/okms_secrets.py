@@ -3,8 +3,8 @@
 Each Kubernetes Secret from ``deploy/secrets.toml`` is one OKMS secret on ``srdp/<secret>``, with its
 keys as data fields. A value that exists is never replaced. The DNS key, the Entra values and the dhi.io pull
 token come from local files and are overwritten when the stored data differs.
-The OpenTofu paths come as the JSON of the ``okms_secrets`` output on stdin, and each one is written with its
-full data when the stored data differs. Every path is read before the first write, so a failed read writes nothing.
+The OpenTofu paths come on stdin as one JSON object, merged from the outputs ``okms_secrets`` and
+``lake_service_secrets``. Each path is written with its full data when the stored data differs. Every path is read before the first write, so a failed read writes nothing.
 
 Run through ``just padc-secrets <env>``.
 """
@@ -41,16 +41,15 @@ DHI_PATH = "srdp/srdp-dhi-pull"
 DHI_FIELDS = {"username": "DHI_USERNAME", "token": "DHI_TOKEN"}
 TOKEN_URL = "https://www.ovh.com/auth/oauth2/token"  # noqa: S105
 REQUEST_TIMEOUT_SECONDS = 30
+LAKE_SERVICES = ("api", "cbs-example", "duckdb-ui", "hr", "marimo", "streamlit")
 REQUIRED_TOFU_PATHS = frozenset(
-    {
-        "srdp/srdp-postgres",
-        "srdp/postgres-ca",
-        "srdp/srdp-ducklake-s3-writer",
-        "srdp/srdp-ducklake-s3-reader",
-        "srdp/srdp-chart-values",
-    }
+    {"srdp/srdp-postgres", "srdp/postgres-ca", "srdp/srdp-chart-values"}
+    | {f"srdp/srdp-ducklake-s3-{service}" for service in LAKE_SERVICES}
 )
-OPTIONAL_TOFU_PATHS = frozenset({"mesh/routes", "srdp/srdp-hr-cdc"})
+# TODO(#388): only dev still has the shared keys.
+OPTIONAL_TOFU_PATHS = frozenset(
+    {"mesh/routes", "srdp/srdp-hr-cdc", "srdp/srdp-ducklake-s3-writer", "srdp/srdp-ducklake-s3-reader"}
+)
 
 
 class SecretStore(Protocol):
@@ -217,7 +216,7 @@ def read_dhi_file(path: Path) -> dict[str, str]:
 
 
 def read_tofu_secrets(text: str) -> dict[str, dict[str, object]]:
-    """Parse the JSON of the ``okms_secrets`` output into a data map per path.
+    """Parse the merged JSON of the OpenTofu secret outputs into a data map per path.
 
     Args:
         text: The JSON object from path to data.
@@ -232,19 +231,19 @@ def read_tofu_secrets(text: str) -> dict[str, dict[str, object]]:
     try:
         raw = json.loads(text)
     except json.JSONDecodeError as err:
-        msg = "okms_secrets is not valid JSON"
+        msg = "the JSON of okms_secrets and lake_service_secrets is not valid"
         raise ValueError(msg) from err
     if not isinstance(raw, dict):
-        msg = "okms_secrets is not a JSON object"
+        msg = "the JSON of okms_secrets and lake_service_secrets is not an object"
         raise ValueError(msg)  # noqa: TRY004
     unknown = sorted(set(raw) - REQUIRED_TOFU_PATHS - OPTIONAL_TOFU_PATHS)
     missing = sorted(REQUIRED_TOFU_PATHS - set(raw))
     if unknown or missing:
-        msg = f"okms_secrets has unknown paths {unknown} and misses paths {missing}"
+        msg = f"okms_secrets and lake_service_secrets have unknown paths {unknown} and miss paths {missing}"
         raise ValueError(msg)
     for path, data in raw.items():
         if not isinstance(data, dict) or not data or any(value is None for value in data.values()):
-            msg = f"okms_secrets path {path} has no data or a null value"
+            msg = f"OpenTofu path {path} has no data or a null value"
             raise ValueError(msg)
     return raw
 
@@ -399,7 +398,7 @@ def run(
 
 
 def main(argv: list[str]) -> None:
-    """Fill Secret Manager from ``argv``, the ``okms_secrets`` JSON on stdin and the environment.
+    """Fill Secret Manager from ``argv``, the OpenTofu JSON on stdin and the environment.
 
     Args:
         argv: ``[env, dns_file, entra_file, user_file, dhi_file]``.

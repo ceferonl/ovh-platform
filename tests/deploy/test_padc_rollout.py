@@ -17,7 +17,8 @@ STUBS = {
     "exit 0\n",
     "uv": 'echo "uv $* kubeconfig=$KUBECONFIG lake_secret=${PADC_LAKE_SECRET_ACCESS_KEY:+set}" >> "$LOG"\n'
     'case "$*" in *"padc_destroy_pr open"*) echo https://github.com/example/demo/pull/7;; esac\n'
-    '[ -n "$FAIL_MODULE" ] && case "$*" in *"$FAIL_MODULE"*) exit 1;; esac\n'
+    '[ -n "$FAIL_MODULE" ] && [ "${FAIL_BUCKET:-$PADC_LAKE_BUCKET}" = "$PADC_LAKE_BUCKET" ] && '
+    'case "$*" in *"$FAIL_MODULE"*) exit 1;; esac\n'
     "exit 0\n",
     "git": 'echo "git $*" >> "$LOG"\n'
     'case "$1" in\nremote) echo https://github.com/example/demo.git;;\n'
@@ -164,15 +165,22 @@ def test_down_uses_the_env_cluster_and_zone(rollout: Rollout) -> None:
     assert f"srdp.setup.padc_env drain stage stage.hhs.demo-platform.eu {cfg}/ovhcloud-padc-dns.secrets" in line
 
 
+def tofu_output(env: str, name: str) -> str:
+    """Return the call that reads one raw output of an env with the plan account."""
+    return f"just _padc-tofu {env} PLAN output -raw {name}"
+
+
+def bucket_steps(env: str, bucket: str, key: str) -> list[str]:
+    """Return the calls that copy and empty one bucket."""
+    names = (bucket, f"{key}_access_key_id", f"{key}_secret_access_key")
+    return [*(tofu_output(env, name) for name in names), "module padc_lake copy", "module padc_lake empty"]
+
+
 DESTROY_STEPS = [
     "module padc_destroy_pr check",
-    "just _padc-tofu stage PLAN output -raw ducklake_bucket",
-    "just _padc-tofu stage PLAN output -raw s3_host",
-    "just _padc-tofu stage PLAN output -raw s3_region",
-    "just _padc-tofu stage PLAN output -raw ducklake_writer_access_key_id",
-    "just _padc-tofu stage PLAN output -raw ducklake_writer_secret_access_key",
-    "module padc_lake copy",
-    "module padc_lake empty",
+    tofu_output("stage", "s3_host"),
+    tofu_output("stage", "s3_region"),
+    *bucket_steps("stage", "lake_bucket", "lake_owner"),
     "module padc_destroy_pr open",
 ]
 MARKER = "deploy/opentofu/ovhcloud/lakehouse/envs/stage/DESTROY"
@@ -196,11 +204,42 @@ def test_destroy_copies_to_dated_dir(rollout: Rollout) -> None:
     assert re.search(rf"{re.escape(str(rollout.root))}/\.local/share/platform/lake-stage-\d{{8}}T\d{{6}}Z\b", line)
 
 
+def test_destroy_dev_copies_both_buckets(rollout: Rollout) -> None:
+    """On dev the old bucket follows the lake bucket, and the PR opens after both are empty."""
+    (rollout.root / ".config" / "platform" / "ovhcloud-dev.secrets").write_text("TF_VAR_mesh_router=false\n")
+    result = rollout.run("_padc-destroy", "dev")
+    assert result.returncode == 0, result.stderr
+    assert rollout.calls == [
+        "module padc_destroy_pr check",
+        tofu_output("dev", "s3_host"),
+        tofu_output("dev", "s3_region"),
+        *bucket_steps("dev", "lake_bucket", "lake_owner"),
+        *bucket_steps("dev", "ducklake_bucket", "ducklake_writer"),
+        "module padc_destroy_pr open",
+    ]
+    log = (rollout.root / "log").read_text().splitlines()
+    copies = [line.split("padc_lake copy ")[-1] for line in log if "padc_lake copy " in line]
+    first, second = (copy.split()[0] for copy in copies)
+    assert first.endswith("/value-of-lake_bucket")
+    assert second.endswith("/value-of-ducklake_bucket")
+    assert Path(first).parent == Path(second).parent
+
+
+@pytest.mark.parametrize("module", ["padc_lake copy", "padc_lake empty"])
+def test_destroy_dev_names_copy_on_2nd(rollout: Rollout, module: str) -> None:
+    """A failure on the old bucket of dev still says where the copies are."""
+    (rollout.root / ".config" / "platform" / "ovhcloud-dev.secrets").write_text("TF_VAR_mesh_router=false\n")
+    result = rollout.run("_padc-destroy", "dev", FAIL_MODULE=module, FAIL_BUCKET="value-of-ducklake_bucket")
+    assert result.returncode != 0
+    assert "the copy of each bucket is in" in result.stderr
+    assert "module padc_destroy_pr open" not in rollout.calls
+
+
 def test_destroy_hides_lake_key(rollout: Rollout) -> None:
-    """The writer secret never shows in argv or output, and reaches the module as env."""
+    """The owner secret never shows in argv or output, and reaches the module as env."""
     result = rollout.run("_padc-destroy")
     log = (rollout.root / "log").read_text()
-    secret = "value-of-ducklake_writer_secret_access_key"  # noqa: S105  # synthetic test value
+    secret = "value-of-lake_owner_secret_access_key"  # noqa: S105  # synthetic test value
     assert secret not in result.stdout + result.stderr
     assert not [line for line in log.splitlines() if line.startswith("uv ") and secret in line]
     assert "lake_secret=set" in log
@@ -228,7 +267,7 @@ def test_destroy_stops_at_failed_step(rollout: Rollout, module: str, done: int, 
     result = rollout.run("_padc-destroy", FAIL_MODULE=module)
     assert result.returncode != 0
     assert f"_padc-destroy: {step}" in result.stderr
-    assert ("the copy of the bucket is in" in result.stderr) is hint
+    assert ("the copy of each bucket is in" in result.stderr) is hint
     assert rollout.calls == DESTROY_STEPS[:done]
 
 

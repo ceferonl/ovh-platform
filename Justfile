@@ -1931,18 +1931,21 @@ padd-down env:
 	just _padd-tofu "$env" APPLY destroy -input=false -auto-approve
 	echo "integration cluster of $env destroyed. integration/api-address is gone: set TF_VAR_integration_api=false in the secrets file or remove the line, then run just padc-apply $env"
 
-# Pad C: write the generated secrets, the okms_secrets output (read with the plan account), the DNS key, the Entra values and the dhi.io pull token of one environment to its Secret Manager (apply account). An existing generated value stays. An OpenTofu path, the DNS key, the Entra values or the pull token with other data gets a new version.
+# Pad C: write the generated secrets, the outputs okms_secrets and lake_service_secrets (read with the plan account), the DNS key, the Entra values and the dhi.io pull token of one environment to its Secret Manager (apply account). An existing generated value stays. An OpenTofu path, the DNS key, the Entra values or the pull token with other data gets a new version.
 padc-secrets env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
 	okms_secrets=$(just _padc-tofu "$env" PLAN output -json okms_secrets)
+	lake_secrets=$(just _padc-tofu "$env" PLAN output -json lake_service_secrets)
+	# printf is a shell builtin, so no secret reaches argv.
+	tofu_secrets=$(printf '%s\n' "$okms_secrets" "$lake_secrets" | jq -cs add)
 	set -a; . "$secrets"; set +a
 	: "${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}" "${OKMS_REST_ENDPOINT:?OKMS_REST_ENDPOINT missing in $secrets, run padc-access}"
 	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token
-	printf '%s' "$okms_secrets" | PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets" "$cfg/entra.secrets" "$cfg/entra-user.secrets" "$cfg/dhi.secrets"
+	printf '%s' "$tofu_secrets" | PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets" "$cfg/entra.secrets" "$cfg/entra-user.secrets" "$cfg/dhi.secrets"
 
 # Pad C: print each known Secret Manager path of one environment with its current version, without data (apply account).
 padc-secret-paths env:
@@ -4460,7 +4463,8 @@ padc-down env:
 	just _padc-destroy "$env"
 
 # Owner recipe of padc-down: open the destroy PR of lakehouse/envs/<env> for Atlantis (#337).
-# Step 1 stops when a destroy of the env is not finished, or its branch is on origin. Step 2 copies the lake bucket to ~/.local/share/platform. Step 3 empties the bucket. Step 4 opens the PR as the agent App.
+# Step 1 stops when a destroy of the env is not finished, or its branch is on origin. Step 2 copies the lake bucket to ~/.local/share/platform with the key of its owner. Step 3 empties the bucket. Step 4 opens the PR as the agent App.
+# On dev, steps 2 and 3 run again for the old bucket with the writer key, before step 4.
 # Atlantis plans and applies after a comment in the PR. The recipe prints those commands.
 _padc-destroy env:
 	#!/usr/bin/env bash
@@ -4475,16 +4479,24 @@ _padc-destroy env:
 	origin=$(git remote get-url origin) || fail 1 check ""
 	destroy_pr check "$env" "$origin" "$cfg" || fail 1 check ""
 	copy="$HOME/.local/share/platform/lake-$env-$(date -u +%Y%m%dT%H%M%SZ)"
-	bucket=$(just _padc-tofu "$env" PLAN output -raw ducklake_bucket) || fail 2 copy ""
 	s3_host=$(just _padc-tofu "$env" PLAN output -raw s3_host) || fail 2 copy ""
 	region=$(just _padc-tofu "$env" PLAN output -raw s3_region) || fail 2 copy ""
-	key_id=$(just _padc-tofu "$env" PLAN output -raw ducklake_writer_access_key_id) || fail 2 copy ""
-	secret_key=$(just _padc-tofu "$env" PLAN output -raw ducklake_writer_secret_access_key) || fail 2 copy ""
-	export PADC_LAKE_BUCKET="$bucket" PADC_LAKE_ENDPOINT="https://$s3_host" PADC_LAKE_REGION="$region" PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key"
-	lake copy "$copy" || fail 2 copy ""
-	lake empty || fail 3 empty "; the copy of the bucket is in $copy"
+	# Each pair is the output with the bucket name and the prefix of the outputs with its key.
+	pairs="lake_bucket:lake_owner"
+	# TODO(#388): the old bucket of dev goes with module.storage.
+	[ "$env" != dev ] || pairs="$pairs ducklake_bucket:ducklake_writer"
+	kept=""
+	for pair in $pairs; do
+	  bucket=$(just _padc-tofu "$env" PLAN output -raw "${pair%:*}") || fail 2 copy "$kept"
+	  key_id=$(just _padc-tofu "$env" PLAN output -raw "${pair#*:}_access_key_id") || fail 2 copy "$kept"
+	  secret_key=$(just _padc-tofu "$env" PLAN output -raw "${pair#*:}_secret_access_key") || fail 2 copy "$kept"
+	  export PADC_LAKE_BUCKET="$bucket" PADC_LAKE_ENDPOINT="https://$s3_host" PADC_LAKE_REGION="$region" PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key"
+	  lake copy "$copy/$bucket" || fail 2 copy "$kept"
+	  kept="; the copy of each bucket is in $copy"
+	  lake empty || fail 3 empty "$kept"
+	done
 	unset bucket s3_host region key_id secret_key PADC_LAKE_BUCKET PADC_LAKE_ENDPOINT PADC_LAKE_REGION PADC_LAKE_ACCESS_KEY_ID PADC_LAKE_SECRET_ACCESS_KEY
-	url=$(destroy_pr open "$env" "$origin" "$cfg") || fail 4 open "; the copy of the bucket is in $copy"
+	url=$(destroy_pr open "$env" "$origin" "$cfg") || fail 4 open "$kept"
 	case "$env" in prod) atlantis=atlantis-prod;; *) atlantis=atlantis;; esac
 	echo "Destroy PR of $env: $url"
 	echo "Wait for green checks and the plan of Atlantis. Without a plan, comment: $atlantis plan -d deploy/opentofu/ovhcloud/lakehouse/envs/$env"

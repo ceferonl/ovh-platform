@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from srdp.setup.local_secrets import load_secrets
-from srdp.setup.okms_secrets import SKIPPED_SECRETS
+from srdp.setup.okms_secrets import LAKE_SERVICES, SKIPPED_SECRETS
 
 # `tofu init` writes .terraform into a directory of the repo, so the tofu tests share one
 # pytest-xdist worker (`--dist loadgroup` in CI).
@@ -400,6 +400,10 @@ if [ "$1 $2 $3" = "output -json okms_secrets" ]; then
   [ -n "${TOFU_JSON+x}" ] || exit 1
   printf '%s' "$TOFU_JSON"
 fi
+if [ "$1 $2 $3" = "output -json lake_service_secrets" ]; then
+  [ -n "${LAKE_JSON+x}" ] || exit 1
+  printf '%s' "$LAKE_JSON"
+fi
 exit 0
 """
 
@@ -634,6 +638,8 @@ OKMS_SECRETS = f"OKMS_ID=okms-test\nOKMS_REST_ENDPOINT=https://okms.example\nTF_
 
 
 CA_JSON = '{"srdp/postgres-ca":{"ca.crt":"fake-ca"}}'
+LAKE_JSON = '{"srdp/srdp-ducklake-s3-hr":{"key-id":"fake-id","secret":"fake-lake-key"}}'
+SECRET_OUTPUTS = {"TOFU_JSON": CA_JSON, "LAKE_JSON": LAKE_JSON}
 
 
 def install_stub_uv(sandbox: Sandbox) -> None:
@@ -644,24 +650,27 @@ def install_stub_uv(sandbox: Sandbox) -> None:
 
 
 def test_padc_secrets_uses_apply_account(sandbox: Sandbox) -> None:
-    """padc-secrets reads the output with the plan keys and writes with the apply keys, without leaking the value."""
+    """padc-secrets reads both outputs with the plan keys and writes with the apply keys, without leaking a value."""
     install_stub_uv(sandbox)
     sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + OKMS_SECRETS)
-    result = sandbox.just("padc-secrets", "dev", extra_env={**AMBIENT, "TOFU_JSON": CA_JSON})
+    result = sandbox.just("padc-secrets", "dev", extra_env={**AMBIENT, **SECRET_OUTPUTS})
     assert result.returncode == 0, result.stderr
-    (read,) = sandbox.calls("output")
-    assert (read["client"], read["aws"], read["other"]) == (PLAN_ID, PLAN_S3, "|||")
-    assert read["ambient"] == ""
+    reads = sandbox.calls("output")
+    assert len(reads) == 2
+    for read in reads:
+        assert (read["client"], read["aws"], read["other"]) == (PLAN_ID, PLAN_S3, "|||")
+        assert read["ambient"] == ""
     (line,) = [line for line in sandbox.log if "srdp.setup.okms_secrets" in line]
     args, _, stdin = line.partition(" stdin=")
-    assert stdin == CA_JSON
+    assert json.loads(stdin) == {**json.loads(CA_JSON), **json.loads(LAKE_JSON)}
     assert f"{sandbox.cfg}/ovhcloud-padc-dns.secrets" in args
     assert f"{sandbox.cfg}/entra.secrets" in args
     assert f"{sandbox.cfg}/entra-user.secrets" in args
     assert f"{sandbox.cfg}/dhi.secrets" in args
     assert "-m srdp.setup.okms_secrets dev " in args
     assert f"client={APPLY_ID} okms=okms-test other=||| ieso=" in args
-    assert "fake-ca" not in args + result.stdout + result.stderr
+    for value in ("fake-ca", "fake-lake-key"):
+        assert value not in args + result.stdout + result.stderr
 
 
 def test_secret_paths_env_is_apply_only(sandbox: Sandbox) -> None:
@@ -680,20 +689,33 @@ def test_padc_secrets_hides_integration_token(sandbox: Sandbox) -> None:
     install_stub_uv(sandbox)
     secrets = KEYED_SECRETS + OKMS_SECRETS + "TF_VAR_integration_eso_okms_token=eso-integration\n"
     sandbox.write_secrets("ovhcloud-dev.secrets", secrets)
-    result = sandbox.just("padc-secrets", "dev", extra_env={"TOFU_JSON": CA_JSON})
+    result = sandbox.just("padc-secrets", "dev", extra_env=SECRET_OUTPUTS)
     assert result.returncode == 0, result.stderr
     (line,) = [line for line in sandbox.log if "srdp.setup.okms_secrets" in line]
     assert "other=||| ieso= " in line + " "
     assert "eso-integration" not in line
 
 
-def test_padc_secrets_needs_output(sandbox: Sandbox) -> None:
-    """Without the okms_secrets output the recipe fails before the module runs."""
+@pytest.mark.parametrize("missing", ["TOFU_JSON", "LAKE_JSON"])
+def test_padc_secrets_needs_output(sandbox: Sandbox, missing: str) -> None:
+    """Without one of the two secret outputs the recipe fails before the module runs."""
     install_stub_uv(sandbox)
     sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + OKMS_SECRETS)
-    result = sandbox.just("padc-secrets", "dev")
+    outputs = {name: value for name, value in SECRET_OUTPUTS.items() if name != missing}
+    result = sandbox.just("padc-secrets", "dev", extra_env=outputs)
     assert result.returncode != 0
     assert not [line for line in sandbox.log if "srdp.setup.okms_secrets" in line]
+
+
+def test_lake_service_names_agree() -> None:
+    """The Python list, the OpenTofu module and the header of secrets.toml name the same services."""
+    module = (REPO_ROOT / STACK_REL / "lakehouse/modules/storage-per-service/main.tf").read_text()
+    block = re.search(r"^  services = \{\n(.*?)^  \}", module, re.MULTILINE | re.DOTALL)
+    assert block
+    assert sorted(re.findall(r'"([^"]+)"\s*=\s*\{', block.group(1))) == list(LAKE_SERVICES)
+    header = (REPO_ROOT / "deploy/secrets.toml").read_text().split("[[secret]]")[0]
+    for name in LAKE_SERVICES:
+        assert f"srdp-ducklake-s3-{name}" in header
 
 
 def test_padc_access_uses_admin_and_own_state(sandbox: Sandbox) -> None:
