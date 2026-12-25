@@ -2155,8 +2155,10 @@ With `monitoring.postgresExporter.pgMonitor` on `false`, `srdp-setup` creates th
 The exporter then skips the collectors `database` and `wal`.
 The metrics therefore miss the size of the databases and of the WAL.
 The role can read the statistics views.
+Postgres hides the details of the sessions of other roles, such as the query text.
 It cannot connect to a database of the platform.
 `srdp-setup` does not remove a membership that already exists.
+This setup is measured with PostgreSQL 18.7 in a container and not yet on dev.
 
 Dev keeps the exporter off until a chart release has the value `pgMonitor`.
 Dev therefore has no `postgres` target, and the panel "Postgres connections" is empty there ([#564](https://github.com/ceferonl/polder/issues/564)).
