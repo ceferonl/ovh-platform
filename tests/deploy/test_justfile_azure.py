@@ -115,6 +115,7 @@ def write_stubs(stub_dir: Path) -> None:
         stub_dir / "helm",
         'echo "helm $*" >> "$STUB_LOG"\n'
         'case "$1 $2 $3" in "upgrade --install srdp") printf \'%s\\n\' "$@" > "$STUB_HELM_SRDP" ;; esac\n'
+        'if [ "$1" = package ]; then find -L "$2/files" -name "*.json" | sed "s|^$2/|packaged |" >> "$STUB_LOG"; fi\n'
         'case "$1 $2" in "get values") printf \'{"global":{"domain":"%s"}}\\n\' "$STUB_DOMAIN" ;; esac\n'
         "exit 0\n",
     )
@@ -366,6 +367,16 @@ def test_azure_up_pins_released_images(stubs: Stubs) -> None:
     assert all(line.endswith(f" {version}") for line in pins)
     assert not any(f"pin-chart {CHART}" in line for line in pins)
     assert Path(helm_srdp_argv(stubs)[3]).name == f"srdp-chart-{version}.tgz"
+
+
+def test_azure_up_packages_dashboards(stubs: Stubs) -> None:
+    """The chart copy that helm package reads holds every dashboard as a readable file."""
+    lines = run_ok(stubs, "azure-up")
+    packaged = {line.removeprefix("packaged ") for line in lines if line.startswith("packaged ")}
+    files = REPO_ROOT / CHART / "files"
+    expected = {f"files/dashboards/{p.name}" for p in (REPO_ROOT / "config/grafana/dashboards").glob("*.json")}
+    expected |= {f"files/dashboards-kubernetes/{p.name}" for p in (files / "dashboards-kubernetes").glob("*.json")}
+    assert packaged == expected
 
 
 def test_azure_up_sets_domain_paths(stubs: Stubs) -> None:

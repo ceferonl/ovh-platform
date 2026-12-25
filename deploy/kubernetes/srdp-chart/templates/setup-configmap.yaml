@@ -14,11 +14,15 @@ Garage step's secrets come in as SETUP_GARAGE__* env vars, see setup-job.yaml.
 {{- if and .Values.hrSource.enabled (not $hasHr) }}
 {{- $databases = append (deepCopy $databases) (dict "name" "hr" "role" "hr" "ducklake_catalog" false) }}
 {{- end }}
+{{- $setup := dict "manage_databases" .Values.setup.manageDatabases "databases" $databases "garage" $garage }}
+{{- if and .Values.monitoring.enabled .Values.monitoring.postgresExporter.enabled }}
+{{- $_ := set $setup "monitoring_role" "monitoring" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: srdp-setup-config
 data:
   srdp.toml: |
-{{ toToml (dict "setup" (dict "manage_databases" .Values.setup.manageDatabases "databases" $databases "garage" $garage)) | indent 4 }}
+{{ toToml (dict "setup" $setup) | indent 4 }}
 {{- end }}
