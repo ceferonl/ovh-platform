@@ -4,7 +4,7 @@ metadata:
   name: srdp
   namespace: srdp
 spec:
-  version: "0.1.0-rc.13"
+  version: "0.1.0-rc.14"
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
