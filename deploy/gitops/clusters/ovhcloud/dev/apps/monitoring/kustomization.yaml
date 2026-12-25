@@ -15,6 +15,10 @@ configMapGenerator:
       - prometheus.yml
 patches:
   - path: srdp-values.yaml
+  - path: srdp-affinity.yaml
+    target:
+      kind: HelmRelease
+      name: srdp
   - path: traefik-private-middleware.yaml
     target:
       kind: HelmRelease

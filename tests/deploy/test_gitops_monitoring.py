@@ -22,6 +22,7 @@ from tests.deploy.test_gitops import (
     render_release,
     selects,
 )
+from tests.deploy.test_gitops_openmetadata import post_render
 
 MONITORING_BASE = GITOPS / "monitoring/base"
 WORKLOADS = [("Deployment", "monitoring-agent"), ("DaemonSet", "node-exporter")]
@@ -308,6 +309,26 @@ def test_dev_component_renders_with_chart(tmp_path: Path) -> None:
     hardened = [s for s in specs.values() if any(c["image"].startswith("dhi.io/") for c in containers(s))]
     assert hardened
     assert all({"name": "dhi-pull"} in s["imagePullSecrets"] for s in hardened)
+
+
+def test_dev_monitoring_prefers_another_node(tmp_path: Path) -> None:
+    """After the postRenderers, only the four monitoring Deployments prefer a node without the search index."""
+    release = find(dev_apps(), "HelmRelease", "srdp")
+    patches = [p for r in release["spec"]["postRenderers"] for p in r["kustomize"]["patches"]]
+    assert {"srdp-traefik", "srdp-dagster-user-deployments-hr"} <= {p["target"]["name"] for p in patches}
+    rendered = yaml.safe_dump_all(render_release(release, tmp_path))
+    specs = dict(pod_specs([d for d in yaml.safe_load_all(post_render(rendered, patches)) if d]))
+    rule = {
+        "weight": 100,
+        "podAffinityTerm": {
+            "topologyKey": "kubernetes.io/hostname",
+            "labelSelector": {"matchLabels": {"app.kubernetes.io/instance": "openmetadata-search"}},
+        },
+    }
+    expected = {"podAntiAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [rule]}}
+    monitoring = {f"monitoring-{part}" for part in ("prometheus", "loki", "alloy", "grafana")}
+    assert {name: specs[name].get("affinity") for name in monitoring} == dict.fromkeys(monitoring, expected)
+    assert not [n for n, s in specs.items() if n not in monitoring and "openmetadata-search" in str(s.get("affinity"))]
 
 
 def test_dev_write_route_is_exact_and_private() -> None:

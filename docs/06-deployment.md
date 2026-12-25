@@ -2125,6 +2125,10 @@ The operator part runs in the namespace `monitoring` and reads the nodes.
 | `monitoring-agent`, a Prometheus in agent mode | `deploy/gitops/monitoring/base` | dev and `integration-dev` |
 | `node-exporter`, one pod on each node | `deploy/gitops/monitoring/base` | dev and `integration-dev` |
 
+Prometheus, Loki, Alloy and Grafana prefer a node without the search index of OpenMetadata.
+The node of the search index has little free memory.
+When there is no other node, the four pods start on the same node as the search index.
+
 The Kustomize component `deploy/gitops/clusters/ovhcloud/dev/apps/monitoring` sets the chart values of dev.
 It also adds the secrets, the write route, the NetworkPolicies and the agent of dev.
 The folder `deploy/gitops/clusters/ovhcloud/integration-dev/monitoring` holds the agent of the integration cluster.
