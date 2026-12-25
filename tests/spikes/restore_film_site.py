@@ -1,15 +1,19 @@
 """A fake login page, API and Dagster, and a state directory, for the browser tests of the recovery test video."""
 
 import base64
-from collections.abc import Callable
+import os
+import shutil
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
-from playwright.sync_api import Browser, BrowserContext, Route
-from record_platform import browser_context
+import pytest
+from playwright.sync_api import Browser, BrowserContext, Route, sync_playwright
+from record_platform import browser_context, launch
 from rt_report import STEPS
 from rt_stand import Stand
 from rt_state import Phase, RunState, StateStore, write_private
@@ -111,6 +115,18 @@ class Site:
                 status = self._status_of[value]
                 return httpx.Response(status, json={"items": PERSONS} if status == HTTPStatus.OK else {})
         return httpx.Response(HTTPStatus.NOT_FOUND)
+
+
+@contextmanager
+def film_browser(home: Path) -> Iterator[Browser]:
+    """Start the full Chromium with a home folder that it can write to; skip the test without the tools of the film."""
+    with sync_playwright() as playwright:
+        found = Path(playwright.chromium.executable_path).exists()
+        if not (found and shutil.which("ffmpeg") and shutil.which("ffprobe")):
+            pytest.skip("needs the Chromium of Playwright, ffmpeg and ffprobe")
+        browser = launch(playwright.chromium, {**os.environ, "HOME": str(home)})
+        yield browser
+        browser.close()
 
 
 def write_state(state_dir: Path, t1: Stand, restored: Stand | None = None) -> None:

@@ -2,7 +2,6 @@
 
 import importlib
 import json
-import os
 import shutil
 import sys
 from collections.abc import Callable, Iterator, Sequence
@@ -11,9 +10,8 @@ from pathlib import Path
 
 import pytest
 from film import FilmMeta, FilmSegment, finish_film
-from playwright.sync_api import Browser, sync_playwright
+from playwright.sync_api import Browser
 from playwright.sync_api import Error as PlaywrightError
-from record_platform import launch
 from secret_guard import SecretGuard, SecretLeakError
 
 # The rt_* modules import each other by plain name, so the tests use the same names.
@@ -60,14 +58,8 @@ def _keep_scene(monkeypatch: pytest.MonkeyPatch, name: str, key: str) -> None:
 
 @pytest.fixture(scope="module")
 def browser(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Browser]:
-    """Start the full Chromium with a home folder that it can write to."""
-    with sync_playwright() as playwright:
-        found = Path(playwright.chromium.executable_path).exists()
-        if not (found and shutil.which("ffmpeg") and shutil.which("ffprobe")):
-            pytest.skip("needs the Chromium of Playwright, ffmpeg and ffprobe")
-        browser = launch(playwright.chromium, {**os.environ, "HOME": str(tmp_path_factory.mktemp("home"))})
+    with site.film_browser(tmp_path_factory.mktemp("home")) as browser:
         yield browser
-        browser.close()
 
 
 @pytest.fixture(scope="module")
