@@ -149,6 +149,9 @@ Read the message with `docker logs srdp-setup` or `kubectl -n srdp logs job/srdp
 | `LAKEKEEPER_ENCRYPTION_KEY is empty, and Lakekeeper needs it.` The message can also name `OPENFGA_PRESHARED_KEY`. | On a new install, run `just docker-secrets`. If Lakekeeper ran before, restore the old encryption key from your backup. |
 | `LAKEKEEPER_AUTHZ_BACKEND is 'allowall', but [setup.lakekeeper] authorization is true in srdp.toml.` | Remove the variable. Only `authorization = false` in `srdp.toml` can turn off the check of privileges. |
 | ``Only `authorization` in [setup.lakekeeper] of srdp.toml decides on this, so remove the variable.`` | Remove `SETUP_LAKEKEEPER__AUTHORIZATION` from the environment. |
+| `DuckLake (...) and the Iceberg warehouse (...) overlap, and each can delete files of the other.` | Change the bucket or the prefix of the format that holds no data yet. In Compose, set `ICEBERG_S3_BUCKET` or `ICEBERG_S3_PREFIX` when you do not use Iceberg. |
+
+The chart refuses such an overlap too, and `helm` then shows the message with the names of the values.
 
 The profiles must come from `COMPOSE_PROFILES`.
 With `docker compose --profile iceberg`, setup does not see the profile and makes no databases, so OpenFGA cannot start.

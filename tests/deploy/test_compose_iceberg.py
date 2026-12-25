@@ -16,6 +16,7 @@ from srdp.io.lake import LakeSettings
 from srdp.io.storage import IcebergS3Settings
 from srdp.setup import lakekeeper as lakekeeper_init
 from srdp.setup.garage import GarageTarget
+from srdp.setup.lake_locations import LakeLocations, check_lake_locations
 from srdp.setup.lakekeeper import LakekeeperInitSettings
 
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="needs docker compose")
@@ -64,13 +65,15 @@ ICEBERG_ENV = {
     **S3_KEYS,
     **ACCOUNTS,
 }
+LAKES = ("DUCKLAKE", "ICEBERG")
 Services = dict[str, Any]
 
 
 @pytest.fixture(autouse=True)
 def _own_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the variables of the host out of each render."""
-    for name in (*PLATFORM_REQUIRED_ENV, *ICEBERG_ENV, "LAKEKEEPER_AUTHZ_BACKEND"):
+    storage = ("DUCKLAKE_STORAGE_BACKEND", *(f"{lake}_S3_{part}" for lake in LAKES for part in ("BUCKET", "PREFIX")))
+    for name in (*PLATFORM_REQUIRED_ENV, *ICEBERG_ENV, *storage, "LAKEKEEPER_AUTHZ_BACKEND"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -243,6 +246,38 @@ def test_setup_sees_profiles_and_authz(tmp_path: Path) -> None:
         assert services[name]["environment"]["LAKEKEEPER_AUTHZ_BACKEND"] == "allowall", name
     for name in ("lakekeeper-migrate", "lakekeeper"):
         assert services[name]["environment"]["LAKEKEEPER__AUTHZ_BACKEND"] == "allowall", name
+
+
+@pytest.mark.parametrize("backend", ["local", "s3"])
+@pytest.mark.parametrize("env", [{}, ICEBERG_ENV], ids=["ducklake", "iceberg"])
+def test_default_places_do_not_overlap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: dict[str, str], backend: str
+) -> None:
+    """Both formats start with the default buckets, on each DuckLake backend, and setup sees both places."""
+    services = render(tmp_path, {**env, "DUCKLAKE_STORAGE_BACKEND": backend})
+    use_env(monkeypatch, services["srdp-setup"])
+
+    locations = LakeLocations()
+    check_lake_locations(locations)
+
+    places = (locations.ducklake and str(locations.ducklake), str(locations.iceberg))
+    assert places == ("s3://ducklake/compose/" if backend == "s3" else None, "s3://iceberg/compose/")
+
+
+@pytest.mark.parametrize("env", [{}, ICEBERG_ENV], ids=["ducklake", "iceberg"])
+def test_setup_refuses_one_shared_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> None:
+    """The bucket of DuckLake for Iceberg is enough to overlap, because both prefixes have the same default."""
+    shared = {"DUCKLAKE_STORAGE_BACKEND": "s3", "ICEBERG_S3_BUCKET": "ducklake"}
+    use_env(monkeypatch, render(tmp_path, {**env, **shared})["srdp-setup"])
+
+    with pytest.raises(ValueError, match="another bucket or prefix"):
+        check_lake_locations(LakeLocations())
+
+
+def test_setup_sees_the_place_of_the_clients(iceberg: Services) -> None:
+    """srdp-setup checks the bucket and the prefix that the clients write to."""
+    for name in ("ICEBERG_S3_BUCKET", "ICEBERG_S3_PREFIX"):
+        assert iceberg["srdp-setup"]["environment"][name] == iceberg["dagster-code"]["environment"][name], name
 
 
 def test_authorization_is_on_by_default(iceberg: Services) -> None:

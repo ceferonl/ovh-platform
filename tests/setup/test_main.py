@@ -164,6 +164,13 @@ ICEBERG_ENV = {
     "OPENFGA_PRESHARED_KEY_SET": "true",
 }
 
+SHARED_BUCKET = {
+    "DUCKLAKE_STORAGE_BACKEND": "s3",
+    "DUCKLAKE_S3_BUCKET": "lake",
+    "ICEBERG_S3_BUCKET": "lake",
+    "ICEBERG_S3_PREFIX": "iceberg",
+}
+
 
 @pytest.mark.parametrize(
     ("changes", "message"),
@@ -180,6 +187,9 @@ ICEBERG_ENV = {
         ({"LAKE_FORMAT": "Iceberg"}, "'ducklake' or 'iceberg'"),
         ({"LAKEKEEPER_ENCRYPTION_KEY_SET": ""}, "LAKEKEEPER_ENCRYPTION_KEY is empty"),
         ({"OPENFGA_PRESHARED_KEY_SET": ""}, "OPENFGA_PRESHARED_KEY is empty"),
+        (SHARED_BUCKET, "another bucket or prefix"),
+        ({**SHARED_BUCKET, "LAKE_FORMAT": "ducklake"}, "another bucket or prefix"),
+        ({**SHARED_BUCKET, "LAKE_FORMAT": "ducklake", "COMPOSE_PROFILES": "s3"}, "another bucket or prefix"),
     ],
 )
 def test_bad_lake_config_stops_setup(

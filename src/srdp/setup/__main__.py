@@ -15,6 +15,7 @@ from srdp.setup.bootstrap import SetupSettings, bootstrap_databases
 from srdp.setup.catalog import check_catalogs, setup_catalogs
 from srdp.setup.config import log_config_error
 from srdp.setup.garage import setup_garage
+from srdp.setup.lake_locations import LakeLocations, check_lake_locations
 from srdp.setup.lakekeeper import (
     check_authz_backend,
     check_garage_step,
@@ -43,6 +44,7 @@ def main() -> None:
             },
         )
         check_authz_backend(settings.lakekeeper, settings.lakekeeper_authz_backend)
+        check_lake_locations(LakeLocations())
         check_catalogs(settings, lake.format)
     except ValueError as exc:
         log_config_error(logger, exc)

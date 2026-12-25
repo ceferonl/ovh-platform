@@ -48,10 +48,15 @@ data:
   {{- if $l.caConfigMap }}
   ICEBERG_CA_CERT_FILE: /etc/srdp/iceberg-ca/ca.pem
   {{- end }}
-  ICEBERG_S3_BUCKET: {{ $l.s3.bucket | quote }}
-  ICEBERG_S3_PREFIX: {{ $l.s3.prefix | quote }}
   ICEBERG_S3_ENDPOINT: {{ $l.s3.endpoint | quote }}
   ICEBERG_S3_URL_STYLE: {{ $l.s3.urlStyle | quote }}
   ICEBERG_S3_REGION: {{ $l.s3.region | quote }}
   ICEBERG_S3_USE_SSL: {{ $l.s3.useSsl | quote }}
+  {{- end }}
+  {{- with .Values.lakekeeper.s3 }}
+  {{- if .bucket }}
+  # Also without Lakekeeper, because srdp-setup compares this place with the one of DuckLake.
+  ICEBERG_S3_BUCKET: {{ .bucket | quote }}
+  ICEBERG_S3_PREFIX: {{ .prefix | quote }}
+  {{- end }}
   {{- end }}

@@ -854,6 +854,7 @@ lakekeeper:
   # The Dagster code locations mount this fixed name (values-iceberg.yaml), so the chart refuses another one.
   caConfigMap: ""
   # The bucket of the warehouse. The Job lakekeeper-init refuses a change of an existing warehouse.
+  # The chart refuses a bucket and prefix that overlap with ducklakeStorage.s3.
   s3:
     bucket: ""
     prefix: ""

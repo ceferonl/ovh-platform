@@ -46,9 +46,15 @@ x-ducklake-reader: &ducklake-reader
   DUCKLAKE_S3_KEY_ID: "${DUCKLAKE_S3_READER_KEY_ID:-}"
   DUCKLAKE_S3_SECRET: "${DUCKLAKE_S3_READER_SECRET:-}"
 
+# The place of the Iceberg warehouse. srdp-setup refuses it when it overlaps with the bucket and prefix of DuckLake.
+x-iceberg-location: &iceberg-location
+  ICEBERG_S3_BUCKET: "${ICEBERG_S3_BUCKET:-iceberg}"
+  ICEBERG_S3_PREFIX: "${ICEBERG_S3_PREFIX:-compose}"
+
 # The Iceberg catalog and the bucket of its warehouse, the same for every client. Only LAKE_FORMAT=iceberg reads them.
 # The CA file replaces the public CAs. The issuer is Traefik, through its alias on the networks app and issuer.
 x-iceberg: &iceberg
+  <<: *iceberg-location
   ICEBERG_CATALOG_URL: http://lakekeeper:8181/catalog
   # Equal to warehouse in [setup.lakekeeper] of srdp.toml.
   ICEBERG_WAREHOUSE: lake
@@ -56,8 +62,6 @@ x-iceberg: &iceberg
   ICEBERG_OAUTH2_TOKEN_URL: "https://auth.${SRDP_DOMAIN:?set it in srdp.toml, use just docker-up}/oauth/v2/token"
   ICEBERG_OAUTH2_SCOPE: "openid urn:zitadel:iam:org:project:id:${LAKEKEEPER_PROJECT_ID:-}:aud"
   ICEBERG_CA_CERT_FILE: /etc/certs/mkcert-root-ca.pem
-  ICEBERG_S3_BUCKET: "${ICEBERG_S3_BUCKET:-iceberg}"
-  ICEBERG_S3_PREFIX: "${ICEBERG_S3_PREFIX:-compose}"
   ICEBERG_S3_ENDPOINT: "${ICEBERG_S3_ENDPOINT:-garage:3900}"
   ICEBERG_S3_URL_STYLE: "${ICEBERG_S3_URL_STYLE:-path}"
   ICEBERG_S3_REGION: "${ICEBERG_S3_REGION:-garage}"
@@ -154,7 +158,7 @@ services:
       SETUP_PASSWORDS__LAKEKEEPER: "${LAKEKEEPER_DB_PASSWORD:-}"
       SETUP_PASSWORDS__OPENFGA: "${OPENFGA_DB_PASSWORD:-}"
       # The catalog keeps the data path it is created with, so this must match the services.
-      <<: *ducklake-storage
+      <<: [*ducklake-storage, *iceberg-location]
       DUCKLAKE_DATA_PATH: /data/ducklake
       # The optional Garage step ([setup.garage] in srdp.toml,
       # src/srdp/setup/garage.py) runs only with SETUP_GARAGE_ENABLED=true,

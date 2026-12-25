@@ -27,10 +27,12 @@ from tests.deploy.test_chart import (
     pod_specs,
     render,
 )
+from tests.setup.test_lake_locations import OVERLAPPING, SEPARATE
 
 from srdp.io.iceberg import IcebergSettings
 from srdp.io.lake import LakeSettings
 from srdp.io.storage import IcebergS3Settings
+from srdp.setup.lake_locations import LakeLocations, check_lake_locations
 from srdp.setup.lakekeeper import LakekeeperInitSettings
 
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="needs helm")
@@ -38,6 +40,7 @@ pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="needs helm
 PROJECT_ID = "405432919381773573"
 ISSUER = "https://auth.srdp.localhost"
 CA_FILE = "/etc/srdp/iceberg-ca/ca.pem"
+PLACE = ("bucket", "prefix")
 CODE_LOCATIONS = (CODE_LOCATION, HR_LOCATION)
 CLIENTS = {**dict.fromkeys(CATALOG_APPS, "reader"), **dict.fromkeys(CODE_LOCATIONS, "writer")}
 WAIT = "wait-for-lakekeeper-init"
@@ -113,7 +116,7 @@ def main_env(manifests: list[Manifest], name: str) -> dict[str, str]:
 def use_env(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> None:
     """Give this process this environment, without any lake setting of the host."""
     for name in os.environ:
-        if name.startswith(("ICEBERG_", "LAKE_", "LAKEKEEPER_")):
+        if name.startswith(("DUCKLAKE_", "ICEBERG_", "LAKE_", "LAKEKEEPER_")):
             monkeypatch.delenv(name)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -152,6 +155,58 @@ def test_chart_refuses_iceberg_without_s3(setting: str) -> None:
     """Each S3 setting without a value fails to render, by its own name."""
     error = render_error((*ICEBERG_VALUES, f"lakekeeper.s3.{setting}="))
     assert f"lakekeeper.enabled needs lakekeeper.s3.{setting}" in error
+
+
+def shared_values(case: tuple[str, ...]) -> tuple[str, ...]:
+    """Return the values of a chart with DuckLake on S3 and these places: bucket and prefix of DuckLake and Iceberg."""
+    names = ("ducklakeStorage.s3.bucket", "ducklakeStorage.s3.prefix", "lakekeeper.s3.bucket", "lakekeeper.s3.prefix")
+    external = ("backend=s3", "s3.endpoint=s3.example.test", "s3.region=gra", "s3.urlStyle=path")
+    return (
+        *(f"ducklakeStorage.{value}" for value in external),
+        *(f"{name}={value}" for name, value in zip(names, case, strict=True)),
+    )
+
+
+@pytest.mark.parametrize("case", OVERLAPPING)
+def test_chart_refuses_overlapping_places(case: tuple[str, ...]) -> None:
+    """The chart refuses the same places as srdp-setup, and names the values of both."""
+    error = render_error((*ICEBERG_VALUES, *shared_values(case)))
+    assert "another bucket or prefix" in error
+    assert all(f"{table}.{part}" in error for table in ("ducklakeStorage.s3", "lakekeeper.s3") for part in PLACE)
+
+
+@pytest.mark.parametrize(
+    ("files", "values"),
+    [(ICEBERG_FILES, (*ICEBERG_VALUES, "lake.format=ducklake")), (("values.yaml",), ())],
+    ids=["lakekeeper-on", "lakekeeper-off"],
+)
+def test_chart_refuses_overlap_on_ducklake(files: tuple[str, ...], values: tuple[str, ...]) -> None:
+    """The clients on DuckLake can still delete the files of a configured warehouse."""
+    assert "another bucket or prefix" in render_error((*values, *shared_values(OVERLAPPING[0])), files=files)
+
+
+@pytest.mark.parametrize("case", SEPARATE)
+def test_chart_allows_separate_places(monkeypatch: pytest.MonkeyPatch, case: tuple[str, ...]) -> None:
+    """Separate places render, and srdp-setup in the chart sees both and agrees."""
+    use_env(monkeypatch, main_env(render_iceberg(*shared_values(case)), "srdp-setup"))
+
+    locations = LakeLocations()
+    check_lake_locations(locations)
+
+    assert locations.ducklake == case[:2]
+    assert locations.iceberg == case[2:]
+
+
+def test_setup_sees_a_warehouse_without_lakekeeper(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The place of a warehouse reaches srdp-setup too when Lakekeeper is off."""
+    use_env(monkeypatch, main_env(render("values.yaml", set_values=shared_values(SEPARATE[0])), "srdp-setup"))
+    assert LakeLocations().iceberg == SEPARATE[0][2:]
+
+
+@pytest.mark.parametrize("prefix", ["", "dev"])
+def test_chart_allows_ducklake_without_iceberg(prefix: str) -> None:
+    """DuckLake on S3 renders without a warehouse, also on a whole bucket."""
+    assert render("values.yaml", set_values=shared_values(("lake", prefix, "", "")))
 
 
 @pytest.mark.parametrize("value", ["", "4.05432919381773573e+17"])
