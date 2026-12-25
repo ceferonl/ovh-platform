@@ -2192,7 +2192,8 @@ Both clusters refuse direct traffic, so the first steps open break-glass.
    It also removes Kafka and the path `integration/api-address`.
 10. Set `TF_VAR_integration_api=false` in `~/.config/platform/ovhcloud-dev.secrets`.
 11. Run `just padc-apply dev`, and then `just padc-secrets dev`.
-    If the apply ends with an error for the mesh router, follow [Recover a router that did not join](11-operator-mesh.md#recover-a-router-that-did-not-join).
+    If the apply ends with an error for the mesh router, use [the dev route section](#dev-temporary-route-through-the-demo-project).
+    Do steps 2 and 3 of "After a new mesh router" there, before you run `just padc-secrets dev`.
 12. Do steps 4 and 5 again, so that Atlantis also gets `TF_VAR_integration_api=false`.
     The plan can also replace `terraform_data.headscale_files`, because the routes of dev can change.
 13. Run `just padc-down dev`.
@@ -2241,12 +2242,39 @@ Do not open the pull request before the destroy of dev is complete.
    The new plan then holds only the addresses that are left.
 9. Run `just padc-dns-key-check`.
    It must exit with code 0.
-10. Run `headscale nodes list` on the Headscale VM.
+10. Check that the new names resolve.
+    Repeat the commands until the first shows two name servers and the second shows an address.
+
+    ```bash
+    dig +short NS dev.platform.cefero.nl
+    dig +short atlantis.dev.platform.cefero.nl
+    ```
+
+11. Log in to the Atlantis VM as in step 4, and show the issuer of its certificate.
+    Port 443 is open only to GitHub, so run the command on the VM.
+
+    ```bash
+    openssl s_client -connect 127.0.0.1:443 -servername atlantis.dev.platform.cefero.nl </dev/null 2>/dev/null |
+      openssl x509 -noout -issuer
+    ```
+
+    The issuer must be `Let's Encrypt`.
+    If it is `TRAEFIK DEFAULT CERT`, Traefik asked for the certificate before the DNS or the rights worked.
+    Then do these steps on the VM.
+
+    1. Run `sudo journalctl -u traefik --since "1 hour ago" | grep -i acme`, and read the error.
+       If it shows `rateLimited`, wait until the time after `retry after`.
+    2. Run `sudo systemctl restart traefik` one time.
+    3. Wait one minute, and show the issuer again.
+    4. If the issuer is still wrong, read the new ACME error with the command of the first step.
+       Do not restart Traefik again before you know the cause.
+
+12. Run `headscale nodes list` on the Headscale VM.
     If it shows an old, offline node `atlantis-nonprod`, remove that node.
     Use the steps for the old node in [Build and remove an environment](#pad-c-build-and-remove-an-environment).
-11. Set the webhook URL of the GitHub App `platform-atlantis-nonprod` to `https://atlantis.dev.platform.cefero.nl/events`.
+13. Set the webhook URL of the GitHub App `platform-atlantis-nonprod` to `https://atlantis.dev.platform.cefero.nl/events`.
     The App for prod follows in [#279](https://github.com/ceferonl/polder/issues/279).
-12. Run `just padc-atlantis-probe nonprod`.
+14. Run `just padc-atlantis-probe nonprod`.
 
 ### Build dev with the new names
 
@@ -2254,6 +2282,7 @@ Do not use `just padc-up dev` here, because it stops with a timeout on a new dev
 That recipe waits until each ExternalSecret is ready, except `srdp-oauth2-proxy`.
 The path `integration/gateway-entry` exists only after `just padd-apply dev`.
 The paths of Kafka exist only while Kafka is on.
+Issue [#583](https://github.com/ceferonl/polder/issues/583) tracks the repair of the recipe.
 The steps below do the same work in another order.
 
 1. Open the pull request that removes `DESTROY`, as step 6 of [Destroy through Atlantis](#destroy-through-atlantis) describes.
@@ -2262,6 +2291,8 @@ The steps below do the same work in another order.
    Each answer shows that the new webhook URL works.
 3. Merge the pull request without an apply, and update your checkout of `main`.
 4. Run `just padc-apply dev`.
+   If the apply ends with an error for the mesh router, use [the dev route section](#dev-temporary-route-through-the-demo-project).
+   Do steps 2 and 3 of "After a new mesh router" there, before step 5.
 5. Run `just padc-use-kubeconfig dev`.
 6. Run `just padc-secrets dev`.
 7. Run `just padd-apply dev`, and then `just padd-use-kubeconfig dev`.
@@ -2270,7 +2301,7 @@ The steps below do the same work in another order.
    Steps 8 to 11 follow [Order after path D](11-operator-mesh.md#order-after-path-d).
 9. Run `just padc-apply dev`, and then `just padc-secrets dev`.
    If the apply ends with an error for the mesh router, use [the dev route section](#dev-temporary-route-through-the-demo-project).
-   Do steps 2 and 3 of "After a new mesh router" there.
+   Do steps 2 and 3 of "After a new mesh router" there, before you run `just padc-secrets dev`.
 10. Run `just padc-hub-plan`.
     Check that the plan changes only `terraform_data.headscale_files` and `terraform_data.atlantis_env["nonprod/dev"]`.
 11. Run `just padc-hub-apply`.
@@ -2301,9 +2332,17 @@ The steps below do the same work in another order.
 15. Run `just padc-oidc dev`.
 16. Run `just padc-openmetadata-setup dev`.
 17. Run `just padd-secrets dev`.
-18. Run `just ops-lb-apply dev`.
-19. Run `just padd-netcheck dev`.
-20. If you need Kafka, follow [Turn on Kafka](#turn-on-kafka).
+18. Refresh the ExternalSecret of UC3 on the integration cluster.
+    Step 15 wrote a new client for UC3, and External Secrets reads it only every hour.
+
+    ```bash
+    kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
+      annotate externalsecrets.external-secrets.io integration-uc3 "force-sync=$(date +%s)" --overwrite
+    ```
+
+19. Run `just ops-lb-apply dev`.
+20. Run `just padd-netcheck dev`.
+21. If you need Kafka, follow [Turn on Kafka](#turn-on-kafka).
 
 ### Check dev
 
@@ -2366,7 +2405,7 @@ Before the hub apply of [Change the hub](#change-the-hub), do these steps.
 
 After the hub apply, do these steps in this order.
 
-1. If dev runs with the new names, do [Remove dev with the old names](#remove-dev-with-the-old-names) again.
+1. If any part of dev exists with the new names, do [Remove dev with the old names](#remove-dev-with-the-old-names) again.
    Use the checkout with the new names for it.
    Flux applies the revert directly, so dev must be gone before the revert.
 2. Revert the pull request of #358 on `main`, and use a checkout of that `main`.
@@ -2375,10 +2414,16 @@ After the hub apply, do these steps in this order.
 5. Run `just padc-hub-plan` without `-exclude`.
    Expect the same addresses as in [Change the hub](#change-the-hub).
 6. Run `just padc-hub-apply`.
-7. Restore the old webhook URL of the GitHub App.
-8. Build dev with the steps of [Build dev with the new names](#build-dev-with-the-new-names).
-   The recipes then use the old names.
-9. Join the laptops again with the old login server.
+7. Run `just padc-dns-key-check`.
+   It must exit with code 0.
+8. Do steps 10 and 11 of [Change the hub](#change-the-hub) with the old host names.
+   They check the DNS and the certificate of Atlantis.
+9. Do step 12 of [Change the hub](#change-the-hub), which removes an old node `atlantis-nonprod`.
+10. Restore the old webhook URL of the GitHub App.
+11. Run `just padc-atlantis-probe nonprod`.
+12. Build dev with the steps of [Build dev with the new names](#build-dev-with-the-new-names).
+    The recipes then use the old names.
+13. Join the laptops again with the old login server.
 
 ### Clean up
 
