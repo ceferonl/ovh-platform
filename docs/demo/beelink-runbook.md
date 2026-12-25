@@ -248,13 +248,10 @@ Elk ander verzoek krijgt 403, zie `config/haproxy/socket-proxy.cfg`.
 De proxy logt alleen weigeringen en ongeldige verzoeken.
 Een geweigerd verzoek op `/_ping` zonder versie logt de proxy nooit, ook niet bij `HEAD`.
 
-De proxy geeft de andere containers op `srdp-monitoring` nieuwe leestoegang.
-Vóór deze wijziging bereikte alleen Alloy de container-API.
-Nu kunnen ook Prometheus, Loki, Grafana, node-exporter en postgres-exporter die API lezen, zonder login.
-Ze lezen daarmee de logs en de `inspect`-gegevens van alle containers van de engine.
-Die gegevens bevatten ook omgevingsvariabelen met secrets.
-Dat is de prijs van TCP op een gedeeld netwerk.
-Issue #459 plant een apart netwerk voor alleen de proxy en Alloy.
+De proxy vraagt geen login, en de `inspect`-gegevens van een container tonen zijn omgevingsvariabelen met secrets.
+Sinds #459 zit de proxy daarom alleen op het interne netwerk `srdp-socket`, en Alloy is de enige andere container daarop.
+Alloy zit ook op `srdp-monitoring` om Loki te bereiken.
+De andere containers op `srdp-monitoring` bereiken de proxy niet.
 Starten, stoppen, verwijderen en volumes koppelen kan niet meer via de proxy.
 
 In de basis-Compose draait `socket-proxy` ook als `65532:0`.
