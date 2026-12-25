@@ -37,6 +37,7 @@ dlt = [
 ]
 openlineage = [
     "openlineage-python>=1.53.0",
+    "attrs>=24.1.0",
 ]
 api = [
     "fastapi>=0.115.0",

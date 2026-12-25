@@ -20,13 +20,11 @@ from ps_treatment import treat_page
 from ps_vault import vault_client
 from psycopg2 import sql
 
-from etl.gold import GOLD_SCHEMA
-from etl.ingest import BRONZE_DATASET
-from etl.ods import connect
-from etl.quarantine import QUARANTINE_SCHEMA
-from etl.silver import SILVER_SCHEMA
 from seed.generate import REFERENCE_DATE
+from srdp.io.dlt_ducklake import BRONZE_DATASET
 from srdp.io.lake_dlt import dlt_destination
+from srdp.layers import GOLD_SCHEMA, QUARANTINE_SCHEMA, SILVER_SCHEMA
+from srdp.ods.tables import connect
 
 LAYERS = ("bronze", "silver", "gold", "ods")
 FULL_LOADS = 3

@@ -13,7 +13,7 @@ from types import ModuleType
 import pytest
 import yaml
 
-from etl.cdc import parse_change
+from srdp.cdc import parse_change
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SPIKE = REPO_ROOT / "spikes" / "schema-registry"
