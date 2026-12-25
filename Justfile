@@ -445,6 +445,11 @@ demo-record-viewer:
 demo-record:
 	SRDP_DOMAIN='{{domain}}' PYTHONPATH=projects/hr/src:e2e uv run --group recording --extra api --extra ducklake --extra platform --extra openlineage sh -c 'playwright install chromium && SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" python e2e/record.py'
 
+# Film the whole chain as video 1, with a failed delivery and its recovery (<= 360 s). It wipes the demo data and stops the SFTP receiver for some minutes. Run it through beelink-run.
+# Only Python gets the stack CA, so that uv and the Chromium download keep the system trust store.
+demo-record-full:
+	SRDP_DOMAIN='{{domain}}' PYTHONPATH=projects/hr/src:e2e uv run --group recording --extra api --extra ducklake --extra platform --extra openlineage sh -c 'playwright install chromium && export SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" && exec python e2e/record_full.py'
+
 # Log in as hr-demo through the Microsoft button, check hr-reader in the token and GET /catalog/tables. Run it through beelink-run, see docs/reference/zitadel-entra.md.
 # The env is beelink (default, mkcert CA), dev, stage or prod. A pad C env uses <env>.hhs.<padc_zone> and sets no CA, so Python trusts the system store.
 # Only Python gets the stack CA, so that uv and the Chromium download keep the system trust store.

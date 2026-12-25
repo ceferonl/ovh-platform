@@ -117,8 +117,8 @@ def test_hold_leaves_room_for_segment_tail() -> None:
 
 
 def test_queries_match_draaiboek() -> None:
-    """Q1 to Q5 equal the SQL in the draaiboek, Q4 equals Q1."""
-    for key in ("Q1", "Q2", "Q3", "Q5"):
+    """Q1 to Q5 and Q7 equal the SQL in the draaiboek, Q4 equals Q1."""
+    for key in ("Q1", "Q2", "Q3", "Q5", "Q7"):
         assert " ".join(QUERIES[key].split()) in _draaiboek_sql()
     assert QUERIES["Q4"] == QUERIES["Q1"]
 

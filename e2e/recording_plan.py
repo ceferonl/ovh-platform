@@ -183,6 +183,9 @@ FROM ducklake.silver.hr_employment WHERE employment_id = '100042-1'
 AND modified_at >= {_SINCE_CREATE_TS} ORDER BY modified_at;""",
         "Q4": _Q1,
         "Q5": "SELECT contract_id, rejection_rule FROM ducklake.quarantine.hr_employment ORDER BY contract_id;",
+        "Q7": """\
+SELECT _cdc_op, contract_id, fte, _kafka_offset
+FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _kafka_offset DESC LIMIT 2;""",
     }
 )
 

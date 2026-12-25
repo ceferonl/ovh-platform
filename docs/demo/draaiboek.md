@@ -87,6 +87,7 @@ Voor de stap-id's gelden drie regels.
 - Een nieuwe stap krijgt het volgende nummer in zijn blok.
 
 De korte opname uit #144 dekt DP-1 tot en met DP-5, ML-1 en GW-3.
+[Video 1](videos.md#video-1-de-hele-hr-keten-op-de-beelink) dekt ook SB-1, SB-3, SB-4 en ML-2, en laat DP-5 weg.
 
 Vragen komen na 30:00.
 Loopt een blok uit, dan kort de presentator in deze volgorde in: eerst DP-7, dan GW-4, dan DP-6, dan ML-2.
