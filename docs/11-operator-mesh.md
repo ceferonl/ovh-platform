@@ -42,7 +42,7 @@ The full list is in section 12 of the [path C spec](specs/2026-12-22-pad-c-ovhcl
 
 - Use `<zone>` for the zone above the environments.
   The `padc_zone` variable in the `Justfile` holds the real value.
-- The hub address is `https://mesh.hhs.<zone>`.
+- The hub address is `https://mesh.<zone>`.
 - You need SSH access to the hub VM.
   The key is `~/.config/platform/padc-hub-ssh`.
 - Run each `headscale` command on the hub VM, for example `ssh -i ~/.config/platform/padc-hub-ssh debian@<hub-ip> sudo headscale users list`.
@@ -109,7 +109,7 @@ The operator who applies the hub makes the key.
 4. Send the key to the operator over a private channel.
    The key is for one person.
 5. The operator writes the key to a file with mode 600.
-6. The operator runs `tailscale up --login-server=https://mesh.hhs.<zone> --auth-key=file:<path>` one time.
+6. The operator runs `tailscale up --login-server=https://mesh.<zone> --auth-key=file:<path>` one time.
 7. The operator runs `tailscale set --accept-routes --accept-dns`.
 8. The operator deletes the key file.
 
@@ -125,7 +125,7 @@ Do not change the system `tailscaled`, because that cuts the other tailnet.
 1. Start a second daemon in userspace mode.
    Run `tailscaled --tun=userspace-networking --socket=<socket> --statedir=<state-dir> --socks5-server=localhost:<port>`.
 2. Run each client command with `--socket=<socket>`.
-   For example, run `tailscale --socket=<socket> up --login-server=https://mesh.hhs.<zone> --auth-key=file:<path>`.
+   For example, run `tailscale --socket=<socket> up --login-server=https://mesh.<zone> --auth-key=file:<path>`.
 3. Send traffic through the SOCKS5 port.
    For example, run `kubectl` with the `HTTPS_PROXY` variable set to `socks5h://localhost:<port>`.
 
@@ -146,7 +146,7 @@ The script `scripts/padc-mesh-session.sh` runs one command inside a temporary se
 The host needs `tailscale`, `tailscaled`, `tofu`, `jq`, `curl`, SSH access to the hub and a free port 1055 on `localhost`.
 
 ```bash
-SRDP_DOMAIN=<env>.hhs.<zone> scripts/padc-mesh-session.sh <env> <command> [args...]
+SRDP_DOMAIN=<env>.<zone> scripts/padc-mesh-session.sh <env> <command> [args...]
 ```
 
 The session has its own Headscale user `probe`, with a key that expires after 10 minutes.
@@ -476,7 +476,7 @@ Do these steps after step 11 of [Close break-glass](#close-break-glass), while `
    It must give `No changes`.
 
    ```bash
-   SRDP_DOMAIN=<env>.hhs.<zone> scripts/padc-mesh-session.sh <env> \
+   SRDP_DOMAIN=<env>.<zone> scripts/padc-mesh-session.sh <env> \
      env HTTPS_PROXY=socks5://localhost:1055 just padd-plan <env>
    ```
 
@@ -531,7 +531,7 @@ The session needs `probe` in the ACL, so do steps 1 to 4 of [Close break-glass](
 After the plan, [remove `probe` from the mesh](#remove-probe-from-the-mesh).
 
 ```bash
-SRDP_DOMAIN=<env>.hhs.<zone> scripts/padc-mesh-session.sh <env> \
+SRDP_DOMAIN=<env>.<zone> scripts/padc-mesh-session.sh <env> \
   env HTTPS_PROXY=socks5://localhost:1055 just padc-plan <env>
 ```
 

@@ -183,8 +183,8 @@ Een omgeving van pad C gebruikt dezelfde app-registratie.
 Voeg per omgeving twee eigen redirect-URI's toe.
 `<padc_zone>` is de waarde van de variabele `padc_zone` in de `Justfile`.
 
-- `https://auth.<env>.hhs.<padc_zone>/idps/callback` (Login V2)
-- `https://auth.<env>.hhs.<padc_zone>/ui/login/login/externalidp/callback` (Login V1)
+- `https://auth.<env>.<padc_zone>/idps/callback` (Login V2)
+- `https://auth.<env>.<padc_zone>/ui/login/login/externalidp/callback` (Login V1)
 
 Een testrun op Azure gebruikt dezelfde app-registratie.
 Voeg de twee redirect-URI's voor `auth.<domein>` toe.
@@ -260,7 +260,7 @@ Het recept `entra-check` heeft een argument `env` met de waarden `beelink`, `dev
 De standaard is `beelink`.
 Draai het op de Beelink met `just beelink-run entra-check`.
 Draai het voor een omgeving van pad C met `just entra-check dev` (of `stage` of `prod`).
-Het domein is dan `<env>.hhs.demo-platform.eu` en het recept zet geen eigen CA.
+Het domein is dan `<env>.platform.cefero.nl` en het recept zet geen eigen CA.
 Zet voor pad C `SRDP_PROJECT_ID` op het Zitadel-project-ID van die omgeving.
 Dat ID staat in de ConfigMap `srdp-oeapi` in namespace `srdp`, onder de key `project-id`.
 Anders leest de check het ID uit `deploy/docker/.env`.
