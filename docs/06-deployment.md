@@ -75,6 +75,8 @@ Do not run the recipe again for such a bucket.
 Write the S3 keys of the state user into the secrets file.
 The commands read the bootstrap outputs and replace the two `AWS_*` lines in `~/.config/platform/ovhcloud.secrets`.
 They do not show the keys.
+The commands stop when `~/.config/platform/ovhcloud.secrets` has no `AWS_*` lines.
+Add the two `export AWS_*` lines from `secrets.sh.example` first.
 
 ```bash
 cd deploy/opentofu/ovhcloud/bootstrap
@@ -3397,6 +3399,17 @@ In the live run, MKS left the gateway and the private network of the load balanc
 Both have the name `k8s-cluster-<cluster ID>`.
 Delete the gateway first, and then the private network.
 
+`tofu destroy` can stop with `timeout while waiting kube ... to be DELETED` when the OVHcloud API returns an error 500.
+The cluster can still have the status `DELETING`.
+Wait until the OVHcloud Control Panel no longer shows the cluster.
+Then finish the destroy:
+
+```bash
+(cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu destroy -auto-approve -input=false)
+```
+
+Check that `just prod-state-list` shows nothing.
+
 If you prefer manual commands:
 
 ```bash
@@ -3410,3 +3423,85 @@ kubectl delete pvc --all -n srdp
 cd deploy/opentofu/ovhcloud && source ./secrets.sh
 tofu init -input=false -backend-config=backend.hcl && tofu destroy -auto-approve
 ```
+
+### Remove the state bucket
+
+Keep the state bucket when you want to build the cluster again.
+Remove it only when `just prod-state-list` shows nothing.
+You cannot undo this procedure.
+
+1. Open a shell for this procedure in the repository root.
+   Load the keys and the bootstrap state.
+
+   ```bash
+   umask 077
+   cd deploy/opentofu/ovhcloud/bootstrap
+   source ../secrets.sh
+   tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-bootstrap.tfstate"
+   ```
+
+2. Compare the bucket of the bootstrap state with the bucket of the backend file.
+   The command must print `same bucket`.
+   Stop when it prints nothing.
+
+   ```bash
+   export STATE_BUCKET="$(tofu output -raw state_bucket)" STATE_ENDPOINT="$(tofu output -raw s3_endpoint)" STATE_REGION="$(tofu output -raw s3_region)"
+   grep -qxF "bucket = \"$STATE_BUCKET\"" ~/.config/platform/ovhcloud-backend.hcl && echo "same bucket"
+   ```
+
+3. Delete every object version and every delete marker.
+   The bucket has versioning, so a normal delete leaves the old versions.
+   The script uses the `AWS_*` keys of the state user from `secrets.sh`.
+
+   ```bash
+   uv run --no-project --with 'boto3==1.44.21' python - <<'EOF'
+   import os
+
+   import boto3
+   from botocore.config import Config
+
+   bucket = os.environ["STATE_BUCKET"]
+   config = Config(request_checksum_calculation="when_required", response_checksum_validation="when_required")
+   s3 = boto3.client("s3", endpoint_url=os.environ["STATE_ENDPOINT"], region_name=os.environ["STATE_REGION"], config=config)
+
+
+   def versions():
+       pages = s3.get_paginator("list_object_versions").paginate(Bucket=bucket)
+       return [
+           {"Key": item["Key"], "VersionId": item["VersionId"]}
+           for page in pages
+           for kind in ("Versions", "DeleteMarkers")
+           for item in page.get(kind, [])
+       ]
+
+
+   found = versions()
+   for start in range(0, len(found), 500):
+       s3.delete_objects(Bucket=bucket, Delete={"Objects": found[start : start + 500], "Quiet": True})
+   print("found", len(found), "left", len(versions()))
+   EOF
+   ```
+
+   The last line must end with `left 0`.
+4. Plan the destroy.
+   The plan must show five resources to destroy, and nothing else.
+
+   ```bash
+   tofu plan -destroy -input=false -out="$HOME/.config/platform/state-bucket-destroy.plan"
+   ```
+
+5. Apply that plan.
+
+   ```bash
+   tofu apply -input=false "$HOME/.config/platform/state-bucket-destroy.plan"
+   ```
+
+6. Delete the local files that hold keys or point to the removed bucket.
+
+   ```bash
+   rm -f ~/.config/platform/state-bucket-destroy.plan ~/.config/platform/ovhcloud-backend.hcl
+   rm -f ~/.config/platform/ovhcloud-bootstrap.tfstate ~/.config/platform/ovhcloud-bootstrap.tfstate.backup
+   rm -f .terraform/terraform.tfstate ../.terraform/terraform.tfstate
+   ```
+
+7. Close this shell, because it still holds the keys.
