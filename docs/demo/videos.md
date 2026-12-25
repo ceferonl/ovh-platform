@@ -150,3 +150,38 @@ Neem dan opnieuw op wanneer de machine rustig is.
 | 4 | Een verse installatie op OVHcloud | `video-4-installatie-ovhcloud` | nog niet opgenomen |
 | 5 | De CDC-keten op managed Kafka | `video-5-managed-kafka` | nog niet opgenomen |
 | 6 | Uitval bij Kafka met Strimzi | `video-6-strimzi-uitval` | nog niet opgenomen |
+
+## De video van de hersteltest
+
+Deze video toont het platform vóór het verlies en na het herstel uit een back-up.
+De bestandsnaam is `hersteltest-platform`.
+Je neemt hem op met `just restore-test-film before` en `just restore-test-film after`.
+[Het runbook van de hersteltest](../06-deployment.md#film-the-test) zegt wanneer elk recept kan draaien.
+
+De commando's in beeld staan op een nagemaakte terminalpagina.
+De opname voert die commando's niet uit.
+De uitvoer komt uit de bestanden van de test, en bij de API uit een echt antwoord van de API.
+
+| Deel | Scène | Controle |
+|---|---|---|
+| vóór | titel | geen |
+| vóór | login | een bezoeker zonder sessie krijgt de loginpagina met een leeg veld |
+| vóór | run | Dagster heeft een geslaagde run van de HR-keten |
+| vóór | API | een account zonder rol krijgt 403, en een account met de rol `hr-reader` krijgt 200 met medewerkers |
+| vóór | rijen | geen, de aantallen komen uit het bestand van de back-up |
+| na | verlies | de test heeft het begin en het einde van het opruimen vastgelegd |
+| na | herstel | de test heeft het begin en het einde van elke herstelstap vastgelegd |
+| na | rijen | elke tabel in het bestand van de controle heeft dezelfde rijen en checksum als bij de back-up, en elke laag heeft rijen |
+| na | login | een bezoeker zonder sessie krijgt de loginpagina met een leeg veld |
+| na | run | de laatste geslaagde run van de HR-keten eindigde na het herstel |
+| na | API | dezelfde controle als vóór het verlies |
+| na | slot | geen |
+
+Vóór elk deel logt de opname buiten beeld in met de testgebruiker, en stopt als dat mislukt.
+
+De ondertitels bevatten ook uitspraken zonder controle:
+
+- De data is verzonnen.
+- Het platform draait bij OVHcloud.
+- De back-up staat buiten het cluster en bleef bewaard.
+- Het wachtwoord is hetzelfde als vóór het verlies.
