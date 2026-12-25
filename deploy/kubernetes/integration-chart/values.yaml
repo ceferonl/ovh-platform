@@ -25,8 +25,8 @@ uc3:
   replicas: 0
   oeapiBaseUrl: ""
   caFile: ""
+  # uc3-replay uses this javaOpts and these resources too.
   javaOpts: "-Xmx192m"
-  # uc3-replay uses these resources too.
   resources:
     requests:
       cpu: 50m

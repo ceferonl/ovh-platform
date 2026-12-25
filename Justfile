@@ -2002,6 +2002,9 @@ padd-netcheck env:
 	  containers:
 	    - name: netcheck
 	      image: {{padd_netcheck_image}}
+	      resources:
+	        requests: {cpu: 10m, memory: 32Mi}
+	        limits: {cpu: 200m, memory: 128Mi}
 	      command: ["sleep", "900"]
 	      envFrom:
 	        - secretRef:
@@ -2246,6 +2249,9 @@ padd-kafka-down env:
 	  containers:
 	    - name: slot
 	      image: {{padd_netcheck_image}}
+	      resources:
+	        requests: {cpu: 10m, memory: 32Mi}
+	        limits: {cpu: 200m, memory: 128Mi}
 	      command: ["sleep", "600"]
 	      env:
 	        - {name: PGHOST, valueFrom: {secretKeyRef: {name: integration-db, key: PGHOST}}}
