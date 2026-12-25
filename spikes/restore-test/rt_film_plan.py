@@ -36,6 +36,7 @@ LAYER_NAMES = {
     "lake.silver": "Zilver",
     "lake.gold": "Goud",
     "lake.platinum": "Platina",
+    "lake.quarantine": "Quarantaine",
     "ods": "ODS",
     "hr": "HR-bron",
 }

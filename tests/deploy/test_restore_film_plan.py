@@ -122,10 +122,12 @@ def _row(lines: str, label: str) -> list[str]:
 
 def test_stand_lines_per_layer() -> None:
     """Each layer has a line with its tables and rows, and the last line has the total."""
-    lines = plan.stand_lines(stand(**{"lake.bronze.a": 2, "lake.bronze.b": 3, "ods.x": 4}), None)
+    tables = {"lake.bronze.a": 2, "lake.bronze.b": 3, "lake.quarantine.a": 1, "ods.x": 4}
+    lines = plan.stand_lines(stand(**tables), None)
     assert _row(lines, "Brons") == ["Brons", "2", "5"]
     assert _row(lines, "ODS") == ["ODS", "1", "4"]
-    assert _row(lines.splitlines()[-1], "Totaal") == ["Totaal", "3", "9"]
+    assert _row(lines, "Quarantaine") == ["Quarantaine", "1", "1"]
+    assert _row(lines.splitlines()[-1], "Totaal") == ["Totaal", "4", "10"]
     assert max(map(len, lines.splitlines())) <= 60
 
 
@@ -160,6 +162,7 @@ def test_stand_without_layer_is_refused() -> None:
 def test_restore_lines() -> None:
     """There is one line per restore step, without its prefix and with its duration."""
     lines = plan.restore_lines(STATE).splitlines()
+    assert any(line.startswith("hr en ods vergelijken met de back-up ") for line in lines)
     steps = [step for step in rt_report.STEPS if step[0].startswith("Herstel: ")]
     assert len(lines) == len(steps)
     for line, (name, first, last) in zip(lines, steps, strict=True):

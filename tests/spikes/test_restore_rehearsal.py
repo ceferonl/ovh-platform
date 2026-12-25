@@ -196,7 +196,7 @@ def read_stand(target: dict[str, str]) -> rt_stand.Stand:
     return rt_stand.Stand.model_validate({"taken_at": datetime.now(UTC), "services": services, **json.loads(line)})
 
 
-def dagster_query(url: str, text: str, variables: dict[str, object]) -> dict[str, dict]:
+def dagster_query(url: str, text: str, variables: dict[str, object]) -> dict[str, dict[str, object]]:
     """Ask the GraphQL API of the local Dagster and return its data; fail the test on an error."""
     answer = httpx.post(f"{url}/graphql", json={"query": text, "variables": variables}).raise_for_status().json()
     assert "errors" not in answer, answer["errors"]
@@ -208,10 +208,12 @@ def launch_run(url: str) -> None:
     selector = {"repositoryLocationName": "defs.py", "repositoryName": "__repository__", "jobName": "hr_chain_job"}
     launched = dagster_query(url, LAUNCH_RUN, {"params": {"selector": selector, "runConfigData": {}}})["launchRun"]
     assert launched["__typename"] == "LaunchRunSuccess", launched
+    run = launched["run"]
+    assert isinstance(run, dict)
     status = ""
     deadline = time.monotonic() + DAGSTER_TIMEOUT_S
     while time.monotonic() < deadline:
-        status = dagster_query(url, RUN_STATUS, {"id": launched["run"]["runId"]})["runOrError"]["status"]
+        status = dagster_query(url, RUN_STATUS, {"id": run["runId"]})["runOrError"]["status"]
         if status in {"SUCCESS", "FAILURE", "CANCELED"}:
             break
         time.sleep(0.5)
@@ -222,11 +224,10 @@ def wait_for_dagster(url: str, process: subprocess.Popen[bytes], log: Path) -> N
     """Wait until the web server answers; fail the test when it stops or takes too long."""
     deadline = time.monotonic() + DAGSTER_TIMEOUT_S
     while time.monotonic() < deadline and process.poll() is None:
-        try:
+        with suppress(httpx.TransportError):
             if httpx.get(f"{url}/server_info").is_success:
                 return
-        except httpx.TransportError:
-            time.sleep(0.5)
+        time.sleep(0.5)
     pytest.fail(f"dagster-webserver does not answer: {log.read_text()[-3000:]}")
 
 

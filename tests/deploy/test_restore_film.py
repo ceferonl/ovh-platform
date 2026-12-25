@@ -5,6 +5,7 @@ import json
 import shutil
 import sys
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import pytest
 from film import FilmMeta, FilmSegment, finish_film
 from playwright.sync_api import Browser
 from playwright.sync_api import Error as PlaywrightError
+from record_session import run_tool
 from secret_guard import SecretGuard, SecretLeakError
 
 # The rt_* modules import each other by plain name, so the tests use the same names.
@@ -223,6 +225,64 @@ def test_failed_replace_keeps_before(tmp_path) -> None:
         rt_film.replace_folder(tmp_path / "before-new", tmp_path / "before")
 
     assert (tmp_path / "before" / "run-1.webm").is_file()
+
+
+def _film_clip(path: Path, seconds: int) -> None:
+    """Write a clip of one colour, or an empty file for 0 seconds."""
+    if not seconds:
+        path.touch()
+        return
+    source = f"color=s=320x180:r=5:d={seconds}"
+    run_tool(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", source, "-c:v", "libvpx", "-y", str(path)], 60)
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="needs ffmpeg and ffprobe")
+@pytest.mark.parametrize("seconds", [0, 3], ids=["empty", "shorter-than-subtitles"])
+def test_unusable_segment_keeps_before(tmp_path, monkeypatch, seconds: int) -> None:
+    """A segment that cannot go into the video stops the part, and the earlier part stays as it was."""
+    settings = _settings(tmp_path)
+    site.write_state(settings.state_dir, T1)
+    earlier = settings.state_dir / "film" / "before"
+    earlier.mkdir(parents=True)
+    (earlier / "title-1.webm").write_bytes(b"earlier film")
+    (earlier / "segments.json").write_text("[]", encoding="utf-8")
+    part = _part(settings)
+
+    def film_scenes(_session: object, _shown: object, scenes: Sequence, folder: Path) -> list[FilmSegment]:
+        path = folder / "title-1.webm"
+        _film_clip(path, seconds)
+        return [FilmSegment(path=path, seconds=60, texts=scenes[0].texts, check="title: local page")]
+
+    monkeypatch.setattr(rt_film, "signed_in", lambda *_: nullcontext())
+    monkeypatch.setattr(rt_film, "final_guard", lambda _: SecretGuard({}))
+    monkeypatch.setattr(rt_film, "film_scenes", film_scenes)
+
+    with pytest.raises(plan.FilmCheckError, match=r"title-1\.webm"):
+        rt_film.film_before(settings, None)
+
+    assert _part(settings) == part
+    assert [path.name for path in (settings.state_dir / "film").iterdir()] == ["before"]
+
+
+def test_after_names_before_old(tmp_path) -> None:
+    """A part that an interrupted retake left under the name `before-old` is named with its repair."""
+    (tmp_path / "before-old").mkdir()
+
+    with pytest.raises(plan.FilmCheckError, match=r"[Rr]ename \S*before-old to before"):
+        rt_film.read_before(tmp_path / "before")
+
+
+def test_filled_login_field_stops(settings, outside, monkeypatch) -> None:
+    """A login page that already holds a name stops the film, and the error does not show the name."""
+    monkeypatch.setattr(
+        site, "LOGIN_PAGE", site.LOGIN_PAGE.replace('name="loginName"', 'name="loginName" value="iemand"')
+    )
+    _keep_scene(monkeypatch, "BEFORE_SCENES", "login")
+
+    with pytest.raises(plan.FilmCheckError, match="login") as error:
+        rt_film.film_before(settings, outside)
+
+    assert "iemand" not in str(error.value)
 
 
 def test_changed_stand_stops_before_filming(settings, outside) -> None:

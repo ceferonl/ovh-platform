@@ -3744,6 +3744,8 @@ def test_film_starts_the_recorder(
     assert in_order(world, "get configmap srdp-oeapi", "playwright install chromium", "rt_film.py before")
     env = world.calls[-1].env
     assert env["RESTORE_TEST_PROJECT_ID"] == "project-1"
+    assert env["RESTORE_TEST_DOMAIN"] == rt_state.domain(backed_up.store.load().run_id)
+    assert env["RESTORE_TEST_STATE_DIR"] == str(backed_up.state_dir)
     assert str(REPO_ROOT / "e2e") in env["PYTHONPATH"].split(":")
     assert "The part before is filmed." in caplog.messages
     assert backed_up.store.load().phase == "backed_up"

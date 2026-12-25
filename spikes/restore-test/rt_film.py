@@ -54,10 +54,13 @@ from record_platform import (
 from record_session import (
     LOG_FORMAT,
     SCENES_DIR_NAME,
+    RecordingTooLongError,
     exit_on_stop_signals,
     load_viewer,
     logged_output,
+    media_duration,
     output_dir_for,
+    probe_argv,
     run_tool,
 )
 from recording_plan import RECORDING_LIMIT_SECONDS, RecordingMeta
@@ -90,7 +93,8 @@ from rt_film_plan import (
 from rt_login import VIEWER_FILE
 from rt_stand import Stand
 from rt_state import RunState, StateStore
-from secret_guard import SecretGuard, UnsafeEnvironmentError, check_debug_env, read_env_file
+from secret_guard import MediaReport, SecretGuard, UnsafeEnvironmentError, check_debug_env, read_env_file
+from subtitles import Narration, place_cues
 
 from oeapi import HTTP_OK, NO_ROLE_ACCOUNT, DemoSettings, demo_http_client, fetch_token, load_accounts
 from srdp.orchestration.chain import CHAIN_JOB_NAME
@@ -247,8 +251,14 @@ class RestoreFilm:
 
     def _login(self, scene: PlatformScene) -> list[FilmSegment]:
         guest = self._access.guest
-        check = "login: a guest gets the login page with an empty field"
-        return self._shoot(guest, scene, lambda: show(guest.page, self._dagster_url, LOGIN_NAME_FIELD), check)
+
+        def show_login() -> None:
+            show(guest.page, self._dagster_url, LOGIN_NAME_FIELD)
+            if guest.page.locator(LOGIN_NAME_FIELD).first.input_value(timeout=SCREEN_TIMEOUT_MS):
+                msg = "the field for the login name is not empty"
+                raise FilmCheckError(msg)
+
+        return self._shoot(guest, scene, show_login, "login: a guest gets the login page with an empty field")
 
     def _run(self, scene: PlatformScene) -> list[FilmSegment]:
         page, camera = member = self._access.member
@@ -350,6 +360,29 @@ def final_guard(session: Session) -> SecretGuard:
     return session.guard.with_values(cookie_values(session.member))
 
 
+def check_segments(segments: Sequence[FilmSegment]) -> None:
+    """Check that each file is a video that lasts as long as its subtitles.
+
+    Args:
+        segments: The segments, with the path of each file.
+
+    Raises:
+        FilmCheckError: A file is not a video, is longer than the limit or is shorter than its subtitles.
+    """
+    for segment in segments:
+        try:
+            report = MediaReport.model_validate_json(run_tool(probe_argv(segment.path), TOOL_TIMEOUT_SECONDS))
+            place_cues([Narration(seconds=media_duration(report), texts=segment.texts)])
+        except (RuntimeError, ValueError, RecordingTooLongError) as err:
+            msg = f"the segment {segment.path.name} cannot go into the video: {err}"
+            raise FilmCheckError(msg) from err
+
+
+def _old_folder(target: Path) -> Path:
+    """Return the place of the earlier folder while a new one takes its place."""
+    return target.with_name(f"{target.name}-old")
+
+
 def replace_folder(new: Path, target: Path) -> None:
     """Put a folder in the place of another. After an error the old folder is back in its place.
 
@@ -360,7 +393,7 @@ def replace_folder(new: Path, target: Path) -> None:
     Raises:
         OSError: The new folder cannot take the place.
     """
-    old = target.with_name(f"{target.name}-old")
+    old = _old_folder(target)
     try:
         if target.exists():
             shutil.rmtree(old, ignore_errors=True)
@@ -383,8 +416,12 @@ def read_before(folder: Path) -> list[FilmSegment]:
         The segments, with the path of each file.
 
     Raises:
-        FilmCheckError: There is no such part.
+        FilmCheckError: There is no such part, or only the folder of an interrupted change is left.
     """
+    old = _old_folder(folder)
+    if old.exists() and not folder.exists():
+        msg = f"the part before is missing, but {old.name} holds an earlier one. Rename {old} to {folder.name}"
+        raise FilmCheckError(msg)
     try:
         content = (folder / PART_FILE).read_bytes()
     except FileNotFoundError as err:
@@ -417,7 +454,7 @@ def film_before(settings: FilmSettings, outside: Outside) -> None:
 
     Raises:
         SceneFailedError: A page did not show.
-        FilmCheckError: The platform does not show what the subtitles say.
+        FilmCheckError: The platform does not show what the subtitles say, or a segment cannot go into the video.
         SecretLeakError: A page or the log holds a secret or private data.
     """
     state = StateStore(settings.state_dir / STATE_FILE).load()
@@ -431,6 +468,7 @@ def film_before(settings: FilmSettings, outside: Outside) -> None:
         # The log starts after the login, because the login logs the name of the viewer.
         with removed_on_error(new), logged_output(new):
             segments = film_scenes(session, shown, BEFORE_SCENES, new)
+            check_segments(segments)
             named = [part.model_copy(update={"path": Path(part.path.name)}) for part in segments]
             (new / PART_FILE).write_bytes(SEGMENTS.dump_json(named, indent=2))
             check_log(new, final_guard(session))

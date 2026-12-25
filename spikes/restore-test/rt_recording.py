@@ -10,7 +10,6 @@ from rt_state import Command, require
 
 logger = logging.getLogger(__name__)
 
-# A run without a video does not need them, so they are not in `rt_phases.PROGRAMS`.
 FILM_PROGRAMS = ("ffmpeg", "ffprobe", "git")
 FILM_SCRIPT = "spikes/restore-test/rt_film.py"
 

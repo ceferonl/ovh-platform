@@ -125,8 +125,10 @@ def film_browser(home: Path) -> Iterator[Browser]:
         if not (found and shutil.which("ffmpeg") and shutil.which("ffprobe")):
             pytest.skip("needs the Chromium of Playwright, ffmpeg and ffprobe")
         browser = launch(playwright.chromium, {**os.environ, "HOME": str(home)})
-        yield browser
-        browser.close()
+        try:
+            yield browser
+        finally:
+            browser.close()
 
 
 def write_state(state_dir: Path, t1: Stand, restored: Stand | None = None) -> None:

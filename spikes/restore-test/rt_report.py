@@ -24,7 +24,7 @@ STEPS = (
     ("Herstel: databestanden", "restore_secrets", "restore_lake"),
     ("Herstel: Traefik, PostgreSQL, netwerkcontrole en DNS", "restore_lake", "restore_dns"),
     ("Herstel: dump laden", "restore_dns", "restore_dump"),
-    ("Herstel: hr en ods vergelijken met T1", "restore_dump", "restore_tables"),
+    ("Herstel: hr en ods vergelijken met de back-up", "restore_dump", "restore_tables"),
     ("Herstel: data_path", "restore_tables", "restore_data_path"),
     ("Herstel: rest van het platform", "restore_data_path", "restore_full"),
     ("Herstel: accounts en project-ID", "restore_full", "restore_ended"),
