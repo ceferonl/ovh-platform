@@ -54,6 +54,8 @@ class _Deployment(BaseModel):
 class _Condition(BaseModel):
     type: str
     status: str
+    reason: str = ""
+    message: str = ""
 
 
 class _JobStatus(BaseModel):
@@ -144,11 +146,12 @@ def _await_job(kubectl: Runner, namespace: str, job: str, clock: Clock) -> str:
     while True:
         out = kubectl(["-n", namespace, "get", job, "-o", "json"], None)
         conditions = _JobState.model_validate_json(out).status.conditions
-        true_types = {condition.type for condition in conditions if condition.status == "True"}
-        if "Complete" in true_types:
+        ended = {condition.type: condition for condition in conditions if condition.status == "True"}
+        if "Complete" in ended:
             return kubectl(["-n", namespace, "logs", job], None).decode(errors="replace")
-        if "Failed" in true_types:
-            msg = f"the Kafka access check failed:\n{_log_or_reason(kubectl, namespace, job)}"
+        if failed := ended.get("Failed"):
+            log = _log_or_reason(kubectl, namespace, job)
+            msg = f"the Kafka access check failed ({failed.reason}: {failed.message}):\n{log}"
             raise StackError(msg)
         if clock.monotonic() >= deadline:
             log = _log_or_reason(kubectl, namespace, job)

@@ -260,6 +260,24 @@ def test_stuck_job_ends_at_the_limit(failing: tuple[str, ...]) -> None:
     assert _deleted(kubectl)
 
 
+def test_deadline_shows_the_cause() -> None:
+    """A Job that hit its deadline names the condition, also without a log."""
+    message = "Job was active longer than specified deadline"
+
+    class Expired(FakeKubectl):
+        def __call__(self, argv: Sequence[str], stdin: bytes | None) -> bytes:
+            out = super().__call__(argv, stdin)
+            if argv[2:4] != ["get", JOB]:
+                return out
+            condition = {"type": "Failed", "status": "True", "reason": "DeadlineExceeded", "message": message}
+            return json.dumps({"status": {"conditions": [condition]}}).encode()
+
+    kubectl = Expired(failing=("logs",))
+    with pytest.raises(StackError, match=f"DeadlineExceeded: {message}"):
+        run_access_check_job(kubectl, "srdp", FakeClock())
+    assert _deleted(kubectl)
+
+
 def test_broken_status_still_deletes_job() -> None:
     """A status that cannot be parsed leaves no Job behind."""
 
