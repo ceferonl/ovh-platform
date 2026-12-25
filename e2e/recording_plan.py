@@ -235,7 +235,15 @@ def format_date_nl(day: date) -> str:
     return f"{day.day} {MONTHS_NL[day.month - 1]} {day.year}"
 
 
-def _page(body: str) -> str:
+def local_page(body: str) -> str:
+    """Wrap a body in the shared style of the local pages.
+
+    Args:
+        body: HTML inside the card. The caller escapes its texts.
+
+    Returns:
+        A complete HTML document.
+    """
     return f"""<!doctype html>
 <html lang="nl">
 <head>
@@ -278,7 +286,7 @@ def title_page(meta: RecordingMeta) -> str:
         A complete HTML document.
     """
     esc = html.escape
-    return _page(
+    return local_page(
         "<h1>Eén wijziging door de HR-keten</h1>\n"
         "<p>Synthetische data</p>\n"
         f"<p>{esc(format_date_nl(meta.recorded_on))}</p>\n"
@@ -293,7 +301,7 @@ def closing_page() -> str:
     Returns:
         A complete HTML document.
     """
-    return _page("<h1>Eén bronwijziging, van bron tot API</h1>")
+    return local_page("<h1>Eén bronwijziging, van bron tot API</h1>")
 
 
 def terminal_page(command: str, output: str) -> str:
@@ -307,7 +315,7 @@ def terminal_page(command: str, output: str) -> str:
         A complete HTML document. Both texts are escaped.
     """
     esc = html.escape
-    return _page(f'<pre class="prompt">$ {esc(command)}</pre>\n<pre>{esc(output)}</pre>')
+    return local_page(f'<pre class="prompt">$ {esc(command)}</pre>\n<pre>{esc(output)}</pre>')
 
 
 def _same_number(value: object, expected: Decimal) -> bool:

@@ -7,6 +7,7 @@ Draai `just demo-record` nooit rechtstreeks op de Beelink, want dat omzeilt de l
 Draai het altijd met `just beelink-run demo-record`.
 De presentatie in `demo/presentatie/` gebruikt de opname als terugval en als slide 17.
 [Het draaiboek](draaiboek.md) verwijst naar deze pagina bij TL-1, TL-2 en regel 4 van de terugval.
+[Demovideo's](videos.md) beschrijft de video's met ondertitels en AI-label.
 
 ## Voorwaarden
 

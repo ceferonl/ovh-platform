@@ -16,6 +16,7 @@ from secret_guard import (
     check_media_metadata,
     check_navigation,
     load_known_secrets,
+    private_findings,
     probe_page,
     probe_value,
 )
@@ -397,3 +398,66 @@ def test_media_report_reads_format_duration():
     report = MediaReport.model_validate({"format": {"duration": "12.5", "tags": {}}})
     assert report.format.duration == "12.5"
     assert report.streams == []
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("mail iemand@example.org now", "email"),
+        ("host 10.0.0.1 up", "ipv4"),
+        ("255.255.255.0", "ipv4"),
+        ("€ 12,50", "amount"),
+        ("EUR 0.20", "amount"),
+        ("total: EUR 1.11", "amount"),
+        ("12,50 €", "amount"),
+        ("id " + "0a" * 16, "account id"),
+        ("tenant ID: 12345678-1234-1234-1234-123456789abc", "account id"),
+        ("okmsId\n12345678-1234-1234-1234-123456789abc", "account id"),
+        ("/project/12345678-1234-1234-1234-123456789abc", "account id"),
+        ("reach 10.0.0.1.", "ipv4"),
+        ("...10.0.0.1", "ipv4"),
+        ("10.0.0.1:443", "ipv4"),
+        ("1,11 euro", "amount"),
+        ("12 euro", "amount"),
+        ("€ -12,50", "amount"),
+        ("EUR -1.11", "amount"),
+        ("$ 12.50", "amount"),
+        ("login xx1111111-ovh", "account id"),
+        ("host 2001:db8::1.", "ipv6"),
+        ("[2001:db8:0:1::2]:443", "ipv6"),
+        ("addr:fe80::a:b", "ipv6"),
+        ("2001:db8::1: refused", "ipv6"),
+        ("2001:db8:1:2:3:4:5:6", "ipv6"),
+    ],
+)
+def test_private_values_are_found(text: str, name: str) -> None:
+    """Each kind of private value gives its name and place, and no value."""
+    assert private_findings(text, "p") == [Finding(name, "p")]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1.13.13",
+        "0.1.0-rc.5",
+        "100042-1",
+        "300.1.1.1",
+        "1.2.3.4.5",
+        "commit " + "0a" * 20,
+        "https://dagster.d.test/runs/12345678-1234-1234-1234-123456789abc",
+        "project " + "x" * 60 + " 12345678-1234-1234-1234-123456789abc",
+        "@types/node actions@v4 pkg@1.2.3",
+        "EUROPE 2026",
+        "2026 EUROPE",
+        "$ just demo",
+        "echo $1 $2.",
+        "12:30:45",
+        "x::int and a::int",
+        "std::string",
+        "aa:bb:cc:dd:ee:ff",
+        "europe-ovh",
+    ],
+)
+def test_versions_are_allowed(text: str) -> None:
+    """Versions, row ids, commit hashes and run ids give nothing."""
+    assert private_findings(text, "p") == []
