@@ -492,15 +492,27 @@ Daarna toont hij de inlogpagina, de startpagina, een run van de HR-keten en drie
    )
    ```
 
+   Ga alleen verder bij exitcode 0.
    Het plan in de log hoort vijf nieuwe resources te tonen en niets te wijzigen.
-   Schrijf de outputs `state_access_key_id` en `state_secret_access_key` als `export AWS_ACCESS_KEY_ID=…` en `export AWS_SECRET_ACCESS_KEY=…` in `~/.config/platform/ovhcloud-video-4.secrets`, met mode 600.
-   Toon de waarden niet.
+   Noemt de log `Error waiting for bucket to be ready`, volg dan de stappen voor pad B aan het eind van [Pad C: accounts per environment](../06-deployment.md#pad-c-accounts-per-environment).
+   Schrijf daarna de S3-keys naar een eigen bestand, zonder ze te tonen.
+
+   ```bash
+   (
+     umask 077
+     cd deploy/opentofu/ovhcloud/bootstrap
+     printf 'export AWS_ACCESS_KEY_ID="%s"\nexport AWS_SECRET_ACCESS_KEY="%s"\n' \
+       "$(tofu output -raw state_access_key_id)" "$(tofu output -raw state_secret_access_key)" \
+       > ~/.config/platform/ovhcloud-video-4.secrets
+   )
+   ```
+
    Vul daarna `backend.hcl`, zoals [de deploymentgids](../06-deployment.md#3-configure-the-backend) beschrijft.
 4. Draai `tofu init` in deze werkkopie, want het recept van de opname doet dat niet.
    De haakjes houden de keys en de andere map buiten je shell.
 
    ```bash
-   (cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -backend-config=backend.hcl)
+   (cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -reconfigure -backend-config=backend.hcl)
    ```
 
 5. Controleer de lijst van OpenTofu tegen de echte state.
@@ -581,7 +593,8 @@ Daarna toont hij de inlogpagina, de startpagina, een run van de HR-keten en drie
 16. Bekijk de video en breek daarna de installatie af, zoals [de deploymentgids](../06-deployment.md#8-clean-up) beschrijft.
 17. Verwijder de state-bucket, zoals [Remove the state bucket](../06-deployment.md#remove-the-state-bucket) beschrijft.
     Verwijder ook `~/.config/platform/ovhcloud-video-4.secrets`.
-18. Verwijder de tijdelijke client pas als de hele installatie en de state-bucket weg zijn, want de afbraak heeft haar keys nodig.
+18. Verwijder de tijdelijke client pas als de hele installatie en de state-bucket weg zijn.
+    De afbraak heeft de keys van deze client nodig.
 
     ```bash
     just kafka-spike-access-destroy
@@ -591,7 +604,8 @@ Daarna toont hij de inlogpagina, de startpagina, een run van de HR-keten en drie
 
 Doe de stappen 16, 17 en 18 ook als de opname is mislukt, want het cluster kost geld zolang het bestaat.
 
-Na een afbraak begint een nieuwe opname weer bij `empty`.
+Na een afbraak begint een nieuwe opname weer bij stap 1.
+De eerste scène is dan weer `empty`.
 Een tweede `prod-apply` overschrijft de log van de eerste.
 Een `retake` van `cluster` toont dan het aantal en de duur van de laatste.
 
