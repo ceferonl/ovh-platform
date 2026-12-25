@@ -2976,7 +2976,8 @@ You cannot undo this procedure.
    ```
 
 2. Compare the bucket of the bootstrap state with the bucket of the backend file.
-   Stop when the names differ.
+   The command must print `same bucket`.
+   Stop when it prints nothing.
 
    ```bash
    export STATE_BUCKET="$(tofu output -raw state_bucket)" STATE_ENDPOINT="$(tofu output -raw s3_endpoint)" STATE_REGION="$(tofu output -raw s3_region)"
@@ -3037,3 +3038,5 @@ You cannot undo this procedure.
    rm -f ~/.config/platform/ovhcloud-bootstrap.tfstate ~/.config/platform/ovhcloud-bootstrap.tfstate.backup
    rm -f .terraform/terraform.tfstate ../.terraform/terraform.tfstate
    ```
+
+7. Close this shell, because it still holds the keys.
