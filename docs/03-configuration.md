@@ -67,6 +67,8 @@ To keep them in an S3 bucket on the bundled Garage server instead, set these in 
 The Garage step's other settings live in the `[setup.garage]` table of `srdp.toml`.
 Only set `SETUP_GARAGE_ENABLED=true` together with the `s3` profile, because the step waits for Garage and fails if it never starts.
 
+Set `LAKE_MAINTENANCE_RETENTION_DAYS` to change how long [DuckLake maintenance](06-deployment.md#ducklake-maintenance) keeps snapshots, 7 days by default.
+
 The optional `monitoring` profile runs Prometheus, Loki, Grafana Alloy and Grafana.
 To start it, add `monitoring` to `COMPOSE_PROFILES` in `.env`, for example `COMPOSE_PROFILES=s3,monitoring`.
 Grafana then serves `https://<domain>/grafana/` behind the SRDP login.
