@@ -2031,8 +2031,8 @@ The upgrade from chart `0.1.0-rc.5` renames the code location and therefore the 
 Run `just padc-openmetadata-setup dev` again after that upgrade.
 
 The upgrade from chart `0.1.0-rc.7` to `0.1.0-rc.9` renames the sensor to `openmetadata_sensor`.
-The new sensor starts stopped, so run `just padc-openmetadata-setup dev` again after that upgrade.
-First follow [Upgrade to the new Dagster names](#upgrade-to-the-new-dagster-names).
+Before that upgrade, start with [Upgrade to the new Dagster names](#upgrade-to-the-new-dagster-names).
+The new sensor starts stopped, so run `just padc-openmetadata-setup dev` again after the upgrade.
 
 ### Log in
 
