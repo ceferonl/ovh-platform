@@ -16,7 +16,7 @@ from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
 
 from etl.ingest import CURSOR_COLUMN
-from srdp.io.dlt_ducklake import BRONZE_DATASET
+from srdp.layers import BRONZE_SCHEMA
 
 type Rows = list[dict[str, object]]
 type ReadPages = Callable[[str, datetime | None], Iterator[Rows]]
@@ -100,7 +100,7 @@ def make_pipeline(run: str, destination: Destination, workdir: Path) -> dlt.Pipe
         pipeline_name=f"spike_{run}",
         pipelines_dir=str(workdir),
         destination=destination,
-        dataset_name=BRONZE_DATASET,
+        dataset_name=BRONZE_SCHEMA,
     )
 
 

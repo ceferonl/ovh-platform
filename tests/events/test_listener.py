@@ -64,7 +64,7 @@ def _event(run_id: str = RUN_ID) -> GoldMaterializedEvent:
         asset_key=["gold", "hr_employee"],
         table="ducklake.gold.hr_employee",
         run_id=run_id,
-        job_name="hr_chain",
+        job_name="chain_job",
         row_count=200,
         max_modified_at=WATERMARK,
     )

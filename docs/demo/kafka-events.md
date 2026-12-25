@@ -1,6 +1,6 @@
 # Kafka-events op de goudlaag
 
-De sensor `hr_gold_event_sensor` publiceert na een geslaagde run één event per goudtabel op het topic `srdp.gold.materialized`.
+De sensor `gold_event_sensor` publiceert na een geslaagde run één event per goudtabel op het topic `srdp.gold.materialized`.
 De dienst `srdp-gold-event-listener` leest het topic en toont elk event als één logregel.
 Het ontwerp staat in `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md`.
 

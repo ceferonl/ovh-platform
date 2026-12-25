@@ -13,7 +13,8 @@ from typing import Literal
 
 from pydantic import BaseModel, TypeAdapter
 
-from srdp.orchestration.check import REPOSITORY_NAME, OrchestrationCheckError, post_graphql
+from srdp.orchestration.chain import REPOSITORY_NAME
+from srdp.orchestration.check import OrchestrationCheckError, post_graphql
 
 logger = logging.getLogger("probe_dagster")
 

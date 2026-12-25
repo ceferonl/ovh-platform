@@ -3845,6 +3845,10 @@ restore-test-restore mode="full":
 restore-test-check:
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py check
 
+# Recovery test (#383): film the test. Run it with part=before after restore-test-backup, and with part=after after restore-test-check. The second call joins both parts into ~/.local/share/platform/opname/<time>/hersteltest-platform.webm with its .srt. Do both before restore-test-down.
+restore-test-film part:
+	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py film {{quote(part)}}
+
 # Recovery test (#383): remove everything of the run, from every phase, and check with the API that nothing is left. The client and the state directory stay when a step failed, so that a second call can finish.
 restore-test-down:
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py down
@@ -3856,7 +3860,7 @@ _restore-test-bg recipe *args:
 	set -euo pipefail
 	umask 077
 	recipe=$1; shift
-	case "$recipe" in restore-test-up|restore-test-backup|restore-test-lose|restore-test-restore|restore-test-check|restore-test-down) ;; *) echo "_restore-test-bg: '$recipe' is not a restore-test recipe" >&2; exit 1;; esac
+	case "$recipe" in restore-test-up|restore-test-backup|restore-test-lose|restore-test-restore|restore-test-check|restore-test-film|restore-test-down) ;; *) echo "_restore-test-bg: '$recipe' is not a restore-test recipe" >&2; exit 1;; esac
 	logs="$HOME/.config/platform/restore-test-logs"
 	mkdir -p "$logs" && chmod 700 "$logs"
 	# A unit that died without an exit code does not block a new start.
@@ -3874,7 +3878,7 @@ _restore-test-wait recipe timeout="540":
 	#!/usr/bin/env bash
 	set -euo pipefail
 	recipe=$1; timeout=$2
-	[[ "$recipe" =~ ^restore-test-(up|backup|lose|restore|check|down)$ ]] || { echo "bad recipe '$recipe'" >&2; exit 1; }
+	[[ "$recipe" =~ ^restore-test-(up|backup|lose|restore|check|film|down)$ ]] || { echo "bad recipe '$recipe'" >&2; exit 1; }
 	[[ "$timeout" =~ ^[0-9]+$ ]] || { echo "bad timeout '$timeout'" >&2; exit 1; }
 	logs="$HOME/.config/platform/restore-test-logs"
 	[ -f "$logs/$recipe.current" ] || { echo "not started" >&2; exit 1; }

@@ -29,9 +29,8 @@ from ps_vault import VaultError, call, vault_client
 from etl.platinum import build_fte_per_ou
 from etl.platinum_columns import PLATINUM_SCHEMA
 from seed.generate import REFERENCE_DATE
-from srdp.io.dlt_ducklake import BRONZE_DATASET
 from srdp.io.lake_dlt import dlt_destination
-from srdp.layers import GOLD_SCHEMA, QUARANTINE_SCHEMA, SILVER_SCHEMA
+from srdp.layers import BRONZE_SCHEMA, GOLD_SCHEMA, QUARANTINE_SCHEMA, SILVER_SCHEMA
 from srdp.ods.tables import connect
 
 STEPS = ("keys", "gold", "ods-direct", "split", "write", "platinum", "ods-split")
@@ -71,12 +70,12 @@ class SplitLoader:
 
     def load_cdc(self) -> None:
         """Replace bronze of the CDC route by the synthetic change messages."""
-        self._write("cdc", _WERK, BRONZE_DATASET, bronze_changes(change_messages(*split_sources())))
+        self._write("cdc", _WERK, BRONZE_SCHEMA, bronze_changes(change_messages(*split_sources())))
 
     def build_silver(self, route: str) -> None:
         """Build silver and the quarantine of a route from its bronze."""
         build = build_cdc_silver if route == "cdc" else build_silver
-        silver = build(self.layer(route, _WERK, BRONZE_DATASET))
+        silver = build(self.layer(route, _WERK, BRONZE_SCHEMA))
         self._write(route, _WERK, SILVER_SCHEMA, silver)
         self._write(route, _WERK, QUARANTINE_SCHEMA, build_quarantine(silver, str(uuid4())))
 
@@ -253,7 +252,7 @@ def _state(loader: SplitLoader) -> _State:
         )
         for column in _KEY_COLUMNS
     }
-    bronze = loader.layer(_ROTATED_ROUTE, _WERK, BRONZE_DATASET)
+    bronze = loader.layer(_ROTATED_ROUTE, _WERK, BRONZE_SCHEMA)
     return _State(
         keys, {name: rows.height for name, rows in bronze.items()}, loader.ods_tables(_ROTATED_ROUTE, "split")
     )

@@ -15,7 +15,7 @@ from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetNod
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from srdp.io.lake import LakeCatalog, table_ref
-from srdp.lineage.check import ods_asset_keys
+from srdp.ods.assets import ods_asset_keys
 from srdp.openmetadata.client import (
     ADMIN_EMAIL,
     OpenMetadataClient,

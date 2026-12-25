@@ -13,6 +13,7 @@ from pathlib import Path
 import rt_backup
 import rt_check
 import rt_phases
+import rt_recording
 import rt_restore
 from rt_cluster import Context, StepError, hide_known
 from rt_findings import LOG_DIR
@@ -71,6 +72,8 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     restore = commands.add_parser("restore", help="restore the platform on a new cluster from the backup")
     restore.add_argument("mode", nargs="?", default="full", choices=("full", "omit-zitadel-secrets"))
     commands.add_parser("check", help="compare the restored platform with the backup, use it and write the report")
+    film = commands.add_parser("film", help="film one part of the video of the test")
+    film.add_argument("part", choices=("before", "after"))
     commands.add_parser("down", help="remove everything of the run")
     return parser.parse_args(argv)
 
@@ -113,6 +116,8 @@ def main(argv: Sequence[str]) -> int:
                     rt_restore.restore(ctx, args.mode)
                 case "check":
                     rt_check.check(ctx)
+                case "film":
+                    rt_recording.film(ctx, args.part)
                 case _:
                     rt_phases.down(ctx)
     except Exception:

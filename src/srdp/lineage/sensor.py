@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """OpenLineage run sensor of a code location, with its settings.
 
-The sensor ``hr_openlineage_sensor`` (see ``make_lineage_sensor``) sends each successful run to Marquez.
+The sensor ``openlineage_sensor`` (see ``make_lineage_sensor``) sends each successful run to Marquez.
 ``LineageSettings`` reads the ``MARQUEZ_*`` variables.
 """
 
@@ -10,7 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.lineage.openlineage_bridge import emit_openlineage_events
 
-LINEAGE_SENSOR_NAME = "hr_openlineage_sensor"
+LINEAGE_SENSOR_NAME = "openlineage_sensor"
 
 
 class LineageSettings(BaseSettings):
@@ -37,7 +37,7 @@ def make_lineage_sensor(settings: LineageSettings, namespace: str) -> dg.SensorD
         run_status=dg.DagsterRunStatus.SUCCESS,
         default_status=dg.DefaultSensorStatus.RUNNING,
     )
-    def hr_openlineage_sensor(context: dg.RunStatusSensorContext) -> None:
+    def openlineage_sensor(context: dg.RunStatusSensorContext) -> None:
         emit_openlineage_events(
             dagster_run=context.dagster_run,
             instance=context.instance,
@@ -47,4 +47,4 @@ def make_lineage_sensor(settings: LineageSettings, namespace: str) -> dg.SensorD
             namespace=namespace,
         )
 
-    return hr_openlineage_sensor
+    return openlineage_sensor

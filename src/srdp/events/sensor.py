@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Gold event sensor: one CloudEvent on Kafka per gold materialization.
 
-The sensor ``hr_gold_event_sensor`` (see ``make_gold_event_sensor``) runs after each successful run.
+The sensor ``gold_event_sensor`` (see ``make_gold_event_sensor``) runs after each successful run.
 It reads the gold materializations of the run and publishes them with a ``confluent_kafka`` producer.
 """
 
@@ -27,8 +27,8 @@ from srdp.events.model import (
 from srdp.io.lake import table_ref
 from srdp.layers import GOLD_SCHEMA
 
-GOLD_EVENT_SENSOR_NAME = "hr_gold_event_sensor"
-PRODUCER_CLIENT_ID = "hr-gold-event-sensor"
+GOLD_EVENT_SENSOR_NAME = "gold_event_sensor"
+PRODUCER_CLIENT_ID = "gold-event-sensor"
 MESSAGE_TIMEOUT_MS = 8000
 FLUSH_TIMEOUT_SECONDS = 10
 ROW_COUNT_KEY = "dagster/row_count"
@@ -204,11 +204,11 @@ def make_gold_event_sensor(settings: GoldEventSettings, source: str) -> dg.Senso
         run_status=dg.DagsterRunStatus.SUCCESS,
         default_status=dg.DefaultSensorStatus.RUNNING,
     )
-    def hr_gold_event_sensor(context: dg.RunStatusSensorContext) -> None:
+    def gold_event_sensor(context: dg.RunStatusSensorContext) -> None:
         run = context.dagster_run
         events = gold_events(context.instance, run)
         if not events:
             return
         publish_events(kafka_producer(settings), events, source, context.log)
 
-    return hr_gold_event_sensor
+    return gold_event_sensor

@@ -552,7 +552,7 @@ def test_job_and_schedule_names_exist(integration_env: None) -> None:
     defs = importlib.reload(importlib.import_module("etl.definitions")).defs
     known = {job.name for job in defs.jobs} | {schedule.name for schedule in defs.schedules}
     named = set(NAME_PATTERN.findall(_text()))
-    assert {"hr_chain_job", "hr_chain_schedule"} <= named
+    assert {"chain_job", "chain_schedule"} <= named
     assert named <= known, sorted(named - known)
 
 
