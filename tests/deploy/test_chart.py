@@ -55,6 +55,7 @@ PADC_SCALARS = (
     "global.domain=dev.hhs.example.test",
 )
 CHART_VALUES_NAME = "srdp-chart-values"
+NO_SLASH = "srdp-no-encoded-slash@kubernetescrd"
 ICEBERG_FILES = ("values.yaml", "values-platform.yaml", "values-hr.yaml", "values-iceberg.yaml")
 ICEBERG_VALUES = (
     "lakekeeper.projectId=405432919381773573",
@@ -1130,7 +1131,7 @@ def test_postgres_exporter_needs_external_db() -> None:
 def test_monitoring_grafana_behind_login(local_monitoring: list[Manifest]) -> None:
     ingress = find(local_monitoring, "Ingress", "monitoring-grafana-ingress")
     middlewares = ingress["metadata"]["annotations"]["traefik.ingress.kubernetes.io/router.middlewares"]
-    assert middlewares == "srdp-oauth-errors@kubernetescrd,srdp-oauth-auth@kubernetescrd"
+    assert middlewares == f"{NO_SLASH},srdp-oauth-errors@kubernetescrd,srdp-oauth-auth@kubernetescrd"
     [rule] = ingress["spec"]["rules"]
     assert rule["host"] == "srdp.localhost"
     [path] = rule["http"]["paths"]
@@ -2330,7 +2331,7 @@ def test_other_api_paths_keep_login() -> None:
     assert ingress["spec"]["ingressClassName"] == "srdp-traefik"
     assert [p["path"] for p in ingress["spec"]["rules"][0]["http"]["paths"]] == ["/"]
     middlewares = ingress["metadata"]["annotations"][MIDDLEWARES]
-    assert middlewares == "srdp-oauth-errors@kubernetescrd,srdp-oauth-auth-token@kubernetescrd"
+    assert middlewares == f"{NO_SLASH},srdp-oauth-errors@kubernetescrd,srdp-oauth-auth-token@kubernetescrd"
 
 
 def test_oeapi_route_serves_tls() -> None:
@@ -2338,7 +2339,7 @@ def test_oeapi_route_serves_tls() -> None:
     local_ingress = find(render(*PLATFORM), "Ingress", "api-oeapi-ingress")
     assert local_ingress["spec"]["ingressClassName"] == "srdp-traefik"
     assert local_ingress["spec"]["tls"] == [{"hosts": ["api.srdp.localhost"], "secretName": "custom-ingress-cert"}]
-    acme = find(render(*PLATFORM, set_values=("traefik.certResolver=le",)), "Ingress", "api-oeapi-ingress")
+    acme = find(render(*PLATFORM, set_values=("global.certResolver=le",)), "Ingress", "api-oeapi-ingress")
     assert acme["metadata"]["annotations"][CERT_RESOLVER] == "le"
     assert acme["spec"]["tls"] == [{"hosts": ["api.srdp.localhost"]}]
 
@@ -3790,3 +3791,60 @@ def test_local_retention_reaches_find(tmp_path: Path, setting: str | None, age: 
 def test_local_backup_never_overlaps() -> None:
     """The CronJob that dumps to the PVC runs one Job at a time."""
     assert local_backup_cronjob()["spec"]["concurrencyPolicy"] == "Forbid"
+
+
+def test_ingresses_refuse_encoded_slash() -> None:
+    """Every Ingress and IngressRoute refuses %2F first, except the Marquez UI."""
+    manifests = render(*PLATFORM, set_values=("monitoring.enabled=true", "quarto.enabled=true"))
+    first = {
+        m["metadata"]["name"]: m["metadata"].get("annotations", {}).get(MIDDLEWARES, "").split(",")[0]
+        for m in manifests
+        if m["kind"] == "Ingress"
+    }
+    assert {name for name, middleware in first.items() if middleware != NO_SLASH} == {"marquez-ingress"}
+    route = find(manifests, "IngressRoute", "zitadel-ingressroute")
+    assert all(r["middlewares"][0] == {"name": "no-encoded-slash"} for r in route["spec"]["routes"])
+    middleware = find(manifests, "Middleware", "no-encoded-slash")
+    assert middleware["spec"] == {"encodedCharacters": {"allowEncodedSlash": False}}
+
+
+@pytest.mark.parametrize("entrypoint", ["web", "websecure"])
+def test_chart_entrypoints_refuse_encoded(local: list[Manifest], entrypoint: str) -> None:
+    """The entrypoints refuse every encoded character but the slash, which the routes refuse."""
+    args = find(local, "Deployment", "srdp-traefik")["spec"]["template"]["spec"]["containers"][0]["args"]
+    prefix = f"--entryPoints.{entrypoint}.http.encodedCharacters.allowEncoded"
+    options = dict(a.removeprefix(prefix).split("=") for a in args if a.startswith(prefix))
+    assert options.pop("Slash") == "true"
+    assert options == dict.fromkeys(
+        ("BackSlash", "NullCharacter", "Semicolon", "Percent", "QuestionMark", "Hash"), "false"
+    )
+
+
+def test_old_cert_resolver_key_fails() -> None:
+    """The subchart schema refuses traefik.certResolver, so an old values file cannot lose its certificates."""
+    args = ["helm", "template", "srdp", str(CHART_DIR), "--set", "traefik.certResolver=le"]
+    # Without the Dagster schema, which refers to the internet.
+    args += ["--set", "dagster.enabled=false"]
+    # Fixed argv, no shell: every argument comes from this test module.
+    result = subprocess.run(args, capture_output=True, text=True, check=False)  # noqa: S603
+    assert result.returncode != 0
+    assert "certResolver" in result.stderr
+
+
+def test_traefik_crd_knows_encoded_chars() -> None:
+    """The Middleware CRD of the subchart has the field, or the API server drops it."""
+    args = ["helm", "show", "crds", str(CHART_DIR)]
+    # Fixed argv, no shell: every argument comes from this test module.
+    crds = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
+    assert "encodedCharacters:" in crds.stdout
+
+
+def test_helm_recipes_apply_traefik_crds() -> None:
+    """Helm never upgrades CRDs, so each deploy recipe applies them before the release."""
+    text = (REPO_ROOT / "Justfile").read_text()
+    recipes = [r for r in re.split(r"\n(?=\S)", text) if re.search(r"helm upgrade (--install )?srdp ", r)]
+    assert recipes
+    for recipe in recipes:
+        calls = re.search(r"_traefik-crds", recipe)
+        assert calls, recipe
+        assert calls.start() < re.search(r"helm upgrade (--install )?srdp ", recipe).start(), recipe

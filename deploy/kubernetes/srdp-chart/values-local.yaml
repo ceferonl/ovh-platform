@@ -1,6 +1,7 @@
 traefik:
   service:
-    type: LoadBalancer
+    spec:
+      type: LoadBalancer
   # ports.*.nodePort is inherited from values.yaml (30080/30443, fixed so
   # kind-config.yaml's host port mapping has something stable to point at).
   tlsStore:
