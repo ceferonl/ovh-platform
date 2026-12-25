@@ -2086,6 +2086,9 @@ The databases share one PostgreSQL instance.
 The dump stays on a volume in the same cluster.
 If you lose the cluster, you also lose this dump.
 The chart does not copy the data files of DuckLake.
+Without a bucket copy, a dump restores reliably only within 2 days.
+After that, the [DuckLake maintenance](#ducklake-maintenance) can have deleted files that the dump names.
+An older dump needs a bucket copy from the same moment.
 The chart alone therefore gives you no backup after the loss of the cluster.
 [#422](https://github.com/ceferonl/polder/issues/422) adds a nightly copy outside the cluster.
 Until then, make that copy yourself.
@@ -2147,6 +2150,7 @@ Nobody has done them by hand on another cluster.
 13. Copy all data files of DuckLake to the same bucket.
     Do this after the dump, so that the catalog is never newer than the files.
     Do not run a cleanup of DuckLake between the two copies.
+    The schedule `lake_maintenance_schedule` runs such a cleanup, as [DuckLake maintenance](#ducklake-maintenance) describes.
 14. Save the Secrets outside the cluster, with mode 600.
     Do not put them in the bucket with the dump.
 15. Start the schedules and sensors from step 1 again.
@@ -2338,6 +2342,107 @@ The same change then stops each later run of the recipe.
 | `bucket added: <name>` | Add `"<name>"` to `buckets` |
 | `<kind> removed: <ID>` | Delete the entry with this ID or name |
 | `<kind> changed: <ID> (<old> -> <new>)` | Replace the old values of this entry with the new ones |
+
+### DuckLake maintenance
+
+The job `lake_maintenance_job` cleans up DuckLake.
+The schedule `lake_maintenance_schedule` starts it each day at 04:30 (Europe/Amsterdam).
+The schedule is on by default.
+It skips a day while a run of the job is still active.
+Only the code location `hr` has this job, so a deploy without `hr` has no maintenance.
+
+The job does four steps in this order:
+
+1. It merges small data files.
+2. It expires snapshots that are older than the retention time.
+3. It deletes files that DuckLake scheduled for deletion more than 2 days ago.
+4. It deletes orphaned files that changed more than 2 days ago.
+
+Step 2 keeps the newest snapshot.
+It also keeps the last 145 versions of `platinum.fte_per_ou`.
+
+The test suite tests the job with local data files.
+Nobody has tested the job with DuckLake on S3.
+Nobody has tested a tick of a deployed Dagster daemon.
+
+#### Retention time
+
+The retention time is 7 days by default, and at least 1 day.
+In Compose, set `LAKE_MAINTENANCE_RETENTION_DAYS` in `.env`.
+In Kubernetes, set `ducklakeMaintenance.retentionDays` in your values file.
+
+The report looks back at most 144 versions of its table.
+With a run every 10 minutes, these versions cover 24 hours.
+The 7 days give margin for a failure during a weekend.
+The 145 kept versions cover a longer stop of the chain.
+
+#### Removed personal data
+
+The job deletes only files that no kept version uses, such as files of replaced or dropped tables.
+While the chain runs, such a file is gone after at most about 10 days.
+These days are the retention time of 7 days, the 2 days of step 3 and the daily schedule.
+A longer retention time makes this period longer.
+While the chain stands still, the kept versions can hold a file longer.
+A backup keeps its own copy.
+
+The job does not erase these rows:
+
+- Rows that a `DELETE` removed from a table.
+- Rows in bronze, because bronze only grows.
+
+These rows stay in their Parquet file while DuckLake uses that file.
+An erasure request remains a separate operation, as [ADR-0004](adr/0004-data-organization-and-ingestion.md) describes.
+After the `DELETE`, also run `ducklake_rewrite_data_files` with `delete_threshold => 0`.
+Run it before you expire snapshots and clean up files.
+The job does not do this rewrite.
+A local test with a small table showed that the rewrite removes the deleted rows.
+
+#### Backup while Dagster runs
+
+[Make a backup outside the cluster](#make-a-backup-outside-the-cluster) stops all schedules.
+To make a backup while Dagster runs, hold the file lock of DuckLake.
+The job takes this lock before it deletes files.
+A manual cleanup in a SQL client does not take the lock.
+
+The CronJob of 02:00 does not take the lock, and its dump holds no data files.
+[What the chart backs up](#what-the-chart-backs-up) gives the limit of such a dump.
+
+The test suite tested the lock with `psql` against a PostgreSQL container.
+Nobody has tested it on a cluster.
+
+1. Use `psql` 16 or newer, because the script uses `SHELL_ERROR`.
+2. Write a script `lake-backup.sh` that runs `pg_dump` of the database `ducklake`.
+3. Let the same script then copy the data files from the bucket.
+4. Make the script stop with a non-zero exit code when a step fails.
+5. Save the lines below as `lake-backup.sql`.
+
+   ```sql
+   SELECT pg_advisory_lock(450422);
+   \! ./lake-backup.sh </dev/null
+   \if :SHELL_ERROR
+   DO $$ BEGIN RAISE EXCEPTION 'backup failed'; END $$;
+   \endif
+   ```
+
+6. Connect directly to PostgreSQL, not through a pooler in transaction mode.
+7. Connect to the catalog database, because the lock applies to one database.
+8. Run the script and check that the exit code is 0.
+
+   ```bash
+   psql -v ON_ERROR_STOP=1 -d ducklake < lake-backup.sql
+   ```
+
+The lock stays until the `psql` session ends.
+The text `</dev/null` stops your script from reading the rest of the SQL script.
+
+#### When the job fails
+
+| Error | What to do |
+|:---|:---|
+| `LakeLockedError` | A backup still holds the lock. Wait until the backup is complete. Then start the job again |
+| `KnownFileError` | Do not bypass this error. Compare `DATA_PATH` with the catalog, see [duckdb/ducklake#1105](https://github.com/duckdb/ducklake/issues/1105) |
+
+The job waits 30 minutes for the lock before it raises `LakeLockedError`.
 
 ## 8) Clean up
 
