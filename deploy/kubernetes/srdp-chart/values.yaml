@@ -874,7 +874,8 @@ offsiteBackup:
   # UTC, before the local dump (02:00) and the lake maintenance (04:30 Europe/Amsterdam).
   schedule: "0 1 * * *"
   activeDeadlineSeconds: 7200
-  # Size limit of the work volume. It holds the dump and one data file at a time.
+  # Size limit of the work volume. It holds one file at a time: first the dump, then each data file.
+  # So it must be larger than the largest of these files.
   workSize: 10Gi
   s3:
     # Must differ from ducklakeStorage.s3.bucket.

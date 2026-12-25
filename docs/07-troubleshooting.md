@@ -155,8 +155,10 @@ icon: lucide/life-buoy
 - Read the log of the container `dump` with `kubectl logs job/<name> -n srdp -c dump`.
 - `the dump failed, see the log of the dump container`: `pg_dumpall` stopped with an error.
   With `password authentication failed`, compare the password of the user `postgres` with the key `password` in `srdp-postgres`.
-- The pod has the status `Evicted`: The dump and one data file together were larger than the work volume.
-  Check the status with `kubectl get pods -n srdp -l job-name=<name>`, and raise `offsiteBackup.workSize`.
+- The pod has the status `Evicted`: The dump or one data file was larger than the work volume.
+  Check the status with `kubectl get pods -n srdp -l job-name=<name>`.
+  If `offsiteBackup.workSize` is lower than the default of 10Gi, raise it.
+  A larger value does not help, because a file larger than 5 GiB makes the backup fail.
 - `no dump after 1800 seconds`: The dump took more than 30 minutes, or Kubernetes stopped the container `dump`.
   Look for `OOMKilled` with `kubectl describe pod -n srdp -l job-name=<name>`.
   If you find it, raise `offsiteBackup.dumpResources.limits.memory`.
@@ -176,11 +178,19 @@ icon: lucide/life-buoy
 - Fix: Delete old dumps by hand with the steps below.
   Nobody has tested these steps on a cluster.
 
-1. Set the name of the CronJob, and list the dumps.
+1. Set the name of the CronJob, and list the dumps with the newest first.
+   The list shows for each dump if it is complete.
 
    ```bash
    cronjob=db-postgresql-primary-pgdumpall
-   script='df -h "$PGDUMP_DIR"; ls -lh "$PGDUMP_DIR"'
+   script='cd "$PGDUMP_DIR" && df -h . && ls -lht
+   for dump in pg_dumpall-*; do
+     if tail -c 4096 "$dump" | grep -q "^-- PostgreSQL database cluster dump complete"; then
+       echo "complete: $dump"
+     else
+       echo "NOT complete: $dump"
+     fi
+   done'
    kubectl create job pgdump-volume --from="cronjob/$cronjob" -n srdp --dry-run=client -o json \
      | jq --arg script "$script" '.spec.template.spec.containers[0].command = ["/bin/bash", "-c", $script]' \
      | kubectl create -f -
@@ -189,11 +199,17 @@ icon: lucide/life-buoy
    kubectl delete job pgdump-volume -n srdp
    ```
 
-2. Make sure that you can miss the dumps that are older than 7 days, because step 3 deletes them permanently.
-3. Run the commands of step 1 again, with this line in place of the line that starts with `script=`.
+2. Write down the name of the newest complete dump, and keep that dump.
+   All dumps on a full volume can be old, so do not delete by age.
+   If only one dump is complete, delete only the dumps that are not complete, or make the volume larger.
+3. Choose the names of the oldest dumps to delete.
+
+   **Warning:** The command below deletes these dumps permanently.
+   Make sure that the name from step 2 is not in the command.
+   Then run the commands of step 1 again, with the line below in place of the lines from `script=` to `done'`.
 
    ```bash
-   script='find "$PGDUMP_DIR" -maxdepth 1 -type f -name "pg_dumpall-*" -mtime +6 -print -delete'
+   script='cd "$PGDUMP_DIR" && rm -v -- "<name of an old dump>" "<name of an old dump>"'
    ```
 
 4. Start a new dump.

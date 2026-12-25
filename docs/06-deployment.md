@@ -2315,8 +2315,10 @@ Without a new state bucket, the recipe does not work in that project.
 
 10. [Save the Secrets](#save-the-secrets), because the backup does not hold them.
 
-The work volume holds the dump and one data file at a time.
-Set `offsiteBackup.workSize` higher when these two together are larger than 10Gi.
+The work volume holds the dump first, and then one data file at a time.
+The Job removes the dump from the volume before it copies the first data file.
+Keep `offsiteBackup.workSize` higher than the size of the largest of these files.
+The default of 10Gi is enough, because a file larger than 5 GiB makes the backup fail.
 
 #### What a backup folder holds
 
@@ -2404,8 +2406,17 @@ cd -
 ```
 
 In a correct folder, each object has one version.
-With a second version, a retry of the Job or another user of the key wrote the object again.
-Then compare the dump with its checksum in `manifest.json` before you use the folder.
+The Job never writes to the same folder twice, because it does not try again and each run makes a new folder.
+A second version therefore has one of these two causes:
+
+- The S3 client sent one upload again after a network error.
+- Someone else used a key of the bucket to overwrite the object.
+
+Do not trust the current versions in the folder when an object has two or more versions.
+The checksums do not show an overwrite, because the key can also overwrite `manifest.json` and the `.sha256` file.
+Use the oldest version of each object in the folder, also of `manifest.json`.
+Read it with `aws s3api get-object` and the option `--version-id`, with the key of the owner.
+Do this soon, because the bucket deletes an old version after `retention_days`.
 
 #### Retention period
 
@@ -2478,6 +2489,8 @@ That run used a backup from before the nightly Job, so nobody has restored from 
 
 First choose the backup folder with the key of the owner of the backup bucket.
 Take the newest folder with a `manifest.json` from before the loss.
+List the versions of its objects, as [The keys of the backup bucket](#the-keys-of-the-backup-bucket) shows.
+If an object has two or more versions, use the oldest version of each object in the steps below.
 [What a backup folder holds](#what-a-backup-folder-holds) describes its objects.
 
 1. Remove the load balancer, the volumes, the gateway and the private network of the old cluster.
@@ -2494,6 +2507,8 @@ Take the newest folder with a `manifest.json` from before the loss.
 7. Wait until these definitions are `Established`.
 8. Install only Traefik and PostgreSQL.
    Set the other components to `enabled: false`.
+   Also set `offsiteBackup.enabled: false`, and keep this value until step 20.
+   A nightly backup keeps the database `ducklake` open during step 14, and it can save a platform that is only partly restored.
 9. Point the DNS records of the old domain at the new load balancer.
    Keep the old domain, because the restored Zitadel knows only that domain.
 10. Write down the suspend value of the CronJob `db-postgresql-primary-pgdumpall`.
@@ -2502,6 +2517,7 @@ Take the newest folder with a `manifest.json` from before the loss.
 12. Wait until no Job of the CronJob runs.
 13. Make sure that no other pod uses the databases.
 14. Compare the checksum of the dump with its `.sha256` file.
+    This check finds a damaged copy, and only the list of versions shows an overwritten dump.
     Then load the dump with `psql` as the user `postgres`.
     Accept only the errors `current user cannot be dropped` and `role "postgres" already exists`.
 15. Set the CronJob back to its old suspend value.
@@ -2515,12 +2531,15 @@ Take the newest folder with a `manifest.json` from before the loss.
     The key `data_path` in `manifest.json` gives the old path.
     Make sure that `psql` reports `UPDATE 1`.
 17. Install the rest of the platform with the same chart version.
+    Keep `offsiteBackup.enabled: false`.
     The Job `srdp-setup` sets the password of each database role to the value in its Secret.
 18. Run `just prod-demo-accounts <folder>` with the folder of the saved service accounts.
     This creates the ConfigMap `srdp-oeapi` again.
 19. Compare the content of the tables with the backup.
     A row count of DuckLake can come from the catalog, so read all columns.
 20. Start the schedules and sensors.
+    Then set `offsiteBackup.enabled: true` again, and deploy once more.
+    Without this, the new cluster has no nightly backup outside the cluster.
 
 Do not skip step 16.
 The platform code sets `OVERRIDE_DATA_PATH`, so it also runs while the catalog names the old bucket.
