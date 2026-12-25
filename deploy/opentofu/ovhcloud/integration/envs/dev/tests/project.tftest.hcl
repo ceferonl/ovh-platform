@@ -195,4 +195,14 @@ run "gateway_entry" {
     condition     = tls_cert_request.gateway["server"].dns_names == tolist(["gateway-edge.internal"]) && tls_locally_signed_cert.gateway["server"].allowed_uses == tolist(["digital_signature", "server_auth"]) && tls_locally_signed_cert.gateway["client"].allowed_uses == tolist(["digital_signature", "client_auth"])
     error_message = "Each certificate must serve one side only."
   }
+
+  assert {
+    condition     = jsondecode(ovh_okms_secret.gateway_edge.version.data)["server-key"] == tls_private_key.gateway["server"].private_key_pem && jsondecode(ovh_okms_secret.gateway_edge.version.data)["server-crt"] == tls_locally_signed_cert.gateway["server"].cert_pem && jsondecode(ovh_okms_secret.gateway_edge.version.data)["ca-crt"] == tls_self_signed_cert.gateway_ca.cert_pem
+    error_message = "The integration domain must hold the server certificate, its key and the CA."
+  }
+
+  assert {
+    condition     = jsondecode(ovh_okms_secret.gateway_entry.version.data)["client-key"] == tls_private_key.gateway["client"].private_key_pem && jsondecode(ovh_okms_secret.gateway_entry.version.data)["client-crt"] == tls_locally_signed_cert.gateway["client"].cert_pem && jsondecode(ovh_okms_secret.gateway_entry.version.data)["ca-crt"] == tls_self_signed_cert.gateway_ca.cert_pem
+    error_message = "The data domain must hold the client certificate, its key and the CA."
+  }
 }

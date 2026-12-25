@@ -178,6 +178,28 @@ def test_edge_secret() -> None:
     }
 
 
+def test_gateway_entry_client_secret() -> None:
+    """The Secret integration-gateway-client is a TLS Secret with the client side of the certificates from OKMS."""
+    docs = built_documents(ovhcloud("dev/apps"))
+    secret = find(docs, "ExternalSecret", "integration-gateway-client")
+    assert secret["metadata"]["namespace"] == "srdp"
+    assert secret["spec"]["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": "ovh-secret-manager"}
+    assert secret["spec"]["target"] == {"name": "integration-gateway-client", "template": {"type": "kubernetes.io/tls"}}
+    assert {i["secretKey"]: (i["remoteRef"]["key"], i["remoteRef"]["property"]) for i in secret["spec"]["data"]} == {
+        "tls.crt": ("integration/gateway-entry", "client-crt"),
+        "tls.key": ("integration/gateway-entry", "client-key"),
+        "ca.crt": ("integration/gateway-entry", "ca-crt"),
+    }
+
+
+def test_gateway_entry_address_secret() -> None:
+    """The Secret integration-gateway-entry holds the chart values with the node addresses from OKMS."""
+    secret = find(built_documents(ovhcloud("dev/apps")), "ExternalSecret", "integration-gateway-entry")
+    assert [(i["secretKey"], i["remoteRef"]) for i in secret["spec"]["data"]] == [
+        ("helm-values", {"key": "integration/gateway-entry", "property": "helm-values"})
+    ]
+
+
 NODES = ("192.0.2.11", "192.0.2.12")
 
 
@@ -247,4 +269,5 @@ def test_gateway_entry_secret_is_watched() -> None:
 @pytest.mark.parametrize("env", ["stage", "prod"])
 def test_only_dev_has_the_entry(env: str, tmp_path: Path) -> None:
     """Stage and prod get no public entry for the gateway."""
-    assert not [d for d in render_flux(env, tmp_path) if d["metadata"]["name"] == "integration-gateway"]
+    names = {"integration-gateway", "gateway-rate-limit", "portal-rate-limit"}
+    assert not [d for d in render_flux(env, tmp_path) if d["metadata"]["name"] in names]
