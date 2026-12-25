@@ -60,6 +60,9 @@ STUB_SETUP = """stub = tmp_path / "docker"
     os.environ["PATH"] = f"{tmp_path}:{os.environ['PATH']}"
 """
 
+# pytest prints a failure message a second time, in its summary, when one of these is set.
+CI_VARIABLES = ("CI", "BUILD_NUMBER")
+
 pytestmark = pytest.mark.skipif(shutil.which("just") is None, reason="needs just")
 
 
@@ -79,7 +82,11 @@ class Host:
 
     def pytest(self, test_file: str) -> str:
         """Run one test file, and return the output of pytest after its exit code."""
-        own = {name: value for name, value in os.environ.items() if not name.startswith("PYTEST_")}
+        own = {
+            name: value
+            for name, value in os.environ.items()
+            if not name.startswith("PYTEST_") and name not in CI_VARIABLES
+        }
         path = f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}"
         result = subprocess.run(  # noqa: S603
             [sys.executable, "-m", "pytest", "-s", "-p", "no:cacheprovider", test_file],
