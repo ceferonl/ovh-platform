@@ -25,6 +25,30 @@ icon: lucide/life-buoy
   - Local (standalone): service `db-postgresql`, PVC `data-db-postgresql-0`
   - Production (replication): service `db-postgresql-primary`, PVC `data-db-postgresql-primary-0`
 
+### A pod restarts with `OOMKilled`
+
+- Cause: A container used more memory than its limit.
+- Find the container with `kubectl -n srdp describe pod <name>`.
+- Fix: Raise `<component>.resources.limits.memory` in your values file, for example `api.resources.limits.memory`.
+  Then deploy again.
+- A code location is a list entry, so follow the list rule in [Resource requests and limits](06-deployment.md#resource-requests-and-limits).
+- DuckDB takes 80 % of the memory limit of its container, so a heavy query in the DuckDB UI or marimo can need a higher limit.
+- A Dagster run pod takes its limit from the `dagster-k8s/config` tag of its job.
+  Without that tag, it takes the limit of its code location.
+- Marquez has a fixed Java heap in `marquez.javaOpts`.
+  Raise it together with `marquez.resources.limits.memory`.
+  Keep it at half of the limit or less.
+  A full heap stops the process (`ExitOnOutOfMemoryError`), so the pod then restarts without `OOMKilled`.
+
+### A pod is missing and the events show `exceeded quota`
+
+- Cause: The `ResourceQuota` of the namespace has no room for the pod.
+- Check the refusal with `kubectl -n srdp get events` (reason `FailedCreate`).
+- Check what the namespace uses with `kubectl -n srdp describe resourcequota`.
+- Fix: Raise the quota, or lower the requests or limits in your values file.
+- An event with `failed quota` and `must specify limits.cpu` means that a container has no resources.
+  Add `resources` to that container, for example in a list that your values file repeats.
+
 ### LoadBalancer stays in `Pending`
 
 - Traefik needs a LoadBalancer-capable environment. Check the quotas of your OVHcloud Public Cloud project and that the service type is `LoadBalancer` (see `values-prod.yaml`).

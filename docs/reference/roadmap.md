@@ -46,3 +46,9 @@ De uitwerking van deze drie onderwerpen staat in [de vergelijking met een gedeel
 | Een sjabloon per tenant, met namespace, quotum, rechten en netwerkregels | Een team kan de andere teams op het cluster niet verdringen of bereiken | Nog geen issue |
 | Beleid met een tool zoals Kyverno | Een fout in de manifesten van een ander valt op voordat hij schade doet | Nog geen issue |
 | Inloggen via een onderwijsfederatie | Gebruikers van meer instellingen en gasten loggen in met hun eigen account | Nog geen issue |
+
+## 5. Een tweede domein, zoals onderwijsdata, komt op hetzelfde lakehouse
+
+| Onderwerp | Wat het oplevert | Uitwerking |
+|---|---|---|
+| `hr-seed reset` verwijdert alleen de tabellen en de dlt-state van HR | Een reset van HR laat de tabellen van het andere domein staan | #460 |

@@ -29,3 +29,7 @@
 {{- fail "The zitadel entry in setup.databases must not be disabled, srdp-setup creates the zitadel role and database." }}
 {{- end }}
 {{- end }}
+{{- /* The bundled Postgres has its own exporter, and both would be the Prometheus job postgres. */ -}}
+{{- if and .Values.monitoring.enabled .Values.monitoring.postgresExporter.enabled (index .Values "zitadel-db" "enabled") }}
+{{- fail "monitoring.postgresExporter needs an external Postgres. With zitadel-db.enabled, set zitadel-db.metrics.enabled instead." }}
+{{- end }}

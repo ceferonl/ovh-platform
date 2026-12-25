@@ -1,0 +1,12 @@
+# The agent of integration-dev. It runs the scrape jobs of monitoring/base and writes to the Prometheus of dev.
+# The private Traefik of dev has a public certificate for this host, so the write needs no tls_config.
+global:
+  external_labels:
+    cluster: integration-dev
+scrape_config_files:
+  - /etc/prometheus/scrape.d/*.yml
+remote_write:
+  - url: https://metrics.ops.dev.hhs.demo-platform.eu/api/v1/write
+    basic_auth:
+      username: integration
+      password_file: /etc/prometheus/write/password

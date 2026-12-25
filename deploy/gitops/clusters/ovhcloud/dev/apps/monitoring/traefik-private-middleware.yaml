@@ -1,0 +1,13 @@
+# The release makes the Middleware, because it waits for srdp, which installs the Traefik CRDs.
+- op: add
+  path: /spec/values/extraObjects/-
+  value:
+    apiVersion: traefik.io/v1alpha1
+    kind: Middleware
+    metadata:
+      name: monitoring-write-auth
+      namespace: srdp
+    spec:
+      basicAuth:
+        secret: srdp-monitoring-write
+        removeHeader: true

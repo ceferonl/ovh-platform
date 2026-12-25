@@ -123,6 +123,25 @@ chart-deps:
 		done; \
 		exit 1
 
+# Fetch the upstream charts of OpenMetadata, for tests/deploy. The versions are those of the HelmReleases.
+openmetadata-charts:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	retry() {
+		for attempt in $(seq 1 {{chart_deps_attempts}}); do
+			"$@" && return 0
+			if [ "$attempt" -lt {{chart_deps_attempts}} ]; then
+				echo "helm pull failed, attempt $attempt of {{chart_deps_attempts}}" >&2
+				sleep $((attempt * {{chart_deps_retry_delay}}))
+			fi
+		done
+		return 1
+	}
+	# helm pull does not make the destination directory.
+	mkdir -p deploy/gitops/openmetadata/charts
+	retry helm pull openmetadata --repo https://helm.open-metadata.org --version 2.1.2 --destination deploy/gitops/openmetadata/charts
+	retry helm pull opensearch --repo https://opensearch-project.github.io/helm-charts --version 3.4.0 --destination deploy/gitops/openmetadata/charts
+
 # Generate the credentials of the kind stack as Secrets, once. Existing values stay.
 local-secrets: kind-up
 	kubectl create namespace {{namespace}} --dry-run=client -o yaml | kubectl apply -f -
@@ -286,7 +305,7 @@ uc3-schedule state:
 	esac
 	cd deploy/docker
 	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.uc3_stack schedule "$state"
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.cli schedule "$state"
 
 # Run the UC3 chain once in Dagster.
 uc3-chain:
@@ -294,7 +313,7 @@ uc3-chain:
 	set -euo pipefail
 	cd deploy/docker
 	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.uc3_stack chain
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.cli chain
 
 # Dump the headers of the UC3 dead-letter topic as admin, one line per message.
 # The client config is built in the kafka container from its own JAAS setting, so the password stays there.
@@ -344,23 +363,23 @@ check-uc3 *args:
 	if [ -n "$args" ]; then read -r -a parts <<< "$args"; fi
 	cd deploy/docker
 	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.uc3_check ${parts[@]+"${parts[@]}"}
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.cli check-uc3 ${parts[@]+"${parts[@]}"}
 
 # Drop the replication slot of Debezium, if it exists. Run it before a rollout without wal_level=logical, see docs/demo/beelink-runbook.md.
 hr-cdc-drop-slot:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec -T hr-source psql -U hr -d hr -v ON_ERROR_STOP=1 -c "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
 
-# Run a seed command in the hr code location: reset, init, mutate-fte, inject-bad, fix-bad, cdc-demo, cdc-update or cdc-delete.
+# Run a seed command in the hr code location: reset, init, mutate-fte, inject-bad, fix-bad, cdc-demo, cdc-update, cdc-delete or cdc-reset.
 hr-seed command:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m seed {{quote(command)}}
 
 # Check that the daemon started a scheduled chain run and that the run-status sensor fired.
 check-orchestration:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.orchestration_check
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.cli check-orchestration
 
 # Check that every hr asset is a job and a dataset in Marquez.
 check-lineage:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.lineage_check
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.cli check-lineage
 
 # Follow the log of the gold event listener.
 events:
@@ -380,7 +399,7 @@ kafka action service:
 
 # Check that the subscriber cannot publish, that another consumer group is refused and that a wrong password is refused.
 check-kafka-access:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec -T gold-event-listener python -m etl.event_access_check
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec -T gold-event-listener python -m srdp.events.access_check
 
 # Run the demo script twice against the pad A or pad D stack: steps 0 to 5 on both, step 6 (CDC) on pad D only. It wipes the demo data, see docs/demo/beelink-runbook.md.
 platform-demo:
@@ -441,6 +460,19 @@ entra-check env="beelink":
 	unset SSL_CERT_FILE
 	SRDP_DOMAIN="$domain" ENTRA_CHECK_CA_FILE="$ca" PYTHONPATH=projects/hr/src:e2e uv run --group recording --extra api --extra ducklake --extra platform --extra openlineage sh -c 'playwright install chromium && if [ -n "$ENTRA_CHECK_CA_FILE" ]; then export SSL_CERT_FILE="$ENTRA_CHECK_CA_FILE"; fi && exec python e2e/entra_check.py'
 
+# Film the platform on dev, the only env that the subtitles fit, as video 2: Entra login, HR chain, API and operator access over the mesh.
+# The mesh session starts after the installs, because its key lives 10 minutes. The host needs the hub access of padc-mesh-probe.
+demo-record-platform env="dev":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	env={{quote(env)}}
+	[ "$env" = dev ] || { echo "cannot film env '$env', use dev" >&2; exit 2; }
+	unset SSL_CERT_FILE
+	export SRDP_DOMAIN="$env.hhs.{{padc_zone}}" SRDP_RECORD_ENV="$env" PYTHONPATH=projects/hr/src:e2e
+	extras=(--group recording --extra api --extra ducklake --extra platform --extra openlineage)
+	uv run "${extras[@]}" playwright install chromium
+	exec scripts/padc-mesh-session.sh "$env" uv run --no-sync "${extras[@]}" python e2e/record_platform.py
+
 # Pack demo/presentatie with a recording into presentatie.zip next to the video. Pass the demo date as YYYY-MM-DD, or nothing.
 demo-presentation video date="":
 	PYTHONPATH=projects/hr/src:e2e uv run python e2e/presentation_package.py {{quote(video)}} {{quote(stack_owner / "deploy/docker/.env")}} {{quote(date)}}
@@ -451,11 +483,11 @@ openmetadata-env mode="on":
 
 # Replace the OpenMetadata admin password and register the hr tables and source lines.
 openmetadata-setup:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.openmetadata_setup
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.cli openmetadata-setup
 
 # Check that every hr table and its lineage is in OpenMetadata.
 check-openmetadata:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.openmetadata_check
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.cli check-openmetadata
 
 # Stop only the OpenMetadata server, so the chain runs without it.
 openmetadata-stop:
@@ -1547,7 +1579,7 @@ guarded_apply() {
 }
 '''
 
-# Shell lines of _padd-tofu and _ops-lb-tofu that read the backend file of the env and export the region and endpoint of the state bucket.
+# Shell lines of _padd-tofu, _padd-kafka-tofu and _ops-lb-tofu that read the backend file of the env and export the region and endpoint of the state bucket.
 # A caller sets env and cfg.
 _state_bucket_env := '''
 backend="$cfg/ovhcloud-$env-backend.hcl"
@@ -1643,7 +1675,7 @@ padc-access env:
 	fi
 	echo "keys written to $secrets"
 
-# Owner recipe of _padc-tofu, _padd-tofu and _ops-lb-tofu. Run tofu in <stack>/envs/<env> (pad-c, pad-d or ops-lb) with the keys of an account (PLAN or APPLY).
+# Owner recipe of _padc-tofu, _padd-tofu, _padd-kafka-tofu and _ops-lb-tofu. Run tofu in <stack>/envs/<env> (pad-c, pad-d or ops-lb) or in pad-d/envs/<env>-kafka (pad-d-kafka) with the keys of an account (PLAN or APPLY).
 _ovhcloud-tofu stack env account *args:
 	#!/usr/bin/env bash
 	stack={{quote(stack)}}
@@ -1651,13 +1683,17 @@ _ovhcloud-tofu stack env account *args:
 	account={{quote(account)}}
 	umask 077
 	{{_padc_prelude}}
-	case "$stack" in pad-c|pad-d|ops-lb) ;; *) echo "unknown stack '$stack', use pad-c, pad-d or ops-lb" >&2; exit 1;; esac
+	case "$stack" in
+	  pad-c|pad-d|ops-lb) root_dir="$stack/envs/$env";;
+	  pad-d-kafka) root_dir="pad-d/envs/$env-kafka";;
+	  *) echo "unknown stack '$stack', use pad-c, pad-d, pad-d-kafka or ops-lb" >&2; exit 1;;
+	esac
 	set -a; . "$secrets"; set +a
-	# Each stack keeps only its own ESO token. The ops load balancer needs none.
+	# Each stack keeps only its own ESO token. The Kafka root and the ops load balancer need none.
 	case "$stack" in
 	  pad-c) unset TF_VAR_integration_eso_okms_token;;
 	  pad-d) unset TF_VAR_eso_okms_token;;
-	  ops-lb) unset TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token;;
+	  pad-d-kafka|ops-lb) unset TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token;;
 	esac
 	key_id="OVH_${account}_CLIENT_ID"; key_secret="OVH_${account}_CLIENT_SECRET"
 	s3_id="PADC_${account}_S3_ACCESS_KEY_ID"; s3_secret="PADC_${account}_S3_SECRET_ACCESS_KEY"
@@ -1665,7 +1701,7 @@ _ovhcloud-tofu stack env account *args:
 	export OVH_CLIENT_ID="${!key_id:?$key_id missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${!key_secret:?$key_secret missing in $secrets, run padc-access}"
 	export AWS_ACCESS_KEY_ID="${!s3_id:?$s3_id missing in $secrets, run padc-access}" AWS_SECRET_ACCESS_KEY="${!s3_secret:?$s3_secret missing in $secrets, run padc-access}"
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
-	cd "deploy/opentofu/ovhcloud/$stack/envs/$env"
+	cd "deploy/opentofu/ovhcloud/$root_dir"
 	tofu init -input=false -backend-config="$cfg/ovhcloud-$env-backend.hcl" >&2
 	tofu {{args}}
 
@@ -1673,7 +1709,7 @@ _ovhcloud-tofu stack env account *args:
 _padc-tofu env account *args:
 	@just _ovhcloud-tofu pad-c {{quote(env)}} {{quote(account)}} {{args}}
 
-# Owner recipe of padc-apply, padd-apply and ops-lb-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes protected storage (#261).
+# Owner recipe of padc-apply, padd-apply, padd-kafka-up and ops-lb-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes protected storage (#261).
 _ovhcloud-guarded-apply stack env *plan_args:
 	#!/usr/bin/env bash
 	stack={{quote(stack)}}
@@ -1681,15 +1717,16 @@ _ovhcloud-guarded-apply stack env *plan_args:
 	umask 077
 	{{_padc_prelude}}
 	case "$stack" in
-	  pad-c) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage.";;
-	  pad-d) wrapper=_padd-tofu; retry="just padd-apply $env"; prefix="";;
-	  ops-lb) wrapper=_ops-lb-tofu; retry="just ops-lb-apply $env"; prefix="";;
-	  *) echo "unknown stack '$stack', use pad-c, pad-d or ops-lb" >&2; exit 1;;
+	  pad-c) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage."; where="pad-c/envs/$env";;
+	  pad-d) wrapper=_padd-tofu; retry="just padd-apply $env"; prefix=""; where="pad-d/envs/$env";;
+	  pad-d-kafka) wrapper=_padd-kafka-tofu; retry="just padd-kafka-up $env --yes"; prefix=""; where="pad-d/envs/$env-kafka";;
+	  ops-lb) wrapper=_ops-lb-tofu; retry="just ops-lb-apply $env"; prefix=""; where="ops-lb/envs/$env";;
+	  *) echo "unknown stack '$stack', use pad-c, pad-d, pad-d-kafka or ops-lb" >&2; exit 1;;
 	esac
 	root="$PWD"
 	tf=(just "$wrapper" "$env" APPLY)
 	{{_tofu_guarded_apply}}
-	guarded_apply "$retry" "$prefix" "$stack/envs/$env" {{plan_args}}
+	guarded_apply "$retry" "$prefix" "$where" {{plan_args}}
 
 # Pad C: plan one environment with the plan account.
 padc-plan env:
@@ -1716,19 +1753,33 @@ padc-use-kubeconfig env:
 	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
 	echo "kubeconfig written to $f"
 
+# Shell lines of _padd-tofu and _padd-kafka-tofu: export the TF_VAR_* of the pad D roots. Needs _padc_prelude first.
+_padd_tfvars := _state_bucket_env + '''
+# Without set -a: the caller exports only the four TF_VAR_* below. _ovhcloud-tofu loads the secrets file again.
+. "$secrets"
+export TF_VAR_okms_id="${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}"
+export TF_VAR_integration_okms_id="${INTEGRATION_OKMS_ID:?INTEGRATION_OKMS_ID missing in $secrets, run padc-access}"
+[ "$env" != dev ] || : "${TF_VAR_integration_service_name:?TF_VAR_integration_service_name missing in $secrets, set the project ID of srdp-hhs-demo, then run just padc-access dev}"
+'''
+
 # Owner recipe of padd-plan, padd-apply and padd-use-kubeconfig. Run tofu in pad-d/envs/<env> with both OKMS IDs and the region and endpoint of the state bucket.
 _padd-tofu env account *args:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
-	{{_state_bucket_env}}
-	# Without set -a: this recipe exports only TF_VAR_okms_id, TF_VAR_integration_okms_id and the two TF_VAR_state_s3_* above. _ovhcloud-tofu loads the secrets file again.
-	. "$secrets"
-	export TF_VAR_okms_id="${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}"
-	export TF_VAR_integration_okms_id="${INTEGRATION_OKMS_ID:?INTEGRATION_OKMS_ID missing in $secrets, run padc-access}"
-	[ "$env" != dev ] || : "${TF_VAR_integration_service_name:?TF_VAR_integration_service_name missing in $secrets, set the project ID of srdp-hhs-demo, then run just padc-access dev}"
+	{{_padd_tfvars}}
 	just _ovhcloud-tofu pad-d {{quote(env)}} {{quote(account)}} {{args}}
+
+# Owner recipe of padd-kafka-plan, padd-kafka-up, padd-kafka-down, padd-down and padd-kafka-probe. Run tofu in pad-d/envs/dev-kafka with the same TF_VAR_* as _padd-tofu. Only dev has a Kafka root.
+_padd-kafka-tofu env account *args:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	[ "$env" = dev ] || { echo "only dev has a Kafka root, got '$env'" >&2; exit 1; }
+	{{_padd_tfvars}}
+	just _ovhcloud-tofu pad-d-kafka {{quote(env)}} {{quote(account)}} {{args}}
 
 # Pad D: plan the integration cluster of one environment with the plan account.
 padd-plan env:
@@ -1771,7 +1822,7 @@ ops-lb-apply env:
 ops-lb-down env:
 	just _ops-lb-tofu {{quote(env)}} APPLY destroy -input=false -auto-approve
 
-# Pad D: remove the integration cluster of one environment. For dev the cluster runs in srdp-hhs-demo, and its state stays in the bucket of dev. Stops before any change while ops-lb/envs/<env> has resources. Suspend Flux, delete the HelmReleases, wait until no LoadBalancer is left, then destroy. Env PADD_DOWN_LB_TIMEOUT and PADD_DOWN_LB_INTERVAL (seconds) override the wait.
+# Pad D: remove the integration cluster of one environment. For dev the cluster runs in srdp-hhs-demo, and its state stays in the bucket of dev. Stops before any change while ops-lb/envs/<env> has resources. Turn off Kafka if its state has resources, suspend Flux, delete the HelmReleases, wait until no LoadBalancer is left, then destroy. Env PADD_DOWN_LB_TIMEOUT and PADD_DOWN_LB_INTERVAL (seconds) override the wait.
 padd-down env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1781,17 +1832,22 @@ padd-down env:
 	lb_interval="${PADD_DOWN_LB_INTERVAL:-10}"
 	api_tries=3
 	padd="$cfg/kubeconfig-padd-$env.yaml"
+	dir=$(mktemp -d)
+	trap 'rm -rf "$dir"' EXIT
+	{{_tofu_guarded_apply}}
 	# The ops load balancer of dev sits on the network of demo, which this run tears down (#236), so it goes first.
 	if [ -d "deploy/opentofu/ovhcloud/ops-lb/envs/$env" ]; then
-		dir=$(mktemp -d)
-		trap 'rm -rf "$dir"' EXIT
-		{{_tofu_guarded_apply}}
-		# The S3 key of the plan account reaches only the state of pad C and pad D, so the check reads with the apply account.
+		# The S3 key of the plan account does not reach the state of ops-lb, so the check reads with the apply account.
 		read_state "$dir/ops-lb-state" "cannot read the state of ops-lb/envs/$env, padd-down stopped before any change" just _ops-lb-tofu "$env" APPLY state list
 		if [ -n "$(cat "$dir/ops-lb-state")" ]; then
 			echo "ops-lb/envs/$env still has resources: run just ops-lb-down $env first, then run just padd-down $env again" >&2
 			exit 1
 		fi
+	fi
+	# Kafka is on the network of the integration cluster, and its slot drop needs a pod in that cluster, so Kafka goes before the cluster. Only dev has a Kafka root.
+	if [ "$env" = dev ]; then
+		read_state "$dir/kafka-state" "cannot read the state of pad-d/envs/dev-kafka, padd-down stopped before any change" just _padd-kafka-tofu "$env" PLAN state list
+		[ ! -s "$dir/kafka-state" ] || just padd-kafka-down "$env"
 	fi
 	# The state tells whether the cluster exists. A failure here stops the recipe, so it never reads as "no cluster".
 	state="$(just _padd-tofu "$env" PLAN state list)"
@@ -1829,7 +1885,7 @@ padd-down env:
 	just _padd-tofu "$env" APPLY destroy -input=false -auto-approve
 	echo "integration cluster of $env destroyed. integration/api-address is gone: set TF_VAR_integration_api=false in the secrets file or remove the line, then run just padc-apply $env"
 
-# Pad C: write the generated secrets, the okms_secrets output (read with the plan account), the DNS key and the Entra values of one environment to its Secret Manager (apply account). An existing generated value stays. An OpenTofu path, the DNS key or the Entra values with other data gets a new version.
+# Pad C: write the generated secrets, the okms_secrets output (read with the plan account), the DNS key, the Entra values and the dhi.io pull token of one environment to its Secret Manager (apply account). An existing generated value stays. An OpenTofu path, the DNS key, the Entra values or the pull token with other data gets a new version.
 padc-secrets env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1840,7 +1896,7 @@ padc-secrets env:
 	: "${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}" "${OKMS_REST_ENDPOINT:?OKMS_REST_ENDPOINT missing in $secrets, run padc-access}"
 	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token
-	printf '%s' "$okms_secrets" | PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets" "$cfg/entra.secrets" "$cfg/entra-user.secrets"
+	printf '%s' "$okms_secrets" | PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets" "$cfg/entra.secrets" "$cfg/entra-user.secrets" "$cfg/dhi.secrets"
 
 # Pad C: print each known Secret Manager path of one environment with its current version, without data (apply account).
 padc-secret-paths env:
@@ -1883,7 +1939,29 @@ padc-oidc env:
 	done
 	kubectl -n srdp rollout restart deployment/srdp-oauth2-proxy
 
-# Pad D: copy the ods_reader and uc3 role passwords from the data-platform OKMS domain to the integration OKMS domain
+# Pad C (#117): replace the default admin password of OpenMetadata, register the tables and lineage, and start its sensor. Retries for 30 minutes. Needs the mesh or the break-glass address.
+padc-openmetadata-setup env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	kubeconfig="$cfg/kubeconfig-padc-$env.yaml"
+	[ -f "$kubeconfig" ] || { echo "$kubeconfig not found, run just padc-use-kubeconfig $env" >&2; exit 1; }
+	export KUBECONFIG="$kubeconfig"
+	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_openmetadata setup
+
+# Pad C (#117): check that OpenMetadata holds every hr table and the lineage of the platinum table. Needs the mesh or the break-glass address.
+padc-check-openmetadata env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	kubeconfig="$cfg/kubeconfig-padc-$env.yaml"
+	[ -f "$kubeconfig" ] || { echo "$kubeconfig not found, run just padc-use-kubeconfig $env" >&2; exit 1; }
+	export KUBECONFIG="$kubeconfig"
+	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_openmetadata check
+
+# Pad D: fill the integration OKMS domain from the data-platform OKMS domain: the passwords of ods_reader, uc3 and hr_cdc, the secrets of Gravitee, SFTP and SOAP, the dhi.io pull login and the metrics write password. Makes the public SFTP keys and, one time, the SOAP keystores. Needs ssh-keygen and OpenSSL 3.2 or newer.
 padd-secrets env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1899,7 +1977,7 @@ padd-secrets env:
 # Image of the padd-netcheck pod: psql 18, curl 8 and OpenBSD nc, pinned by the digest of its multi-arch index.
 padd_netcheck_image := "docker.io/wbitt/network-multitool:sha-a180b64-extra@sha256:4f0eb76de357295b7753d809c1f9ef1d8922cb76de288edbb3873aad7bea383d"
 
-# Pad D: check from a pod in the integration cluster what it can and cannot reach (spec #104, section 6). Needs both kubeconfigs.
+# Pad D: check from a pod in the integration cluster what it can and cannot reach (spec #104, section 6), and the mTLS of Kafka while it is on. Needs both kubeconfigs.
 padd-netcheck env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1933,9 +2011,18 @@ padd-netcheck env:
 	fi
 	[ -n "$data_node_ip" ] || { echo "no InternalIP found for the data cluster node" >&2; exit 1; }
 	targets="$(jq -cn --arg api "https://api.$env.hhs.{{padc_zone}}/persons" --arg node "$data_node_ip" --arg lb "$ops_lb_ip" --arg server "$data_api_url" --arg port "$nodeport" \
-		'{api_url: $api, data_node_ip: $node, ops_lb_ip: $lb, data_api_url: $server, traefik_nodeport: (if $port == "" then null else ($port | tonumber) end)}')"
+		'{api_url: $api, data_node_ip: $node, ops_lb_ip: $lb, data_api_url: $server, traefik_nodeport: (if $port == "" then null else ($port | tonumber) end), kafka_bootstrap: null}')"
 	pod=padd-netcheck
 	k() { kubectl --kubeconfig "$padd" -n integration "$@"; }
+	# The Secret kafka-verify exists only while Kafka is on.
+	verify="$(k get secret kafka-verify --ignore-not-found -o jsonpath='{.metadata.name}={.data.bootstrap}')"
+	if [ -z "$verify" ]; then
+	  echo "Secret kafka-verify does not exist, so Kafka is off and the Kafka checks are skipped"
+	else
+	  bootstrap="$(printf '%s' "${verify#*=}" | base64 -d)"
+	  [ -n "$bootstrap" ] || { echo "Secret kafka-verify has no bootstrap" >&2; exit 1; }
+	  targets="$(jq -c --arg bootstrap "$bootstrap" '.kafka_bootstrap = $bootstrap' <<<"$targets")"
+	fi
 	trap 'k delete pod "$pod" --ignore-not-found >/dev/null' EXIT
 	k delete pod "$pod" --ignore-not-found >/dev/null
 	k apply -f - <<EOF
@@ -1973,6 +2060,9 @@ padd-netcheck env:
 	        - name: pg-ca
 	          mountPath: /etc/pg
 	          readOnly: true
+	        - name: kafka
+	          mountPath: /etc/kafka
+	          readOnly: true
 	  volumes:
 	    - name: pg-ca
 	      secret:
@@ -1980,9 +2070,460 @@ padd-netcheck env:
 	        items:
 	          - key: ca.crt
 	            path: ca.crt
+	    - name: kafka
+	      secret:
+	        secretName: kafka-verify
+	        optional: true
 	EOF
 	k wait --for=condition=Ready "pod/$pod" --timeout=180s
 	uv run python -m srdp.setup.padd_netcheck "$padd" "$pod" "$targets"
+
+# Kafka of dev costs this many euros per month without VAT while it is on. Source: research note #165, question 4.
+padd_kafka_price := "609,26"
+
+# Deployment of the hr code location in the data cluster.
+padc_hr_deployment := "srdp-dagster-user-deployments-hr"
+
+# The ExternalSecrets and Secrets of Kafka in namespace integration of the integration cluster, and in namespace srdp of the data cluster.
+padd_kafka_secrets := "kafka-cdc-connect kafka-uc3 kafka-camel-soap kafka-verify"
+padc_kafka_secrets := "kafka-cdc-reader kafka-publisher kafka-lineage"
+
+# Shell lines of the recipes that turn Kafka on or off or check the chain. Needs _padc_prelude first. Refuses every env but dev and finds both kubeconfigs.
+# ki and kd run kubectl in namespace integration of the integration cluster and in namespace srdp of the data cluster.
+# hr_exec <seed command> runs a seed command in the hr Deployment. restart_hr restarts that Deployment and waits for it.
+# reconcile_integration lets Flux apply the HelmRelease integration now. It fails when the upgrade fails.
+# require_ready <deployment> <seconds> <message> waits for a ready pod, or prints the message and stops the recipe.
+# start_job <cronjob> <job> starts a Job from a suspended CronJob and prints the creation time of the API server.
+# wait_job <job> waits until a Job is complete. A failed Job, a kubectl error or the limit PADD_JOB_TIMEOUT (seconds) stops the recipe.
+_padd_chain := '''
+[ "$env" = dev ] || { echo "only dev has a Kafka root, got '$env'" >&2; exit 1; }
+padc="$cfg/kubeconfig-padc-$env.yaml"
+padd="$cfg/kubeconfig-padd-$env.yaml"
+[ -f "$padc" ] || { echo "$padc not found, run just padc-use-kubeconfig $env" >&2; exit 1; }
+[ -f "$padd" ] || { echo "$padd not found, run just padd-use-kubeconfig $env" >&2; exit 1; }
+interval="${PADD_KAFKA_INTERVAL:-5}"
+ki() { kubectl --kubeconfig "$padd" -n integration "$@"; }
+kd() { kubectl --kubeconfig "$padc" -n srdp "$@"; }
+hr_exec() { kd exec "deploy/$hr" -c dagster-user-deployments -- python -m seed "$1"; }
+restart_hr() {
+  kd rollout restart "deployment/$hr"
+  kd rollout status "deployment/$hr" --timeout=600s
+}
+# After a failed upgrade helm-controller tries no more, so --reset clears its failure count. The HelmRelease has a time limit of 20 minutes, and the wait of flux must be longer.
+reconcile_integration() { flux --kubeconfig "$padd" reconcile helmrelease integration -n integration --reset --timeout=21m; }
+# A Deployment with 0 replicas is Available, so wait for a ready pod.
+require_ready() {
+  ki wait --for=jsonpath='{.status.readyReplicas}'=1 "deployment/$1" --timeout="$2s" \
+    || { echo "$1 is not ready, $3. Is Kafka on? Run just padd-kafka-up $env" >&2; exit 1; }
+}
+start_job() { ki create job "--from=cronjob/$1" "$2" -o jsonpath='{.metadata.creationTimestamp}'; }
+wait_job() {
+  local limit="${PADD_JOB_TIMEOUT:-600}" conditions
+  local deadline=$((SECONDS + limit))
+  while :; do
+    # Capture first: a failing kubectl must stop the recipe, not end the wait.
+    conditions="$(ki get job "$1" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type}{"\n"}{end}')"
+    if grep -qx Complete <<<"$conditions"; then return 0; fi
+    if grep -qx Failed <<<"$conditions"; then
+      echo "job $1 failed, read its log with kubectl -n integration logs job/$1" >&2
+      exit 1
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then echo "job $1 is not complete after $limit seconds" >&2; exit 1; fi
+    sleep "$interval"
+  done
+}
+'''
+
+# Pad D: turn on the managed Kafka of dev, which costs padd_kafka_price per month. Needs --yes; --issue <number> puts the price and the start time on that issue.
+# Apply, check the port, sync the Secrets, start or restart the Kafka workloads, reset the CDC generation and restart hr. Env PADD_KAFKA_SECRETS_TIMEOUT, PADD_KAFKA_CONNECT_TIMEOUT, PADD_KAFKA_ROLLOUT_TIMEOUT and PADD_KAFKA_INTERVAL (seconds) override the waits.
+padd-kafka-up env *flags:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	hr={{quote(padc_hr_deployment)}}
+	umask 077
+	{{_padc_prelude}}
+	{{_padd_chain}}
+	usage() { echo "usage: just padd-kafka-up dev --yes [--issue <number>]" >&2; exit 1; }
+	yes=no
+	issue=""
+	read -ra flags <<<{{quote(flags)}}
+	set -- ${flags[@]+"${flags[@]}"}
+	while [ "$#" -gt 0 ]; do
+	  case "$1" in
+	    --yes) yes=yes; shift;;
+	    --issue) [[ "${2:-}" =~ ^[0-9]+$ ]] || usage; issue="$2"; shift 2;;
+	    *) usage;;
+	  esac
+	done
+	echo "the managed Kafka of dev costs EUR {{padd_kafka_price}} per month without VAT (note #165, question 4)"
+	[ "$yes" = yes ] || { echo "nothing was changed: add --yes to accept the price" >&2; exit 1; }
+	# Every check that can fail before the paid apply comes first.
+	for tool in kubectl flux ${issue:+gh}; do
+	  command -v "$tool" >/dev/null || { echo "$tool not found, nothing was changed" >&2; exit 1; }
+	done
+	policy_port="$(just _padd-tofu "$env" PLAN output -raw kafka_port)" && [[ "$policy_port" =~ ^[0-9]+$ ]] \
+	  || { echo "cannot read the output kafka_port of pad-d/envs/$env, which the network policy uses. Nothing was changed: run just padd-apply $env with that output first" >&2; exit 1; }
+	# Each successful sync gives an ExternalSecret a new refreshTime, so a Secret of an earlier Kafka does not count.
+	refresh_times() { local k="$1"; shift; "$k" get externalsecrets.external-secrets.io "$@" -o jsonpath='{range .items[*]}{.metadata.name}={.status.refreshTime}{"\n"}{end}'; }
+	{ refresh_times ki {{padd_kafka_secrets}} && refresh_times kd {{padc_kafka_secrets}}; } >/dev/null \
+	  || { echo "cannot read the ExternalSecrets of Kafka in both clusters. Nothing was changed: check the API of the cluster and the Flux Kustomization apps first" >&2; exit 1; }
+	trap '[ "$?" = 0 ] || echo "padd-kafka-up stopped. Kafka may be on and cost EUR {{padd_kafka_price}} per month: fix the error and run the recipe again, or run just padd-kafka-down dev" >&2' EXIT
+	started="$(date -u '+%Y-%m-%d %H:%M UTC')"
+	just _ovhcloud-guarded-apply pad-d-kafka "$env"
+	port="$(just _padd-kafka-tofu "$env" PLAN output -raw kafka_port)"
+	if [ "$port" != "$policy_port" ]; then
+	  echo "Kafka listens on port '$port', but kafka_port of pad-d/envs/$env is $policy_port, so the network policy blocks Kafka" >&2
+	  exit 1
+	fi
+	wait_secrets() {
+	  local k="$1" before="$2" limit="${PADD_KAFKA_SECRETS_TIMEOUT:-120}" now present name line missing
+	  local deadline=$((SECONDS + limit))
+	  shift 2
+	  while :; do
+	    now="$(refresh_times "$k" "$@")"
+	    present="$("$k" get secrets -o name)"
+	    missing=""
+	    for name in "$@"; do
+	      line="$(grep "^$name=." <<<"$now" || true)"
+	      if [ -z "$line" ] || grep -qxF "$line" <<<"$before" || ! grep -qx "secret/$name" <<<"$present"; then missing="$name"; break; fi
+	    done
+	    [ -n "$missing" ] || return 0
+	    if [ "$SECONDS" -ge "$deadline" ]; then echo "Secret $missing is not synced after $limit seconds, read the status of its ExternalSecret" >&2; exit 1; fi
+	    sleep "$interval"
+	  done
+	}
+	integration_before="$(refresh_times ki {{padd_kafka_secrets}})"
+	data_before="$(refresh_times kd {{padc_kafka_secrets}})"
+	ki annotate externalsecrets.external-secrets.io {{padd_kafka_secrets}} "force-sync=$(date +%s)" --overwrite
+	kd annotate externalsecrets.external-secrets.io {{padc_kafka_secrets}} "force-sync=$(date +%s)" --overwrite
+	wait_secrets ki "$integration_before" {{padd_kafka_secrets}}
+	wait_secrets kd "$data_before" {{padc_kafka_secrets}}
+	ki apply -f - <<EOF
+	apiVersion: v1
+	kind: ConfigMap
+	metadata:
+	  name: integration-kafka-replicas
+	  namespace: integration
+	data:
+	  values.yaml: |
+	    {kafkaConnect: {replicas: 1}, uc3: {replicas: 1}, camelSoap: {replicas: 1}}
+	EOF
+	reconcile_integration
+	# A rerun can replace Kafka or a user while the ConfigMap stays the same, and a running client keeps its old certificate.
+	ki rollout restart deployment/kafka-connect deployment/uc3 deployment/camel-soap
+	# Ready of the HelmRelease says nothing about pods (disableWait), so ask the connector itself.
+	connect_limit="${PADD_KAFKA_CONNECT_TIMEOUT:-600}"
+	deadline=$((SECONDS + connect_limit))
+	until health="$(ki exec deploy/kafka-connect -- bash /usr/local/lib/kafka-connect/health.sh 2>&1)"; do
+	  if [ "$SECONDS" -ge "$deadline" ]; then echo "connector hr-source-cdc does not run after $connect_limit seconds: ${health##*$'\n'}" >&2; exit 1; fi
+	  sleep "$interval"
+	done
+	# The health check can reach the old pod of kafka-connect while it stops, so its rollout counts too.
+	for name in kafka-connect uc3 camel-soap; do
+	  ki rollout status "deployment/$name" --timeout="${PADD_KAFKA_ROLLOUT_TIMEOUT:-300}s" \
+	    || { echo "$name does not run after its restart, read its log with kubectl -n integration logs deployment/$name" >&2; exit 1; }
+	done
+	hr_exec cdc-reset || { echo "the reset of the CDC generation failed, so hr is not restarted" >&2; exit 1; }
+	restart_hr
+	if [ -n "$issue" ]; then
+	  gh issue comment "$issue" --body "$(printf 'De managed Kafka van dev staat aan sinds %s. De prijs is € %s per maand zonder btw (notitie #165, vraag 4). Zet hem uit met `just padd-kafka-down dev`.' "$started" {{quote(padd_kafka_price)}})"
+	fi
+	echo "Kafka of $env is on since $started and costs EUR {{padd_kafka_price}} per month. Turn it off with just padd-kafka-down $env"
+
+# Pad D: turn off the managed Kafka of dev. Stop the Kafka workloads, drop the replication slot, destroy Kafka, delete its Secrets and restart hr. A second run is safe.
+# Without the slot drop the managed Postgres keeps its WAL until the disk is full, so a failed drop stops the recipe before the destroy. Env PADD_KAFKA_DOWN_TIMEOUT and PADD_KAFKA_INTERVAL (seconds) override the wait for the pods.
+padd-kafka-down env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	hr={{quote(padc_hr_deployment)}}
+	umask 077
+	{{_padc_prelude}}
+	{{_padd_chain}}
+	{{_tofu_guarded_apply}}
+	dir=$(mktemp -d)
+	pod=""
+	kafka_on=no
+	cleanup() {
+	  local rc=$?
+	  [ -z "$pod" ] || ki delete pod "$pod" --ignore-not-found >/dev/null || echo "WARNING: pod $pod may remain in the integration cluster" >&2
+	  rm -rf "$dir"
+	  [ "$rc" = 0 ] || [ "$kafka_on" = no ] || echo "padd-kafka-down stopped. Kafka may still be on and cost EUR {{padd_kafka_price}} per month: fix the error and run just padd-kafka-down $env again" >&2
+	}
+	trap cleanup EXIT
+	read_state "$dir/state" "cannot read the state of pad-d/envs/$env-kafka, nothing was changed" just _padd-kafka-tofu "$env" PLAN state list
+	[ ! -s "$dir/state" ] || kafka_on=yes
+	ki delete configmap integration-kafka-replicas --ignore-not-found
+	# Helm sets the Deployments to 0 replicas before it runs the hook gravitee-setup. So a failed upgrade can still stop the pods, and only the pods decide.
+	reconcile_integration \
+	  || echo "WARNING: Flux did not reconcile the HelmRelease integration. The recipe goes on when no pod of kafka-connect is left" >&2
+	limit="${PADD_KAFKA_DOWN_TIMEOUT:-300}"
+	deadline=$((SECONDS + limit))
+	while :; do
+	  # Capture first: a failing kubectl must stop the recipe, not end the wait.
+	  pods="$(ki get pods -l app=kafka-connect -o name)"
+	  [ -n "$pods" ] || break
+	  if [ "$SECONDS" -ge "$deadline" ]; then
+	    echo "a pod of kafka-connect is still present after $limit seconds, so the replication slot is in use. Follow \"Remove Kafka by hand\" in docs/06-deployment.md when a second run stops here too" >&2
+	    exit 1
+	  fi
+	  sleep "$interval"
+	done
+	slot_pod() {
+	cat <<MANIFEST
+	apiVersion: v1
+	kind: Pod
+	metadata:
+	  name: $pod
+	  namespace: integration
+	  labels:
+	    app.kubernetes.io/name: $pod
+	spec:
+	  restartPolicy: Never
+	  terminationGracePeriodSeconds: 1
+	  activeDeadlineSeconds: 600
+	  automountServiceAccountToken: false
+	  securityContext:
+	    runAsNonRoot: true
+	    runAsUser: 65534
+	    runAsGroup: 65534
+	    seccompProfile:
+	      type: RuntimeDefault
+	  containers:
+	    - name: slot
+	      image: {{padd_netcheck_image}}
+	      command: ["sleep", "600"]
+	      env:
+	        - {name: PGHOST, valueFrom: {secretKeyRef: {name: integration-db, key: PGHOST}}}
+	        - {name: PGPORT, valueFrom: {secretKeyRef: {name: integration-db, key: PGPORT}}}
+	        - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: integration-db, key: HR_CDC_PASSWORD}}}
+	        - {name: PGUSER, value: hr_cdc}
+	        - {name: PGDATABASE, value: hr}
+	        - {name: PGSSLMODE, value: verify-full}
+	        - {name: PGSSLROOTCERT, value: /etc/pg/ca.crt}
+	      securityContext:
+	        allowPrivilegeEscalation: false
+	        readOnlyRootFilesystem: true
+	        capabilities:
+	          drop: ["ALL"]
+	      volumeMounts:
+	        - name: pg-ca
+	          mountPath: /etc/pg
+	          readOnly: true
+	  volumes:
+	    - name: pg-ca
+	      secret:
+	        secretName: integration-db
+	        items:
+	          - key: ca.crt
+	            path: ca.crt
+	MANIFEST
+	}
+	slot_sql="SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'hr_cdc'"
+	pod=padd-kafka-slot
+	if ! { ki delete pod "$pod" --ignore-not-found >/dev/null \
+	  && slot_pod | ki apply -f - >/dev/null \
+	  && ki wait --for=condition=Ready "pod/$pod" --timeout=180s \
+	  && ki exec "$pod" -- psql -X -v ON_ERROR_STOP=1 -tAc "$slot_sql"; }; then
+	  echo "the replication slot hr_cdc is not dropped, so Kafka is not destroyed. Run this SQL as role hr_cdc in database hr, or run the recipe again:" >&2
+	  echo "$slot_sql" >&2
+	  exit 1
+	fi
+	if [ "$kafka_on" = yes ]; then
+	  just _padd-kafka-tofu "$env" APPLY destroy -input=false -auto-approve
+	  kafka_on=no
+	else
+	  echo "pad-d/envs/$env-kafka has no resources, skip the destroy"
+	fi
+	# ESO keeps the Secrets (deletionPolicy Retain), and hr reads Kafka as long as they exist.
+	ki delete secrets {{padd_kafka_secrets}} --ignore-not-found
+	kd delete secrets {{padc_kafka_secrets}} --ignore-not-found
+	restart_hr
+	remaining="$(just _padd-tofu "$env" PLAN state list)"
+	echo "Kafka of $env is off. These resources of pad-d/envs/$env still exist:"
+	echo "${remaining:-none}"
+
+# Pad D: send one signed SOAP message in dev, and check as the Kafka user verify that srdp.hr.contract.changed has an event with a timestamp from the send or later, with 5 seconds for clock skew. The check reads only timestamps, so it does not show which message made that event. Env PADD_SOAP_READY_TIMEOUT and PADD_JOB_TIMEOUT (seconds) override the waits.
+padd-soap-send env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	{{_padd_chain}}
+	# The readiness probe of camel-soap checks the port that soap-stub sends to.
+	require_ready camel-soap "${PADD_SOAP_READY_TIMEOUT:-300}" "nothing was sent"
+	epoch="$(date +%s)"
+	created="$(start_job soap-stub "soap-send-$epoch")"
+	# The producer in camel-soap sets the timestamp with the clock of its node. The start is the time that the API server gave the Job, so the clock of this host plays no part.
+	# The allowance covers a skew of at most 5 seconds between both clocks. kafka-verify waits 15 seconds after the last event, so within that skew the event of an earlier complete run does not count.
+	skew_ms=5000
+	start_ms="$(jq -ern --arg created "$created" --argjson skew "$skew_ms" '($created | fromdateiso8601) * 1000 - $skew')" \
+	  || { echo "job soap-send-$epoch has no creation time" >&2; exit 1; }
+	wait_job "soap-send-$epoch"
+	start_job kafka-verify "soap-verify-$epoch" >/dev/null
+	wait_job "soap-verify-$epoch"
+	# kafka-verify exits 0 without a message, so only a timestamp counts.
+	log="$(ki logs "job/soap-verify-$epoch")"
+	latest="$(sed -nE 's/^(CreateTime|LogAppendTime):([0-9]+).*/\2/p' <<<"$log" | sort -n | tail -n 1)"
+	if [ -z "$latest" ] || [ "$latest" -lt "$start_ms" ]; then
+	  echo "no new message on srdp.hr.contract.changed: the last timestamp is ${latest:-absent}, the send started at $start_ms (ms, $skew_ms ms allowed for clock skew)" >&2
+	  exit 1
+	fi
+	echo "new message on srdp.hr.contract.changed with timestamp $latest ms, the send started at $start_ms ms"
+
+# Pad D: deliver the failed UC3 events of dev again, with one Job from the CronJob uc3-replay. Env PADD_JOB_TIMEOUT (seconds) overrides the wait.
+padd-uc3-replay env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	{{_padd_chain}}
+	job="uc3-replay-$(date +%s)"
+	start_job uc3-replay "$job" >/dev/null
+	wait_job "$job"
+	echo "job $job is complete"
+
+# Pad D: change one surname in the HR source of dev, and wait until a new .csv with its .done file is on the SFTP receiver. Prints the name and the number of lines. The check does not read the file, so it does not show that the file holds the changed surname. Env PADD_UC3_READY_TIMEOUT, PADD_UC3_CHECK_TIMEOUT and PADD_UC3_CHECK_INTERVAL (seconds) override the waits.
+padd-uc3-check env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	hr={{quote(padc_hr_deployment)}}
+	umask 077
+	{{_padc_prelude}}
+	{{_padd_chain}}
+	for name in kafka-connect uc3; do
+	  require_ready "$name" "${PADD_UC3_READY_TIMEOUT:-60}" "the source was not changed"
+	done
+	upload=/srv/sftp/upload/hr
+	list() { ki exec deploy/uc3-sftp-receiver -- ls -1 "$upload"; }
+	before="$(list)"
+	hr_exec cdc-toggle
+	# The schedule of the chain runs every ten minutes.
+	limit="${PADD_UC3_CHECK_TIMEOUT:-1200}"
+	deadline=$((SECONDS + limit))
+	new=""
+	while :; do
+	  # Capture first: a failing kubectl must stop the recipe, not end the wait.
+	  now="$(list)"
+	  while read -r file; do
+	    case "$file" in *.csv) ;; *) continue;; esac
+	    if ! grep -qxF "$file" <<<"$before" && grep -qxF "$file.done" <<<"$now"; then new="$file"; fi
+	  done <<<"$now"
+	  [ -z "$new" ] || break
+	  if [ "$SECONDS" -ge "$deadline" ]; then echo "no new .csv with a .done after $limit seconds" >&2; exit 1; fi
+	  sleep "${PADD_UC3_CHECK_INTERVAL:-15}"
+	done
+	count="$(ki exec deploy/uc3-sftp-receiver -- wc -l "$upload/$new")"
+	echo "UC3 delivered $new with ${count%% *} lines"
+
+# Pad D: plan the managed Kafka of dev with the plan account.
+padd-kafka-plan env:
+	just _padd-kafka-tofu {{quote(env)}} PLAN plan -input=false
+
+# Image of the Java client pod of padd-kafka-probe: the public Apache Kafka 4.4.0 image, pinned by digest. It is not the Connect base image, because dhi.io needs a login that the clusters do not have.
+padd_kafka_client_image := "docker.io/apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f"
+
+# Pad D: probe the mTLS listener of the managed Kafka of dev from a pod in each cluster, and with the Java client (PEM keystore) from the integration cluster. Pods run in the default namespace, which has no egress policy, so the probe measures the network only. Needs both kubeconfigs. Prints no certificate or key.
+padd-kafka-probe env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	padc="$cfg/kubeconfig-padc-$env.yaml"
+	padd="$cfg/kubeconfig-padd-$env.yaml"
+	[ -f "$padc" ] || { echo "$padc not found, run padc-use-kubeconfig $env" >&2; exit 1; }
+	[ -f "$padd" ] || { echo "$padd not found, run padd-use-kubeconfig $env" >&2; exit 1; }
+	dir=$(mktemp -d)
+	name=padd-kafka-probe
+	k() { local cfg_file="$1"; shift; kubectl --kubeconfig "$cfg_file" -n default "$@"; }
+	cleanup() {
+	  local target
+	  for target in "data:$padc" "integration:$padd"; do
+	    k "${target#*:}" delete pod "$name" "$name-java" --ignore-not-found >/dev/null || echo "WARNING: pods $name may remain in the ${target%%:*} cluster" >&2
+	    k "${target#*:}" delete secret "$name" --ignore-not-found >/dev/null || echo "WARNING: Secret $name may remain in the ${target%%:*} cluster" >&2
+	  done
+	  rm -rf "$dir"
+	}
+	trap cleanup EXIT
+	bootstrap="$(just _padd-kafka-tofu "$env" PLAN output -raw bootstrap)"
+	just _padd-kafka-tofu "$env" PLAN output -raw ca > "$dir/ca.pem"
+	just _padd-kafka-tofu "$env" PLAN output -json verify_access > "$dir/verify_access.json"
+	jq -r .cert "$dir/verify_access.json" > "$dir/tls.crt"
+	jq -r .key "$dir/verify_access.json" > "$dir/tls.key"
+	rm -f "$dir/verify_access.json"
+	# The Java PEM keystore takes key and certificate in one file.
+	cat "$dir/tls.key" "$dir/tls.crt" > "$dir/keystore.pem"
+	pod_manifest() {
+	  local pod="$1" image="$2"
+	cat <<MANIFEST
+	apiVersion: v1
+	kind: Pod
+	metadata:
+	  name: $pod
+	  namespace: default
+	  labels:
+	    app.kubernetes.io/name: padd-kafka-probe
+	spec:
+	  restartPolicy: Never
+	  terminationGracePeriodSeconds: 1
+	  activeDeadlineSeconds: 900
+	  automountServiceAccountToken: false
+	  securityContext:
+	    runAsNonRoot: true
+	    runAsUser: 65534
+	    runAsGroup: 65534
+	    fsGroup: 65534
+	    seccompProfile:
+	      type: RuntimeDefault
+	  containers:
+	    - name: probe
+	      image: $image
+	      command: ["sleep", "900"]
+	      securityContext:
+	        allowPrivilegeEscalation: false
+	        readOnlyRootFilesystem: true
+	        capabilities:
+	          drop: ["ALL"]
+	      volumeMounts:
+	        - name: probe
+	          mountPath: /etc/probe
+	          readOnly: true
+	        - name: tmp
+	          mountPath: /tmp
+	  volumes:
+	    - name: probe
+	      secret:
+	        secretName: $name
+	        defaultMode: 0440
+	    - name: tmp
+	      emptyDir: {}
+	MANIFEST
+	}
+	failed=0
+	# probe <label> <kubeconfig> <pod> <image> <command...>: start the pod, run the command in it and report its result.
+	probe() {
+	  local label="$1" f="$2" pod="$3" image="$4" out
+	  shift 4
+	  pod_manifest "$pod" "$image" | k "$f" apply -f - >/dev/null
+	  if out=$(k "$f" wait --for=condition=Ready "pod/$pod" --timeout=180s 2>&1 && k "$f" exec "$pod" -- "$@" 2>&1); then
+	    echo "$label ok"
+	  else
+	    echo "$label FAILED"
+	    # openssl prints the server certificate and the client prints brokers, so show only the lines that explain the error.
+	    printf '%s\n' "$out" | grep -iE 'error|fail|refused|timed out|timeout|denied|unable|exception|verif' | head -n 5 >&2 || true
+	    failed=1
+	  fi
+	}
+	tls_check='openssl s_client -brief -connect "$1" -CAfile /etc/probe/ca.pem -cert /etc/probe/tls.crt -key /etc/probe/tls.key -verify_return_error </dev/null'
+	java_check='printf "%s\n" security.protocol=SSL ssl.keystore.type=PEM ssl.keystore.location=/etc/probe/keystore.pem ssl.truststore.type=PEM ssl.truststore.location=/etc/probe/ca.pem > /tmp/client.properties && /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server "$1" --command-config /tmp/client.properties'
+	for target in "data:$padc" "integration:$padd"; do
+	  cluster="${target%%:*}"
+	  f="${target#*:}"
+	  k "$f" delete secret "$name" --ignore-not-found >/dev/null
+	  k "$f" create secret generic "$name" --from-file=ca.pem="$dir/ca.pem" --from-file=tls.crt="$dir/tls.crt" --from-file=tls.key="$dir/tls.key" --from-file=keystore.pem="$dir/keystore.pem" >/dev/null
+	  probe "$cluster cluster: kafka mTLS" "$f" "$name" {{padd_netcheck_image}} sh -c "$tls_check" sh "$bootstrap"
+	  [ "$cluster" != integration ] || probe "$cluster cluster: kafka java PEM" "$f" "$name-java" {{padd_kafka_client_image}} sh -c "$java_check" sh "$bootstrap"
+	done
+	exit "$failed"
 
 # Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/platform/iceberg-spike.secrets
 iceberg-spike-bucket:
@@ -3233,7 +3774,7 @@ kafka-profile-spike-usage:
 	}
 	usage 2>&1 | mask
 
-# Kafka profile spike (#394): run the three checks of etl.event_access_check with mTLS against the spike cluster, with a stranger certificate of a CA of its own for the third. Output goes through mask into the logs directory.
+# Kafka profile spike (#394): run the three checks of srdp.events.access_check with mTLS against the spike cluster, with a stranger certificate of a CA of its own for the third. Output goes through mask into the logs directory.
 kafka-profile-spike-access-check:
 	#!/usr/bin/env bash
 	umask 077
@@ -3412,52 +3953,27 @@ padc-atlantis-mesh-key server:
 padc-mesh-probe env:
 	#!/usr/bin/env bash
 	set -euo pipefail
-	umask 077
 	env={{quote(env)}}
 	case "$env" in dev|stage|prod) ;; *) echo "env must be dev, stage or prod" >&2; exit 2;; esac
-	cfg="$HOME/.config/platform"
-	hub=deploy/opentofu/ovhcloud/pad-c/hub
-	tmp="$(mktemp -d)"
-	sock="$tmp/ts.sock"
-	proxy=localhost:1055
-	tsd_pid=""
-	user_id=""
-	ip=""
-	cleanup() {
-		set +e
-		if [ -n "$tsd_pid" ]; then kill "$tsd_pid" 2>/dev/null; fi
-		if [ -n "$ip" ]; then
-			node_id="$(hub_ssh sudo headscale nodes list -o json 2>/dev/null | jq -r --arg n "probe-$env" '[.[]? | select(.name == $n)][0].id // empty')"
-			if [ -n "$node_id" ]; then hub_ssh sudo headscale nodes delete --identifier "$node_id" --force; fi
-			if [ -n "$user_id" ]; then hub_ssh sudo headscale users destroy --identifier "$user_id" --force; fi
-		fi
-		rm -rf "$tmp"
-	}
-	trap cleanup EXIT
-	# Read only the two outputs that are no secret, so the other hub outputs stay out of this shell.
-	tofu_hub() { (cd "$hub" && source "$cfg/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null && tofu output -raw "$1"); }
-	ip="$(tofu_hub mesh_public_ip)"
-	login_server="$(tofu_hub mesh_login_server)"
-	hub_ssh() { ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$ip" "$@"; }
-	# A user from an earlier failed run is reused, the trap removes it again.
-	user_id="$(hub_ssh sudo headscale users list -o json | jq -r '[.[]? | select(.name == "probe")][0].id // empty')"
-	if [ -z "$user_id" ]; then
-		user_id="$(hub_ssh sudo headscale users create probe -o json | jq -er .id)"
-	fi
-	# The key leaves the VM on stdout of ssh and goes into a file by a builtin, never into an argument.
-	key="$(hub_ssh sudo headscale preauthkeys create --user "$user_id" --expiration 10m -o json | jq -er .key)"
-	printf '%s' "$key" > "$tmp/auth.key"
-	unset key
-	tailscaled --tun=userspace-networking --statedir="$tmp/state" --socket="$sock" --socks5-server="$proxy" --port=0 >"$tmp/tailscaled.log" 2>&1 &
-	tsd_pid=$!
-	for _ in $(seq 1 30); do [ -S "$sock" ] && break; sleep 1; done
-	tailscale --socket="$sock" up --login-server="$login_server" --auth-key=file:"$tmp/auth.key" --accept-routes --hostname="probe-$env" --timeout=60s
+	export SRDP_DOMAIN="$env.hhs.{{padc_zone}}"
+	exec scripts/padc-mesh-session.sh "$env" just _padc-mesh-probe-checks "$env"
+
+# The checks of padc-mesh-probe. They run inside scripts/padc-mesh-session.sh, which sets the MESH_ variables and cleans up.
+_padc-mesh-probe-checks env:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	env={{quote(env)}}
+	sock="$MESH_SOCKET"
+	proxy="$MESH_PROXY"
+	# Without -F none, ssh refuses the system config in a sandbox that maps the owner of system files.
+	hub_ssh() { ssh -F none -i "$HOME/.config/platform/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$MESH_HUB_ADDRESS" "$@"; }
 	router_ip="$(just _padc-tofu "$env" PLAN output -raw mesh_router_private_ip)"
-	just _padc-tofu "$env" PLAN output -raw kubeconfig > "$tmp/kubeconfig"
-	export KUBECONFIG="$tmp/kubeconfig"
+	just _padc-tofu "$env" PLAN output -raw kubeconfig > "$MESH_WORK_DIR/kubeconfig"
+	export KUBECONFIG="$MESH_WORK_DIR/kubeconfig"
 	cluster="$(kubectl config view --minify -o jsonpath='{.clusters[0].name}')"
 	server="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
-	kubectl config set-cluster "$cluster" --proxy-url=socks5://localhost:1055 >/dev/null
+	kubectl config set-cluster "$cluster" --proxy-url="socks5://$proxy" >/dev/null
 	mesh_ip="$(hub_ssh sudo headscale nodes list -o json | jq -er --arg tag "tag:router-$env" '[.[] | select((.tags // []) | index($tag))][0].ip_addresses | map(select(contains("."))) | first')"
 	status=0
 	# A userspace tailscaled sends every destination outside the tailnet through the host dialer, so this check proves the API is closed without the mesh.
@@ -3908,7 +4424,7 @@ prod-hr-chain:
 	set -euo pipefail
 	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
 	export KUBECONFIG="{{kubeconfig}}"
-	kubectl -n {{namespace}} exec deploy/srdp-dagster-user-deployments-hr -c dagster-user-deployments -- python -c "import os; os.environ['CHECK_GRAPHQL_URL'] = 'http://srdp-dagster-webserver.{{namespace}}.svc.cluster.local:80/graphql'; import logging; logging.basicConfig(level=logging.INFO); from etl.uc3_stack import main; main(['chain'])"
+	kubectl -n {{namespace}} exec deploy/srdp-dagster-user-deployments-hr -c dagster-user-deployments -- python -c "import os; os.environ['CHECK_GRAPHQL_URL'] = 'http://srdp-dagster-webserver.{{namespace}}.svc.cluster.local:80/graphql'; import logging; logging.basicConfig(level=logging.INFO); from etl.cli import main; main(['chain'])"
 
 # Check the OEAPI without token, without role and with role, and print the status codes only
 prod-oeapi-check secrets_dir="~/.config/platform/ovhcloud":
@@ -4443,7 +4959,8 @@ azure-up: chart-deps
 	# Package a copy of the chart like platform-release.yml does, because only the release version has published project images.
 	chart_dir="$(mktemp -d)"
 	trap 'rm -rf "${cookie_dir:-}" "$chart_dir"' EXIT
-	cp -R deploy/kubernetes/srdp-chart "$chart_dir/srdp-chart"
+	# -L copies the files behind the symlink files/dashboards, which points outside the chart.
+	cp -RL deploy/kubernetes/srdp-chart "$chart_dir/srdp-chart"
 	for values in values-hr.yaml values-padc.yaml; do
 		uv run --no-project python scripts/platform_release.py pin-chart "$chart_dir/srdp-chart/$values" "{{azure_platform_version}}"
 	done

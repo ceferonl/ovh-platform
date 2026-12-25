@@ -7,8 +7,9 @@ import dagster as dg
 import pytest
 from tests.lake_connection import connect_lake
 
-from etl.cdc import make_cdc_assets
-from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
+from etl.cdc import HR_CDC
+from srdp.cdc import make_cdc_assets
+from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
 from srdp.io.ducklake import DuckLakeSettings, ducklake_catalog_from_env
 from srdp.io.io_manager import lake_io_manager
 
@@ -52,7 +53,7 @@ def consumers(fake_consumer):
 
 
 def _materialize(consumers, settings: DuckLakeSettings) -> dg.ExecuteInProcessResult:
-    assets = make_cdc_assets(consumers, ducklake_catalog_from_env())
+    assets = make_cdc_assets(HR_CDC, consumers, ducklake_catalog_from_env())
     resources = {"io_manager": lake_io_manager, BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()}
     return dg.materialize(assets, resources=resources, raise_on_error=True)
 

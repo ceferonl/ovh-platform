@@ -165,7 +165,9 @@ Dagster and DuckLake work together.
 Dagster records the lineage and DuckLake keeps the catalog.
 So pipelines write to DuckLake through Dagster, including the dlt and dbt ones ([ADR-0004](adr/0004-data-organization-and-ingestion.md), [ADR-0012](adr/0012-dlt-alongside-dagster.md)).
 A writer outside Dagster needs a careful integration, or isolation from the data lake, to keep lineage and catalog correct.
-We have not built policy enforcement, OData, the landing zone, Prometheus and Grafana yet.
+Prometheus, Loki and Grafana are optional.
+The Compose profile `monitoring` or the chart value `monitoring.enabled` turns them on.
+We have not built policy enforcement, OData and the landing zone yet.
 We have also not built the project roles in Zitadel or read-only DuckLake access for apps.
 Until then, the rule that writes go through Dagster is a design rule that the platform does not enforce.
 The IO manager already writes DuckLake data to local disk or to S3.

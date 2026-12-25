@@ -12,9 +12,18 @@ from pathlib import Path
 import pytest
 
 from srdp.setup import local_secrets
-from srdp.setup.local_secrets import LocalSecret, fill_env, load_secrets, secret_manifest, write_env
+from srdp.setup.local_secrets import (
+    LocalSecret,
+    fill_env,
+    load_secrets,
+    make_values,
+    secret_manifest,
+    without_scope,
+    write_env,
+)
 
-SECRETS = load_secrets()
+SECRETS = without_scope(load_secrets())
+JWT_SPECS = tuple(s for s in load_secrets() if s.secret == "srdp-openmetadata-jwt")  # noqa: S105  # a Secret name, not a password
 
 DOCKER = Path(__file__).resolve().parents[2] / "deploy" / "docker"
 EXAMPLE = DOCKER / ".env.example"
@@ -974,6 +983,20 @@ def test_demo_project_grants_entra_user(tmp_path: Path, monkeypatch: pytest.Monk
     assert kind.zitadel.writes == []
 
 
+@pytest.mark.parametrize("stored_project", [None, "p1"])
+def test_demo_project_returns_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored_project: str | None
+) -> None:
+    """The caller gets the project ID and the saved accounts, also when the ConfigMap is up to date."""
+    kind = _KindDemoAccounts(monkeypatch, stored_project)
+    accounts = tmp_path / "accounts"
+
+    setup = local_secrets.ensure_demo_project(kind.zitadel.management, "srdp", accounts, None)
+
+    assert setup == local_secrets.DemoSetup(project_id="p1", accounts=accounts.read_text())
+    assert "CLIENT_SECRET_UC3=" in setup.accounts
+
+
 OM_ROUTES = (
     'http:\n  routers:\n    oauth2-proxy-openmetadata:\n      service: "oauth2-proxy"\n'
     "      rule: 'Host(`openmetadata.{{ env \"SRDP_DOMAIN\" }}`) && PathPrefix(`/oauth2/`)'\n"
@@ -1201,3 +1224,99 @@ def test_gated_hosts_raises_on_selector_error(monkeypatch: pytest.MonkeyPatch) -
 
     with pytest.raises(RuntimeError, match="boom"):
         local_secrets.gated_hosts("srdp")
+
+
+def test_padc_rows_stay_out_of_local_stacks() -> None:
+    """Compose and kind get no Secret with scope padc."""
+    scoped = {s.secret for s in load_secrets() if s.scope == "padc"}
+    assert scoped == {"srdp-openmetadata", "srdp-openmetadata-jwt", "srdp-monitoring-write"}
+    assert not scoped & {s.secret for s in without_scope(load_secrets())}
+
+
+@pytest.mark.parametrize(
+    ("argv", "step"),
+    [(["compose", "env", "example"], "write_env"), (["kind", "srdp"], "ensure_kind_secrets")],
+)
+def test_main_filters_scope(monkeypatch: pytest.MonkeyPatch, argv: list[str], step: str) -> None:
+    """The compose and kind steps get no spec with a scope."""
+    passed: list[tuple[LocalSecret, ...]] = []
+    monkeypatch.setattr(local_secrets, step, lambda *args: passed.append(args[-1]))
+
+    local_secrets.main(argv)
+
+    (specs,) = passed
+    assert specs
+    assert not [s for s in specs if s.scope]
+
+
+def test_unknown_scope_is_refused(tmp_path: Path) -> None:
+    """A typo in a scope stops the run before anything is generated."""
+    path = tmp_path / "secrets.toml"
+    path.write_text('[[secret]]\nsecret = "s"\nkey = "k"\nformat = "hex:8"\nscope = "padx"\n')
+    with pytest.raises(ValueError, match="scope 'padx'"):
+        load_secrets(path)
+
+
+def test_rsa_pair_is_pkcs8_and_spki() -> None:
+    """The private key is PKCS#8 and the public key is the SPKI of the same key."""
+    values = {k: base64.b64decode(v) for k, v in make_values(JWT_SPECS).items()}
+    private, public = values["private_key.der"], values["public_key.der"]
+    # PKCS#8 has the algorithm identifier after version 0. PKCS#1 has the modulus there.
+    assert private[4:7] == b"\x02\x01\x00"
+    assert private[7:22] == bytes.fromhex("300d06092a864886f70d0101010500")
+    assert public[4:19] == bytes.fromhex("300d06092a864886f70d0101010500")
+    openssl = shutil.which("openssl")
+    assert openssl
+    derived = subprocess.run(  # noqa: S603
+        [openssl, "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
+        input=private,
+        capture_output=True,
+        check=True,
+    )
+    assert derived.stdout == public
+
+
+@pytest.mark.parametrize("half", [0, 1])
+def test_half_pair_is_not_made(half: int) -> None:
+    """One key of the pair alone is refused, with its Secret and key in the message."""
+    spec = JWT_SPECS[half]
+    with pytest.raises(ValueError, match=rf"srdp-openmetadata-jwt.*{re.escape(spec.key)}"):
+        make_values((spec,))
+
+
+def test_rsa_key_has_no_single_generator() -> None:
+    """make() of one half points at make_values."""
+    with pytest.raises(ValueError, match="make_values"):
+        JWT_SPECS[0].make()
+
+
+@pytest.mark.parametrize("failing", ["genpkey", "pkcs8", "pkey"])
+def test_openssl_error_hides_key(monkeypatch: pytest.MonkeyPatch, failing: str) -> None:
+    """A failing openssl step raises without its input or output."""
+
+    def run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        code = 1 if args[1] == failing else 0
+        return subprocess.CompletedProcess(args, code, b"KEYMATERIAL", b"KEYMATERIAL")
+
+    monkeypatch.setattr(local_secrets.subprocess, "run", run)
+
+    with pytest.raises(RuntimeError, match=f"openssl {failing}") as raised:
+        make_values(JWT_SPECS)
+
+    assert "KEYMATERIAL" not in str(raised.value)
+    assert raised.value.__context__ is None
+
+
+def test_fernet_key_is_32_bytes() -> None:
+    """The fernet-key of srdp-openmetadata decodes to 32 bytes."""
+    (spec,) = [s for s in load_secrets() if s.key == "fernet-key"]
+    assert len(base64.urlsafe_b64decode(spec.make())) == 32
+
+
+def test_openmetadata_password_has_each_class() -> None:
+    """The admin password of pad C has 24 characters with each class that OpenMetadata wants."""
+    (spec,) = [s for s in load_secrets() if (s.secret, s.key) == ("srdp-openmetadata", "admin-password")]
+    password = spec.make()
+    assert len(password) == 24
+    for pattern in ("[A-Z]", "[a-z]", "[0-9]", "[!@#]"):
+        assert re.search(pattern, password), pattern

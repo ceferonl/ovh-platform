@@ -1,7 +1,7 @@
 # Path C layer of the chart: SRDP as a HelmRelease on OVHcloud (#131).
 # The five layers load in this order:
 #   values.yaml, values-prod.example.yaml, values-platform.yaml, values-hr.yaml, values-padc.yaml
-# It takes over values-external-postgres.example.yaml for a managed Postgres, and adds the hr code location, the uc3 database and Let's Encrypt on Traefik.
+# It takes over values-external-postgres.example.yaml for a managed Postgres, and adds the hr code location, the uc3 and gravitee databases and Let's Encrypt on Traefik.
 # Every host and port in a list below comes from the Secret srdp-chart-values (keys postgres-host and postgres-port).
 # The HelmRelease sets the scalar paths through valuesFrom, so this layer leaves them out:
 # global.postgresqlHost, global.postgresqlPort, zitadel.zitadel.configmapConfig.Database.Postgres.Host and .Port,
@@ -18,7 +18,7 @@ global:
 setup:
   pgUser: avnadmin
   pgDatabase: defaultdb
-  # The list of values.yaml with uc3 added.
+  # The list of values.yaml with uc3 and gravitee added.
   databases:
     - name: zitadel
       role: zitadel
@@ -35,9 +35,15 @@ setup:
     - name: uc3
       role: uc3
       ducklake_catalog: false
+    - name: gravitee
+      role: gravitee
+      ducklake_catalog: false
   extraPasswords:
     - role: uc3
       secret: srdp-uc3
+      key: db-password
+    - role: gravitee
+      secret: srdp-gravitee
       key: db-password
 
 zitadel-db:
@@ -50,6 +56,13 @@ zitadel:
     initContainers:
       - name: wait-for-zitadel-db
         image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+        resources: &wait-resources
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            cpu: 200m
+            memory: 64Mi
         command:
           - sh
           - -c
@@ -130,6 +143,7 @@ dagster:
     extraPrependedInitContainers: &wait-for-dagster-db-external
       - name: wait-for-dagster-db
         image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+        resources: *wait-resources
         command:
           - sh
           - -c
@@ -192,10 +206,18 @@ dagster:
           - "-m"
           - "etl.definitions"
         port: 3030
+        resources: &code-location-resources
+          requests:
+            cpu: 100m
+            memory: 512Mi
+          limits:
+            cpu: "1"
+            memory: 1536Mi
         initContainers:
           - &wait-for-ducklake-db
             name: wait-for-ducklake-db
             image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+            resources: *wait-resources
             command:
               - sh
               - -c
@@ -247,6 +269,7 @@ dagster:
             # with the writer key. includeConfigInLaunchedRuns copies it into
             # every run pod, so no run starts before the bucket exists.
             image: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+            resources: *wait-resources
             securityContext:
               runAsNonRoot: true
               runAsUser: 100
@@ -396,6 +419,7 @@ dagster:
           - "-m"
           - "etl.definitions"
         port: 3030
+        resources: *code-location-resources
         initContainers:
           - *wait-for-ducklake-db
           - *wait-for-ducklake-bucket
@@ -414,6 +438,18 @@ dagster:
           - name: postgres-ca
             secret:
               secretName: postgres-ca
+          - name: kafka-cdc-reader
+            secret:
+              secretName: kafka-cdc-reader
+              optional: true
+          - name: kafka-publisher
+            secret:
+              secretName: kafka-publisher
+              optional: true
+          - name: kafka-lineage
+            secret:
+              secretName: kafka-lineage
+              optional: true
         volumeMounts:
           - name: tmp
             mountPath: /tmp
@@ -426,8 +462,18 @@ dagster:
           - name: postgres-ca
             mountPath: /etc/srdp/postgres-ca
             readOnly: true
+          - name: kafka-cdc-reader
+            mountPath: /etc/kafka/cdc-reader
+            readOnly: true
+          - name: kafka-publisher
+            mountPath: /etc/kafka/publisher
+            readOnly: true
+          - name: kafka-lineage
+            mountPath: /etc/kafka/lineage
+            readOnly: true
         envConfigMaps:
           - name: srdp-ducklake-storage
+          - name: srdp-uc3-lineage
         env:
           - name: SRDP_PG_HOST
             valueFrom:
@@ -509,6 +555,53 @@ dagster:
               secretKeyRef:
                 name: srdp-ods-pg-writer
                 key: password
+          # Kafka of the integration layer, with mTLS. Without the kafka- Secrets no BOOTSTRAP_SERVERS is set, and hr reads the HR source without Kafka.
+          - name: HR_CDC_BOOTSTRAP_SERVERS
+            valueFrom:
+              secretKeyRef:
+                name: kafka-cdc-reader
+                key: bootstrap
+                optional: true
+          - name: HR_CDC_SECURITY_PROTOCOL
+            value: SSL
+          - name: HR_CDC_SSL_CA_LOCATION
+            value: /etc/kafka/cdc-reader/ca.crt
+          - name: HR_CDC_SSL_CERTIFICATE_LOCATION
+            value: /etc/kafka/cdc-reader/client.crt
+          - name: HR_CDC_SSL_KEY_LOCATION
+            value: /etc/kafka/cdc-reader/client.key
+          - name: GOLD_EVENTS_BOOTSTRAP_SERVERS
+            valueFrom:
+              secretKeyRef:
+                name: kafka-publisher
+                key: bootstrap
+                optional: true
+          - name: GOLD_EVENTS_SECURITY_PROTOCOL
+            value: SSL
+          - name: GOLD_EVENTS_SSL_CA_LOCATION
+            value: /etc/kafka/publisher/ca.crt
+          - name: GOLD_EVENTS_SSL_CERTIFICATE_LOCATION
+            value: /etc/kafka/publisher/client.crt
+          - name: GOLD_EVENTS_SSL_KEY_LOCATION
+            value: /etc/kafka/publisher/client.key
+          - name: UC3_EVENTS_BOOTSTRAP_SERVERS
+            valueFrom:
+              secretKeyRef:
+                name: kafka-lineage
+                key: bootstrap
+                optional: true
+          - name: UC3_EVENTS_SECURITY_PROTOCOL
+            value: SSL
+          - name: UC3_EVENTS_SSL_CA_LOCATION
+            value: /etc/kafka/lineage/ca.crt
+          - name: UC3_EVENTS_SSL_CERTIFICATE_LOCATION
+            value: /etc/kafka/lineage/client.crt
+          - name: UC3_EVENTS_SSL_KEY_LOCATION
+            value: /etc/kafka/lineage/client.key
+
+# The lineage namespaces of UC3, which hr reads from the ConfigMap srdp-uc3-lineage.
+uc3Lineage:
+  enabled: true
 
 # Let's Encrypt on Traefik, without an e-mail address.
 traefik:
