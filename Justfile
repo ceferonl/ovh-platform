@@ -1669,7 +1669,7 @@ _ovhcloud-tofu stack env account *args:
 _padc-tofu env account *args:
 	@just _ovhcloud-tofu pad-c {{quote(env)}} {{quote(account)}} {{args}}
 
-# Owner recipe of padc-apply, padd-apply, padd-kafka-up and ops-lb-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes protected storage (#261).
+# Owner recipe of padc-apply, padd-apply, padd-kafka-up and ops-lb-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes or replaces a protected object (#261, #483).
 _ovhcloud-guarded-apply stack env *plan_args:
 	#!/usr/bin/env bash
 	stack={{quote(stack)}}
