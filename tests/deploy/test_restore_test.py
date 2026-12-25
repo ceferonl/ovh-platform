@@ -1999,8 +1999,8 @@ class World:
         self.instigators = [
             {"kind": kind, "location": "hr", "name": name, "id": f"id-{name}", "status": status}
             for kind, name, status in (
-                ("schedule", "hr_chain_schedule", "RUNNING"),
-                ("sensor", "hr_run_success_sensor", "RUNNING"),
+                ("schedule", "chain_schedule", "RUNNING"),
+                ("sensor", "run_success_sensor", "RUNNING"),
                 ("sensor", "optional_sensor", "STOPPED"),
             )
         ]
@@ -3829,7 +3829,7 @@ def test_backup_writes_private_files(ready: "rt_cluster.Context", world: World) 
     assert stand.services["dagster_runs"] == set(world.runs)
     assert stand.services["marquez_jobs"] == {"hr/chain", "hr/gold"}
     running = json.loads((ready.state_dir / "instigators.json").read_text())
-    assert [item["name"] for item in running] == ["hr_chain_schedule", "hr_run_success_sensor"]
+    assert [item["name"] for item in running] == ["chain_schedule", "run_success_sensor"]
 
 
 def test_backup_saves_values_of_secrets(ready: "rt_cluster.Context", world: World) -> None:
@@ -3888,7 +3888,7 @@ def test_backup_retry_keeps_schedules(ready: "rt_cluster.Context", world: World)
     world.instigators = [item | {"status": "STOPPED"} for item in world.instigators]
     set_state(ready, phase="backup_started")
     rt_backup.backup(ready)
-    assert world.running() == ["hr_chain_schedule"]
+    assert world.running() == ["chain_schedule"]
     assert path.read_text() == before
 
 
@@ -3911,8 +3911,8 @@ def test_failed_backup_starts_schedules(ready: "rt_cluster.Context", world: Worl
 def test_failed_stop_starts_schedules(ready: "rt_cluster.Context", world: World) -> None:
     """A schedule that stays on stops the backup before T1."""
     before = world.running()
-    world.stuck = "hr_run_success_sensor"
-    with pytest.raises(rt_cluster.StepError, match="hr_run_success_sensor"):
+    world.stuck = "run_success_sensor"
+    with pytest.raises(rt_cluster.StepError, match="run_success_sensor"):
         rt_backup.backup(ready)
     assert world.running() == before
     assert world.count("probe_stand") == 0
@@ -5068,7 +5068,7 @@ def test_check_passes(restored: "rt_cluster.Context", world: World) -> None:
     state = restored.store.load()
     assert (state.phase, state.compared) == ("checked", True)
     assert state.stamps["restore_ended"] <= state.stamps["usable_at"]
-    assert world.running() == ["hr_chain_schedule", "hr_run_success_sensor"]
+    assert world.running() == ["chain_schedule", "run_success_sensor"]
     assert all(item.ok for item in findings(restored).values())
     assert world.count("rt_login.py ensure") == world.count("local_secrets.py") == 0
     assert rt_findings.report_file(restored).stat().st_mode & 0o777 == 0o600
@@ -5158,7 +5158,7 @@ def test_other_schedules_fail_check(restored: "rt_cluster.Context", world: World
         world.instigators[2]["status"] = "RUNNING"
     else:
         world.instigators.pop(0)
-    with pytest.raises(rt_cluster.StepError, match="optional_sensor" if other == "extra" else "hr_chain_schedule"):
+    with pytest.raises(rt_cluster.StepError, match="optional_sensor" if other == "extra" else "chain_schedule"):
         rt_check.check(restored)
     assert world.count("prod-hr-chain") == 0
 

@@ -85,7 +85,7 @@ def test_assets_opt_out_of_default_io_manager(minimal_env):
 
 def test_chain_job_selects_gold_ods(minimal_env):
     """The chain job runs gold_ods and its check ods_matches_gold."""
-    job = _load_defs().resolve_job_def("hr_chain_job")
+    job = _load_defs().resolve_job_def("chain_job")
 
     assert dg.AssetKey("gold_ods") in job.asset_layer.executable_asset_keys
     check_key = dg.AssetCheckKey(dg.AssetKey("gold_ods"), "ods_matches_gold")
@@ -128,7 +128,7 @@ def test_uc3_on_with_integration_env(uc3_env):
 
     dg.Definitions.validate_loadable(defs)
     keys = set(defs.resolve_asset_graph().get_all_asset_keys())
-    chain_job_keys = defs.resolve_job_def("hr_chain_job").asset_layer.executable_asset_keys
+    chain_job_keys = defs.resolve_job_def("chain_job").asset_layer.executable_asset_keys
     assert {UC3_ROUTE.api_asset_key, UC3_ROUTE.delivery_asset_key} <= keys
     assert {"uc3_delivery_sensor", "uc3_lineage_sensor"} <= _sensor_names(defs)
     assert UC3_ROUTE.delivery_asset_key not in chain_job_keys
@@ -182,6 +182,29 @@ def test_uc3_sensor_consumer_group(uc3_env, monkeypatch, dagster_instance):
     sensor(dg.build_sensor_context(instance=dagster_instance))
 
     assert groups == ["uc3-delivery-sensor"]
+
+
+def _definition_names(env: str, request: pytest.FixtureRequest) -> list[str]:
+    """Names of the jobs, schedules and sensors of the location, with every opt-in sensor on."""
+    request.getfixturevalue(env)
+    monkeypatch: pytest.MonkeyPatch = request.getfixturevalue("monkeypatch")
+    monkeypatch.setenv("OPENMETADATA_ENABLED", "true")
+    monkeypatch.setenv("OPENMETADATA_URL", "http://openmetadata.invalid:8585")
+    monkeypatch.setenv("OPENMETADATA_ADMIN_PASSWORD", "synthetic")
+    defs = _load_defs()
+    return [
+        definition.name for definitions in (defs.jobs, defs.schedules, defs.sensors) for definition in definitions or []
+    ]
+
+
+@pytest.mark.filterwarnings("ignore:Initializing OpenLineageClient with url:DeprecationWarning")
+@pytest.mark.parametrize("env", ["minimal_env", "cdc_env", "uc3_env"])
+def test_no_name_starts_with_hr(env: str, request: pytest.FixtureRequest) -> None:
+    """No job, schedule or sensor of the location starts with hr_."""
+    names = _definition_names(env, request)
+
+    assert {"openmetadata_sensor", "gold_event_sensor"} <= set(names)
+    assert [name for name in names if name.startswith("hr_")] == []
 
 
 def test_pad_d_gold_reads_linked(cdc_env):

@@ -41,8 +41,8 @@ def instance() -> Iterator[dg.DagsterInstance]:
 
 def started_run(instance: dg.DagsterInstance, tags: dict[str, str]) -> str:
     """Create a run with `tags` and move it to STARTED."""
-    run = create_run_for_test(instance, job_name="hr_chain_job", status=dg.DagsterRunStatus.STARTING, tags=tags)
-    event = DagsterEvent(event_type_value=DagsterEventType.RUN_START.value, job_name="hr_chain_job")
+    run = create_run_for_test(instance, job_name="chain_job", status=dg.DagsterRunStatus.STARTING, tags=tags)
+    event = DagsterEvent(event_type_value=DagsterEventType.RUN_START.value, job_name="chain_job")
     instance.report_dagster_event(event, run_id=run.run_id)
     return run.run_id
 

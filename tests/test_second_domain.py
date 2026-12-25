@@ -17,7 +17,7 @@ from srdp.io.lake import LakeSettings, get_lake_catalog
 from srdp.lineage.sensor import LineageSettings, make_lineage_sensor
 from srdp.openmetadata.client import OpenMetadataSettings
 from srdp.openmetadata.sensor import make_openmetadata_sensor
-from srdp.orchestration.chain import hr_run_failure_sensor, hr_run_success_sensor
+from srdp.orchestration.chain import run_failure_sensor, run_success_sensor
 from srdp.orchestration.freshness import make_freshness_checks, make_freshness_sensor
 from srdp.quarantine import make_quarantine_asset
 
@@ -45,8 +45,8 @@ def _edu_sensors(freshness_checks: list[dg.AssetChecksDefinition]) -> list[dg.Se
         {"enabled": True, "url": "http://openmetadata.invalid:8585", "admin_password": "synthetic"}
     )
     return [
-        hr_run_success_sensor,
-        hr_run_failure_sensor,
+        run_success_sensor,
+        run_failure_sensor,
         make_freshness_sensor(freshness_checks),
         make_lineage_sensor(LineageSettings(url="http://marquez.invalid:5000"), NAMESPACE),
         make_gold_event_sensor(gold_events, "/srdp/edu"),
@@ -102,12 +102,12 @@ def test_second_domain_has_no_hr_keys(edu_definitions):
     assert {sensor.name for sensor in repository.sensor_defs} == {
         "edu_delivery_sensor",
         "edu_lineage_sensor",
-        "hr_run_success_sensor",
-        "hr_run_failure_sensor",
-        "hr_freshness_sensor",
-        "hr_openlineage_sensor",
-        "hr_openmetadata_sensor",
-        "hr_gold_event_sensor",
+        "run_success_sensor",
+        "run_failure_sensor",
+        "freshness_sensor",
+        "openlineage_sensor",
+        "openmetadata_sensor",
+        "gold_event_sensor",
     }
 
 

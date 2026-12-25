@@ -58,7 +58,7 @@ DUMP_COMMAND = (
     'PGPASSWORD="${PGPASSWORD:-$(< "$PGPASSWORD_FILE")}" pg_dumpall --clean --if-exists --load-via-partition-root'
     ' --quote-all-identifiers --no-password --file="${PGDUMP_DIR}/rehearsal.pgdump"'
 )
-CHAIN = ("dagster", "job", "execute", "-m", "etl.definitions", "-j", "hr_chain_job")
+CHAIN = ("dagster", "job", "execute", "-m", "etl.definitions", "-j", "chain_job")
 # The ATTACH of the platform without its override, like a DuckLake client that knows only the new bucket.
 ATTACH_WITHOUT_OVERRIDE = """
 import os

@@ -136,7 +136,7 @@ De opname duurt ongeveer een kwartier.
    just beelink-run uc3-reset
    ```
 
-5. Controleer dat `uc3-sftp-receiver` draait en dat `hr_chain_schedule` aanstaat.
+5. Controleer dat `uc3-sftp-receiver` draait en dat `chain_schedule` aanstaat.
 6. Geef de lease vrij.
 
    ```bash
