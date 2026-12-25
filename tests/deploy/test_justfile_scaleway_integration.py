@@ -68,7 +68,11 @@ GIT = """case "$1" in
   rev-parse) echo "${STUB_HEAD:-abc123}";;
 esac"""
 CURL = """echo "curl $*" >> "$STUB_LOG"
-case "$*" in *api.ipify.org*) printf 192.0.2.10;; esac"""
+case "$*" in
+  *api.ipify.org*) printf 192.0.2.10;;
+  *https://api.scaleway.com/*) printf '{"total_count": 0}\\n200';;
+  *https://s3.*) printf '<ListAllMyBucketsResult><Buckets></Buckets></ListAllMyBucketsResult>\\n200';;
+esac"""
 
 
 class Sandbox(NamedTuple):
@@ -319,8 +323,10 @@ def test_scaleway_testset_refuses_a_profile(sandbox: Sandbox) -> None:
 
 @pytest.mark.parametrize(("env", "kept"), [({}, False), ({"STUB_TOFU_FAILS": "scaleway destroy"}, True)])
 def test_down_clears_the_marker(sandbox: Sandbox, env: dict[str, str], *, kept: bool) -> None:
-    """The marker goes after a destroy of the stack, and stays after a failed one."""
+    """Marker and accounts file go after a destroy of the stack, and stay after a failed one."""
     sandbox.marker.touch()
-    sandbox.run("scaleway-down", **env)
-    assert first_index(sandbox.calls(), "scaleway destroy ") >= 0
+    result = sandbox.run("scaleway-down", **env)
+    assert any(call.startswith("scaleway destroy ") for call in sandbox.calls())
+    assert result.returncode == int(kept), result.stderr
     assert sandbox.marker.exists() is kept
+    assert sandbox.accounts.exists() is kept

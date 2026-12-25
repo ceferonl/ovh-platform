@@ -114,7 +114,7 @@ Zet nooit een secret in de chat, een commit of een issue.
 Een nieuwe Organization heeft een quotum per type node.
 Zonder geverifieerde identiteit is het quotum 0 voor `PRO2-S` en 5 voor `DEV1-L`.
 De stack start daarom met drie nodes `DEV1-L` en schaalt tot vijf.
-Met de integratielaag vraagt de stack minstens vijf nodes.
+Met de integratielaag vraagt de stack standaard vijf nodes.
 Vijf nodes `DEV1-L` gebruiken het hele quotum.
 De live run van #541 moet uitwijzen of alles op vijf nodes `DEV1-L` past.
 
@@ -241,6 +241,7 @@ just scaleway-testset integratie
 Het profiel `integratie` draait ook alle controles van `lakehouse`.
 Het recept leest het domein uit de state en het project-ID uit de ConfigMap `srdp-oeapi`.
 Het zet de ACL van de Kubernetes-API eerst op het huidige publieke IP.
+Tot aan de volgende kop geldt alles alleen voor het profiel `integratie`.
 De gateway heeft op Scaleway geen publieke route (#444).
 Het recept opent daarom een port-forward op poort 18082 van de eigen machine.
 Zorg dat die poort vrij is.
@@ -282,11 +283,11 @@ Het recept doet deze stappen.
 6. Het draait `tofu destroy` voor de stack en daarna voor de bootstrap.
 7. Het telt wat er nog in de regio en de zone van de stack staat.
 
-Stap 3 draait altijd, ook zonder het bestand `scaleway-integration.on`.
+Stap 3 kijkt niet naar het bestand `scaleway-integration.on`.
 Mislukt stap 3, dan geeft het recept een waarschuwing en gaat het door.
 De telling in stap 7 laat zien of er dan een schijf achterblijft.
 `tofu destroy` verwijdert de databaseserver, en daarmee ook het replicatieslot van Debezium.
-Na een geslaagde destroy van de stack verwijdert het recept `scaleway-integration.on`.
+Na een geslaagde destroy van de stack verwijdert het recept `scaleway-integration.on` en `scaleway/zitadel-service-accounts-kind.secrets`.
 
 De uitvoer eindigt met een regel per soort object.
 Code 0 betekent dat het Project leeg is.

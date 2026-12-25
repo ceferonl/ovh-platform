@@ -5354,7 +5354,8 @@ scaleway-down:
 	if [ "$stack_ready" = yes ]; then
 		if (cd "$stack" && tofu destroy -input=false -auto-approve); then
 			stack_gone=yes
-			rm -f "$integration_marker"
+			# The Zitadel clients go with the stack. A stale file would pass the pre-check of scaleway-integration-up.
+			rm -f "$integration_marker" "$accounts"
 		else
 			echo "error: tofu destroy of the stack failed, so the bootstrap stays; run just scaleway-down again" >&2
 			status=1
