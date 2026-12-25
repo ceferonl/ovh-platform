@@ -1436,6 +1436,9 @@ def analyst_world(built_run: LocalRun, tmp_path: Path, monkeypatch: pytest.Monke
     # The machine of the test can have these directories.
     closed = tuple(tmp_path / path.relative_to("/") for path in analyst._CLOSED_DIRS)
     monkeypatch.setattr(analyst, "_CLOSED_DIRS", closed)
+    for name in ("venv", "uv", "extensions"):
+        (tmp_path / "cache" / name).mkdir(parents=True)
+    monkeypatch.setattr(analyst, "_CACHE", tmp_path / "cache")
     return world
 
 
@@ -1481,14 +1484,16 @@ def replace_gold(world: AnalystWorld, rows: pl.DataFrame) -> None:
         (lambda world: (world.tmp_path / "cdc" / "werk").mkdir(parents=True), {"analyst-files"}),
         (lambda world: (world.tmp_path / "lake").mkdir(), {"analyst-files"}),
         (lambda world: (world.tmp_path / "work").mkdir(), {"analyst-files"}),
+        (lambda world: (world.tmp_path / "cache" / ".dlt").mkdir(), {"analyst-files"}),
+        (lambda world: shutil.rmtree(world.tmp_path / "cache"), {"analyst-files"}),
         (lambda world: world.hosts.add("kluis"), {"analyst-network"}),
         (lambda world: world.hosts.clear(), {"analyst-network"}),
         (weaken_a_key, {"analyst-guess"}),
         (change_the_key_format, {"analyst-guess"}),
         (empty_the_gold, {"analyst-gold", "analyst-guess"}),
     ],
-    ids=["nothing", "open-database", "no-connection", "other-files", "lake", "work", "vault", "no-network", "weak-key", "key-format",
-         "empty-gold"],
+    ids=["nothing", "open-database", "no-connection", "other-files", "lake", "work", "cache-entry", "no-cache", "vault",
+         "no-network", "weak-key", "key-format", "empty-gold"],
 )  # fmt: skip
 def test_analyst_finds_each_fault(
     analyst_world: AnalystWorld,
@@ -1821,6 +1826,16 @@ def test_split_recipe_runs_in_order(tmp_path: Path) -> None:
         assert f"error of {phase}\n" in text
 
 
+def test_split_recipe_keeps_home_out_of_the_cache(tmp_path: Path) -> None:
+    """The analyst mounts ``/cache``, so no phase of ``split.py`` may have its home there."""
+    calls = [call for call in run_split_recipe(tmp_path, "no call").calls if "SPIKE_SCRIPT=split.py" in call]
+    assert len(calls) == len(SPLIT_PHASES) - 1
+    assert [call for call in calls if "-e HOME=/work " not in call] == []
+    mounts = compose()["services"]
+    assert "work:/work" in mounts["runner"]["volumes"]
+    assert not [volume for volume in mounts["analist"]["volumes"] if volume.startswith("work:")]
+
+
 def test_split_recipe_hides_its_secrets(tmp_path: Path) -> None:
     run = run_split_recipe(tmp_path, "no call")
     secrets = dict(line.split("=", 1) for line in run.secrets.read_text().splitlines())
@@ -1887,10 +1902,11 @@ def test_failed_load_job_hides_its_message(tmp_path: Path) -> None:
     given = dict(setting.split("=", 1) for setting in re.findall(r"-e (\S+)", call))
     paths = [REPO_ROOT / "src", REPO_ROOT / "projects" / "hr" / "src", RUNNER]
     secrets = {f"SPLIT_SPIKE_{role}_PASSWORD": "x" for role in ("WRITER", "READER", "ANALYST")}
-    env = {"PYTHONPATH": ":".join(map(str, paths)), "HOME": str(tmp_path), "RUNTIME__DLTHUB_TELEMETRY": "false"}
+    # The home of the recipe exists only in the container.
+    env = given | {"PYTHONPATH": ":".join(map(str, paths)), "HOME": str(tmp_path), "RUNTIME__DLTHUB_TELEMETRY": "false"}
     found = subprocess.run(  # noqa: S603 - our own code
         [sys.executable, "-c", FAILING_LOAD, str(tmp_path)],
-        env=env | secrets | {"OPENBAO_SPIKE_PG_PASSWORD": "x"} | given,
+        env=env | secrets | {"OPENBAO_SPIKE_PG_PASSWORD": "x"},
         cwd=tmp_path, capture_output=True, text=True, check=False,
     )  # fmt: skip
     output = found.stdout + found.stderr

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import psycopg2
 from ps_results import record_check
-from ps_split_storage import CATALOGS, ODS_KINDS, ROUTES, AnalystSettings, list_files, storage
+from ps_split_storage import CATALOGS, EXTENSIONS, ODS_KINDS, ROUTES, AnalystSettings, list_files, storage
 
 from etl.platinum_columns import PLATINUM_SCHEMA
 from hr_model.rules import PERSON_ID_NAMESPACE
@@ -27,6 +27,9 @@ _PG_PORT = 5432
 _VAULT_PORT = 8200
 _CLOSED_HOSTS = {"kluis": _VAULT_PORT, "klantkluis": _VAULT_PORT, "hr-source": _PG_PORT}
 _CLOSED_DIRS = tuple(map(Path, ("/lake", "/work", "/audit", "/logs")))
+# The runner fills this directory, and the analyst gets it read-only for the environment and the extensions.
+_CACHE = Path("/cache")
+_CACHE_ENTRIES = frozenset({"venv", "uv", Path(EXTENSIONS).name})
 _TIMEOUT_SECONDS = 5
 _REFUSAL = "permission denied for database"
 _OPEN, _DENIED, _ERROR = "open", "denied", "error"
@@ -151,7 +154,9 @@ def _judge_files() -> tuple[bool, object]:
     }
     closed = [storage(route, catalog).data_path for route in ROUTES for catalog in CATALOGS if catalog != _GOLD]
     present = [str(path) for path in (*closed, *_CLOSED_DIRS) if not _is_absent(path)]
-    return all(parquet.values()) and not present, {"parquet_files": parquet, "present": present}
+    extra = sorted(path.name for path in _CACHE.iterdir() if path.name not in _CACHE_ENTRIES)
+    detail = {"parquet_files": parquet, "present": present, "in_cache": extra}
+    return all(parquet.values()) and not present and not extra, detail
 
 
 def _is_absent(path: Path) -> bool:
