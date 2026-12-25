@@ -1983,6 +1983,70 @@ padc-s3-key-check env old_key_file="":
 	export PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key" PADC_LAKE_SERVICES="$services" PADC_LAKE_SERVICE_SECRETS="$service_secrets"
 	PYTHONPATH=src exec uv run --no-project --with 'boto3==1.44.21' python -m srdp.setup.padc_s3_keys "${command[@]}"
 
+# Pad C (#388): replace the S3 user of one service after its key leaked, with the apply account. The leaked key goes to ~/.config/platform/s3-old-key-<env>-<service>.json. From the apply until the restart the service has no valid key. After a stop, run the recipe again. Needs the mesh or the break-glass address. Env PADC_SYNC_TIMEOUT (seconds) overrides the wait for the Secret.
+padc-s3-key-replace env service:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	service={{quote(service)}}
+	umask 077
+	{{_padc_prelude}}
+	{{_tofu_guarded_apply}}
+	replace() { PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_s3_key_replace "$@"; }
+	service_secrets() { just _padc-tofu "$env" PLAN output -json lake_service_secrets; }
+	kubeconfig="$cfg/kubeconfig-padc-$env.yaml"
+	k() { kubectl --kubeconfig "$kubeconfig" -n srdp "$@"; }
+	refresh_time() { k get externalsecret "$external_secret" -o 'jsonpath={.status.refreshTime}'; }
+	# Every check that can fail before the apply comes first. plan-args also refuses an unknown service.
+	plan_args=$(replace plan-args "$service")
+	external_secret="srdp-ducklake-s3-$service"
+	case "$service" in hr|cbs-example) deployment="srdp-dagster-user-deployments-$service";; *) deployment="$service";; esac
+	[ -f "$kubeconfig" ] || { echo "$kubeconfig not found, run just padc-use-kubeconfig $env" >&2; exit 1; }
+	k get externalsecret "$external_secret" -o name >/dev/null \
+	  || { echo "cannot read ExternalSecret $external_secret with $kubeconfig, nothing was changed. Check the mesh, or run just padc-use-kubeconfig $env" >&2; exit 1; }
+	old_key="$cfg/s3-old-key-$env-$service.json"
+	current=$(service_secrets) \
+	  || { echo "cannot read the output lake_service_secrets of lakehouse/envs/$env, nothing was changed. An environment without it has no S3 user per service" >&2; exit 1; }
+	# printf is a shell builtin, so no secret reaches argv.
+	printf '%s' "$current" | replace save "$service" "$old_key"
+	# The saved plan holds secret values.
+	dir=$(mktemp -d)
+	apply_started=no
+	on_exit() {
+	  local status=$?
+	  rm -rf "$dir"
+	  if [ "$status" != 0 ] && [ "$apply_started" = yes ]; then
+	    echo "stopped after the start of the apply, so $service may have no valid S3 key. Fix the error and run just padc-s3-key-replace $env $service again" >&2
+	  fi
+	}
+	trap on_exit EXIT
+	read_state "$dir/state" "cannot read the state of lakehouse/envs/$env, nothing was planned or applied" just _padc-tofu "$env" APPLY state list
+	[ "$state_missing" = no ] || { echo "lakehouse/envs/$env has no state, so there is no S3 user to replace" >&2; exit 1; }
+	# Quotes in an address do not survive the nested just calls, and an environment variable does.
+	TF_CLI_ARGS_plan="$plan_args" just _padc-tofu "$env" APPLY plan -input=false -out="$dir/plan.tfplan"
+	just _padc-tofu "$env" APPLY show -json "$dir/plan.tfplan" > "$dir/plan.json"
+	replace check-plan "$env" "$service" "$dir/state" "$dir/plan.json"
+	apply_started=yes
+	just _padc-tofu "$env" APPLY apply -input=false "$dir/plan.tfplan"
+	current=$(service_secrets)
+	printf '%s' "$current" | replace is-new "$service" "$old_key"
+	just padc-secrets "$env"
+	# Each successful sync gives the ExternalSecret a new refreshTime. Read it after padc-secrets, so an earlier sync does not count.
+	refreshed_before=$(refresh_time)
+	k annotate externalsecret "$external_secret" force-sync="$(date +%s)" --overwrite
+	limit="${PADC_SYNC_TIMEOUT:-120}"
+	deadline=$((SECONDS + limit))
+	while :; do
+	  # A failed kubectl gives an empty value, which is not a new sync.
+	  refreshed=$(refresh_time) || refreshed=""
+	  if [ -n "$refreshed" ] && [ "$refreshed" != "$refreshed_before" ]; then break; fi
+	  if [ "$SECONDS" -ge "$deadline" ]; then echo "ExternalSecret $external_secret has no new sync after $limit s" >&2; exit 1; fi
+	  sleep 5
+	done
+	k rollout restart "deployment/$deployment"
+	k rollout status "deployment/$deployment" --timeout=10m
+	echo "the S3 user of $service is replaced. Now measure until S3 refuses the leaked key:"
+	echo "  just padc-s3-key-check $env $old_key"
+
 # Pad C (#131, #287): create the oauth2-proxy OIDC client in Zitadel, put it in Secret Manager and restart oauth2-proxy. It also sets the Entra IdP and gives hr-demo the role hr-reader. Needs the mesh or the break-glass address.
 padc-oidc env:
 	#!/usr/bin/env bash
