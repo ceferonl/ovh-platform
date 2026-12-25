@@ -340,6 +340,8 @@ De factuur van OVHcloud geeft het echte bedrag.
 
 ### De clients van de demo loggen nog in met SASL
 
+Na deze run kregen de clients mTLS in #105, en [het draaiboek voor Azure](../demo/testrun-azure.md#koppelingen-per-omgeving) toont de login per koppeling.
+
 De clients van de demo kunnen nog niet inloggen op dit profiel.
 Elke `KafkaUser` van de base heeft `type: tls`, en de listener eist mTLS.
 De clients van de demo zetten `SASL_PLAINTEXT` met `PLAIN` vast in de code of in hun configuratie:
@@ -456,6 +458,8 @@ Deze punten gelden voor beide clouds:
   De base zet `deleteClaim: false`, dus een schijf blijft anders staan.
 
 #### Overlay voor Azure (#346)
+
+De uitvoering staat in `deploy/kubernetes/kafka-profile/overlays/azure/` en in [het draaiboek voor Azure](../demo/testrun-azure.md), is offline getest en gebruikt nodes `Standard_D4s_v6`.
 
 | Onderwerp | Waarde | Reden |
 |:---|:---|:---|
