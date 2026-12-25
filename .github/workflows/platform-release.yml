@@ -24,8 +24,8 @@ concurrency:
 # env, so tests/deploy/test_platform_release.py checks that the lists match.
 env:
   PROJECT_IMAGES: >-
-    camel gravitee-setup hr kafka-connect soap-stub srdp-hr-dashboard
-    srdp-oeapi-api srdp-platform-setup uc3 uc3-sftp-receiver
+    camel gravitee-setup hr kafka-connect platform-hub soap-stub
+    srdp-hr-dashboard srdp-oeapi-api srdp-platform-setup uc3 uc3-sftp-receiver
 
 jobs:
   version:
@@ -104,6 +104,9 @@ jobs:
           - name: gravitee-setup
             context: .
             dockerfile: deploy/docker/gravitee-setup.Dockerfile
+          - name: platform-hub
+            context: .
+            dockerfile: services/hub/Dockerfile
     env:
       IMAGE: ${{ needs.version.outputs.registry }}/${{ matrix.name }}
     steps:

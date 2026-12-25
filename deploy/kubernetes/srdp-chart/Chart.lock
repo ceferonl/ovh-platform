@@ -1,7 +1,7 @@
 dependencies:
 - name: traefik
   repository: https://traefik.github.io/charts
-  version: 37.4.0
+  version: 43.4.0
 - name: zitadel
   repository: https://charts.zitadel.com
   version: 9.18.0
@@ -14,5 +14,5 @@ dependencies:
 - name: dagster
   repository: https://dagster-io.github.io/helm
   version: 1.13.20
-digest: sha256:74427bb04c528b38a2e20f6b8001b96dd43ba26a0e3846ffdd60a66be7111087
-generated: "2026-12-24T22:27:55.917993725+01:00"
+digest: sha256:86f08c95ea19905a69d14136a3b6b93b2706688946896ec3924871a47e2fe613
+generated: "2026-12-25T12:55:14.869890325+01:00"

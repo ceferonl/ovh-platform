@@ -58,8 +58,8 @@ run "kafka_on_private_network" {
   }
 
   assert {
-    condition     = toset(keys(ovh_cloud_project_database_user.kafka)) == toset(["cdc-connect", "cdc-reader", "publisher", "lineage", "uc3", "camel-soap", "verify"])
-    error_message = "The Kafka users must be the seven users with a client in dev."
+    condition     = toset(keys(ovh_cloud_project_database_user.kafka)) == toset(["cdc-connect", "cdc-reader", "publisher", "lineage", "subscriber", "uc3", "camel-soap", "verify"])
+    error_message = "The Kafka users must be the seven users with a client in dev, and subscriber of the access check."
   }
 
   assert {
@@ -68,8 +68,24 @@ run "kafka_on_private_network" {
       "publisher|srdp.gold.materialized", "uc3|srdp.gold.materialized", "uc3|srdp.uc3.dlt",
       "uc3|srdp.uc3.delivered", "lineage|srdp.uc3.delivered", "camel-soap|srdp.hr.contract.changed",
       "camel-soap|srdp.hr.contract.changed.dlt", "verify|srdp.hr.contract.changed",
+      "subscriber|srdp.gold.materialized",
     ])
-    error_message = "The ACLs must be the eleven rules of kafka-init.sh."
+    error_message = "The ACLs must be the twelve topic rules of kafka-init.sh."
+  }
+
+  assert {
+    condition = [
+      for a in values(ovh_cloud_project_database_kafka_acl.kafka) : "${a.topic}|${a.permission}" if a.username == "subscriber"
+    ] == ["srdp.gold.materialized|read"]
+    error_message = "The user subscriber may only read srdp.gold.materialized."
+  }
+
+  assert {
+    condition = (
+      contains(keys(ovh_okms_secret.kafka), "srdp/kafka-subscriber")
+      && !contains(keys(ovh_okms_secret.kafka), "integration/kafka-subscriber")
+    )
+    error_message = "The certificate of subscriber must sit in the data domain only."
   }
 
   assert {

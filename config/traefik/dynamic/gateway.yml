@@ -9,12 +9,18 @@ http:
     gravitee-gateway:
       service: "gravitee-gateway"
       rule: 'Host(`gateway.{{ env "SRDP_DOMAIN" }}`)'
+      middlewares:
+        - "no-encoded-slash"
     gravitee-portal:
       service: "gravitee-portal"
       rule: 'Host(`portal.{{ env "SRDP_DOMAIN" }}`)'
+      middlewares:
+        - "no-encoded-slash"
     gravitee-portal-api:
       service: "gravitee-management-api"
       rule: 'Host(`portal.{{ env "SRDP_DOMAIN" }}`) && PathPrefix(`/portal/`)'
+      middlewares:
+        - "no-encoded-slash"
   services:
     gravitee-gateway:
       loadBalancer:

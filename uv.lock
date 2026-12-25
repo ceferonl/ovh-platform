@@ -3058,6 +3058,7 @@ openlineage = [
 ]
 platform = [
     { name = "confluent-kafka" },
+    { name = "cryptography" },
     { name = "dlt", extra = ["ducklake", "pyiceberg", "s3"] },
     { name = "faker" },
     { name = "pyiceberg" },
@@ -3065,10 +3066,12 @@ platform = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "jinja2" },
     { name = "jsonschema" },
     { name = "openapi-core" },
     { name = "playwright" },
     { name = "pre-commit" },
+    { name = "pydantic-settings" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-xdist" },
@@ -3079,6 +3082,10 @@ dev = [
     { name = "ty" },
     { name = "uv-secure" },
 ]
+hub = [
+    { name = "jinja2" },
+    { name = "pydantic-settings" },
+]
 lint = [
     { name = "pre-commit" },
     { name = "ruff" },
@@ -3088,6 +3095,8 @@ marimo = [
     { name = "marimo" },
 ]
 projects = [
+    { name = "jinja2" },
+    { name = "pydantic-settings" },
     { name = "srdp", extra = ["api", "backup", "dbt", "ducklake", "openlineage", "platform"] },
 ]
 recording = [
@@ -3116,6 +3125,7 @@ requires-dist = [
     { name = "azure-storage-blob", marker = "extra == 'azure'", specifier = ">=12.28.0" },
     { name = "boto3", marker = "extra == 'backup'", specifier = ">=1.43" },
     { name = "confluent-kafka", marker = "extra == 'platform'", specifier = ">=2.16.2" },
+    { name = "cryptography", marker = "extra == 'platform'", specifier = ">=50.0.2" },
     { name = "dagster", specifier = ">=1.12.17" },
     { name = "dagster-dbt", marker = "extra == 'dbt'", specifier = ">=0.29.20" },
     { name = "dagster-graphql", marker = "extra == 'infra'", specifier = ">=1.12.17" },
@@ -3144,10 +3154,12 @@ provides-extras = ["infra", "dagster-postgres", "ducklake", "backup", "dlt", "op
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "jinja2", specifier = ">=3.1.6" },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "openapi-core", specifier = ">=0.23.1" },
     { name = "playwright", specifier = ">=1.59" },
     { name = "pre-commit", specifier = ">=4.0.0" },
+    { name = "pydantic-settings", specifier = ">=2.9.0" },
     { name = "pytest", specifier = ">=9.0.0" },
     { name = "pytest-cov", specifier = ">=6.0.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
@@ -3158,13 +3170,21 @@ dev = [
     { name = "ty", specifier = ">=0.0.15" },
     { name = "uv-secure", specifier = ">=0.15.4" },
 ]
+hub = [
+    { name = "jinja2", specifier = ">=3.1.6" },
+    { name = "pydantic-settings", specifier = ">=2.9.0" },
+]
 lint = [
     { name = "pre-commit", specifier = ">=4.0.0" },
     { name = "ruff", specifier = ">=0.15.0" },
     { name = "ty", specifier = ">=0.0.15" },
 ]
 marimo = [{ name = "marimo", specifier = ">=0.13" }]
-projects = [{ name = "srdp", extras = ["api", "backup", "dbt", "ducklake", "platform", "openlineage"] }]
+projects = [
+    { name = "jinja2", specifier = ">=3.1.6" },
+    { name = "pydantic-settings", specifier = ">=2.9.0" },
+    { name = "srdp", extras = ["api", "backup", "dbt", "ducklake", "platform", "openlineage"] },
+]
 recording = [{ name = "playwright", specifier = ">=1.59" }]
 security = [{ name = "uv-secure", specifier = ">=0.15.4" }]
 streamlit = [{ name = "streamlit", specifier = ">=1.50.0" }]

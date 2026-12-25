@@ -31,14 +31,15 @@ Voor een mkcert-omgeving, zoals de Beelink, geef je het bestand `rootCA.pem` mee
 Het recept stopt met code 2 bij een onbekend profiel, een onbekend target of een `ca`-bestand dat niet bestaat.
 
 Het profiel `integratie` draait na de pytest-run ook het SOAP-geval `valid`.
-Op target `kubernetes` slaat het recept die stap over en schrijft het de regel `NOT RUN: SOAP case valid, the soap-stub is a Compose run only`.
+Op target `kubernetes` slaat het recept die stap over en schrijft het de regel `NOT RUN: SOAP case valid, the recipe of the environment sends it`.
+Het recept van de omgeving stuurt dan zelf het SOAP-bericht, zoals `just azure-testset integratie` of `just scaleway-testset integratie`.
 
 Op de Beelink draai je het recept via `beelink-run`.
 Het runbook beschrijft dat in de sectie "Testset voor een cloudrun" van `docs/demo/beelink-runbook.md`.
 
 ## Invoer van een cloudrun
 
-Naast het domein leest de set vier instellingen.
+Naast het domein leest de set vijf instellingen.
 
 - `SRDP_PROJECT_ID` is het Zitadel-project-ID.
   Zonder deze variabele leest de set `deploy/docker/.env`.
@@ -48,6 +49,9 @@ Naast het domein leest de set vier instellingen.
   De standaardwaarde is `srdp`.
 - `KUBECONFIG` wijst `kubectl` op target `kubernetes` naar het cluster.
   Zonder deze variabele gebruikt `kubectl` zijn eigen standaardbestand.
+- `SRDP_TESTSET_GATEWAY_URL` is het adres van een gateway zonder publieke host, zoals een lokale port-forward.
+  Zonder deze variabele gebruikt de set `https://gateway.<domein>`.
+  Met deze variabele slaat `test_tls_certificate_valid_integration` zich over.
 
 Op een cloud zet je deze instellingen voor de omgeving van die run.
 De bron staat in `e2e/oeapi.py` en `e2e/targets.py`.
@@ -77,22 +81,61 @@ Die NetworkPolicy laat alleen de privé-Traefik bij de webserver.
 Onder die NetworkPolicy bereikt de set de GraphQL-API niet, dus target `kubernetes` wordt daar niet groen.
 Op Azure draait `just azure-testset` het profiel `lakehouse`.
 De eerste live run was op 24 december 2026 (#401), en daar was de hele set groen.
+Het [draaiboek voor Azure](testrun-azure.md) beschrijft de hele run, ook met het profiel `integratie`.
 De standaardwaarden van regio en groottes staan in `deploy/opentofu/azure/variables.tf`.
 Weigert Azure een regio of een grootte, zet dan `TF_VAR_location`, `TF_VAR_node_vm_size` of `TF_VAR_postgres_sku_name` in het bestand met instellingen.
+Op Scaleway draait `just scaleway-testset` het profiel `lakehouse`.
+Dat recept is alleen offline getest.
+De set zelf was daar op 24 december 2026 groen met het recept `testset` ([notitie](../research/2026-12-24-testrun-scaleway-lakehouse.md)).
+Het [draaiboek voor Scaleway](testrun-scaleway.md) beschrijft de hele run, ook met het profiel `integratie`.
 
 ## Profiel integratie
 
 Dit profiel draait alle controles van het profiel `lakehouse` en daarnaast de volgende.
+Op Azure draait `just azure-testset integratie` dit profiel.
+Op Scaleway draait `just scaleway-testset integratie` dit profiel.
+Beide recepten openen een port-forward naar de gateway en zetten `SRDP_TESTSET_GATEWAY_URL`.
+Het profiel op target `kubernetes` is alleen offline getest.
+De live run op Azure staat in #523 en die op Scaleway in #541.
 
 | Onderdeel | Controle | Commando | Op een cloud |
 |---|---|---|---|
 | CDC tot gold | `test_step_6_cdc`, `test_cdc_chain_present` | `just testset <domein> integratie` | ja |
 | ODS | `test_ods_matches_gold` | `just testset <domein> integratie` | ja |
-| Kafka-toegang | `test_kafka_access_rules`, gelijk aan `just check-kafka-access` | `just testset <domein> integratie` | Alleen met Compose. Op target `kubernetes` slaat de controle zich over, omdat het Kubernetes-workload van `srdp-gold-event-listener` op #105 wacht. |
-| UC3 door Camel | `test_uc3_delivery_lineage` | `just testset <domein> integratie` | Alleen met Compose. Op target `kubernetes` slaat de controle zich over, omdat de Kubernetes-manifesten van Camel op #105 wachten. |
-| SOAP | geen pytest-test | `just soap-send valid` | Alleen met Compose. De soap-stub is een `compose run` met de testsleutels en de chart heeft geen manifest. |
-| Gateway | `test_gateway_serves_oeapi_v2`, `test_tls_certificate_valid_integration` | `just testset <domein> integratie` | ja |
+| Kafka-toegang | `test_kafka_access_rules`, gelijk aan `just check-kafka-access` | `just testset <domein> integratie` | Ja, op Azure en Scaleway. Op OVHcloud wordt de groepscontrole naar verwachting rood (#552). |
+| UC3 door Camel | `test_uc3_delivery_lineage` | `just testset <domein> integratie` | ja |
+| SOAP | geen pytest-test | `just soap-send valid` met Compose, `just azure-testset integratie` op Azure, `just scaleway-testset integratie` op Scaleway | Ja, via het recept van de omgeving. Dat start een Job met de soap-stub en controleert of er een nieuw bericht op `srdp.hr.contract.changed` staat. |
+| Gateway | `test_gateway_serves_oeapi_v2` | `just testset <domein> integratie` | ja |
+| TLS van `gateway` en `portal` | `test_tls_certificate_valid_integration` | `just testset <domein> integratie` | Alleen met een publieke gateway. Met `SRDP_TESTSET_GATEWAY_URL` slaat de controle zich over, en een publieke route volgt in #444. |
 | Monitoring | `test_gateway_metrics_in_prometheus` | `just testset <domein> integratie` | Alleen met Compose. De controle vraagt Prometheus met een curl-container op het netwerk `srdp-monitoring`. Op target `kubernetes` slaat ze zich over. |
+
+De controle op Kafka-toegang heeft twee varianten.
+
+- Met Compose draait de controle in de event listener, met SASL.
+  De derde controle logt in met een fout wachtwoord.
+- Op target `kubernetes` draait de controle in een Job, met mTLS en het certificaat van `subscriber`.
+  De derde controle biedt een vervalst certificaat van een vreemde CA aan.
+
+De Job verdwijnt na afloop.
+De recepten `azure-integration-up` en `scaleway-integration-up` maken het Secret `kafka-subscriber` in de namespace van de release.
+De Job gebruikt het image van `hr`, dus dat image moet uit een release met #516 komen.
+`azure_platform_version` staat nu op `0.1.0-rc.9` en `scaleway_platform_version` op `0.1.0-rc.12`.
+Release `0.1.0-rc.12` heeft de controle met mTLS, en `0.1.0-rc.9` nog niet.
+De controlemodule is tegen een lokale broker gedraaid.
+De Job is alleen offline getest.
+De live run op Azure staat in #523 en die op Scaleway in #541.
+
+Het profiel `integratie` op target `kubernetes` heeft het Secret `kafka-subscriber` nodig.
+Op OVHcloud synchroniseert `just padd-kafka-up dev` dat Secret, samen met de andere Kafka-Secrets.
+OpenTofu maakt daar de gebruiker `subscriber`, met alleen `read` op `srdp.gold.materialized`.
+Het certificaat gaat via OKMS en External Secrets naar de namespace van de release.
+Voor OVHcloud is dit alleen offline getest, met `tofu test` en met stubs voor de recepten.
+De gebruiker, het Secret en de Job hebben nog niet op OVHcloud gedraaid.
+De eerstvolgende opbouw van de integratielaag op OVHcloud meet dat.
+
+De controle `foreign_group_is_denied` wordt op OVHcloud naar verwachting rood, en dan stopt de testset daar nog steeds.
+De beheerde Kafka krijgt alleen ACL's op topics, en leesrecht op een topic was bij een [eerdere meting](../research/2026-12-23-managed-kafka-ovhcloud.md) genoeg voor elke consumer group.
+De meting en de keuze staan in #552.
 
 ## Demo-video van de run
 
@@ -125,7 +168,7 @@ Noem in de pull request van de run de bestandsnaam en de duur van de video, de d
 
 ## Een rode controle zonder uitvoer
 
-Een rode `test_lineage_in_marquez`, `test_kafka_access_rules` of `test_uc3_delivery_lineage` toont geen uitvoer van de controle.
+Met Compose toont een rode `test_lineage_in_marquez`, `test_kafka_access_rules` of `test_uc3_delivery_lineage` geen uitvoer van de controle.
 Draai dan het recept van die controle om de oorzaak te zien.
 
 ```bash
@@ -135,6 +178,12 @@ just beelink-run check-uc3
 ```
 
 Op een andere Compose-host draai je hetzelfde recept zonder `beelink-run`.
+Deze recepten werken alleen met Compose.
+
+Op target `kubernetes` toont `test_kafka_access_rules` wel het log van de Job.
+Stopt de Job op haar tijdslimiet van 180 seconden, dan toont de test alleen de reden.
+De pod is dan weg.
+Draai in dat geval `kubectl get events --namespace <namespace>` met de namespace van de release.
 
 ## Wat de set wist
 

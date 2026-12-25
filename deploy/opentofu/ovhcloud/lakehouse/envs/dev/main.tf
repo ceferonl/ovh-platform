@@ -85,15 +85,6 @@ module "public_lb" {
   node_addresses = local.node_addresses
 }
 
-# TODO(#388): remove after the switch to module.storage_per_service. A new prefix or owner replaces the live bucket.
-module "storage" {
-  source = "../../modules/storage"
-
-  service_name   = var.service_name
-  storage_region = "RBX"
-  name_prefix    = "srdp-hhs-dev"
-}
-
 module "storage_per_service" {
   source = "../../modules/storage-per-service"
 
@@ -128,6 +119,14 @@ resource "ovh_cloud_project_database_postgresql_user" "hr_cdc" {
 }
 
 removed {
+  from = module.storage
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
   from = module.secrets.ovh_okms_secret.this
 
   lifecycle {
@@ -152,18 +151,12 @@ module "secrets" {
     host           = module.postgres.host
     ca_certificate = module.postgres.ca_certificate
   }
-  ducklake_s3 = {
-    writer_access_key_id     = module.storage.ducklake_writer_access_key_id
-    writer_secret_access_key = module.storage.ducklake_writer_secret_access_key
-    reader_access_key_id     = module.storage.ducklake_reader_access_key_id
-    reader_secret_access_key = module.storage.ducklake_reader_secret_access_key
-  }
   chart_values = {
     postgres_host      = module.postgres.host
     postgres_port      = module.postgres.port
-    s3_host            = module.storage.s3_host
-    s3_region          = module.storage.s3_region
-    ducklake_bucket    = module.storage.ducklake_bucket
+    s3_host            = module.storage_per_service.s3_host
+    s3_region          = module.storage_per_service.s3_region
+    ducklake_bucket    = module.storage_per_service.bucket
     public_ip          = module.public_lb.floating_ip
     subnet_cidr        = module.network.subnet_cidr
     ops_lb_ip          = local.ops_lb_ip

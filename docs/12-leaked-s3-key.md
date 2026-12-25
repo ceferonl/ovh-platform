@@ -12,20 +12,21 @@ OVHcloud gives no temporary keys, so a leaked key stays valid until you replace 
 
 ## Status
 
+Dev, stage and prod use only the keys per service.
 Offline tests cover the recipes in this runbook.
-No live run exists yet.
+One live drill ran on dev on 2026-12-25, with chart `0.1.0-rc.11` and the service `streamlit`.
 
-Dev still uses the shared keys `srdp-ducklake-s3-writer` and `srdp-ducklake-s3-reader`.
-It starts to use the keys per service with the bucket switch of [#388](https://github.com/ceferonl/polder/issues/388).
-Stage and prod get only the keys per service.
+- `just padc-s3-key-replace dev streamlit` took 66 seconds.
+- Streamlit then read `platinum` with its new key.
+- [Do not only revoke the credential](#do-not-only-revoke-the-credential) gives the measured times of the old key.
+
+No live run replaced the key of another service, and no live run exists on stage or prod.
 [Pad C: one S3 key per service](06-deployment.md#pad-c-one-s3-key-per-service) describes the design.
 
 ## Before you start
 
 - Run all commands from the root of the repository.
 - Join the [operator mesh](11-operator-mesh.md#join-the-mesh), or use the [break-glass address](11-operator-mesh.md#break-glass).
-- On dev, run `just padc-apply dev` one time before the first use of these recipes.
-  It creates the S3 users per service.
 - Run `just padc-use-kubeconfig <env>` if `~/.config/platform/kubeconfig-padc-<env>.yaml` does not exist.
 - Make sure that `jq` is installed.
 - Make sure that `~/.config/platform/` holds the files that `just padc-secrets <env>` needs.
@@ -49,13 +50,9 @@ Stage and prod get only the keys per service.
 3. If no service matches, show the `key-id` of the bucket owner.
    Run `just _padc-tofu <env> PLAN output -raw lake_owner_access_key_id`.
    If it matches, go to [Replace the owner key](#replace-the-owner-key).
-4. On dev, also show the `key-id` of the two shared keys.
-   Run `just _padc-tofu dev PLAN output -raw ducklake_writer_access_key_id`.
-   Then run `just _padc-tofu dev PLAN output -raw ducklake_reader_access_key_id`.
-   If one matches, go to [Replace a shared key on dev](#replace-a-shared-key-on-dev).
-5. If nothing matches, do these steps for the other environments.
+4. If nothing matches, do these steps for the other environments.
    A key that you replaced earlier does not match either.
-6. Read in this table which layers were open.
+5. Read in this table which layers were open.
 
 | Service | Right | Layers |
 |---|---|---|
@@ -86,6 +83,7 @@ Active Dagster runs of `hr` or `cbs-example` fail when you replace the user of t
 5. Wait until the recipe prints a command with `just padc-s3-key-check`.
 6. For `hr` or `cbs-example`, start the failed Dagster runs again.
 7. Go to [Measure the refusal](#measure-the-refusal).
+8. If you moved a key file in step 2, follow [Measure the key of an earlier leak](#measure-the-key-of-an-earlier-leak) for that file.
 
 The recipe does these steps.
 
@@ -133,6 +131,7 @@ Do these steps if the apply already started.
 
 If you do not have the leaked secret, you cannot measure the refusal.
 Check then in the OVHcloud console that no user has the leaked `key-id`.
+Then do step 7.
 
 ### Measure the key of an earlier leak
 
@@ -177,7 +176,9 @@ Measure until S3 refuses the leaked key.
    Use an absolute path, because a relative path starts at the root of the repository.
 3. Wait for the message `S3 refuses the old key`.
    The recipe takes 5 to 35 minutes.
-4. If the recipe fails, look in the OVHcloud console for a user with the leaked `key-id`.
+4. If the recipe fails, read the last answer in its message.
+   With `denied`, S3 still knows the key, so run the recipe again later.
+   Also look in the OVHcloud console for a user with the leaked `key-id`.
    If that user exists, the leaked key stays valid, so delete that user in the console.
    **Caution:** the new user of the service can have the same description.
    Compare the `key-id`, and do not delete the new user.
@@ -188,10 +189,17 @@ Measure until S3 refuses the leaked key.
 Do not skip step 6.
 With this file in place, the recipe does not save the key of a next leak.
 
-Only HTTP 403 with the code `SignatureDoesNotMatch` counts as a refusal.
+Only HTTP 403 with the code `SignatureDoesNotMatch` or `InvalidAccessKeyId` counts as a refusal.
+S3 gives both codes for the key of a deleted user.
+The recipe shows both answers as `refused key`.
+It shows HTTP 403 with the code `AccessDenied` as `denied`.
+After a replacement, S3 can answer `denied` for minutes.
+The recipe does not count `denied`.
+It shows every other failure as `error`, and logs the HTTP status and the S3 code.
+An `error` starts the 300 seconds again.
 The recipe needs refusals for 300 seconds without a break.
-In [a live run](07-troubleshooting.md#new-s3-keys-fail-with-signaturedoesnotmatch), valid keys also gave this answer for about two minutes.
-A wrong secret in the file gives the same answer.
+In [a live run](07-troubleshooting.md#new-s3-keys-fail-with-signaturedoesnotmatch), valid keys also gave `SignatureDoesNotMatch` for about two minutes.
+A wrong secret in the file gives the same code.
 Do not edit the file that the recipe wrote.
 
 To check the rights of all new keys, run `just padc-s3-key-check <env>` without a file.
@@ -211,6 +219,19 @@ The two shortcuts below leave the lake open.
 
 In spike #164, S3 refused the keys of a deleted user within 34 seconds and within 177 seconds.
 These times come from one measurement per key, so they are no guarantee.
+
+The drill on dev on 2026-12-25 took longer.
+All times count from the start of the check, which started after the replace recipe ended.
+The check sends one list request with the old key every 30 seconds.
+
+- The answers changed between `allowed` and `denied` until 121 seconds.
+- Every request from 151 until 963 seconds was `denied`.
+- S3 first answered `refused key` at 993 seconds.
+- At 1113 seconds, S3 gave one other HTTP 403 answer, so the 300 seconds started again.
+- From 1143 seconds on, S3 refused the key for 300 seconds without a break, and the check passed.
+  The command took 24 minutes and 17 seconds.
+
+This is one measurement of one key.
 Assume that the leaked key could read until your own measurement shows a refusal.
 
 The measurements are in the notes of [spike #164](research/2026-12-23-toegang-opslag-ovhcloud.md) and [spike #369](research/2026-12-24-iceberg-s3-ovhcloud.md).
@@ -247,10 +268,3 @@ The copy of the bucket holds no DuckLake catalog.
 3. Follow [Destroy through Atlantis](06-deployment.md#destroy-through-atlantis).
    The leaked key works until this destroy deletes the user.
 4. Run `just padc-up <env>`.
-
-## Replace a shared key on dev
-
-Until the bucket switch, the services on dev use the two shared keys.
-Both keys open every layer, and the writer key can also change and delete files.
-The writer owns the bucket, and `just padc-s3-key-replace` does not replace either user.
-Follow the steps of [Replace the owner key](#replace-the-owner-key).

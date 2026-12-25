@@ -59,6 +59,7 @@ dbt = [
 ]
 platform = [
     "confluent-kafka>=2.16.2",
+    "cryptography>=50.0.2",
     "faker>=40.83.0",
     "srdp[dlt]",
 ]
@@ -78,6 +79,10 @@ streamlit = [
 marimo = [
     "marimo>=0.13",
 ]
+hub = [
+    "jinja2>=3.1.6",
+    "pydantic-settings>=2.9.0",
+]
 dev = [
     { include-group = "lint" },
     { include-group = "test" },
@@ -89,6 +94,7 @@ dev = [
 # is part of dev, because `uv sync --no-dev` in the images skips only the dev group.
 projects = [
     "srdp[api,backup,dbt,ducklake,platform,openlineage]",
+    { include-group = "hub" },
 ]
 lint = [
     "ruff>=0.15.0",
@@ -156,7 +162,7 @@ fixable = ["ALL"]
 convention = "google"
 
 [tool.ruff.lint.isort]
-known-first-party = ["srdp", "api", "etl", "hr_model", "seed", "stack", "oeapi", "cloudrun", "targets", "test_demo"]
+known-first-party = ["srdp", "api", "etl", "hr_model", "seed", "stack", "oeapi", "cloudrun", "targets", "test_demo", "test_cloudrun", "kafka_access"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
@@ -248,6 +254,7 @@ tmp_path_retention_policy = "failed"
 tmp_path_retention_count = 1
 filterwarnings = ["error"]
 markers = [
+    "host_tools(*tools): the recipes of this test may use these tools of the host, see tests/host_tools.py",
     "integration: check of the integration layer, run by just testset <domain> integratie",
     "lakekeeper: needs the Iceberg probe stack, run by just iceberg-probe-test",
     "parity: empties the lake of the stack and the comparison warehouse, run by just lake-parity",

@@ -14,6 +14,7 @@ No message holds the text of a foreign exception, because a client can put a key
 import json
 import logging
 import os
+import re
 import signal
 import sys
 import time
@@ -41,6 +42,8 @@ logger = logging.getLogger(__name__)
 
 ROUND_SECONDS = 30
 GOOD_SECONDS = 300
+# Total attempts of each request. botocore does not retry a 403.
+ATTEMPTS = 5
 LIMIT_SECONDS = 1200
 OLD_KEY_LIMIT_SECONDS = 1800
 CHECK_FOLDER = "_s3_key_check"
@@ -68,7 +71,13 @@ class Outcome(StrEnum):
     ERROR = "error"
 
 
-DENIALS = {"AccessDenied": Outcome.DENIED, "SignatureDoesNotMatch": Outcome.REFUSED}
+DENIALS = {
+    "AccessDenied": Outcome.DENIED,
+    "InvalidAccessKeyId": Outcome.REFUSED,
+    "SignatureDoesNotMatch": Outcome.REFUSED,
+}
+# A code with another shape can hold a key, so it stays out of the messages.
+S3_CODE = re.compile(r"[A-Z][A-Za-z]{0,63}")
 
 
 class Service(TypedDict):
@@ -169,9 +178,15 @@ def read_answer(error: Exception) -> tuple[int | None, str]:
 
 
 def describe(error: Exception) -> str:
-    """Return the type and the HTTP status of an error, without its text."""
-    status, _ = read_answer(error)
-    return type(error).__name__ if status is None else f"{type(error).__name__} with HTTP {status}"
+    """Return the type, the HTTP status and the S3 code of an error, without its text.
+
+    A code without the shape of an S3 code is left out.
+    """
+    status, code = read_answer(error)
+    if status is None:
+        return type(error).__name__
+    text = f"{type(error).__name__} with HTTP {status}"
+    return f"{text} and code {code}" if S3_CODE.fullmatch(code) else text
 
 
 def classify(error: Exception | None) -> Outcome:
@@ -181,7 +196,7 @@ def classify(error: Exception | None) -> Outcome:
         error: The exception of the request, or None when it succeeded.
 
     Returns:
-        ``DENIED`` and ``REFUSED`` only for HTTP 403 with their own S3 code, and ``ERROR`` for every other error.
+        ``DENIED`` and ``REFUSED`` only for HTTP 403 with one of their own S3 codes, and ``ERROR`` for every other error.
     """
     if error is None:
         return Outcome.ALLOWED
@@ -197,7 +212,7 @@ def outcome_of(request: Callable[[], object], name: str) -> Outcome:
         name: The name of the request in the log.
 
     Returns:
-        The outcome. The log gets the type and the status of an ``ERROR``.
+        The outcome. The log gets the type, the status and the S3 code of an ``ERROR``.
     """
     try:
         request()
@@ -581,13 +596,17 @@ def run_old_key(environ: Mapping[str, str], connect: Connect, clock: Clock, path
     logger.info("S3 refuses the old key, first seen %.0f s after the start of this check", seconds)
 
 
-def connect_once(settings: LakeSettings) -> KeyClient:
-    """Return a boto3 client that sends each request one time."""
+def connect_with_retries(settings: LakeSettings) -> KeyClient:
+    """Return a boto3 client that makes at most ``ATTEMPTS`` attempts of each request.
+
+    botocore retries a request without an answer, a server error such as 500 or 503, and a throttling answer.
+    It does not retry a 403.
+    """
     # make_client declares only the methods that padc_lake uses, and boto3 has them all.
-    return cast("KeyClient", make_client(settings, attempts=1))
+    return cast("KeyClient", make_client(settings, attempts=ATTEMPTS))
 
 
-def main(argv: list[str], connect: Connect = connect_once, clock: Clock | None = None) -> None:
+def main(argv: list[str], connect: Connect = connect_with_retries, clock: Clock | None = None) -> None:
     """Run ``check`` or ``old-key <file>`` with the ``PADC_LAKE_*`` variables."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     clock = clock or SystemClock()

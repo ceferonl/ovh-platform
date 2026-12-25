@@ -160,13 +160,6 @@ def test_iceberg_spike_state_is_private(recipe: str) -> None:
     assert "umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike" in shown
 
 
-def test_iceberg_spike_keys_go_to_secrets_file() -> None:
-    """The spike recipe writes the S3 keys to iceberg-spike.secrets with mode 600, not to stdout."""
-    recipe = run_just("--show", "iceberg-spike-bucket")
-    assert "$HOME/.config/platform/iceberg-spike.secrets" in recipe
-    assert "chmod 600" in recipe
-
-
 PROD_STACK_RECIPES = ["prod-bootstrap", "prod-apply", "prod-destroy", "prod-use-kubeconfig", "prod-backup-bucket"]
 OVH_S3_HOST = re.compile(r"s3\.([a-z0-9-]+)\.io\.cloud\.ovh\.net")
 
@@ -504,9 +497,15 @@ SCALEWAY_ALLOWED_FILES = {
     "docs/adr/0019-scaleway-reference-deployment.md",
     "docs/adr/0020-ovhcloud-reference-deployment.md",
     "docs/demo/testrun-scaleway.md",
+    "docs/demo/testset-cloudrun.md",
+    "docs/reference/keuzes-nu-en-later.md",
     "src/srdp/io/storage.py",
+    "tests/deploy/test_integration_in_cluster.py",
+    "tests/deploy/test_justfile_scaleway_integration.py",
+    "tests/deploy/test_kafka_profile_clouds.py",
     "tests/deploy/test_ovhcloud.py",
     "tests/deploy/test_scaleway.py",
+    "tests/docs/test_testrun_scaleway.py",
     "tests/setup/test_bootstrap.py",
 }
 SCALEWAY_ALLOWED_DIRS = (

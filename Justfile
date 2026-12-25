@@ -84,7 +84,7 @@ kind-load-images: kind-up
 	docker build -t {{project_registry}}/srdp-platform-setup:dev -f deploy/docker/srdp-setup.Dockerfile .
 	docker build -t {{platform_registry}}/dagster-webserver:dev -f deploy/docker/dagster-webserver.Dockerfile .
 	docker build -t {{platform_registry}}/duckdb-ui:dev --build-arg DUCKDB_EXTENSIONS="${DUCKDB_EXTENSIONS:-}" -f services/duckdb-ui/Dockerfile .
-	docker build -t {{platform_registry}}/hub:dev services/hub
+	docker build -t {{project_registry}}/platform-hub:dev -f services/hub/Dockerfile .
 	docker build -t {{registry}}/marimo:dev -f projects/cbs-example/notebooks/Dockerfile .
 	docker build -t {{registry}}/cbs-example:dev -f projects/cbs-example/Dockerfile .
 	docker build -t {{registry}}/srdp-api:dev -f projects/cbs-example/api/Dockerfile .
@@ -93,7 +93,7 @@ kind-load-images: kind-up
 		{{project_registry}}/srdp-platform-setup:dev \
 		{{platform_registry}}/dagster-webserver:dev \
 		{{platform_registry}}/duckdb-ui:dev \
-		{{platform_registry}}/hub:dev \
+		{{project_registry}}/platform-hub:dev \
 		{{registry}}/marimo:dev \
 		{{registry}}/cbs-example:dev \
 		{{registry}}/srdp-api:dev \
@@ -173,8 +173,13 @@ local-admin-password:
 	@kubectl config use-context kind-srdp >/dev/null
 	@kubectl get secret srdp-zitadel --namespace {{namespace}} --output jsonpath='{.data.admin-password}' | base64 -d; echo
 
+# Apply the CRDs of the subcharts, because helm upgrade never changes a CRD that exists.
+_traefik-crds chart='deploy/kubernetes/srdp-chart':
+	helm show crds {{quote(chart)}} | kubectl apply --server-side --force-conflicts -f -
+
 # Deploy the full stack to local kind via Helm (extra args go to helm, e.g. -f srdp-chart/values-local-s3.yaml)
 local-deploy *args: kind-load-images chart-deps local-tls local-secrets
+	just _traefik-crds
 	cd deploy/kubernetes && helm upgrade --install srdp srdp-chart --namespace {{namespace}} --create-namespace -f srdp-chart/values.yaml -f srdp-chart/values-local.yaml {{registry_args}} {{local_domain_args}} {{args}}
 	@echo "Reading Traefik's assigned ClusterIP to wire it into oauth2-proxy's hostAliases..."
 	@TRAEFIK_IP=$(kubectl get svc srdp-traefik -n {{namespace}} -o jsonpath='{.spec.clusterIP}'); \
@@ -433,7 +438,7 @@ kafka action service:
 	esac
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{integration_compose}} "$action" "$service"
 
-# Check that the subscriber cannot publish, that another consumer group is refused and that a wrong password is refused.
+# Compose only: check that subscriber cannot publish and that a foreign group and a wrong password are refused.
 check-kafka-access:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{integration_compose}} exec -T gold-event-listener python -m srdp.events.access_check
 
@@ -467,7 +472,7 @@ testset domain profile target="compose" ca="":
 	  if [ "$target" = compose ]; then
 	    {{just_executable()}} --justfile {{quote(justfile())}} --set domain "$domain" soap-send valid
 	  else
-	    echo "NOT RUN: SOAP case valid, the soap-stub is a Compose run only" >&2
+	    echo "NOT RUN: SOAP case valid, the recipe of the environment sends it" >&2
 	  fi
 	fi
 
@@ -1209,6 +1214,7 @@ spike-openbao-run: _spike-openbao-secret
 	set -euo pipefail
 	{{_spike_cube_docker}}
 	secrets={{quote(spike_openbao_secrets)}}
+	{{_secrets_edit}}
 	logs={{quote(justfile_directory() / ".data" / "openbao-spike")}}
 	cd spikes/openbao-pseudonimisering
 	compose=(docker compose --env-file "$secrets")
@@ -1220,7 +1226,7 @@ spike-openbao-run: _spike-openbao-secret
 	"${compose[@]}" --profile run down -v --remove-orphans
 	rm -f "$logs"/*.log
 	chmod 600 "$secrets"
-	sed -i '/^OPENBAO_SPIKE_PG_PASSWORD=/!d' "$secrets"
+	edit_secrets '/^OPENBAO_SPIKE_PG_PASSWORD=/!d'
 	"${compose[@]}" up -d --wait hr-source lake-db
 	"${compose[@]}" up -d klantkluis
 	run_init setup init-klant >> "$secrets"
@@ -1262,6 +1268,7 @@ spike-pseudo-split-run: _spike-openbao-secret
 	set -euo pipefail
 	{{_spike_cube_docker}}
 	secrets={{quote(spike_openbao_secrets)}}
+	{{_secrets_edit}}
 	logs={{quote(justfile_directory() / ".data" / "openbao-spike")}}
 	cd spikes/openbao-pseudonimisering
 	compose=(docker compose --env-file "$secrets")
@@ -1276,7 +1283,7 @@ spike-pseudo-split-run: _spike-openbao-secret
 	"${compose[@]}" --profile run down -v --remove-orphans
 	rm -f "$logs"/*.log
 	chmod 600 "$secrets"
-	sed -i '/^OPENBAO_SPIKE_PG_PASSWORD=/!d' "$secrets"
+	edit_secrets '/^OPENBAO_SPIKE_PG_PASSWORD=/!d'
 	for role in WRITER READER ANALYST; do printf 'OPENBAO_SPIKE_SPLIT_%s_PASSWORD=%s\n' "$role" "$(openssl rand -hex 24)"; done >> "$secrets"
 	"${compose[@]}" up -d --wait hr-source lake-db
 	"${compose[@]}" up -d klantkluis
@@ -1413,6 +1420,17 @@ spike-stackable-down:
 # Secret file of the spike: the keys of the bucket recipe and the Lakekeeper secrets of the Compose project.
 spike_access_secrets := home_directory() / ".config" / "platform" / "storage-access-spike.secrets"
 
+# Command prefix that stops a command after a number of seconds, such as `{{_limit}} 60 docker wait x`. macOS has no `timeout`.
+_limit := 'perl -e "alarm shift; exec @ARGV"'
+
+# Shell functions that change the file "$secrets" of the caller. The suffix of sed works on Linux and macOS.
+_secrets_edit := '''
+# Edit the secrets file in place with these sed arguments. The trap removes the copy that sed makes, also after an error or a signal.
+edit_secrets() ( trap 'rm -f "$secrets.bak"' EXIT; sed -i.bak "$@" "$secrets" )
+# Replace one KEY=value line and keep every other line of the secrets file.
+put() { touch "$secrets"; chmod 600 "$secrets"; edit_secrets "/^$1=/d"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
+'''
+
 # Shell prelude of the access recipes: apply account of platform-dev, refuse the demo project, define put, get and put_layer_keys.
 _spike_access_prelude := '''
 set -euo pipefail
@@ -1430,13 +1448,11 @@ demo_project=$(set -a; . "$demo"; printf '%s' "${TF_VAR_service_name:-}")
 if [ -z "${TF_VAR_service_name:-}" ] || [ -z "$demo_project" ] || [ "$demo_project" = "$TF_VAR_service_name" ]; then echo "refuse: the spike project is empty or equals the demo project, or a secrets file has no TF_VAR_service_name" >&2; exit 1; fi
 export OVH_ENDPOINT=ovh-eu OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $dev, run padc-access first}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $dev, run padc-access first}"
 unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
-# Replace one KEY=value line and keep every other line of the secrets file.
-put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
 # Print the value of one KEY of the secrets file, or nothing when it is missing.
 get() { [ -f "$secrets" ] && sed -n "s/^$1=//p" "$secrets" || true; }
 # Write the layer keys of one generation (the current directory is the root) straight from tofu output into the secrets file.
 put_layer_keys() { tofu output -json layer_keys | jq -r --arg g "$1" 'to_entries[] | select(.key | endswith("_" + $g)) | [(.key | sub("_" + $g + "$"; "") | ascii_upcase), .value.access_key_id, .value.secret_access_key] | @tsv' | while IFS=$'\t' read -r layer id sec; do put "STORAGE_ACCESS_SPIKE_${layer}_ACCESS_KEY_ID" "$id"; put "STORAGE_ACCESS_SPIKE_${layer}_SECRET_ACCESS_KEY" "$sec"; done; }
-'''
+''' + _secrets_edit
 
 # Spike #164: create the bucket and one S3 user per layer in platform-dev and write their keys to the spike secret file. Extra arguments go to tofu apply, such as -var list_prefix_condition=false.
 spike-access-bucket *args:
@@ -1497,7 +1513,7 @@ spike-access-destroy:
 	tofu destroy -auto-approve -input=false -var "key_generations=[\"$n\"]" -var "list_prefix_condition=$cond" | sed -E 's/[0-9a-f]{32}/<key>/g'
 	left=$(tofu state list)
 	[ -z "$left" ] || { echo "state not empty after destroy: $left" >&2; exit 1; }
-	[ ! -f "$secrets" ] || sed -i -e '/^STORAGE_ACCESS_SPIKE_S3_/d' -e '/^STORAGE_ACCESS_SPIKE_SEED_/d' -e '/^STORAGE_ACCESS_SPIKE_GENERATION=/d' -e '/^STORAGE_ACCESS_SPIKE_LIST_CONDITION=/d' -e '/^STORAGE_ACCESS_SPIKE_\(BRONZE\|SILVER\|GOLD\)_/d' "$secrets"
+	[ ! -f "$secrets" ] || edit_secrets -e '/^STORAGE_ACCESS_SPIKE_S3_/d' -e '/^STORAGE_ACCESS_SPIKE_SEED_/d' -e '/^STORAGE_ACCESS_SPIKE_GENERATION=/d' -e '/^STORAGE_ACCESS_SPIKE_LIST_CONDITION=/d' -e '/^STORAGE_ACCESS_SPIKE_BRONZE_/d' -e '/^STORAGE_ACCESS_SPIKE_SILVER_/d' -e '/^STORAGE_ACCESS_SPIKE_GOLD_/d'
 	echo "destroyed, state is empty"
 
 # The bucket and S3 user of the Iceberg spike (#94), read-only here; STS and remote signing write only under storage-access-spike/.
@@ -1627,7 +1643,7 @@ spike-ducklake-destroy:
 	tofu destroy -auto-approve -input=false | sed -E 's/[0-9a-f]{32}/<key>/g'
 	left=$(tofu state list)
 	[ -z "$left" ] || { echo "state not empty after destroy: $left" >&2; exit 1; }
-	[ ! -f "$secrets" ] || sed -i -e '/^DUCKLAKE_S3_SPIKE_S3_/d' -e '/^DUCKLAKE_S3_SPIKE_\(ACCESS_KEY_ID\|SECRET_ACCESS_KEY\)=/d' "$secrets"
+	[ ! -f "$secrets" ] || edit_secrets -e '/^DUCKLAKE_S3_SPIKE_S3_/d' -e '/^DUCKLAKE_S3_SPIKE_ACCESS_KEY_ID=/d' -e '/^DUCKLAKE_S3_SPIKE_SECRET_ACCESS_KEY=/d'
 	echo "destroyed, state is empty"
 
 # Stop the DuckLake S3 spike stack and remove its volumes. The secret file and the bucket stay.
@@ -1772,7 +1788,7 @@ spike-iceberg-s3-destroy:
 	tofu destroy -auto-approve -input=false 2>&1 | sed -E 's/[0-9a-f]{32}/<key>/g'
 	left=$(tofu state list)
 	[ -z "$left" ] || { echo "state not empty after destroy: $left" >&2; exit 1; }
-	[ ! -f "$secrets" ] || sed -i -n '/^ICEBERG_S3_SPIKE_\(PG_PASSWORD\|LAKEKEEPER_ENCRYPTION_KEY\)=/p' "$secrets"
+	[ ! -f "$secrets" ] || edit_secrets -n -e '/^ICEBERG_S3_SPIKE_PG_PASSWORD=/p' -e '/^ICEBERG_S3_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=/p'
 	echo "destroyed, state is empty"
 	# clean makes the network and the uv-cache volume again.
 	just spike-iceberg-s3-down
@@ -1791,11 +1807,9 @@ unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_K
 cfg="$HOME/.config/platform"
 secrets="$cfg/ovhcloud-$env.secrets"
 mkdir -p "$cfg" && chmod 700 "$cfg"
-# Replace one KEY=value line and keep every other line of the secrets file.
-put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
 # Write a tofu output (the current directory) under a key, without printing it.
 put_output() { local v; v=$(tofu output -raw "$2"); put "$1" "$v"; }
-'''
+''' + _secrets_edit
 
 # Shell function of the pad C recipes that read the marker of a destroy on main (#337).
 # destroy_on_main <message> [fetch_message] fetches origin/main and prints the message and exits when the DESTROY file of the env is on it. A failed fetch prints fetch_message and exits.
@@ -2247,7 +2261,7 @@ padc-s3-key-replace env service:
 	# printf is a shell builtin, so no secret reaches argv.
 	printf '%s' "$current" | replace save "$service" "$old_key"
 	# The saved plan holds secret values.
-	dir=$(mktemp -d)
+	dir=$(mktemp -d "${TMPDIR:-/tmp}/s3-key.XXXXXX")
 	apply_started=no
 	finished=no
 	on_exit() {
@@ -2465,15 +2479,14 @@ padc_hr_deployment := "srdp-dagster-user-deployments-hr"
 
 # The ExternalSecrets and Secrets of Kafka in namespace integration of the integration cluster, and in namespace srdp of the data cluster.
 padd_kafka_secrets := "kafka-cdc-connect kafka-uc3 kafka-camel-soap kafka-verify"
-padc_kafka_secrets := "kafka-cdc-reader kafka-publisher kafka-lineage"
+# The integration layer in one cluster has the same Secrets in the namespace of the release. Only the access check of the test set reads kafka-subscriber.
+padc_kafka_secrets := "kafka-cdc-reader kafka-publisher kafka-lineage kafka-subscriber"
 
 # Shell lines of the recipes that turn Kafka on or off or check the chain. Needs _padc_prelude first. Refuses every env but dev and finds both kubeconfigs.
 # ki and kd run kubectl in namespace integration of the integration cluster and in namespace srdp of the data cluster.
 # hr_exec <seed command> runs a seed command in the hr Deployment. restart_hr restarts that Deployment and waits for it.
 # reconcile_integration lets Flux apply the HelmRelease integration now. It fails when the upgrade fails.
-# require_ready <deployment> <seconds> <message> waits for a ready pod, or prints the message and stops the recipe.
-# start_job <cronjob> <job> starts a Job from a suspended CronJob and prints the creation time of the API server.
-# wait_job <job> waits until a Job is complete. A failed Job, a kubectl error or the limit PADD_JOB_TIMEOUT (seconds) stops the recipe.
+# The functions of _integration_jobs come with it. Env PADD_JOB_TIMEOUT (seconds) is the limit of wait_job.
 _padd_chain := '''
 [ "$env" = dev ] || { echo "only dev has a Kafka root, got '$env'" >&2; exit 1; }
 padc="$cfg/kubeconfig-padc-$env.yaml"
@@ -2490,14 +2503,25 @@ restart_hr() {
 }
 # After a failed upgrade helm-controller tries no more, so --reset clears its failure count. The HelmRelease has a time limit of 20 minutes, and the wait of flux must be longer.
 reconcile_integration() { flux --kubeconfig "$padd" reconcile helmrelease integration -n integration --reset --timeout=21m; }
+job_timeout="${PADD_JOB_TIMEOUT:-600}"
+ready_hint="Is Kafka on? Run just padd-kafka-up $env"
+''' + _integration_jobs
+
+# Shell lines that start Jobs in namespace integration and send one SOAP message. Pad D and _cluster-soap-send share them.
+# Needs ki, which runs kubectl in that namespace, interval and job_timeout in seconds, and ready_hint, the advice for a Deployment without a ready pod.
+# require_ready <deployment> <seconds> <message> waits for a ready pod, or prints the message and stops the recipe.
+# start_job <cronjob> <job> starts a Job from a suspended CronJob and prints the creation time of the API server.
+# wait_job <job> waits until a Job is complete. A failed Job, a kubectl error or the limit job_timeout stops the recipe.
+# send_soap <seconds> waits for camel-soap, sends one message, and stops the recipe when the topic has no event from the send or later.
+_integration_jobs := '''
 # A Deployment with 0 replicas is Available, so wait for a ready pod.
 require_ready() {
   ki wait --for=jsonpath='{.status.readyReplicas}'=1 "deployment/$1" --timeout="$2s" \
-    || { echo "$1 is not ready, $3. Is Kafka on? Run just padd-kafka-up $env" >&2; exit 1; }
+    || { echo "$1 is not ready, $3. $ready_hint" >&2; exit 1; }
 }
 start_job() { ki create job "--from=cronjob/$1" "$2" -o jsonpath='{.metadata.creationTimestamp}'; }
 wait_job() {
-  local limit="${PADD_JOB_TIMEOUT:-600}" conditions
+  local limit="$job_timeout" conditions
   local deadline=$((SECONDS + limit))
   while :; do
     # Capture first: a failing kubectl must stop the recipe, not end the wait.
@@ -2510,6 +2534,29 @@ wait_job() {
     if [ "$SECONDS" -ge "$deadline" ]; then echo "job $1 is not complete after $limit seconds" >&2; exit 1; fi
     sleep "$interval"
   done
+}
+send_soap() {
+  # The readiness probe of camel-soap checks the port that soap-stub sends to.
+  require_ready camel-soap "$1" "nothing was sent"
+  local epoch created skew_ms start_ms log latest
+  epoch="$(date +%s)"
+  created="$(start_job soap-stub "soap-send-$epoch")"
+  # The producer in camel-soap sets the timestamp with the clock of its node. The start is the time that the API server gave the Job, so the clock of this host plays no part.
+  # The allowance covers a skew of at most 5 seconds between both clocks. kafka-verify waits 15 seconds after the last event, so within that skew the event of an earlier complete run does not count.
+  skew_ms=5000
+  start_ms="$(jq -ern --arg created "$created" --argjson skew "$skew_ms" '($created | fromdateiso8601) * 1000 - $skew')" \
+    || { echo "job soap-send-$epoch has no creation time" >&2; exit 1; }
+  wait_job "soap-send-$epoch"
+  start_job kafka-verify "soap-verify-$epoch" >/dev/null
+  wait_job "soap-verify-$epoch"
+  # kafka-verify exits 0 without a message, so only a timestamp counts.
+  log="$(ki logs "job/soap-verify-$epoch")"
+  latest="$(sed -nE 's/^(CreateTime|LogAppendTime):([0-9]+).*/\2/p' <<<"$log" | sort -n | tail -n 1)"
+  if [ -z "$latest" ] || [ "$latest" -lt "$start_ms" ]; then
+    echo "no new message on srdp.hr.contract.changed: the last timestamp is ${latest:-absent}, the send started at $start_ms (ms, $skew_ms ms allowed for clock skew)" >&2
+    exit 1
+  fi
+  echo "new message on srdp.hr.contract.changed with timestamp $latest ms, the send started at $start_ms ms"
 }
 '''
 
@@ -2731,26 +2778,7 @@ padd-soap-send env:
 	umask 077
 	{{_padc_prelude}}
 	{{_padd_chain}}
-	# The readiness probe of camel-soap checks the port that soap-stub sends to.
-	require_ready camel-soap "${PADD_SOAP_READY_TIMEOUT:-300}" "nothing was sent"
-	epoch="$(date +%s)"
-	created="$(start_job soap-stub "soap-send-$epoch")"
-	# The producer in camel-soap sets the timestamp with the clock of its node. The start is the time that the API server gave the Job, so the clock of this host plays no part.
-	# The allowance covers a skew of at most 5 seconds between both clocks. kafka-verify waits 15 seconds after the last event, so within that skew the event of an earlier complete run does not count.
-	skew_ms=5000
-	start_ms="$(jq -ern --arg created "$created" --argjson skew "$skew_ms" '($created | fromdateiso8601) * 1000 - $skew')" \
-	  || { echo "job soap-send-$epoch has no creation time" >&2; exit 1; }
-	wait_job "soap-send-$epoch"
-	start_job kafka-verify "soap-verify-$epoch" >/dev/null
-	wait_job "soap-verify-$epoch"
-	# kafka-verify exits 0 without a message, so only a timestamp counts.
-	log="$(ki logs "job/soap-verify-$epoch")"
-	latest="$(sed -nE 's/^(CreateTime|LogAppendTime):([0-9]+).*/\2/p' <<<"$log" | sort -n | tail -n 1)"
-	if [ -z "$latest" ] || [ "$latest" -lt "$start_ms" ]; then
-	  echo "no new message on srdp.hr.contract.changed: the last timestamp is ${latest:-absent}, the send started at $start_ms (ms, $skew_ms ms allowed for clock skew)" >&2
-	  exit 1
-	fi
-	echo "new message on srdp.hr.contract.changed with timestamp $latest ms, the send started at $start_ms ms"
+	send_soap "${PADD_SOAP_READY_TIMEOUT:-300}"
 
 # Pad D: deliver the failed UC3 events of dev again, with one Job from the CronJob uc3-replay. Env PADD_JOB_TIMEOUT (seconds) overrides the wait.
 padd-uc3-replay env:
@@ -2909,9 +2937,21 @@ padd-kafka-probe env:
 
 # Iceberg spike (#94): create its bucket and S3 user, and write the keys to ~/.config/platform/iceberg-spike.secrets
 iceberg-spike-bucket:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	secrets="$HOME/.config/platform/iceberg-spike.secrets"
+	{{_secrets_edit}}
 	mkdir -p "$HOME/.config/platform" && chmod 700 "$HOME/.config/platform"
-	umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike && source ../secrets.sh && tofu init -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-iceberg-spike.tfstate" && tofu apply -auto-approve
-	cd deploy/opentofu/ovhcloud/iceberg-spike && f="$HOME/.config/platform/iceberg-spike.secrets" && touch "$f" && chmod 600 "$f" && sed -i '/^ICEBERG_SPIKE_S3_/d' "$f" && { echo "ICEBERG_SPIKE_S3_BUCKET=$(tofu output -raw bucket)"; echo "ICEBERG_SPIKE_S3_ENDPOINT=$(tofu output -raw s3_endpoint)"; echo "ICEBERG_SPIKE_S3_REGION=$(tofu output -raw s3_region)"; echo "ICEBERG_SPIKE_S3_ACCESS_KEY_ID=$(tofu output -raw access_key_id)"; echo "ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY=$(tofu output -raw secret_access_key)"; } >> "$f" && echo "keys written to $f"
+	umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike
+	source ../secrets.sh
+	tofu init -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-iceberg-spike.tfstate"
+	tofu apply -auto-approve
+	put ICEBERG_SPIKE_S3_BUCKET "$(tofu output -raw bucket)"
+	put ICEBERG_SPIKE_S3_ENDPOINT "$(tofu output -raw s3_endpoint)"
+	put ICEBERG_SPIKE_S3_REGION "$(tofu output -raw s3_region)"
+	put ICEBERG_SPIKE_S3_ACCESS_KEY_ID "$(tofu output -raw access_key_id)"
+	put ICEBERG_SPIKE_S3_SECRET_ACCESS_KEY "$(tofu output -raw secret_access_key)"
+	echo "keys written to $secrets"
 
 # Iceberg spike (#94): remove its bucket and S3 user
 iceberg-spike-destroy:
@@ -2937,14 +2977,12 @@ set -a; . "$secrets"; set +a
 : "${TF_VAR_service_name:?TF_VAR_service_name of platform-demo missing in $secrets}"
 dev_project=$(set -a; . "$cfg/ovhcloud-dev.secrets"; printf '%s' "${TF_VAR_service_name:-}")
 if [ -z "$dev_project" ] || [ "$dev_project" = "$TF_VAR_service_name" ]; then echo "refuse: the trial project is the dev project, or ovhcloud-dev.secrets has no TF_VAR_service_name" >&2; exit 1; fi
-# Replace one KEY=value line and keep every other line of the secrets file.
-put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
 hdr=$(mktemp)
 trap 'rm -f "$hdr"' EXIT
 # Write the bearer header of an OAuth2 client to a private file. printf is a builtin, so no secret reaches an argument list.
 login() { local tok; tok=$(printf 'grant_type=client_credentials&scope=all&client_id=%s&client_secret=%s' "$1" "$2" | curl -sS --fail -d @- https://www.ovh.com/auth/oauth2/token | jq -r .access_token); if [ -z "$tok" ] || [ "$tok" = null ]; then echo "login failed: no access token" >&2; return 1; fi; printf 'Authorization: Bearer %s\n' "$tok" > "$hdr"; }
 api() { curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' ${3:+-d "$3"} "https://eu.api.ovh.com/v1$2"; }
-'''
+''' + _secrets_edit
 
 # Netwerkproef (#274): OpenStack login of the console user from the trial state; needs _netproef_prelude first.
 _netproef_openstack := '''
@@ -2978,7 +3016,7 @@ netproef-access-destroy:
 	cd deploy/opentofu/ovhcloud/netproef/access
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-netproef-access.tfstate"
 	tofu destroy -auto-approve -input=false
-	sed -i '/^NETPROEF_CLIENT_/d' "$secrets"
+	edit_secrets '/^NETPROEF_CLIENT_/d'
 
 # Owner recipe of netproef-apply, netproef-destroy and netproef-log. Run tofu in netproef with the trial client.
 _netproef-tofu *args:
@@ -3048,8 +3086,6 @@ set -a; . "$secrets"; set +a
 case "$TF_VAR_client_cidr" in */32) ;; *) echo "TF_VAR_client_cidr must end in /32" >&2; exit 1;; esac
 dev_project=$(set -a; . "$cfg/ovhcloud-dev.secrets" 2>/dev/null; printf '%s' "${TF_VAR_service_name:-}")
 if [ -z "$dev_project" ] || [ "$dev_project" = "$TF_VAR_service_name" ]; then echo "refuse: the spike project is the dev project, or ovhcloud-dev.secrets has no TF_VAR_service_name" >&2; exit 1; fi
-# Replace one KEY=value line and keep every other line of the secrets file.
-put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
 # Hide the project ID, the own IP, database hosts and every password or secret field.
 redact() { local ip; ip=$(printf '%s' "${TF_VAR_client_cidr%/32}" | sed 's/\./\\./g'); sed -E -e "s/$TF_VAR_service_name/platform-demo/g" -e "s/$ip/<client-ip>/g" -e 's/[A-Za-z0-9-]+\.database\.cloud\.ovh\.net/<host>.database.cloud.ovh.net/g' -e 's/("[^"]*(password|secret)[^"]*"[[:space:]]*:[[:space:]]*)"[^"]*"/\1"<redacted>"/Ig'; }
 hdr=$(mktemp)
@@ -3058,7 +3094,7 @@ trap 'rm -f "$hdr"' EXIT
 login() { local tok; tok=$(printf 'grant_type=client_credentials&scope=all&client_id=%s&client_secret=%s' "$1" "$2" | curl -sS --fail -d @- https://www.ovh.com/auth/oauth2/token | jq -r .access_token); if [ -z "$tok" ] || [ "$tok" = null ]; then echo "login failed: no access token" >&2; return 1; fi; printf 'Authorization: Bearer %s\n' "$tok" > "$hdr"; }
 # api METHOD PATH [BODY]: a BODY of - reads the body from stdin, so a secret stays out of the argument list.
 api() { if [ "${3:-}" = "-" ]; then curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' -d @- "https://eu.api.ovh.com/v1$2"; else curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' ${3:+-d "$3"} "https://eu.api.ovh.com/v1$2"; fi; }
-'''
+''' + _secrets_edit
 
 # Kafka spike (#165): create the temporary OAuth2 client and its policy with the admin account, write its keys to ovhcloud-kafka-spike.secrets and set a budget alert on platform-demo.
 kafka-spike-access:
@@ -3104,7 +3140,7 @@ kafka-spike-access-destroy:
 	export OVH_ENDPOINT=ovh-eu
 	cd deploy/opentofu/ovhcloud/kafka-spike/access
 	{ tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-kafka-spike-access.tfstate"; tofu destroy -auto-approve -input=false; } 2>&1 | redact
-	sed -i '/^KAFKA_SPIKE_CLIENT_/d' "$secrets"
+	edit_secrets '/^KAFKA_SPIKE_CLIENT_/d'
 	# The prelude makes the secrets dir again, so remove it when it holds nothing.
 	rmdir "$dir" 2>/dev/null || true
 
@@ -3156,7 +3192,7 @@ _kafka-spike-tfvars *changes:
 	f="$HOME/.config/platform/kafka-spike.tfvars"
 	mkdir -p "$HOME/.config/platform"
 	work=$(mktemp "$f.XXXXXX")
-	trap 'rm -f "$work"' EXIT
+	trap 'rm -f "$work" "$work.bak"' EXIT
 	if [ -f "$f" ]; then cat "$f" > "$work"; else printf 'kafka_version = "4.2"\nkafka_flavor  = "b3-8"\nphase3        = true\nfallback_vm   = false\nconnect_egress_extra = []\n' > "$work"; fi
 	bad() { echo "bad change '$1': use kafka_version=<n.n>, kafka_flavor=<flavor>, phase3=true|false, fallback_vm=true|false or connect_egress_extra=<ipv4>[,<ipv4>]" >&2; exit 1; }
 	for change in "$@"; do
@@ -3180,7 +3216,7 @@ _kafka-spike-tfvars *changes:
 				hcl="[$hcl]" ;;
 			*) bad "$key" ;;
 		esac
-		if grep -q "^$key *=" "$work"; then sed -i -E "s/^($key *= *).*/\1$hcl/" "$work"; else printf '%s = %s\n' "$key" "$hcl" >> "$work"; fi
+		if grep -q "^$key *=" "$work"; then sed -i.bak -E "s/^($key *= *).*/\1$hcl/" "$work"; else printf '%s = %s\n' "$key" "$hcl" >> "$work"; fi
 	done
 	chmod 600 "$work"
 	mv "$work" "$f"
@@ -3270,6 +3306,33 @@ kafka-spike-apply *changes:
 		just _kafka-spike-files
 		just kafka-spike-cost
 	} 2>&1 | redact | tee "$log"
+
+# Kafka spike (#165): wait until an upgrade is really over: the service and its three nodes are READY, and a broker supports the version. The API can say READY before the first node is replaced. Needs a running probe, whose Connect container asks the broker.
+kafka-spike-settle version:
+	#!/usr/bin/env bash
+	umask 077
+	version={{quote(version)}}
+	[[ "$version" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "bad version '$version'" >&2; exit 1; }
+	{{_kafka_spike_prelude}}
+	id=$(sed -n "s/^KAFKA_SPIKE_KAFKA_ID='\(.*\)'\$/\1/p" "$dir/spike.env")
+	[ -n "$id" ] || { echo "KAFKA_SPIKE_KAFKA_ID missing in spike.env, run kafka-spike-apply" >&2; exit 1; }
+	path="/cloud/project/$TF_VAR_service_name/database/kafka/$id"
+	# Print the highest metadata.version that a broker supports, such as 4.3-IV0.
+	broker_version() { docker compose -f docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml --env-file "$dir/spike.env" exec -T connect bash -c 'c=$(mktemp); grep -E "^(security|ssl)" /secrets/connect-worker.properties > "$c"; /opt/kafka/bin/kafka-features.sh --bootstrap-server "$(sed -n "s/^bootstrap.servers=//p" /secrets/connect-worker.properties)" --command-config "$c" describe; rm -f "$c"' 2>/dev/null | sed -n 's/^Feature: metadata.version.*SupportedMaxVersion: \([^[:space:]]*\).*/\1/p'; }
+	last=""
+	for ((i = 0; i < ${KAFKA_SPIKE_SETTLE_POLLS:-180}; i++)); do
+		[ "$i" = 0 ] || sleep 20
+		# A token can expire during the wait, and one failed call must not end it.
+		service=$(login "$KAFKA_SPIKE_CLIENT_ID" "$KAFKA_SPIKE_CLIENT_SECRET" 2>/dev/null && api GET "$path" 2>/dev/null | jq -r '"\(.version) \(.status)"') || service=unknown
+		nodes=$(api GET "$path/node" 2>/dev/null | jq -r '.[]' | while read -r node; do api GET "$path/node/$node" 2>/dev/null </dev/null | jq -r .status; done | sort | uniq -c | xargs) || nodes=unknown
+		broker=$(broker_version) || broker=unknown
+		line="service $service, nodes $nodes, broker $broker"
+		[ "$line" = "$last" ] || echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $line"
+		last=$line
+		if [ "$service" = "$version READY" ] && [ "$nodes" = "3 READY" ] && [[ "$broker" == "$version"-* ]]; then echo "settled on $version"; exit 0; fi
+	done
+	echo "not settled on $version" >&2
+	exit 1
 
 # Kafka spike (#165): stop the local Compose project, destroy the spike resources and check with the API that nothing is left. Files stay when something is left.
 kafka-spike-destroy:
@@ -3622,11 +3685,11 @@ kafka-spike-run target:
 		# demo-record-kafka compares this moment with the end of the upgrade or the fault.
 		echo "producer stops at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 		# produce flushes for up to 30 s after SIGTERM, so send SIGTERM and wait; the 10 s grace of a stop would cut it.
-		step "stop producer" bash -c 'docker kill --signal TERM kafka-spike-probe-produce && timeout 60 docker wait kafka-spike-probe-produce'
+		step "stop producer" bash -c 'docker kill --signal TERM kafka-spike-probe-produce && {{_limit}} 60 docker wait kafka-spike-probe-produce'
 		step "probe_stop" dc exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -c "INSERT INTO probe_stop (run_id) VALUES ('$run')"
 		sleep 60
-		step "stop consume" bash -c 'docker kill --signal TERM kafka-spike-probe-consume && timeout 60 docker wait kafka-spike-probe-consume'
-		step "stop cdc-count" bash -c 'docker kill --signal TERM kafka-spike-probe-cdc && timeout 60 docker wait kafka-spike-probe-cdc'
+		step "stop consume" bash -c 'docker kill --signal TERM kafka-spike-probe-consume && {{_limit}} 60 docker wait kafka-spike-probe-consume'
+		step "stop cdc-count" bash -c 'docker kill --signal TERM kafka-spike-probe-cdc && {{_limit}} 60 docker wait kafka-spike-probe-cdc'
 		summary probe "$(last_line kafka-spike-probe-produce)" "$(last_line kafka-spike-probe-consume)"
 		if row_seq=$(dc exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -At -c "SELECT probe_seq FROM employee WHERE id = 1") && [[ "$row_seq" =~ ^[0-9]+$ ]]; then
 			summary cdc "$(jq -nc --argjson n "$row_seq" '{sent: $n, failed: []}')" "$(last_line kafka-spike-probe-cdc)"
@@ -3653,22 +3716,22 @@ _kafka-spike-probe-seq:
 	{{_kafka_spike_prelude}}
 	docker compose -f docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml --env-file "$dir/spike.env" exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -At -c "SELECT probe_seq FROM employee WHERE id = 1"
 
-# Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-destroy, kafka-spike-build or kafka-profile-spike-up, -down, -upgrade, -fault) in its own user unit, outside the session
+# Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-settle, kafka-spike-destroy, kafka-spike-build or kafka-profile-spike-up, -down, -upgrade, -fault) in its own user unit, outside the session
 [positional-arguments]
 kafka-spike-bg recipe *args:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	umask 077
 	recipe=$1; shift
-	case "$recipe" in kafka-spike-apply|kafka-spike-destroy|kafka-spike-build|kafka-profile-spike-up|kafka-profile-spike-down|kafka-profile-spike-upgrade|kafka-profile-spike-fault) ;; *) echo "kafka-spike-bg: '$recipe' is not a spike recipe" >&2; exit 1;; esac
+	case "$recipe" in kafka-spike-apply|kafka-spike-settle|kafka-spike-destroy|kafka-spike-build|kafka-profile-spike-up|kafka-profile-spike-down|kafka-profile-spike-upgrade|kafka-profile-spike-fault) ;; *) echo "kafka-spike-bg: '$recipe' is not a spike recipe" >&2; exit 1;; esac
 	logs="$HOME/.config/platform/kafka-spike-logs"
 	mkdir -p "$logs" && chmod 700 "$logs"
 	if [ -f "$logs/$recipe.start" ] && [ ! -f "$logs/$recipe.rc" ]; then echo "$recipe is still running" >&2; exit 1; fi
 	rm -f "$logs/$recipe".{start,end,rc,log}
 	epoch=$(date +%s)
 	echo "$epoch" > "$logs/$recipe.start"
-	# The unit does not inherit the environment of this shell. DOCKER_HOST points the docker CLI to rootless Podman, KAFKA_SPIKE_HIDE_COST keeps amounts out of the log.
-	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" ${DOCKER_HOST:+"--setenv=DOCKER_HOST=$DOCKER_HOST"} ${KAFKA_SPIKE_HIDE_COST:+"--setenv=KAFKA_SPIKE_HIDE_COST=$KAFKA_SPIKE_HIDE_COST"} -p WorkingDirectory="$PWD" \
+	# The unit does not inherit the environment of this shell. DOCKER_HOST points the docker CLI to rootless Podman, KAFKA_SPIKE_HIDE_COST keeps amounts out of the log, COMPOSE_PROJECT_NAME selects the Compose project.
+	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" ${DOCKER_HOST:+"--setenv=DOCKER_HOST=$DOCKER_HOST"} ${KAFKA_SPIKE_HIDE_COST:+"--setenv=KAFKA_SPIKE_HIDE_COST=$KAFKA_SPIKE_HIDE_COST"} ${COMPOSE_PROJECT_NAME:+"--setenv=COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME"} -p WorkingDirectory="$PWD" \
 		bash -c 'umask 077; logs=$1; recipe=$2; shift 2; rc=0; just "$recipe" "$@" > "$logs/$recipe.log" 2>&1 || rc=$?; date +%s > "$logs/$recipe.end"; echo "$rc" > "$logs/$recipe.rc.tmp"; mv "$logs/$recipe.rc.tmp" "$logs/$recipe.rc"' bash "$logs" "$recipe" "$@"; then
 		rm -f "$logs/$recipe.start"
 		exit 1
@@ -3697,16 +3760,8 @@ kafka-spike-bg-wait recipe timeout="540":
 # Release notes: https://github.com/strimzi/strimzi-kafka-operator/releases/tag/1.4.0
 kafka_profile_spike_strimzi_version := "1.4.0"
 
-# Kafka profile spike (#394): shared functions, after the prelude and pdir. kubectl and helm reach only the spike cluster.
-_kafka_profile_spike_lib := '''
-ns=kafka-profile
-mkdir -p "$pdir" && chmod 700 "$pdir"
-# Also when the file is missing, so that no other cluster is reached.
-export KUBECONFIG="$pdir/kubeconfig"
-# Hide also the node addresses and the API host of the cluster.
-mask() { redact | sed -E -e 's/\b[0-9]{1,3}(\.[0-9]{1,3}){3}\b/<ip>/g' -e 's/[A-Za-z0-9.-]+\.k8s\.ovh\.net/<host>.k8s.ovh.net/g'; }
-spike_login() { login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"; }
-need_kubeconfig() { [ -s "$KUBECONFIG" ] || { echo "$KUBECONFIG not found, run kafka-profile-spike-up" >&2; exit 1; }; }
+# Shell functions stamp and wait_kafka, for a script that sets ns to the namespace of Kafka.
+_wait_kafka := '''
 stamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # wait_kafka SECONDS: wait until Strimzi has reconciled the last change of the Kafka resource and reports Ready.
 wait_kafka() {
@@ -3717,6 +3772,18 @@ wait_kafka() {
 	done
 	echo "$(stamp) Kafka srdp-kafka Ready"
 }
+'''
+
+# Kafka profile spike (#394): shared functions, after the prelude and pdir. kubectl and helm reach only the spike cluster.
+_kafka_profile_spike_lib := _wait_kafka + '''
+ns=kafka-profile
+mkdir -p "$pdir" && chmod 700 "$pdir"
+# Also when the file is missing, so that no other cluster is reached.
+export KUBECONFIG="$pdir/kubeconfig"
+# Hide also the node addresses and the API host of the cluster.
+mask() { redact | sed -E -e 's/\b[0-9]{1,3}(\.[0-9]{1,3}){3}\b/<ip>/g' -e 's/[A-Za-z0-9.-]+\.k8s\.ovh\.net/<host>.k8s.ovh.net/g'; }
+spike_login() { login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"; }
+need_kubeconfig() { [ -s "$KUBECONFIG" ] || { echo "$KUBECONFIG not found, run kafka-profile-spike-up" >&2; exit 1; }; }
 # record_pvs: add the volume IDs of the PVs of the namespace to pv-volumes.txt.
 record_pvs() {
 	local pvs
@@ -3749,7 +3816,7 @@ _kafka-profile-spike-kustomization *hosts:
 		[[ "$h" =~ ^[0-9]+=[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "bad broker host '$h', use <broker ID>=<IPv4>" >&2; exit 1; }
 	done
 	# Kustomize refuses an absolute path to a kustomization directory.
-	profile=$(realpath --relative-to="$pdir" deploy/kubernetes/kafka-profile)
+	profile=$(uv run --no-project python -c 'import os, sys; print(os.path.relpath(os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2])))' deploy/kubernetes/kafka-profile "$pdir")
 	work=$(mktemp "$pdir/kustomization.yaml.XXXXXX")
 	trap 'rm -f "$work" "$hdr"' EXIT
 	{
@@ -3842,7 +3909,7 @@ kafka-profile-spike-up:
 	tls_ok() {
 		local check=-verify_ip
 		[[ "$1" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || check=-verify_hostname
-		timeout 30 openssl s_client -connect "$1:$2" -CAfile "$dir/ca.pem" -cert "$dir/spike-probe.cert" -key "$dir/spike-probe.key" "$check" "$1" -verify_return_error < /dev/null > /dev/null 2>&1
+		{{_limit}} 30 openssl s_client -connect "$1:$2" -CAfile "$dir/ca.pem" -cert "$dir/spike-probe.cert" -key "$dir/spike-probe.key" "$check" "$1" -verify_return_error < /dev/null > /dev/null 2>&1
 	}
 	# tls_check STEP: append ok or fail for the bootstrap and per broker ID to tls-check.txt, without the address. Returns 1 on a failed check, 2 on an error.
 	tls_check() {
@@ -4295,7 +4362,7 @@ netproef-dev-plan:
 	export OVH_CLIENT_ID="${OVH_PLAN_CLIENT_ID:?OVH_PLAN_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_PLAN_CLIENT_SECRET:?OVH_PLAN_CLIENT_SECRET missing in $secrets, run padc-access}"
 	export AWS_ACCESS_KEY_ID="${PADC_PLAN_S3_ACCESS_KEY_ID:?PADC_PLAN_S3_ACCESS_KEY_ID missing in $secrets, run padc-access}" AWS_SECRET_ACCESS_KEY="${PADC_PLAN_S3_SECRET_ACCESS_KEY:?PADC_PLAN_S3_SECRET_ACCESS_KEY missing in $secrets, run padc-access}"
 	unset TF_VAR_integration_eso_okms_token OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
-	work=$(mktemp -d)
+	work=$(mktemp -d "${TMPDIR:-/tmp}/netproef.XXXXXX")
 	trap 'rm -rf "$work"' EXIT
 	cp -r deploy/opentofu/ovhcloud/lakehouse "$work/lakehouse"
 	root="$work/lakehouse/envs/dev"
@@ -4791,7 +4858,6 @@ padc-down env:
 
 # Owner recipe of padc-down: open the destroy PR of lakehouse/envs/<env> for Atlantis (#337).
 # Step 1 stops when a destroy of the env is not finished, or its branch is on origin. Step 2 copies the lake bucket to ~/.local/share/platform with the key of its owner. Step 3 empties the bucket. Step 4 opens the PR as the agent App.
-# On dev, steps 2 and 3 run again for the old bucket with the writer key, before step 4.
 # Atlantis plans and applies after a comment in the PR. The recipe prints those commands.
 _padc-destroy env:
 	#!/usr/bin/env bash
@@ -4808,21 +4874,13 @@ _padc-destroy env:
 	copy="$HOME/.local/share/platform/lake-$env-$(date -u +%Y%m%dT%H%M%SZ)"
 	s3_host=$(just _padc-tofu "$env" PLAN output -raw s3_host) || fail 2 copy ""
 	region=$(just _padc-tofu "$env" PLAN output -raw s3_region) || fail 2 copy ""
-	# Each pair is the output with the bucket name and the prefix of the outputs with its key.
-	pairs="lake_bucket:lake_owner"
-	# TODO(#388): the old bucket of dev goes with module.storage.
-	[ "$env" != dev ] || pairs="$pairs ducklake_bucket:ducklake_writer"
-	copied="" kept=""
-	for pair in $pairs; do
-	  bucket=$(just _padc-tofu "$env" PLAN output -raw "${pair%:*}") || fail 2 copy "$kept"
-	  key_id=$(just _padc-tofu "$env" PLAN output -raw "${pair#*:}_access_key_id") || fail 2 copy "$kept"
-	  secret_key=$(just _padc-tofu "$env" PLAN output -raw "${pair#*:}_secret_access_key") || fail 2 copy "$kept"
-	  export PADC_LAKE_BUCKET="$bucket" PADC_LAKE_ENDPOINT="https://$s3_host" PADC_LAKE_REGION="$region" PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key"
-	  lake copy "$copy/$bucket" || fail 2 copy "$kept"
-	  copied="$copied $bucket"
-	  kept="; complete copy of:$copied, in $copy"
-	  lake empty || fail 3 empty "$kept"
-	done
+	bucket=$(just _padc-tofu "$env" PLAN output -raw lake_bucket) || fail 2 copy ""
+	key_id=$(just _padc-tofu "$env" PLAN output -raw lake_owner_access_key_id) || fail 2 copy ""
+	secret_key=$(just _padc-tofu "$env" PLAN output -raw lake_owner_secret_access_key) || fail 2 copy ""
+	export PADC_LAKE_BUCKET="$bucket" PADC_LAKE_ENDPOINT="https://$s3_host" PADC_LAKE_REGION="$region" PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key"
+	lake copy "$copy/$bucket" || fail 2 copy ""
+	kept="; complete copy of: $bucket, in $copy"
+	lake empty || fail 3 empty "$kept"
 	unset bucket s3_host region key_id secret_key PADC_LAKE_BUCKET PADC_LAKE_ENDPOINT PADC_LAKE_REGION PADC_LAKE_ACCESS_KEY_ID PADC_LAKE_SECRET_ACCESS_KEY
 	url=$(destroy_pr open "$env" "$origin" "$cfg") || fail 4 open "$kept"
 	case "$env" in prod) atlantis=atlantis-prod;; *) atlantis=atlantis;; esac
@@ -4872,20 +4930,23 @@ prod-traefik-only: chart-deps
 	cd deploy/kubernetes && \
 		if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi; \
 		export KUBECONFIG="{{kubeconfig}}"; \
+		just _traefik-crds && \
 		helm upgrade --install srdp srdp-chart --namespace {{namespace}} --create-namespace -f srdp-chart/values-prod.yaml {{registry_args}} {{prod_traefik_only_args}}
 
 # Deploy Traefik plus the auth stack only
-prod-auth-only:
+prod-auth-only: chart-deps
 	cd deploy/kubernetes && \
 		if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi; \
 		export KUBECONFIG="{{kubeconfig}}"; \
+		just _traefik-crds && \
 		helm upgrade srdp srdp-chart --namespace {{namespace}} --reset-values -f srdp-chart/values-prod.yaml {{registry_args}} {{prod_auth_only_args}}
 
 # Deploy the complete production stack
-prod-full:
+prod-full: chart-deps
 	cd deploy/kubernetes && \
 		if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi; \
 		export KUBECONFIG="{{kubeconfig}}"; \
+		just _traefik-crds && \
 		helm upgrade srdp srdp-chart --namespace {{namespace}} --reset-values -f srdp-chart/values-prod.yaml {{registry_args}}
 
 # Deploy the released chart with the platform and HR layers, the pinned project tags come from the package
@@ -4898,6 +4959,7 @@ prod-full-platform version:
 	tmp="$(mktemp -d)"
 	trap 'rm -rf "$tmp"' EXIT
 	helm pull oci://{{project_registry}}/charts/srdp-chart --version {{version}} --untar --untardir "$tmp"
+	just _traefik-crds "$tmp/srdp-chart"
 	helm upgrade srdp "$tmp/srdp-chart" --namespace {{namespace}} --reset-values -f srdp-chart/values-prod.yaml -f "$tmp/srdp-chart/values-platform.yaml" -f "$tmp/srdp-chart/values-hr.yaml" -f "$tmp/srdp-chart/values-ovhcloud-hr.yaml" {{registry_args}}
 
 # Set the demo project, roles and service accounts in Zitadel and the project ID ConfigMap on the OVHcloud cluster
@@ -4990,7 +5052,10 @@ prod-uninstall:
 
 # ─── Scaleway lakehouse testrun (#349) ────────────────────────────────────────
 
-# Shell prelude of the Scaleway recipes: drop ambient credentials, read scaleway.secrets, set the paths, define write_backend.
+# Platform release of the Scaleway testrun, the same version as deploy/gitops/srdp/base/helmchart.yaml.
+scaleway_platform_version := "0.1.0-rc.12"
+
+# Shell prelude of the Scaleway recipes: drop ambient credentials, read scaleway.secrets, set the paths, define the shared checks and state functions.
 _scaleway_prelude := '''
 set -euo pipefail
 umask 077
@@ -5011,6 +5076,21 @@ stack=deploy/opentofu/scaleway
 boot_state="$cfg/scaleway-bootstrap.tfstate"
 backend="$cfg/scaleway-backend.hcl"
 kubeconfig_file="$cfg/kubeconfig-scaleway.yaml"
+accounts="$cfg/scaleway/zitadel-service-accounts-kind.secrets"
+integration_marker="$cfg/scaleway-integration.on"
+require_billing_alert() {
+  [ "${SRDP_BILLING_ALERT:-}" = set ] || { echo "billing alert missing: set SRDP_BILLING_ALERT=set in $secrets after the 200 euro alert exists" >&2; exit 1; }
+}
+# Flux reads the branch on origin, so the local commit must be pushed.
+require_pushed_head() {
+  local branch remote_ref remote_sha
+  branch="$(git branch --show-current)"
+  [ -n "$branch" ] || { echo "HEAD is detached, check out the branch that Flux must read" >&2; exit 1; }
+  # ls-remote asks origin itself. It runs outside a pipe, so pipefail cannot hide its exit code.
+  remote_ref="$(git ls-remote --exit-code origin "refs/heads/$branch")" || { echo "branch $branch is not on origin, run git push -u origin HEAD" >&2; exit 1; }
+  remote_sha="${remote_ref%%[[:space:]]*}"
+  [ "$(git rev-parse HEAD)" = "$remote_sha" ] || { echo "HEAD differs from $branch on origin, push first, because Flux reads the branch on origin" >&2; exit 1; }
+}
 # Write the S3 backend config of the stack from the bootstrap outputs. Each step returns 1 on failure, also inside an if.
 write_backend() {
   local bucket s3_region endpoint
@@ -5019,6 +5099,12 @@ write_backend() {
   endpoint="$(cd "$stack/bootstrap" && tofu output -raw s3_endpoint)" || return 1
   printf 'bucket = "%s"\nregion = "%s"\nendpoints = {\n  s3 = "%s"\n}\n' "$bucket" "$s3_region" "$endpoint" > "$backend" || return 1
   chmod 600 "$backend"
+}
+# Connect this worktree to the state of the bootstrap and of the stack. Each step returns 1 on failure, also inside an if.
+init_stack() {
+  (cd "$stack/bootstrap" && tofu init -input=false -reconfigure -backend-config="path=$boot_state") || return 1
+  write_backend || return 1
+  (cd "$stack" && tofu init -input=false -reconfigure -backend-config="$backend") || return 1
 }
 # Set the ACL of the Kubernetes API to the current operator IP, so a changed IP cannot block tofu or kubectl.
 # It runs only with a known IP and an ACL in the state. The targeted plan refreshes only the ACL, the cluster and the gateway IP.
@@ -5051,23 +5137,17 @@ export TF_VAR_project_id="$SCW_DEFAULT_PROJECT_ID" TF_VAR_tofu_access_key="$SCW_
 export TF_VAR_region="$region" TF_VAR_zone="$zone"
 TF_VAR_git_branch="$(git branch --show-current)"
 export TF_VAR_git_branch
+# Only the marker of scaleway-integration-up counts, not a value from scaleway.secrets or the shell.
+export TF_VAR_integration_enabled=false
+if [ -f "$integration_marker" ]; then TF_VAR_integration_enabled=true; fi
 '''
 
 # Scaleway testrun (#349): build the lakehouse in nl-ams as a fresh install, from the pushed branch. Needs SRDP_BILLING_ALERT=set in ~/.config/platform/scaleway.secrets.
 scaleway-up:
 	#!/usr/bin/env bash
 	{{_scaleway_prelude}}
-	if [ "${SRDP_BILLING_ALERT:-}" != set ]; then
-		echo "billing alert missing: set SRDP_BILLING_ALERT=set in $secrets after the 200 euro alert exists" >&2
-		exit 1
-	fi
-	# Flux reads the branch on origin, so the local commit must be pushed.
-	branch="$(git branch --show-current)"
-	[ -n "$branch" ] || { echo "HEAD is detached, check out the branch that Flux must read" >&2; exit 1; }
-	# ls-remote asks origin itself. It runs outside a pipe, so pipefail cannot hide its exit code.
-	remote_ref="$(git ls-remote --exit-code origin "refs/heads/$branch")" || { echo "branch $branch is not on origin, run git push -u origin HEAD" >&2; exit 1; }
-	remote_sha="${remote_ref%%[[:space:]]*}"
-	[ "$(git rev-parse HEAD)" = "$remote_sha" ] || { echo "HEAD differs from $branch on origin, push first, because Flux reads the branch on origin" >&2; exit 1; }
+	require_billing_alert
+	require_pushed_head
 	{{_scaleway_env}}
 	echo "== bootstrap: the state bucket"
 	(cd "$stack/bootstrap" && tofu init -input=false -reconfigure -backend-config="path=$boot_state" && tofu apply -input=false -auto-approve)
@@ -5138,7 +5218,48 @@ scaleway-up:
 	echo "postgres_version: $postgres_version"
 	echo "flux2-sync revision: $revision"
 
-# Scaleway testrun (#349): remove SRDP from the cluster, destroy the stack and the bootstrap, then count what is left in the Project. Exits 1 on a leftover or a failed destroy.
+# Add the integration layer to a running Scaleway testrun: the nodes and logical WAL, then Kafka, Gravitee and the integration chart. A second run is safe
+scaleway-integration-up:
+	#!/usr/bin/env bash
+	{{_scaleway_prelude}}
+	require_billing_alert
+	if [ ! -s "$kubeconfig_file" ]; then echo "kubeconfig not found or empty, run 'just scaleway-up' first" >&2; exit 1; fi
+	require_pushed_head
+	{{_scaleway_env}}
+	export KUBECONFIG="$kubeconfig_file"
+	init_stack || { echo "cannot open the state of the stack, see the error above. Without a stack, run 'just scaleway-up' first" >&2; exit 1; }
+	# The kubeconfig can stay after scaleway-down, so the state decides. Without outputs in the state, only -json exits 1.
+	domain="$(cd "$stack" && tofu output -json domain | jq -er .)" || { echo "no domain in the state, run 'just scaleway-up' first" >&2; exit 1; }
+	# Every check that can fail before the paid apply comes first.
+	uv run python scripts/cluster_integration_secrets.py --check "$accounts" || { echo "nothing was changed: fix the error above and run the recipe again" >&2; exit 1; }
+	touch "$integration_marker"
+	export TF_VAR_integration_enabled=true
+	trap '[ "$?" = 0 ] || echo "scaleway-integration-up stopped. The extra nodes may be on and each node costs money: fix the error and run the recipe again, or run just scaleway-down" >&2' EXIT
+	update_acl
+	(cd "$stack" && tofu apply -input=false -auto-approve)
+	# Fills srdp-hr-source, srdp-gravitee and srdp-uc3, and keeps the keys that exist.
+	uv run --no-project python src/srdp/setup/local_secrets.py kind srdp
+	{{_self_just}} _cluster-integration-up "$kubeconfig_file" scaleway "$domain" "$accounts" "{{scaleway_platform_version}}"
+
+# Run the test set against the Scaleway testrun with profile lakehouse or integratie, see docs/demo/testset-cloudrun.md. It wipes the demo data.
+scaleway-testset profile="lakehouse":
+	#!/usr/bin/env bash
+	profile={{quote(profile)}}
+	case "$profile" in
+	  lakehouse|integratie) ;;
+	  *) echo "unknown profile '$profile', use lakehouse or integratie" >&2; exit 2 ;;
+	esac
+	{{_scaleway_prelude}}
+	if [ ! -s "$kubeconfig_file" ]; then echo "kubeconfig not found or empty, run 'just scaleway-up' first" >&2; exit 1; fi
+	operator_ip_optional=yes
+	{{_scaleway_env}}
+	init_stack || { echo "cannot open the state of the stack, see the error above. Without a stack, run 'just scaleway-up' first" >&2; exit 1; }
+	update_acl
+	# Without outputs in the state, -raw exits 0 with a warning on stdout, and -json exits 1.
+	domain="$(cd "$stack" && tofu output -json domain | jq -er .)" || { echo "no domain in the state, run 'just scaleway-up' first" >&2; exit 1; }
+	{{_self_just}} _cluster-testset "$kubeconfig_file" "$domain" "$profile" "$accounts"
+
+# Scaleway testrun (#349): remove the integration layer and SRDP from the cluster, destroy the stack and the bootstrap, then count what is left in the Project. Exits 1 on a leftover or a failed destroy.
 scaleway-down:
 	#!/usr/bin/env bash
 	{{_scaleway_prelude}}
@@ -5189,6 +5310,8 @@ scaleway-down:
 		# --request-timeout ends each API request after 30 s, so an unreachable API cannot block the recipe.
 		# Flux must not bring back what the next steps delete.
 		kubectl -n flux-system patch kustomization.kustomize.toolkit.fluxcd.io apps --type merge -p '{"spec":{"suspend":true}}' --request-timeout=30s || warn "suspend of Kustomization apps failed"
+		# Without a look at the marker: it is on one machine only, and the state is not. The leftover check finds what stays.
+		{{_self_just}} _cluster-integration-down "$kubeconfig_file" || warn "integration layer cleanup incomplete"
 		# The cloud controller deletes the load balancer while the cluster still runs.
 		kubectl -n srdp delete service srdp-traefik --ignore-not-found --timeout=300s --request-timeout=30s || warn "delete of Service srdp-traefik failed"
 		# helm-controller uninstalls the release when its HelmRelease goes.
@@ -5210,6 +5333,8 @@ scaleway-down:
 	if [ "$stack_ready" = yes ]; then
 		if (cd "$stack" && tofu destroy -input=false -auto-approve); then
 			stack_gone=yes
+			# The Zitadel clients go with the stack. A stale file would pass the pre-check of scaleway-integration-up.
+			rm -f "$integration_marker" "$accounts"
 		else
 			echo "error: tofu destroy of the stack failed, so the bootstrap stays; run just scaleway-down again" >&2
 			status=1
@@ -5336,6 +5461,215 @@ release version:
 integration-mvn *args:
 	docker run --rm --entrypoint mvn -v "$PWD/integration:/build:z" -v srdp-integration-m2:/m2 -w /build dhi.io/maven:3-jdk21-dev@sha256:f522690942da16482bf52f2deeacd09004a75add44b6e9e12c6a86a357c5b9a2 -Dmaven.repo.local=/m2 {{args}}
 
+# ─── Integration layer in one cluster ─────────────────────────────────────────
+
+# Runs a recipe of this Justfile from another recipe.
+_self_just := quote(just_executable()) + " --justfile " + quote(justfile())
+
+# Install Strimzi, Kafka, Gravitee and the integration chart next to a running lakehouse, on any cloud. A second run is safe.
+# overlay is a folder in deploy/kubernetes/kafka-profile/overlays, accounts the file with the UC3 client, version a platform release.
+# The caller first turns on logical WAL and fills srdp-hr-source/cdc-password and srdp-gravitee/properties-encryption-secret.
+# Env INTEGRATION_KAFKA_TIMEOUT (seconds) overrides the wait for Kafka.
+[positional-arguments]
+_cluster-integration-up kubeconfig overlay domain accounts version:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	overlay="deploy/kubernetes/kafka-profile/overlays/$2"
+	domain="$3"
+	accounts="$4"
+	version="$5"
+	for file in "$1" "$accounts" "$overlay/kustomization.yaml"; do
+		[ -f "$file" ] || { echo "$file not found" >&2; exit 1; }
+	done
+	export KUBECONFIG="$1"
+	ns=kafka-profile
+	hr=deployment/{{padc_hr_deployment}}
+	{{_wait_kafka}}
+	seed_hr() { kubectl --namespace {{namespace}} exec "deploy/{{padc_hr_deployment}}" -c dagster-user-deployments -- python -m seed "$1"; }
+	work="$(mktemp -d)"
+	trap 'rm -rf "$work"' EXIT
+	kubectl delete job hr-cdc-role --namespace {{namespace}} --ignore-not-found --timeout=120s
+	kubectl apply -f deploy/kubernetes/integration-in-cluster/hr-cdc-role-job.yaml
+	kubectl wait --for=condition=Complete job/hr-cdc-role --namespace {{namespace}} --timeout=300s \
+		|| { echo "job hr-cdc-role is not complete, read its log with kubectl -n {{namespace}} logs job/hr-cdc-role" >&2; exit 1; }
+	helm upgrade --install strimzi oci://quay.io/strimzi-helm/strimzi-kafka-operator --version {{kafka_profile_spike_strimzi_version}} --namespace "$ns" --create-namespace --wait
+	kubectl apply -k "$overlay"
+	wait_kafka "${INTEGRATION_KAFKA_TIMEOUT:-1800}"
+	kubectl wait kafkauser --all --namespace "$ns" --for=condition=Ready --timeout=300s
+	kubectl apply -k deploy/kubernetes/integration-in-cluster
+	platform_secrets=()
+	for name in {{padc_kafka_secrets}}; do platform_secrets+=("externalsecret/$name"); done
+	# A second run can find new certificates, and an ExternalSecret reads its source only once an hour.
+	kubectl annotate externalsecret --all --namespace integration --overwrite "force-sync=$(date +%s)"
+	kubectl annotate "${platform_secrets[@]}" --namespace {{namespace}} --overwrite "force-sync=$(date +%s)"
+	kubectl wait externalsecret --all --namespace integration --for=condition=Ready --timeout=300s
+	kubectl wait "${platform_secrets[@]}" --namespace {{namespace}} --for=condition=Ready --timeout=300s
+	uv run python scripts/cluster_integration_secrets.py "$accounts"
+	mkdir "$work/gravitee"
+	chart_ref="$(uv run python scripts/gravitee_manifest.py "$work/gravitee")"
+	read -r gravitee_repo gravitee_chart gravitee_version <<< "$chart_ref"
+	helm template gravitee "$gravitee_chart" --repo "$gravitee_repo" --version "$gravitee_version" --namespace integration -f "$work/gravitee/values.yaml" > "$work/gravitee/gravitee.yaml"
+	kubectl apply -k "$work/gravitee"
+	for name in gravitee-apim-api gravitee-apim-gateway; do
+		kubectl rollout status "deployment/$name" --namespace integration --timeout=600s
+	done
+	seed_hr cdc-publication
+	# Package a copy of the chart like platform-release.yml does, because only the release version has published images.
+	cp -RL deploy/kubernetes/integration-chart "$work/integration-chart"
+	uv run --no-project python scripts/platform_release.py pin-chart "$work/integration-chart/values.yaml" "$version"
+	helm package "$work/integration-chart" --version "$version" --destination "$work"
+	# The pod of kafka-connect is ready only when the connector runs, and a wait for it holds back the hook gravitee-setup. So there is no wait here.
+	helm upgrade --install integration "$work/integration-chart-$version.tgz" --namespace integration --timeout 20m \
+		-f deploy/kubernetes/integration-in-cluster/values.yaml \
+		--set-string "global.domain=$domain" \
+		--set-string "graviteeSetup.upstream=https://api.$domain"
+	# A running client keeps its old Secrets.
+	kubectl rollout restart deployment/kafka-connect deployment/uc3 deployment/camel-soap --namespace integration
+	waited=0
+	until health="$(kubectl exec deploy/kafka-connect --namespace integration -- bash /usr/local/lib/kafka-connect/health.sh 2>&1)"; do
+		[ "$waited" -lt 600 ] || { echo "the connector does not run after 600 s: ${health##*$'\n'}" >&2; exit 1; }
+		sleep 10; waited=$((waited + 10))
+	done
+	# The health check can reach the old pod while it stops, so the rollout counts too.
+	for name in kafka-connect uc3 camel-soap; do
+		kubectl rollout status "deployment/$name" --namespace integration --timeout=300s
+	done
+	seed_hr cdc-reset
+	# hr reads the Kafka Secrets only at its start.
+	kubectl rollout restart "$hr" --namespace {{namespace}}
+	kubectl rollout status "$hr" --namespace {{namespace}} --timeout=600s
+
+# Remove the integration layer from a cluster and wait until its volumes are gone. The lakehouse stays, and a second run is safe.
+# It exits 1 when the cluster does not answer or when something is left.
+# Env INTEGRATION_VOLUME_TIMEOUT (seconds) overrides the wait for the volumes.
+[positional-arguments]
+_cluster-integration-down kubeconfig:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	[ -f "$1" ] || { echo "$1 not found" >&2; exit 1; }
+	export KUBECONFIG="$1"
+	ns=kafka-profile
+	failed=0
+	# --ignore-not-found does not cover an unknown type, so skip each type without a CRD.
+	crds="$(kubectl get crd -o name --request-timeout=60s)" || { echo "cannot read the CRDs of the cluster, nothing was removed" >&2; exit 1; }
+	# known TYPE...: print the types that the cluster has, with commas.
+	known() {
+		local type
+		for type; do if grep -qx "customresourcedefinition.apiextensions.k8s.io/$type" <<< "$crds"; then echo "$type"; fi; done | paste -sd, -
+	}
+	# remove NAMESPACE TYPE NAME...: delete objects, and remember a failure.
+	remove() {
+		local namespace="$1"
+		shift
+		kubectl delete "$@" --namespace "$namespace" --ignore-not-found --timeout=120s || failed=1
+	}
+	remove_namespace() { kubectl delete namespace "$1" --ignore-not-found --timeout=300s || failed=1; }
+	# remove_kafka TYPE...: delete every resource of the types. After a timeout, remove the finalizers of the rest.
+	remove_kafka() {
+		local types resource left
+		types="$(known "$@")"
+		[ -n "$types" ] || return 0
+		kubectl delete "$types" --all --namespace "$ns" --ignore-not-found --timeout=300s && return 0
+		echo "delete of $types failed or timed out, remove the finalizers of the rest" >&2
+		left="$(kubectl get "$types" --namespace "$ns" -o name --request-timeout=60s)" || { failed=1; return 0; }
+		for resource in $left; do
+			# The resource can go in the meantime. The delete of the namespace fails when one stays.
+			kubectl patch "$resource" --namespace "$ns" --type=merge -p '{"metadata":{"finalizers":null}}' --request-timeout=60s || true
+		done
+	}
+	volumes="$(kubectl get pv -o json --request-timeout=60s | jq -r '.items[] | select(.spec.claimRef.namespace | IN("integration", "kafka-profile")) | "persistentvolume/" + .metadata.name')" \
+		|| { echo "cannot read the volumes of the cluster, nothing was removed" >&2; exit 1; }
+	remove_namespace integration
+	if [ -n "$(known externalsecrets.external-secrets.io)" ]; then remove {{namespace}} externalsecrets.external-secrets.io {{padc_kafka_secrets}}; fi
+	if [ -n "$(known secretstores.external-secrets.io)" ]; then remove {{namespace}} secretstores.external-secrets.io kafka-clients; fi
+	remove {{namespace}} secret {{padc_kafka_secrets}}
+	remove {{namespace}} rolebinding integration-platform
+	remove {{namespace}} role integration-platform
+	remove {{namespace}} serviceaccount kafka-clients
+	# The operator removes the finalizers of the topics and stops the brokers, so it goes last.
+	remove_kafka kafkatopics.kafka.strimzi.io kafkausers.kafka.strimzi.io
+	remove_kafka kafkas.kafka.strimzi.io kafkanodepools.kafka.strimzi.io
+	helm uninstall strimzi --namespace "$ns" --ignore-not-found --wait --timeout 300s || failed=1
+	remove_namespace "$ns"
+	limit="${INTEGRATION_VOLUME_TIMEOUT:-600}"
+	deadline=$((SECONDS + limit))
+	while [ -n "$volumes" ]; do
+		# A failed read does not count as an empty list.
+		if present="$(kubectl get pv -o name --request-timeout=60s)"; then volumes="$(grep -Fx "$volumes" <<< "$present" || true)"; fi
+		[ -n "$volumes" ] || break
+		if [ "$SECONDS" -ge "$deadline" ]; then printf 'volumes left, or not readable, after %s s:\n%s\n' "$limit" "$volumes" >&2; exit 1; fi
+		sleep 10
+	done
+	if [ "$failed" -ne 0 ]; then echo "a part of the integration layer may be left in the cluster, see the errors above" >&2; fi
+	exit "$failed"
+
+# Send one signed SOAP message in a cluster with the integration layer, and check that srdp.hr.contract.changed has an event from the send or later.
+# Env INTEGRATION_JOB_TIMEOUT (seconds) overrides the wait for each Job.
+[positional-arguments]
+_cluster-soap-send kubeconfig:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	[ -f "$1" ] || { echo "$1 not found" >&2; exit 1; }
+	export KUBECONFIG="$1"
+	interval=5
+	job_timeout="${INTEGRATION_JOB_TIMEOUT:-600}"
+	ready_hint="Read its log with kubectl -n integration logs deployment/camel-soap"
+	ki() { kubectl -n integration "$@"; }
+	{{_integration_jobs}}
+	send_soap 300
+
+# Run the test set in a running cluster with profile lakehouse or integratie, on any cloud. It wipes the demo data.
+# accounts is the file with the demo clients. The gateway has no public host, so profile integratie reaches it through a port-forward
+# that ends with the recipe. After the set it sends one SOAP message.
+[positional-arguments]
+_cluster-testset kubeconfig domain profile accounts:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	domain="$2"
+	profile="$3"
+	accounts="$4"
+	case "$profile" in
+	  lakehouse|integratie) ;;
+	  *) echo "unknown profile '$profile', use lakehouse or integratie" >&2; exit 2 ;;
+	esac
+	[ -f "$1" ] || { echo "$1 not found" >&2; exit 1; }
+	export KUBECONFIG="$1"
+	project_id="$(kubectl --namespace {{namespace}} get configmap srdp-oeapi -o jsonpath='{.data.project-id}')"
+	export SRDP_PROJECT_ID="$project_id"
+	export DEMO_CLIENTS_FILE="$accounts"
+	if [ "$profile" = lakehouse ]; then
+		{{_self_just}} testset "$domain" lakehouse kubernetes
+		exit
+	fi
+	forward_log="$(mktemp)"
+	forward=""
+	stop_forward() {
+		if [ -n "$forward" ]; then kill "$forward" 2>/dev/null || true; wait "$forward" 2>/dev/null || true; fi
+		rm -f "$forward_log"
+	}
+	trap stop_forward EXIT
+	# forward_failed MESSAGE: print the message and the output of the forward.
+	forward_failed() { echo "the forward to gravitee-apim-gateway $1:" >&2; cat "$forward_log" >&2; }
+	kubectl port-forward --namespace integration svc/gravitee-apim-gateway 18082:82 > "$forward_log" 2>&1 &
+	forward=$!
+	export SRDP_TESTSET_GATEWAY_URL=http://127.0.0.1:18082
+	waited=0
+	# Another process can hold the port, so an answer counts only after kubectl reports that it listens. Any HTTP status is an answer.
+	until grep -q '^Forwarding from 127.0.0.1:18082 ' "$forward_log" && curl -s -o /dev/null --max-time 5 "$SRDP_TESTSET_GATEWAY_URL"; do
+		kill -0 "$forward" 2>/dev/null || { forward_failed "ended before the test set"; exit 1; }
+		[ "$waited" -lt 60 ] || { forward_failed "does not answer"; exit 1; }
+		sleep 2; waited=$((waited + 2))
+	done
+	code=0
+	{{_self_just}} testset "$domain" integratie kubernetes || code=$?
+	if ! kill -0 "$forward" 2>/dev/null; then
+		forward_failed "ended during the test set"
+		[ "$code" -ne 0 ] || code=1
+	fi
+	[ "$code" -eq 0 ] || exit "$code"
+	{{_self_just}} _cluster-soap-send "$1"
+
 # ─── Azure testrun ────────────────────────────────────────────────────────────
 
 # Print the helm args for the domain paths of the Azure testrun, one shell-quoted line for eval or shlex.split.
@@ -5385,9 +5719,7 @@ azure_layers := "values.yaml values-prod.example.yaml values-platform.yaml value
 # Chart version of External Secrets Operator, the same pin as deploy/gitops/platform/base/helmrelease.yaml.
 azure_eso_version := "2.15.0"
 # Platform release that publishes the project images of the Azure testrun, see platform-release.yml.
-azure_platform_version := "0.1.0-rc.7"
-# Runs a recipe of this Justfile from an Azure recipe.
-_azure_just := quote(just_executable()) + " --justfile " + quote(justfile())
+azure_platform_version := "0.1.0-rc.9"
 
 # Shell prelude of the Azure recipes: umask 077, the paths in ~/.config/platform, and exit 2 when a setting is missing.
 _azure_prelude := '''
@@ -5397,6 +5729,7 @@ cfg="$HOME/.config/platform"
 settings="$cfg/azure.secrets"
 dns_settings="$cfg/azure-dns.secrets"
 kubeconfig_file="$cfg/kubeconfig-azure.yaml"
+integration_marker="$cfg/azure-integration.on"
 # require <file> <name>... exits 2 when the file is missing or leaves a name empty. Only the file counts, not the environment.
 require() {
 	local file="$1" missing
@@ -5411,6 +5744,7 @@ require "$dns_settings" OVH_ENDPOINT OVH_CLIENT_ID OVH_CLIENT_SECRET
 
 # Run tofu in deploy/opentofu/azure with the settings and OVH credentials from ~/.config/platform, and the state in azure-lakehouse.tfstate.
 # The init output goes to stderr, so that stdout carries only the output of the tofu command.
+# The file azure-integration.on turns on the resources of the integration layer, so a later azure-up keeps them.
 [positional-arguments]
 _azure-tofu *args:
 	#!/usr/bin/env bash
@@ -5418,6 +5752,8 @@ _azure-tofu *args:
 	set -a
 	. "$settings"
 	. "$dns_settings"
+	TF_VAR_integration_enabled=false
+	if [ -f "$integration_marker" ]; then TF_VAR_integration_enabled=true; fi
 	set +a
 	tofu -chdir=deploy/opentofu/azure init -input=false -backend-config="path=$cfg/azure-lakehouse.tfstate" >&2
 	tofu -chdir=deploy/opentofu/azure "$@"
@@ -5427,7 +5763,7 @@ azure-up: chart-deps
 	#!/usr/bin/env bash
 	{{_azure_prelude}}
 	. "$settings"
-	tofu_azure() { {{_azure_just}} _azure-tofu "$@"; }
+	tofu_azure() { {{_self_just}} _azure-tofu "$@"; }
 	tofu_azure apply -auto-approve -input=false -target=azurerm_consumption_budget_resource_group.test
 	tofu_azure apply -auto-approve -input=false
 	tofu_azure output -raw kubeconfig > "$kubeconfig_file"
@@ -5465,8 +5801,8 @@ azure-up: chart-deps
 	pg_host="$(tofu_azure output -raw postgres_host)"
 	pg_port="$(tofu_azure output -raw postgres_port)"
 	pip_name="$(tofu_azure output -raw ingress_ip_name)"
-	domain_args="$({{_azure_just}} _azure-domain-args "$domain")"
-	pg_args="$({{_azure_just}} _azure-postgres-args "$pg_host" "$pg_port")"
+	domain_args="$({{_self_just}} _azure-domain-args "$domain")"
+	pg_args="$({{_self_just}} _azure-postgres-args "$pg_host" "$pg_port")"
 	eval "chart_args=($pg_args $domain_args)"
 	# Package a copy of the chart like platform-release.yml does, because only the release version has published project images.
 	chart_dir="$(mktemp -d)"
@@ -5480,6 +5816,7 @@ azure-up: chart-deps
 	layer_args=()
 	for layer in {{azure_layers}}; do layer_args+=(-f "$chart_dir/srdp-chart/$layer"); done
 	annotation='traefik.service.annotations.service\.beta\.kubernetes\.io'
+	{{_self_just}} _traefik-crds "$chart_dir/srdp-chart-{{azure_platform_version}}.tgz"
 	helm upgrade --install srdp "$chart_dir/srdp-chart-{{azure_platform_version}}.tgz" --namespace {{namespace}} --timeout 15m "${layer_args[@]}" {{registry_args}} "${chart_args[@]}" \
 		--set-string "$annotation/azure-pip-name=$pip_name" \
 		--set-string "$annotation/azure-load-balancer-resource-group=$TF_VAR_resource_group_name"
@@ -5492,7 +5829,37 @@ azure-up: chart-deps
 	done
 	# With entra.secrets in $cfg, oidc-kind also adds the IdP Microsoft. Add the redirect URI of the domain in Entra first.
 	uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind {{namespace}} "$domain" "$cfg"
-	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-demo-accounts "$cfg/azure"
+	{{_self_just}} --set kubeconfig "$kubeconfig_file" prod-demo-accounts "$cfg/azure"
+
+# Add the integration layer to a running Azure testrun: the node pool, logical WAL and role hr_cdc, then Kafka, Gravitee and the integration chart. A second run is safe
+azure-integration-up:
+	#!/usr/bin/env bash
+	{{_azure_prelude}}
+	if [ ! -s "$kubeconfig_file" ]; then echo "kubeconfig not found or empty, run 'just azure-up' first" >&2; exit 1; fi
+	export KUBECONFIG="$kubeconfig_file"
+	tofu_azure() { {{_self_just}} _azure-tofu "$@"; }
+	# The kubeconfig stays after azure-down, so the state decides. Without this check the apply builds a new stack before its budget.
+	# Without outputs in the state, -raw exits 0 with a warning on stdout, and -json exits 1.
+	domain="$(tofu_azure output -json domain | jq -er .)" || { echo "no domain in the state, run 'just azure-up' first" >&2; exit 1; }
+	# Every check that can fail before the paid apply comes first.
+	accounts="$cfg/azure/zitadel-service-accounts-kind.secrets"
+	uv run python scripts/cluster_integration_secrets.py --check "$accounts" || { echo "nothing was changed: fix the error above and run the recipe again" >&2; exit 1; }
+	touch "$integration_marker"
+	trap '[ "$?" = 0 ] || echo "azure-integration-up stopped. The Kafka node pool may be on and costs money: fix the error and run the recipe again, or run just azure-down" >&2' EXIT
+	tofu_azure apply -auto-approve -input=false
+	kubectl apply -f deploy/kubernetes/azure/externalsecrets.yaml
+	kubectl annotate -f deploy/kubernetes/azure/externalsecrets.yaml --overwrite "force-sync=$(date +%s)"
+	# wait_key SECRET KEY: an ExternalSecret is Ready since azure-up, so only the key in the Secret shows the new content.
+	wait_key() {
+		local waited=0
+		until kubectl get secret "$1" --namespace {{namespace}} -o json 2>/dev/null | jq -e --arg key "$2" '.data[$key] // "" | . != ""' >/dev/null; do
+			[ "$waited" -lt 300 ] || { echo "Secret $1 has no key $2 after 300 s" >&2; return 1; }
+			sleep 5; waited=$((waited + 5))
+		done
+	}
+	wait_key srdp-hr-source cdc-password
+	wait_key srdp-gravitee properties-encryption-secret
+	{{_self_just}} _cluster-integration-up "$kubeconfig_file" azure "$domain" "$accounts" "{{azure_platform_version}}"
 
 # Tear down the Azure testrun, also after a failed azure-up, and fail when a resource is left.
 # A soft-deleted Key Vault is the expected end state: it is not in the resource group and stays until its purge date.
@@ -5500,11 +5867,29 @@ azure-down:
 	#!/usr/bin/env bash
 	{{_azure_prelude}}
 	. "$settings"
-	tofu_azure() { {{_azure_just}} _azure-tofu "$@"; }
-	node_group="$(tofu_azure output -raw node_resource_group 2>/dev/null)" || node_group=""
-	vault_name="$(tofu_azure output -raw key_vault_name 2>/dev/null)" || vault_name=""
-	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-uninstall || echo "Helm uninstall skipped (cluster may already be down)"
+	tofu_azure() { {{_self_just}} _azure-tofu "$@"; }
+	# A second run finds no outputs, and only -json fails then.
+	node_group="$(tofu_azure output -json node_resource_group 2>/dev/null | jq -er .)" || node_group=""
+	vault_name="$(tofu_azure output -json key_vault_name 2>/dev/null | jq -er .)" || vault_name=""
+	if [ -s "$kubeconfig_file" ]; then
+		{{_self_just}} _cluster-integration-down "$kubeconfig_file" || echo "integration layer cleanup incomplete, tofu destroy goes on" >&2
+	fi
+	{{_self_just}} --set kubeconfig "$kubeconfig_file" prod-uninstall || echo "Helm uninstall skipped (cluster may already be down)"
+	# A delete of wal_level lowers it and restarts PostgreSQL, which refuses to start with the slot hr_cdc of Debezium. The delete of the server removes both.
+	wal_level="azurerm_postgresql_flexible_server_configuration.wal_level[0]"
+	state_file="$cfg/azure-lakehouse.tfstate"
+	state_warning="cannot take wal_level out of the state, tofu destroy goes on and can hang on the restart of PostgreSQL"
+	# Without a state file, state list fails and there is nothing to remove.
+	if resources="$(tofu_azure state list 2>/dev/null)"; then
+		if grep -qxF "$wal_level" <<< "$resources"; then
+			# The default place of the backup is in the repository, and a state holds passwords.
+			tofu_azure state rm "-backup=$state_file.backup" "$wal_level" || echo "$state_warning" >&2
+		fi
+	elif [ -f "$state_file" ]; then
+		echo "$state_warning" >&2
+	fi
 	tofu_azure destroy -auto-approve -input=false
+	rm -f "$integration_marker"
 	leftovers="$(az resource list --resource-group "$TF_VAR_resource_group_name" --subscription "$ARM_SUBSCRIPTION_ID" --query '[].id' -o tsv)"
 	state="$(tofu_azure state list)"
 	failed=0
@@ -5527,14 +5912,18 @@ azure-down:
 	if [ -n "$vault_name" ]; then echo "Key Vault $vault_name stays soft-deleted until its purge date, purge it to reuse the name" >&2; fi
 	exit "$failed"
 
-# Run the lakehouse test set against the Azure testrun, see docs/demo/testset-cloudrun.md. It wipes the demo data.
-azure-testset:
+# Run the test set against the Azure testrun with profile lakehouse or integratie, see docs/demo/testset-cloudrun.md. It wipes the demo data.
+# The gateway has no public host, so profile integratie reaches it through a port-forward that ends with the recipe. After the set it sends one SOAP message.
+azure-testset profile="lakehouse":
 	#!/usr/bin/env bash
 	{{_azure_prelude}}
-	if [ ! -f "$kubeconfig_file" ]; then echo "kubeconfig not found, run 'just azure-up' first" >&2; exit 1; fi
+	profile={{quote(profile)}}
+	case "$profile" in
+	  lakehouse|integratie) ;;
+	  *) echo "unknown profile '$profile', use lakehouse or integratie" >&2; exit 2 ;;
+	esac
+	if [ ! -s "$kubeconfig_file" ]; then echo "kubeconfig not found or empty, run 'just azure-up' first" >&2; exit 1; fi
 	export KUBECONFIG="$kubeconfig_file"
-	domain="$({{_azure_just}} _azure-tofu output -raw domain)"
-	project_id="$(kubectl --namespace {{namespace}} get configmap srdp-oeapi -o jsonpath='{.data.project-id}')"
-	export SRDP_PROJECT_ID="$project_id"
-	export DEMO_CLIENTS_FILE="$cfg/azure/zitadel-service-accounts-kind.secrets"
-	{{_azure_just}} testset "$domain" lakehouse kubernetes
+	# Without outputs in the state, -raw exits 0 with a warning on stdout, and -json exits 1.
+	domain="$({{_self_just}} _azure-tofu output -json domain | jq -er .)" || { echo "no domain in the state, run 'just azure-up' first" >&2; exit 1; }
+	{{_self_just}} _cluster-testset "$kubeconfig_file" "$domain" "$profile" "$cfg/azure/zitadel-service-accounts-kind.secrets"

@@ -53,10 +53,11 @@ kind: Ingress
 metadata:
   name: auth-routes-ingress
   namespace: {{ .Release.Namespace }}
-  {{- with .Values.traefik.certResolver }}
   annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-no-encoded-slash@kubernetescrd
+    {{- with .Values.global.certResolver }}
     traefik.ingress.kubernetes.io/router.tls.certresolver: {{ . }}
-  {{- end }}
+    {{- end }}
 spec:
   ingressClassName: srdp-traefik
   tls:
@@ -85,7 +86,7 @@ spec:
 {{- if .Values.marquez.enabled }}
         - marquez.{{ .Values.global.domain }}
 {{- end }}
-      {{- if not .Values.traefik.certResolver }}
+      {{- if not .Values.global.certResolver }}
       secretName: custom-ingress-cert
       {{- end }}
   rules:
@@ -195,8 +196,8 @@ metadata:
   name: marimo-ingress
   namespace: {{ .Release.Namespace }}
   annotations:
-    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
-    {{- with .Values.traefik.certResolver }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-no-encoded-slash@kubernetescrd,{{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
+    {{- with .Values.global.certResolver }}
     traefik.ingress.kubernetes.io/router.tls.certresolver: {{ . }}
     {{- end }}
 spec:
@@ -204,7 +205,7 @@ spec:
   tls:
     - hosts:
         - marimo.{{ .Values.global.domain }}
-      {{- if not .Values.traefik.certResolver }}
+      {{- if not .Values.global.certResolver }}
       secretName: custom-ingress-cert
       {{- end }}
   rules:
@@ -229,8 +230,8 @@ metadata:
   name: streamlit-ingress
   namespace: {{ .Release.Namespace }}
   annotations:
-    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
-    {{- with .Values.traefik.certResolver }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-no-encoded-slash@kubernetescrd,{{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
+    {{- with .Values.global.certResolver }}
     traefik.ingress.kubernetes.io/router.tls.certresolver: {{ . }}
     {{- end }}
 spec:
@@ -238,7 +239,7 @@ spec:
   tls:
     - hosts:
         - streamlit.{{ .Values.global.domain }}
-      {{- if not .Values.traefik.certResolver }}
+      {{- if not .Values.global.certResolver }}
       secretName: custom-ingress-cert
       {{- end }}
   rules:
@@ -263,8 +264,8 @@ metadata:
   name: quarto-ingress
   namespace: {{ .Release.Namespace }}
   annotations:
-    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
-    {{- with .Values.traefik.certResolver }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-no-encoded-slash@kubernetescrd,{{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
+    {{- with .Values.global.certResolver }}
     traefik.ingress.kubernetes.io/router.tls.certresolver: {{ . }}
     {{- end }}
 spec:
@@ -272,7 +273,7 @@ spec:
   tls:
     - hosts:
         - quarto.{{ .Values.global.domain }}
-      {{- if not .Values.traefik.certResolver }}
+      {{- if not .Values.global.certResolver }}
       secretName: custom-ingress-cert
       {{- end }}
   rules:
@@ -297,8 +298,8 @@ metadata:
   name: dagster-ingress
   namespace: {{ .Release.Namespace }}
   annotations:
-    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
-    {{- with .Values.traefik.certResolver }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-no-encoded-slash@kubernetescrd,{{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
+    {{- with .Values.global.certResolver }}
     traefik.ingress.kubernetes.io/router.tls.certresolver: {{ . }}
     {{- end }}
 spec:
@@ -306,7 +307,7 @@ spec:
   tls:
     - hosts:
         - dagster.{{ .Values.global.domain }}
-      {{- if not .Values.traefik.certResolver }}
+      {{- if not .Values.global.certResolver }}
       secretName: custom-ingress-cert
       {{- end }}
   rules:
@@ -331,8 +332,8 @@ metadata:
   namespace: {{ .Release.Namespace }}
   annotations:
     # Keep auth protection but avoid 302 error-rewrite behavior on API/websocket requests.
-    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-oauth-auth@kubernetescrd
-    {{- with .Values.traefik.certResolver }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-no-encoded-slash@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
+    {{- with .Values.global.certResolver }}
     traefik.ingress.kubernetes.io/router.tls.certresolver: {{ . }}
     {{- end }}
 spec:
@@ -340,7 +341,7 @@ spec:
   tls:
     - hosts:
         - dagster.{{ .Values.global.domain }}
-      {{- if not .Values.traefik.certResolver }}
+      {{- if not .Values.global.certResolver }}
       secretName: custom-ingress-cert
       {{- end }}
   rules:
@@ -365,8 +366,8 @@ metadata:
   name: api-ingress
   namespace: {{ .Release.Namespace }}
   annotations:
-    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth-token@kubernetescrd
-    {{- with .Values.traefik.certResolver }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-no-encoded-slash@kubernetescrd,{{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth-token@kubernetescrd
+    {{- with .Values.global.certResolver }}
     traefik.ingress.kubernetes.io/router.tls.certresolver: {{ . }}
     {{- end }}
 spec:
@@ -374,7 +375,7 @@ spec:
   tls:
     - hosts:
         - api.{{ .Values.global.domain }}
-      {{- if not .Values.traefik.certResolver }}
+      {{- if not .Values.global.certResolver }}
       secretName: custom-ingress-cert
       {{- end }}
   rules:
@@ -397,16 +398,17 @@ kind: Ingress
 metadata:
   name: api-oeapi-ingress
   namespace: {{ .Release.Namespace }}
-  {{- with .Values.traefik.certResolver }}
   annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-no-encoded-slash@kubernetescrd
+    {{- with .Values.global.certResolver }}
     traefik.ingress.kubernetes.io/router.tls.certresolver: {{ . }}
-  {{- end }}
+    {{- end }}
 spec:
   ingressClassName: srdp-traefik
   tls:
     - hosts:
         - api.{{ .Values.global.domain }}
-      {{- if not .Values.traefik.certResolver }}
+      {{- if not .Values.global.certResolver }}
       secretName: custom-ingress-cert
       {{- end }}
   rules:
@@ -439,8 +441,8 @@ metadata:
   name: duckdb-ui-ingress
   namespace: {{ .Release.Namespace }}
   annotations:
-    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
-    {{- with .Values.traefik.certResolver }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-no-encoded-slash@kubernetescrd,{{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
+    {{- with .Values.global.certResolver }}
     traefik.ingress.kubernetes.io/router.tls.certresolver: {{ . }}
     {{- end }}
 spec:
@@ -448,7 +450,7 @@ spec:
   tls:
     - hosts:
         - duckdb.{{ .Values.global.domain }}
-      {{- if not .Values.traefik.certResolver }}
+      {{- if not .Values.global.certResolver }}
       secretName: custom-ingress-cert
       {{- end }}
   rules:
@@ -473,8 +475,8 @@ metadata:
   name: duckdb-ui-internal-ingress
   namespace: {{ .Release.Namespace }}
   annotations:
-    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-oauth-auth@kubernetescrd
-    {{- with .Values.traefik.certResolver }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-no-encoded-slash@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
+    {{- with .Values.global.certResolver }}
     traefik.ingress.kubernetes.io/router.tls.certresolver: {{ . }}
     {{- end }}
 spec:
@@ -482,7 +484,7 @@ spec:
   tls:
     - hosts:
         - duckdb.{{ .Values.global.domain }}
-      {{- if not .Values.traefik.certResolver }}
+      {{- if not .Values.global.certResolver }}
       secretName: custom-ingress-cert
       {{- end }}
   rules:
@@ -521,8 +523,8 @@ metadata:
   name: hub-ingress
   namespace: {{ .Release.Namespace }}
   annotations:
-    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
-    {{- with .Values.traefik.certResolver }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-no-encoded-slash@kubernetescrd,{{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
+    {{- with .Values.global.certResolver }}
     traefik.ingress.kubernetes.io/router.tls.certresolver: {{ . }}
     {{- end }}
 spec:
@@ -530,7 +532,7 @@ spec:
   tls:
     - hosts:
         - {{ .Values.global.domain }}
-      {{- if not .Values.traefik.certResolver }}
+      {{- if not .Values.global.certResolver }}
       secretName: custom-ingress-cert
       {{- end }}
   rules:
@@ -556,7 +558,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   annotations:
     traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
-    {{- with .Values.traefik.certResolver }}
+    {{- with .Values.global.certResolver }}
     traefik.ingress.kubernetes.io/router.tls.certresolver: {{ . }}
     {{- end }}
 spec:
@@ -564,7 +566,7 @@ spec:
   tls:
     - hosts:
         - marquez.{{ .Values.global.domain }}
-      {{- if not .Values.traefik.certResolver }}
+      {{- if not .Values.global.certResolver }}
       secretName: custom-ingress-cert
       {{- end }}
   rules:
@@ -590,8 +592,8 @@ metadata:
   name: monitoring-grafana-ingress
   namespace: {{ .Release.Namespace }}
   annotations:
-    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
-    {{- with .Values.traefik.certResolver }}
+    traefik.ingress.kubernetes.io/router.middlewares: {{ .Release.Namespace }}-no-encoded-slash@kubernetescrd,{{ .Release.Namespace }}-oauth-errors@kubernetescrd,{{ .Release.Namespace }}-oauth-auth@kubernetescrd
+    {{- with .Values.global.certResolver }}
     traefik.ingress.kubernetes.io/router.tls.certresolver: {{ . }}
     {{- end }}
 spec:
@@ -599,7 +601,7 @@ spec:
   tls:
     - hosts:
         - {{ .Values.global.domain }}
-      {{- if not .Values.traefik.certResolver }}
+      {{- if not .Values.global.certResolver }}
       secretName: custom-ingress-cert
       {{- end }}
   rules:

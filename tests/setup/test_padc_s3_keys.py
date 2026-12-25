@@ -7,10 +7,13 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -26,9 +29,11 @@ from srdp.setup.padc_s3_keys import (
     Service,
     check,
     classify,
+    connect_with_retries,
     expected_outcomes,
     main,
     old_key_refused,
+    outcome_of,
 )
 
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -229,7 +234,9 @@ def test_expected_outcome(probe: Probe, outcome: Outcome) -> None:
         (None, Outcome.ALLOWED),
         (S3Error(403, "AccessDenied"), Outcome.DENIED),
         (S3Error(403, "SignatureDoesNotMatch"), Outcome.REFUSED),
-        (S3Error(403, "InvalidAccessKeyId"), Outcome.ERROR),
+        (S3Error(403, "InvalidAccessKeyId"), Outcome.REFUSED),
+        (S3Error(403, "RequestTimeTooSkewed"), Outcome.ERROR),
+        (S3Error(404, "InvalidAccessKeyId"), Outcome.ERROR),
         (S3Error(404, "NoSuchKey"), Outcome.ERROR),
         (S3Error(404, "AccessDenied"), Outcome.ERROR),
         (S3Error(503, "SlowDown"), Outcome.ERROR),
@@ -237,7 +244,7 @@ def test_expected_outcome(probe: Probe, outcome: Outcome) -> None:
     ],
 )
 def test_classify(error: Exception | None, outcome: Outcome) -> None:
-    """Only the two known answers with HTTP 403 count as denied and refused."""
+    """Only the known codes with HTTP 403 count as denied and refused."""
     assert classify(error) is outcome
 
 
@@ -247,6 +254,25 @@ def test_classify_error_without_response() -> None:
     error.response = None  # ty: ignore[missing-attribute]
 
     assert classify(error) is Outcome.ERROR
+
+
+@pytest.mark.parametrize(
+    ("code", "line"),
+    [
+        ("RequestTimeTooSkewed", "old key: S3Error with HTTP 403 and code RequestTimeTooSkewed"),
+        ("", "old key: S3Error with HTTP 403"),
+        ("0123456789abcdef", "old key: S3Error with HTTP 403"),
+        ("Key old-id-value", "old key: S3Error with HTTP 403"),
+    ],
+)
+def test_error_log_names_the_code(caplog: pytest.LogCaptureFixture, code: str, line: str) -> None:
+    """The log holds the status and the S3 code, but no error text and no code with another shape."""
+
+    def request() -> None:
+        raise S3Error(403, code, "text of the error")
+
+    assert outcome_of(request, "old key") is Outcome.ERROR
+    assert caplog.messages == [line]
 
 
 EXPECTED = {READ_MAIN: Outcome.ALLOWED, READ_SILVER: Outcome.DENIED}
@@ -719,6 +745,7 @@ def test_no_secret_in_the_output(
 
 BOTO3_STUB = '''
 """A boto3 that stores each object as a file in $STORE and lets every key do everything."""
+import io
 import os
 from pathlib import Path
 
@@ -728,7 +755,8 @@ class Client:
     def put_object(self, *, Bucket, Key, Body):
         (store / Key.replace("/", "@")).write_bytes(Body)
     def get_object(self, *, Bucket, Key):
-        return {"Body": (store / Key.replace("/", "@")).open("rb")}
+        # Python drops a KeyboardInterrupt in the finalizer of an open file, so the body is not a file.
+        return {"Body": io.BytesIO((store / Key.replace("/", "@")).read_bytes())}
     def list_objects_v2(self, *, Bucket, Prefix):
         keys = [path.name.replace("@", "/") for path in store.iterdir()]
         return {"Contents": [{"Key": key} for key in keys if key.startswith(Prefix)]}
@@ -753,19 +781,18 @@ def running(tmp_path: Path) -> Iterator[subprocess.Popen[str]]:
     store = tmp_path / "store"
     store.mkdir()
     # Fixed argv, no shell: the interpreter of this test run and a module of this repository.
-    process = subprocess.Popen(
+    with subprocess.Popen(
         [sys.executable, "-m", "srdp.setup.padc_s3_keys", "check"],
         env={**os.environ, "PYTHONPATH": f"{stubs}{os.pathsep}{SRC}", "STORE": str(store)},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-    )
-    deadline = time.monotonic() + 30
-    while not any(store.iterdir()) and process.poll() is None and time.monotonic() < deadline:
-        time.sleep(0.02)
-    yield process
-    process.kill()
-    process.wait()
+    ) as process:
+        deadline = time.monotonic() + 30
+        while not any(store.iterdir()) and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        yield process
+        process.kill()
 
 
 @pytest.mark.usefixtures("environ")
@@ -781,3 +808,70 @@ def test_signal_cleans_up(running: subprocess.Popen[str], tmp_path: Path, signum
     assert list((tmp_path / "store").iterdir()) == []
     assert "Traceback" not in stderr
     assert "-value" not in stdout + stderr
+
+
+LISTING = (
+    b'<?xml version="1.0" encoding="UTF-8"?>'
+    b'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>lake</Name></ListBucketResult>'
+)
+
+
+@dataclass
+class FlakyS3:
+    """An S3 endpoint on localhost that closes the first ``drops`` connections without an answer."""
+
+    drops: int = 0
+    status: HTTPStatus = HTTPStatus.OK
+    requests: int = 0
+    endpoint: str = ""
+
+
+@pytest.fixture
+def flaky_s3(monkeypatch: pytest.MonkeyPatch) -> Iterator[FlakyS3]:
+    """Serve a ``FlakyS3``, and skip the waits of botocore between two attempts."""
+    server_state = FlakyS3()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            server_state.requests += 1
+            if server_state.requests <= server_state.drops:
+                self.close_connection = True
+                return
+            self.send_response(server_state.status)
+            self.send_header("Content-Length", str(len(LISTING)))
+            self.end_headers()
+            self.wfile.write(LISTING)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            pass
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr("botocore.endpoint.time.sleep", lambda _seconds: None)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        server_state.endpoint = f"http://127.0.0.1:{server.server_port}"
+        yield server_state
+        server.shutdown()
+        thread.join()
+
+
+@pytest.mark.parametrize(
+    ("drops", "status", "outcome", "requests"),
+    [
+        (1, HTTPStatus.OK, Outcome.ALLOWED, 2),
+        (4, HTTPStatus.OK, Outcome.ALLOWED, 5),
+        (5, HTTPStatus.OK, Outcome.ERROR, 5),
+        (0, HTTPStatus.FORBIDDEN, Outcome.ERROR, 1),
+    ],
+)
+def test_retries_dropped_connection(
+    flaky_s3: FlakyS3, drops: int, status: HTTPStatus, outcome: Outcome, requests: int
+) -> None:
+    """A dropped connection gets 5 attempts in total, and a 403 gets one."""
+    flaky_s3.drops = drops
+    flaky_s3.status = status
+    client = connect_with_retries(LakeSettings("lake", flaky_s3.endpoint, "gra", "id", "secret"))
+
+    assert outcome_of(lambda: client.list_objects_v2(Bucket="lake", Prefix="dev/"), "list") is outcome
+    assert flaky_s3.requests == requests

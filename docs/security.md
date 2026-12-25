@@ -167,10 +167,10 @@ SRDP applies this to what an image contains, who runs it, what it can change and
 - With S3 storage, the apps get a read-only key.
   Only Dagster and the setup service get the key that can write.
 - The code of path C gives each service its own S3 key, which opens only its own layers.
-  Only offline tests cover this code.
+  Dev uses these keys since 2026-12-25, and `just padc-s3-key-check dev` passed there.
+  Stage and prod did not run live.
   The key of `hr` opens all layers, because `hr` writes the whole chain and runs the lake maintenance.
   The key of `duckdb-ui` can read all layers.
-  Dev uses the shared keys until its bucket switch (#388).
   If a key leaks, follow the [runbook for a leaked key](12-leaked-s3-key.md).
 
 ## Reporting and Standards

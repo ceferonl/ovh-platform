@@ -5,11 +5,24 @@ import re
 import shutil
 import subprocess
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 import yaml
-from tests.deploy.test_chart import CHART_DIR, CLASS_ANNOTATION, PADC_FILES, PADC_SCALARS, containers, find, render
+from tests.deploy.hub_env import hub_active, serves
+from tests.deploy.test_chart import (
+    CHART_DIR,
+    CLASS_ANNOTATION,
+    MIDDLEWARES,
+    NO_SLASH,
+    PADC_FILES,
+    PADC_SCALARS,
+    containers,
+    find,
+    hub_environment,
+    render,
+)
 from tests.deploy.test_integration_chart import (
     INTEGRATION_CHART,
     KAFKA_DEPLOYMENTS,
@@ -19,6 +32,7 @@ from tests.deploy.test_integration_chart import (
     workloads,
 )
 
+from srdp.hub.catalog import ENTRIES, Component
 from srdp.setup.okms_integration import COPIES
 from srdp.setup.okms_secrets import LAKE_SERVICES, LAKEKEEPER_SECRETS
 
@@ -54,6 +68,19 @@ def manifests(path: Path) -> list[dict]:
     for file in sorted([*path.rglob("*.yaml"), *path.rglob("*.yml")]):
         documents.extend(d for d in yaml.safe_load_all(file.read_text()) if isinstance(d, dict))
     return documents
+
+
+def test_public_ingresses_refuse_encoded_slash() -> None:
+    """A GitOps Ingress outside the private class refuses %2F first."""
+    ingresses = [d for d in manifests(GITOPS) if d.get("kind") == "Ingress"]
+    assert ingresses, "no Ingress found under deploy/gitops"
+    open_ingresses = [
+        ingress["metadata"]["name"]
+        for ingress in ingresses
+        if ingress["spec"].get("ingressClassName") != PRIVATE_CLASS
+        and ingress["metadata"].get("annotations", {}).get(MIDDLEWARES, "").split(",")[0] != NO_SLASH
+    ]
+    assert not open_ingresses, open_ingresses
 
 
 def test_eso_pin_is_at_least_2_3() -> None:
@@ -256,11 +283,18 @@ def test_srdp_base_builds() -> None:
 
 SECRETS_TOML = REPO_ROOT / "deploy/secrets.toml"
 SRDP_OVHCLOUD = GITOPS / "srdp/ovhcloud"
-NO_PADC_SECRETS = {"srdp-garage", "srdp-backup-s3-writer"}
+# Pad C has one S3 key per service, so it has no shared DuckLake writer or reader key.
+SHARED_S3_SECRETS = {"srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader"}
+NO_PADC_SECRETS = {"srdp-garage", "srdp-backup-s3-writer"} | SHARED_S3_SECRETS
 # The dev component of the monitoring holds the ExternalSecrets of these, not srdp/ovhcloud.
 DEV_MONITORING_SECRETS = {"srdp-postgres-monitoring", "srdp-monitoring-write"}
 EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"} | {f"srdp-ducklake-s3-{name}" for name in LAKE_SERVICES}
-KAFKA_SECRETS = {"kafka-cdc-reader": "cdc-reader", "kafka-publisher": "publisher", "kafka-lineage": "lineage"}
+KAFKA_SECRETS = {
+    "kafka-cdc-reader": "cdc-reader",
+    "kafka-publisher": "publisher",
+    "kafka-lineage": "lineage",
+    "kafka-subscriber": "subscriber",
+}
 DOMAIN_ROOT = "hhs.demo-platform.eu"
 
 
@@ -295,6 +329,12 @@ def test_externalsecrets_cover_secrets_toml() -> None:
         | set(KAFKA_SECRETS)
     )
     assert {d["metadata"]["name"] for d in externalsecrets()} == expected
+
+
+def test_externalsecrets_name_no_shared_key() -> None:
+    """The ExternalSecrets of OVHcloud name no shared DuckLake writer or reader key."""
+    text = (SRDP_OVHCLOUD / "externalsecrets.yaml").read_text()
+    assert not [name for name in SHARED_S3_SECRETS if name in text]
 
 
 def test_externalsecrets_use_okms_store() -> None:
@@ -362,6 +402,14 @@ def render_release(release: dict, tmp_path: Path) -> list[dict]:
 def render_leaf(env: str, tmp_path: Path) -> list[dict]:
     """Render the chart with the values of a leaf."""
     return render_release(built_release(env), tmp_path)
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_no_service_reads_kafka_subscriber(env: str, tmp_path: Path) -> None:
+    """The release names the Secret of the publisher, and never the one of the access check."""
+    text = json.dumps(render_leaf(env, tmp_path))
+    assert "kafka-publisher" in text
+    assert "kafka-subscriber" not in text
 
 
 @pytest.mark.parametrize("env", PADC_ENVS)
@@ -434,6 +482,52 @@ def test_leaf_chart_ops_routes_private(env: str, tmp_path: Path) -> None:
             annotation = m["metadata"].get("annotations", {}).get(CLASS_ANNOTATION)
             assert annotation
             assert ops not in json.dumps(m["spec"]) or annotation == PRIVATE_CLASS
+
+
+def route_rules(manifests_: list[dict]) -> list[str]:
+    """Return one Traefik rule for each path of an Ingress and each route of an IngressRoute."""
+    ingresses = [
+        f"Host(`{rule['host']}`) && PathPrefix(`{path['path']}`)"
+        for m in manifests_
+        if m["kind"] == "Ingress"
+        for rule in m["spec"]["rules"]
+        for path in rule["http"]["paths"]
+    ]
+    routes = [r["match"] for m in manifests_ if m["kind"] == "IngressRoute" for r in m["spec"]["routes"]]
+    return ingresses + routes
+
+
+def unrouted_links(manifests_: list[dict], active: frozenset[Component], domain: str) -> set[tuple[str, str]]:
+    """Return (host, path) of every active link that no single route of the render serves."""
+    rules = route_rules(manifests_)
+    links = {
+        (f"{entry.host}.{domain}" if entry.host else domain, entry.path)
+        for entry in ENTRIES
+        if entry.component in active
+    }
+    return {(host, path) for host, path in links if not any(serves(rule, host, path, domain) for rule in rules)}
+
+
+def test_every_chart_link_has_a_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each link that the chart can turn on has a route for its host and path, also Grafana on the bare domain."""
+    manifests_ = render("values.yaml", set_values=("quarto.enabled=true", "monitoring.enabled=true"))
+    environment = hub_environment(manifests_)
+    active = hub_active(environment, monkeypatch)
+
+    assert {Component.QUARTO, Component.GRAFANA} <= active
+    assert unrouted_links(manifests_, active, environment["HUB_DOMAIN"]) == set()
+
+
+def test_hub_on_dev_has_only_public_apps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Dev shows no app without a public address, and each link has a route for its host and path."""
+    manifests_ = render_leaf("dev", tmp_path)
+    environment = hub_environment(manifests_)
+    active = hub_active(environment, monkeypatch)
+    domain = f"dev.{DOMAIN_ROOT}"
+
+    assert environment["HUB_DOMAIN"] == domain
+    assert active == {"dagster", "marimo", "streamlit", "api", "duckdb", "marquez", "zitadel", "portal"}
+    assert unrouted_links(manifests_, active, domain) == set()
 
 
 class StrictLoader(yaml.SafeLoader):
@@ -537,21 +631,27 @@ def secret_from_template() -> dict[str, str]:
     return {**FAKE_CHART_VALUES, **rendered}
 
 
-def flux_values(env: str) -> dict:
+def flux_values(env: str, node_addresses: tuple[str, ...] = ()) -> dict:
     """Merge the values of a leaf as helm-controller does: valuesFrom first, then spec.values on top."""
     release = built_release(env)
     secret = secret_from_template()
     values: dict = {}
     for ref in release["spec"]["valuesFrom"]:
-        assert ref["name"] == "srdp-chart-values"
-        set_path(values, ref["targetPath"], secret[ref["valuesKey"]])
+        if "targetPath" in ref:
+            assert ref["name"] == "srdp-chart-values"
+            set_path(values, ref["targetPath"], secret[ref["valuesKey"]])
+            continue
+        entry = {"kind": "Secret", "name": "integration-gateway-entry", "valuesKey": "helm-values", "optional": True}
+        assert ref == entry
+        if node_addresses:
+            values = merge_values(values, {"global": {"integrationNodeAddresses": list(node_addresses)}})
     return merge_values(values, release["spec"]["values"])
 
 
-def render_flux(env: str, tmp_path: Path) -> list[dict]:
+def render_flux(env: str, tmp_path: Path, node_addresses: tuple[str, ...] = ()) -> list[dict]:
     """Render the packaged chart with the values that helm-controller gives a leaf."""
     values_file = tmp_path / "flux-values.yaml"
-    values_file.write_text(json.dumps(flux_values(env)))
+    values_file.write_text(json.dumps(flux_values(env, node_addresses)))
     args = ["helm", "template", "srdp", str(chart_with_layers(tmp_path)), "--namespace", "srdp", "-f", str(values_file)]
     # Fixed argv, no shell: every argument comes from this test module.
     result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
@@ -764,6 +864,9 @@ EXPECTED_INTEGRATION_POLICIES = {
     "integration-stage": BASE_POLICIES,
     "integration-prod": BASE_POLICIES,
 }
+# Only dev has the edge proxy of the public gateway (#444).
+EDGE_NAMESPACES = {"integration-dev": {"gateway-edge"}}
+EDGE_POLICIES = {"default-deny-egress", "allow-dns", "allow-gravitee", "allow-data-cluster"}
 
 
 def built_documents(path: Path) -> list[dict]:
@@ -789,7 +892,7 @@ def test_every_namespace_denies_egress(leaf: str) -> None:
     """Each Namespace except flux-system and external-secrets has default-deny-egress."""
     docs = built_documents(ovhcloud(leaf))
     namespaces = {d["metadata"]["name"] for d in docs if d["kind"] == "Namespace"} - UNGUARDED
-    assert namespaces == {"integration", "srdp"}
+    assert namespaces == {"integration", "srdp"} | EDGE_NAMESPACES.get(leaf, set())
     denied = {
         p["metadata"]["namespace"]
         for p in docs
@@ -808,12 +911,12 @@ def test_allow_policies_per_namespace(leaf: str) -> None:
     policies = egress_policies(leaf)
     names = {
         ns: {p["metadata"]["name"] for p in policies if p["metadata"]["namespace"] == ns}
-        for ns in ("integration", "srdp")
+        for ns in {p["metadata"]["namespace"] for p in policies}
     }
     assert names == {
         "integration": EXPECTED_INTEGRATION_POLICIES[leaf],
         "srdp": {"default-deny-egress", "allow-dns"},
-    }
+    } | dict.fromkeys(EDGE_NAMESPACES.get(leaf, set()), EDGE_POLICIES)
     public = next(p for p in policies if p["metadata"]["name"] == "allow-public")
     ports = [port for rule in public["spec"]["egress"] for port in rule["ports"]]
     assert ports == [{"protocol": "TCP", "port": 443}, {"protocol": "TCP", "port": 22}]
@@ -1153,7 +1256,9 @@ def test_gravitee_runs_the_compose_version() -> None:
     assert chart["sourceRef"] == {"kind": "HelmRepository", "name": "graviteeio"}
     assert integration_object("HelmRepository", "graviteeio")["spec"]["url"] == "https://helm.gravitee.io"
     images = {
-        f"{i['name']}:{i['newTag']}@{i['digest']}" for r in spec["postRenderers"] for i in r["kustomize"]["images"]
+        f"{i['name']}:{i['newTag']}@{i['digest']}"
+        for r in spec["postRenderers"]
+        for i in r["kustomize"].get("images", [])
     }
     assert images == {compose_service(name)["image"] for name in GRAVITEE_SERVICES.values()}
     assert {part: spec["values"][part]["enabled"] for part in ("api", "gateway", "portal", "ui")} == {
@@ -1255,6 +1360,8 @@ def test_gravitee_pods_are_restricted() -> None:
 def test_integration_secrets_map_okms_fields() -> None:
     """Each ExternalSecret of the dev leaf reads exactly its OKMS properties into its own Secret."""
     docs = {d["metadata"]["name"]: d for d in integration_docs() if d["kind"] == "ExternalSecret"}
+    # The Secret of the edge has another namespace and type. test_gateway_entry checks it.
+    del docs["gateway-edge-tls"]
     assert {name: remote_pairs(doc) for name, doc in docs.items()} == INTEGRATION_SECRETS
     for name, doc in docs.items():
         assert doc["metadata"]["namespace"] == INTEGRATION_NAMESPACE
@@ -1303,21 +1410,28 @@ def chart_secret_keys(docs: list[dict]) -> set[tuple[str, str]]:
     return keys
 
 
-def test_secret_keys_match_the_charts(tmp_path: Path) -> None:
-    """The ExternalSecrets make exactly the keys that the integration chart and Gravitee read."""
-    read = chart_secret_keys(render_integration(tmp_path))
+def gravitee_secret_keys() -> set[tuple[str, str]]:
+    """Return each (Secret, key) that the HelmRelease gravitee reads as a variable or as a file."""
+    keys = set()
     values = gravitee_values()
     for part in ("api", "gateway"):
-        read |= set(secret_refs(values[part]["env"]).values())
-        read |= {
+        keys |= set(secret_refs(values[part]["env"]).values())
+        keys |= {
             (v["secret"]["secretName"], i["key"])
             for v in yaml.safe_load(values[part]["extraVolumes"])
             for i in v["secret"]["items"]
         }
+    return keys
+
+
+def test_secret_keys_match_the_charts(tmp_path: Path) -> None:
+    """The ExternalSecrets make exactly the keys that the integration chart and Gravitee read."""
+    read = chart_secret_keys(render_integration(tmp_path)) | gravitee_secret_keys()
     made = {
         (d["spec"]["target"]["name"], i["secretKey"])
         for d in integration_docs()
-        if d["kind"] == "ExternalSecret"
+        # The edge is no workload of these charts. test_gateway_entry checks its keys.
+        if d["kind"] == "ExternalSecret" and d["metadata"]["name"] != "gateway-edge-tls"
         for i in d["spec"]["data"]
     }
     assert made - NETCHECK_KEYS == read
@@ -1373,7 +1487,10 @@ def render_private_traefik(tmp_path: Path, release: dict | None = None) -> list[
         set_path(values, ref["targetPath"], FAKE_CHART_VALUES[ref["valuesKey"]])
     values_file = tmp_path / "private-traefik-values.yaml"
     values_file.write_text(json.dumps(merge_values(values, release["spec"]["values"])))
-    chart = CHART_DIR / "charts/traefik-37.4.0.tgz"
+    (dependency,) = [
+        d for d in yaml.safe_load((CHART_DIR / "Chart.yaml").read_text())["dependencies"] if d["name"] == "traefik"
+    ]
+    chart = CHART_DIR / f"charts/traefik-{dependency['version']}.tgz"
     release_name = release["spec"].get("releaseName", release["metadata"]["name"])
     namespace = release["spec"].get("targetNamespace", release["metadata"]["namespace"])
     args = [
@@ -1396,12 +1513,18 @@ def private_pod_spec(manifests_: list[dict]) -> dict:
     return find(manifests_, "Deployment", "srdp-traefik-private")["spec"]["template"]["spec"]
 
 
-def test_private_traefik_pins_subchart() -> None:
-    """The private Traefik uses the chart version and image of the SRDP subchart."""
+def gateway_edge_release() -> dict:
+    """Return the HelmRelease gateway-edge of integration-dev."""
+    return find(built_documents(ovhcloud("integration-dev/apps")), "HelmRelease", "gateway-edge")
+
+
+@pytest.mark.parametrize("release", [private_release, gateway_edge_release])
+def test_traefik_release_pins_subchart(release: Callable[[], dict]) -> None:
+    """The private Traefik and the edge use the chart version and image of the SRDP subchart."""
     chart = yaml.safe_load((CHART_DIR / "Chart.yaml").read_text())
     (dependency,) = [d for d in chart["dependencies"] if d["name"] == "traefik"]
     subchart_tag = yaml.safe_load((CHART_DIR / "values.yaml").read_text())["traefik"]["image"]["tag"]
-    spec = private_release()["spec"]
+    spec = release()["spec"]
     assert spec["chart"]["spec"]["version"] == dependency["version"]
     assert spec["values"]["image"]["tag"] == subchart_tag
 
@@ -1416,6 +1539,13 @@ def test_private_traefik_ingress_class(tmp_path: Path) -> None:
     assert f"--providers.kubernetescrd.ingressClass={PRIVATE_CLASS}" in container["args"]
 
 
+def test_private_traefik_redirects_to_https(tmp_path: Path) -> None:
+    """The entrypoint web of the private Traefik redirects permanently to websecure."""
+    args = private_traefik_container(tmp_path)["args"]
+    prefix = "--entryPoints.web.http.redirections.entryPoint."
+    assert {f"{prefix}to=:443", f"{prefix}scheme=https", f"{prefix}permanent=true"} <= set(args)
+
+
 def test_private_traefik_private_lb(tmp_path: Path) -> None:
     """The rendered Service is a private load balancer on the fixed IP, open to the pad C subnet only."""
     service = find(render_private_traefik(tmp_path), "Service", "srdp-traefik-private")
@@ -1428,8 +1558,7 @@ def test_private_traefik_private_lb(tmp_path: Path) -> None:
         ("Secret", PRIVATE_VALUES_NAME, "ops-lb-ip"),
         ("Secret", PRIVATE_VALUES_NAME, "subnet-cidr"),
     }
-    assert "loadBalancerIP" not in spec["values"]["service"].get("spec", {})
-    assert "loadBalancerSourceRanges" not in spec["values"]["service"]
+    assert not {"loadBalancerIP", "loadBalancerSourceRanges"} & set(spec["values"]["service"]["spec"])
 
 
 def test_private_traefik_acme_volume(tmp_path: Path) -> None:
@@ -1445,11 +1574,6 @@ def test_private_traefik_acme_volume(tmp_path: Path) -> None:
     deployment = find(manifests_, "Deployment", "srdp-traefik-private")
     assert deployment["spec"]["strategy"]["rollingUpdate"] == {"maxUnavailable": 1, "maxSurge": 0}
     assert [m for m in manifests_ if m["kind"] == "PersistentVolumeClaim"]
-
-
-def test_private_base_has_no_websecure() -> None:
-    """The shared base sets no ports.websecure, because the dev patch adds and so overwrites that key."""
-    assert "websecure" not in private_release()["spec"]["values"]["ports"]
 
 
 def test_private_traefik_after_srdp() -> None:
@@ -1621,6 +1745,36 @@ def test_dev_private_traefik_nodeport(tmp_path: Path) -> None:
     assert ports["websecure"]["nodePort"] == OPS_NODE_PORT
 
 
+@pytest.mark.parametrize("release", [private_release, dev_private_release], ids=["shared", "dev"])
+def test_private_traefik_refuses_encoded(release: Callable[[], dict], tmp_path: Path) -> None:
+    """The private Traefik has no Marquez, so its entrypoints refuse all seven encoded characters."""
+    (container,) = private_pod_spec(render_private_traefik(tmp_path, release()))["containers"]
+    assert_refuses_all_encoded(container["args"])
+
+
+def assert_refuses_all_encoded(args: list[str]) -> None:
+    """Assert that the entrypoints web and websecure refuse all seven encoded characters."""
+    for entrypoint in ("web", "websecure"):
+        prefix = f"--entryPoints.{entrypoint}.http.encodedCharacters."
+        options = [a for a in args if a.startswith(prefix)]
+        assert len(options) == 7
+        assert all(option.endswith("=false") for option in options)
+
+
+def test_dev_private_websecure_keeps_filter() -> None:
+    """The dev patch adds the NodePort to websecure and keeps the filter of the shared base."""
+    websecure = dev_private_release()["spec"]["values"]["ports"]["websecure"]
+    assert websecure["nodePort"] == OPS_NODE_PORT
+    options = websecure["http"]["encodedCharacters"]
+    assert len(options) == 7
+    assert not any(options.values())
+
+
+def test_release_upgrades_crds() -> None:
+    """Flux skips CRDs on an upgrade by default, and the new Middleware field needs them."""
+    assert srdp_release()["spec"]["upgrade"]["crds"] == "CreateReplace"
+
+
 def test_dev_private_traefik_network_policy(tmp_path: Path) -> None:
     """In dev one NetworkPolicy lets only the demo range reach the Traefik pods on websecure."""
     manifests_ = render_private_traefik(tmp_path, dev_private_release())
@@ -1685,7 +1839,7 @@ def test_dev_leaf_apps_with_ops() -> None:
     docs = built_documents(GITOPS / "clusters/ovhcloud/dev/apps")
     release = find(docs, "HelmRelease", "srdp-traefik-private")
     assert "ops-lb-source-cidr" in {r["valuesKey"] for r in release["spec"]["valuesFrom"]}
-    assert release["spec"]["values"]["service"]["type"] == "NodePort"
+    assert release["spec"]["values"]["service"]["spec"]["type"] == "NodePort"
     ingress = find(docs, "Ingress", "dagster-ops-ingress")
     assert ingress["spec"]["ingressClassName"] == "srdp-traefik-private"
     assert {rule["host"] for rule in ingress["spec"]["rules"]} == {f"dagster.ops.dev.{DOMAIN_ROOT}"}

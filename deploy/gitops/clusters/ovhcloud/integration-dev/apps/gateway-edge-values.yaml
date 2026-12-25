@@ -1,0 +1,10 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: gateway-edge
+  namespace: gateway-edge
+spec:
+  values:
+    env:
+      - name: SRDP_DOMAIN
+        value: dev.hhs.demo-platform.eu

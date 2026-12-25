@@ -4,14 +4,21 @@ import json
 import os
 import subprocess
 import sys
+import uuid
 from collections import defaultdict, deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 
 import polars as pl
+import psycopg2
 import pytest
+from psycopg2.extensions import connection
+from tests.conftest import Postgres
 
+from seed.generate import generate
+from seed.source import TABLES, drop_tables, ensure_cdc_publication, load
 from srdp.orchestration.chain import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
 from srdp.orchestration.freshness import FRESHNESS_SENSOR_NAME
 from stack import (
@@ -22,6 +29,7 @@ from stack import (
     DAGSTER_CONTAINER,
     LAUNCH_RUN,
     LOCATION_RUNS,
+    PUBLISH_EMPTY_SOURCE_SCRIPT,
     READ_SCRIPT,
     RESET_SCHEDULE,
     RUN_STATUS,
@@ -38,9 +46,11 @@ from stack import (
     container_now,
     docker_graphql,
     docker_runner,
+    publish_empty_source,
     read_frame,
     seed,
     seed_log,
+    seed_with_cdc,
     stopped_schedule,
     wait_for_cdc,
 )
@@ -660,3 +670,110 @@ def test_cdc_script_sums_high_watermarks(tmp_path: Path) -> None:
     )
     assert int(done.stdout) == (3 + 4) + (5 + 6)
     assert json.loads((tmp_path / "srdp" / "log.json").read_text()) == "closed"
+
+
+@pytest.fixture
+def hr_source(postgres: Postgres, monkeypatch: pytest.MonkeyPatch) -> Iterator[connection]:
+    """Connect to a fresh HR source with role hr_cdc, and point HR_SOURCE_DSN at it."""
+    database = f"hr_{uuid.uuid4().hex[:8]}"
+    postgres.createdb(database)
+    dsn = f"postgresql://postgres:pw@127.0.0.1:{postgres.port}/{database}"
+    monkeypatch.setenv("HR_SOURCE_DSN", dsn)
+    with closing(psycopg2.connect(dsn)) as conn:
+        execute(conn, "CREATE ROLE hr_cdc")
+        yield conn
+        # A role belongs to the whole server, which the tests of one worker share.
+        conn.rollback()
+        execute(conn, "DROP OWNED BY hr_cdc")
+        execute(conn, "DROP ROLE hr_cdc")
+
+
+def execute(conn: connection, statement: str) -> None:
+    """Run one statement in its own transaction."""
+    with conn, conn.cursor() as cur:
+        cur.execute(statement)
+
+
+def query(conn: connection, statement: str) -> list[tuple[object, ...]]:
+    """Return the rows of one query."""
+    with conn, conn.cursor() as cur:
+        cur.execute(statement)
+        return cur.fetchall()
+
+
+def published_tables(conn: connection) -> set[object]:
+    """Return the tables in publication hr_cdc."""
+    return {row[0] for row in query(conn, "SELECT tablename FROM pg_publication_tables WHERE pubname = 'hr_cdc'")}
+
+
+def row_counts(conn: connection) -> list[object]:
+    """Return the number of rows of each source table."""
+    return [query(conn, f"SELECT count(*) FROM {table}")[0][0] for table in TABLES]
+
+
+def test_publish_empty_source_restores_the_tables(hr_source: connection) -> None:
+    """After a reset the script publishes three empty tables, and the load of init then succeeds."""
+    load(hr_source, generate())
+    ensure_cdc_publication(hr_source)
+    drop_tables(hr_source)
+    assert published_tables(hr_source) == set()
+    exec(PUBLISH_EMPTY_SOURCE_SCRIPT, {})  # noqa: S102
+    assert published_tables(hr_source) == set(TABLES)
+    assert row_counts(hr_source) == [0, 0, 0]
+    load(hr_source, generate())
+    assert row_counts(hr_source) == [frame.height for frame in generate()]
+
+
+@pytest.mark.parametrize("statement", [None, "CREATE PUBLICATION hr_cdc FOR ALL TABLES"])
+def test_publish_empty_source_keeps_all_tables(hr_source: connection, statement: str | None) -> None:
+    """With a publication FOR ALL TABLES, or without a publication, the script changes nothing."""
+    if statement is not None:
+        execute(hr_source, statement)
+    publications = "SELECT oid, pubname, puballtables FROM pg_publication"
+    before = query(hr_source, publications)
+    exec(PUBLISH_EMPTY_SOURCE_SCRIPT, {})  # noqa: S102
+    assert query(hr_source, publications) == before
+    assert query(hr_source, "SELECT tablename FROM pg_tables WHERE schemaname = 'public'") == []
+
+
+def test_publish_empty_source_failure_hides_the_dsn() -> None:
+    """A failed script gives an error with its name and exit code only."""
+
+    def runner(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        raise CommandError(argv, 1)
+
+    with pytest.raises(StackError) as caught:
+        publish_empty_source(runner)
+    assert str(caught.value) == "publish_empty_source failed with exit code 1"
+
+
+def cdc_calls(command: str) -> list[Sequence[str]]:
+    """Return the commands that seed_with_cdc runs in the Dagster container, with topics that grow after the seed."""
+    calls: list[Sequence[str]] = []
+
+    def runner(argv: Sequence[str], stdin: bytes | None) -> bytes:
+        assert list(argv[:3]) == ["exec", DAGSTER_CONTAINER, "python"]
+        calls.append(argv[3:])
+        return b"12" if ["-m", "seed", command] in calls else b"10"
+
+    seed_with_cdc(runner, FakeClock(), command)
+    return calls
+
+
+def test_init_publishes_before_the_load() -> None:
+    """Init reads the offsets, publishes the empty tables, loads the rows and then waits for the topics."""
+    offsets = ["-c", CDC_OFFSETS_SCRIPT]
+    calls = cdc_calls("init")
+    assert calls[:3] == [offsets, ["-c", PUBLISH_EMPTY_SOURCE_SCRIPT], ["-m", "seed", "init"]]
+    assert calls[3:]
+    assert all(call == offsets for call in calls[3:])
+
+
+@pytest.mark.parametrize("command", ["reset", "mutate-fte"])
+def test_other_commands_skip_the_publication(command: str) -> None:
+    """Another command runs between the offsets and the wait, without the publication script."""
+    offsets = ["-c", CDC_OFFSETS_SCRIPT]
+    calls = cdc_calls(command)
+    assert calls[:2] == [offsets, ["-m", "seed", command]]
+    assert calls[2:]
+    assert all(call == offsets for call in calls[2:])

@@ -34,7 +34,7 @@ Compose does not run it.
 | `srdp-postgres` | Shared platform database | `postgres:18-alpine` | Hosts databases for Zitadel, Dagster, Marquez and DuckLake, and with Iceberg also for Lakekeeper and OpenFGA |
 | `srdp-setup` | Creates databases, roles and the Garage bucket | Built from `deploy/docker/srdp-setup.Dockerfile` | Runs on every deploy, then exits |
 | `srdp-lakekeeper-init` | Prepares Lakekeeper: administrator, warehouse and privileges | Same image as `srdp-setup` | Runs on every deploy, then exits, at once without Iceberg |
-| `srdp-traefik` | Reverse proxy, TLS termination | `traefik:v3.6.2` | |
+| `srdp-traefik` | Reverse proxy, TLS termination | `traefik:v3.8.3` | |
 | `srdp-zitadel-init` | Database schema bootstrap | `ghcr.io/zitadel/zitadel:v4.11.1` | Runs once then exits |
 | `srdp-zitadel` | Identity provider (OIDC) | `ghcr.io/zitadel/zitadel:v4.11.1` | API, console, OIDC endpoints |
 | `srdp-zitadel-login` | Hosted login UI | `ghcr.io/zitadel/zitadel-login:v4.11.1` | Separate Next.js app since Zitadel v4 |
@@ -46,7 +46,7 @@ Compose does not run it.
 | `srdp-marimo` | Reactive notebook app | Built from `projects/cbs-example/notebooks/` | App content is tenant-owned |
 | `srdp-streamlit` | Dashboard app | Built from `projects/cbs-example/streamlit/` | App content is tenant-owned |
 | `srdp-duckdb-ui` | SQL console on DuckLake | Built from `services/duckdb-ui/` | |
-| `srdp-hub` | Landing page with links to the apps | Built from `services/hub/` | |
+| `srdp-hub` | Start page with an overview of the data flow and links to the active apps | Built from `services/hub/`, code in `src/srdp/hub/` | Renders the page from `HUB_*` at startup |
 | `srdp-marquez` | Lineage API | `marquezproject/marquez:0.51.1` | |
 | `srdp-marquez-web` | Lineage UI | `marquezproject/marquez-web:0.51.1` | |
 | `srdp-garage` | S3 server for testing DuckLake on S3, and the storage of Iceberg in Compose | `dxflrs/garage:v2.4.1` | Optional, Compose profile `s3` |
@@ -319,7 +319,7 @@ Local development uses `*.srdp.localhost` with mkcert certificates:
 | `api.srdp.localhost` | API |
 | `duckdb.srdp.localhost` | DuckDB UI |
 | `marquez.srdp.localhost` | Marquez |
-| `srdp.localhost` | Hub page |
+| `srdp.localhost` | Start page |
 
 ### Databases
 
@@ -560,6 +560,18 @@ The versions were DuckDB 2.0.0, dlt 1.33.0, PyIceberg 0.12.0 and Lakekeeper 0.15
 - Every router, service and middleware is in `config/traefik/dynamic/srdp.yml`, with hostnames templated from `SRDP_DOMAIN`.
   Zitadel and Zitadel Login use a `serversTransport` with `insecureSkipVerify` for the self-signed backend.
 - Compose mounts each routing file on its own, so an overlay can add a routing file of its own to `/etc/traefik/dynamic/`.
+- Traefik allows every encoded character in a path by default, so SRDP sets the filter `encodedCharacters` against CVE-2025-66490.
+  The entrypoints `web` and `websecure` refuse `%5C`, `%00`, `%3B`, `%25`, `%3F` and `%23`.
+  The middleware `no-encoded-slash` refuses `%2F` on every route except the Marquez UI.
+  A refused request gets `400 Bad Request`.
+- The slash is filtered per route, because an entrypoint has no exception per route.
+  The Marquez UI puts namespaces and names such as `uc3%2Fhr_csv_delivery` in the path.
+  The only other route on the Marquez host is `/oauth2`.
+  An encoded path such as `/a%2Fb` on that host still reaches the Marquez route with login.
+  The path `/oauth2%2Fx` also reaches that route in Compose, because the Compose rule for `/oauth2/` needs a literal slash.
+  The chart Ingress uses `/oauth2` with `pathType: Prefix`, which Traefik matches by character, so there the middleware refuses `/oauth2%2Fx` with `400`.
+- The Helm chart sets the same filter in `values.yaml`, under `traefik.ports`, and renders the same middleware.
+- The private Traefik of pad C and the edge `gateway-edge` of pad D have no Marquez route, so their entrypoints refuse all seven characters, including `%2F`.
 - TLS: mkcert certificates locally (via `tls.stores.default` in `dynamic/local-tls.yml`, mounted by `docker-compose.override.yml`), Let's Encrypt in production (via the ACME cert resolver on the `websecure` entrypoint in `docker-compose.prod.yml`).
 - `docker-compose.prod.yml` replaces the static configuration with one that has no `metrics` entrypoint, so the `monitoring` profile does not work with it yet.
 
@@ -588,7 +600,7 @@ Three containers, two images:
 
 ### Apps
 
-Marimo, Streamlit, the DuckDB UI and the hub page need no database of their own.
+Marimo, Streamlit, the DuckDB UI and the start page need no database of their own.
 Traefik routes them through the same OAuth2-Proxy auth chain as Dagster.
 Quarto is a generic runtime in `services/quarto/`.
 The Helm chart can run it, and it is off by default.
@@ -631,7 +643,7 @@ projects/
     src/api/
 services/
   duckdb-ui/              # SQL console runtime
-  hub/                    # Landing page
+  hub/                    # Image of the start page
   quarto/                 # Generic reporting runtime (Helm only, off by default)
 src/
   srdp/                   # Core platform library
@@ -640,6 +652,7 @@ src/
     cdc.py                # Debezium change events: Kafka reader, bronze and silver assets
     delivery/             # Delivery to a receiver: event model, sensors and check
     duckdb_ui/            # Proxy in front of the DuckDB UI
+    hub/                  # Start page: renders one HTML page from HUB_* and serves it
     events/               # Gold events: model, sensor, listener and Kafka access check
     io/                   # Lake catalog, IO manager, object storage and dlt destination
     kafka_auth.py         # Sign-in settings of the Kafka clients

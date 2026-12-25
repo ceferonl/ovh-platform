@@ -735,12 +735,16 @@ Herhaal het dan tot exitcode 0.
    KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-spike-apply kafka_version=4.3
    ```
 
-9. Wacht tot de upgrade klaar is.
+9. Wacht tot de apply klaar is en daarna tot de upgrade klaar is.
 
    ```bash
    just kafka-spike-bg-wait kafka-spike-apply
+   just kafka-spike-bg kafka-spike-settle 4.3
+   just kafka-spike-bg-wait kafka-spike-settle
    ```
 
+   De API kan kort `READY` melden voordat OVHcloud de eerste broker vervangt.
+   `kafka-spike-settle` vraagt daarom ook een broker naar zijn versie.
 10. Film de upgrade.
 
     ```bash
@@ -770,6 +774,9 @@ Herhaal het dan tot exitcode 0.
 Doe de stappen 12 en 13 ook als de opname is mislukt, want de dienst kost geld zolang hij bestaat.
 
 Draai `kafka-spike-run local` niet zolang de testprogramma's lopen.
+Zet `COMPOSE_PROJECT_NAME` op een eigen naam voor alle recepten van de opname als er op dezelfde host een testsuite kan draaien.
+Een test van `kafka-spike-destroy` stopt namelijk het Compose-project `kafka-spike`.
+Geef die naam ook aan `kafka-spike-destroy`, want dat recept ruimt anders het verkeerde project op.
 Dat recept verwijdert aan het einde het hele Compose-project, en daarmee ook de testprogramma's.
 Een nieuwe wijziging voor `change` kan dus niet tijdens de upgrade.
 Een `retake` van `change` zonder nieuwe wijziging kan wel, want die stap leest alleen de log.
@@ -786,7 +793,7 @@ Na de afbraak zijn `cluster`, `flow` en `upgrade` niet meer te filmen.
 | Wijziging in de bron | De nieuwste `kafka-spike-run local` startte na het begin van de opname, en Postgres meldt `UPDATE 1`. |
 | Bericht | Het bericht is een update van medewerker 2, met de afdeling van diezelfde run. |
 | Teller | De tweede meting ligt hoger dan de eerste, met minstens vier seconden ertussen. |
-| Upgrade | Het recept startte na het begin van de opname en eindigde met exitcode 0. Beide versies komen uit het plan van OpenTofu, en de duur uit `.start` en `.end`. |
+| Upgrade | Beide recepten startten na het begin van de opname en eindigden met exitcode 0. Beide versies komen uit het plan van OpenTofu. De duur loopt van het begin van `kafka-spike-apply` tot het einde van `kafka-spike-settle`. |
 | Na de upgrade | De API geeft de nieuwe versie uit het plan, en drie nodes hebben de status `READY`. |
 | Telling | Er is minstens één bericht verstuurd, en geen bericht is verloren, dubbel of mislukt. `probe-start` was klaar vóór de upgrade, en `probe-stop` stopte het testprogramma pas erna. |
 
@@ -805,6 +812,23 @@ De telling gaat over de berichten die het testprogramma rechtstreeks naar Kafka 
 De log van `probe-stop` heeft ook een telling `cdc` van de wijzigingen uit de bron.
 De opname toont en controleert die telling niet.
 
+### Opnames
+
+| Omgeving | Commit | Datum | Duur | Bestandsnaam |
+|---|---|---|---|---|
+| OVHcloud, regio `RBX`, Kafka 4.2 naar 4.3 | `2601c092` | 2026-12-25 | 93,8 s | `video-5-managed-kafka.webm` en `.srt` |
+
+De opname staat op de machine die opnam, in de map `20261225-120604`.
+De commit is die van de titelpagina, van vóór `kafka-spike-settle`.
+`kafka-spike-apply` maakte de dienst in 702 seconden.
+Na `kafka_version=4.3` stopte `tofu apply` al na 41 seconden, omdat de API toen kort `READY` meldde.
+De brokers draaiden op dat moment nog versie 4.2.
+De hele upgrade duurde 1369 seconden, tot het einde van `kafka-spike-settle`.
+Het testprogramma stuurde 14.045 berichten, en alle berichten kwamen precies één keer aan.
+De omgeving en de tijdelijke client zijn op 2026-12-25 verwijderd.
+
+![Begin, midden en einde van video 5](images/video-5.jpg)
+
 ## Video 6: Strimzi met uitval
 
 Het bestand heet `video-6-strimzi-uitval`.
@@ -817,6 +841,7 @@ Na elke storing toont de video de tijd tot de broker terug is en de telling van 
 De voorwaarden van [video 5](#video-5-managed-kafka-met-een-upgrade) gelden ook hier, behalve die over de regio.
 De titelpagina leest de regio uit het bestand dat `kafka-profile-spike-up` schrijft.
 Installeer daarnaast `kubectl` en `helm`.
+Zet ook hier `COMPOSE_PROJECT_NAME` op een eigen naam, en geef die naam ook aan `kafka-profile-spike-down`.
 
 ### Opnemen
 
@@ -988,6 +1013,22 @@ Geen controle toetst de volgende uitspraken uit het beeld en de ondertitels.
 
 Ook hier toont en controleert de opname de telling `cdc` niet.
 
+### Opnames
+
+| Omgeving | Commit | Datum | Duur | Bestandsnaam |
+|---|---|---|---|---|
+| OVHcloud, regio `GRA11`, Kubernetes 1.36.6, Strimzi 1.4.0, Kafka 4.3.2 | `3bd34fbf` | 2026-12-25 | 106,6 s | `video-6-strimzi-uitval.webm` en `.srt` |
+
+De opname staat op de machine die opnam, in de map `20261225-133942`.
+Na het verwijderen van broker 0 was die broker na 35 seconden terug.
+Het testprogramma stuurde rond die storing 1.012 berichten.
+Na de herstart van de server onder broker 0 was die broker na 69 seconden terug.
+Rond die storing stuurde het testprogramma 1.331 berichten.
+Alle berichten kwamen precies één keer aan.
+De omgeving en de tijdelijke client zijn op 2026-12-25 verwijderd.
+
+![Begin, midden en einde van video 6](images/video-6.jpg)
+
 ### Wat afwijkt van de live uitvoering
 
 Dit geldt voor video 5 en video 6.
@@ -1079,9 +1120,54 @@ De stap `soap` is gefilmd vóór de stap `uc3`, terwijl de video ze andersom too
 
 ![Begin, midden en einde van video 7](images/video-7.jpg)
 
-## Video's zonder opname
+## De video van de hersteltest
 
-| Video | Onderwerp | Bestandsnaam | Status |
-|---|---|---|---|
-| 5 | Managed Kafka met een upgrade | `video-5-managed-kafka` | nog niet opgenomen |
-| 6 | Strimzi met uitval | `video-6-strimzi-uitval` | nog niet opgenomen |
+Deze video toont het platform vóór het verlies en na het herstel uit een back-up.
+De bestandsnaam is `hersteltest-platform`.
+Je neemt hem op met `just restore-test-film before` en `just restore-test-film after`.
+[Het runbook van de hersteltest](../06-deployment.md#film-the-test) zegt wanneer elk recept kan draaien.
+
+De commando's in beeld staan op een nagemaakte terminalpagina.
+De opname voert die commando's niet uit.
+De uitvoer komt uit de bestanden van de test, en bij de API uit een echt antwoord van de API.
+Op de pagina van het verlies komt alleen de duur uit die bestanden, en de andere regels zijn vaste tekst.
+
+| Deel | Scène | Controle |
+|---|---|---|
+| vóór | titel | geen |
+| vóór | login | een bezoeker zonder sessie krijgt de loginpagina met een leeg veld |
+| vóór | run | Dagster heeft een geslaagde run van de HR-keten |
+| vóór | API | een account zonder rol krijgt 403, en een account met de rol `hr-reader` krijgt 200 met medewerkers |
+| vóór | rijen | geen, de aantallen komen uit het bestand van de back-up |
+| na | verlies | de test heeft het begin en het einde van het opruimen vastgelegd |
+| na | herstel | de test heeft het begin en het einde van elke herstelstap vastgelegd |
+| na | rijen | elke tabel in het bestand van de controle heeft dezelfde rijen en checksum als bij de back-up, en elke laag heeft rijen |
+| na | login | een bezoeker zonder sessie krijgt de loginpagina met een leeg veld |
+| na | run | de laatste geslaagde run van de HR-keten eindigde na het herstel |
+| na | API | dezelfde controle als vóór het verlies |
+| na | slot | geen |
+
+Vóór elk deel logt de opname buiten beeld in met de testgebruiker, en stopt als dat mislukt.
+Na de laatste scène van het deel vóór het verlies meet de opname elk filmbestand.
+Zij stopt als een bestand geen video is of korter duurt dan zijn ondertitels, en laat een eerder deel dan staan.
+Bij het samenvoegen meet de opname de bestanden van beide delen op dezelfde manier.
+
+De ondertitels en de pagina's in beeld bevatten ook uitspraken zonder controle:
+
+- De data is verzonnen.
+- Het platform draait bij OVHcloud.
+- De back-up staat buiten het cluster en bleef bewaard.
+- Het wachtwoord is hetzelfde als vóór het verlies.
+- Het hele platform is terug uit een back-up buiten het cluster, zoals de ondertitel van het slot zegt.
+- De slotpagina zegt dat het platform is hersteld vanaf een back-up buiten het cluster.
+
+### Opnames van de hersteltest
+
+| Omgeving | Commit | Datum | Duur | Bestandsnaam |
+|---|---|---|---|---|
+| OVHcloud, chart `0.1.0-rc.10` | `7d9a7ef8` | 2026-12-25 | 99,0 s | `hersteltest-platform.webm` en `.srt` |
+
+De opname is gemaakt vóór `just restore-test-down`.
+Alle 17 ondertitels vallen binnen de grenzen.
+
+![Begin, midden en einde van de video van de hersteltest](images/hersteltest.jpg)

@@ -2,6 +2,8 @@
 global:
   domain: "LOAD_BALANCER_IP.nip.io" # CHANGE THIS to the dedicated domain
   postgresqlHost: "db-postgresql-primary"
+  # ACME resolver of Traefik (traefik.additionalArguments below) for every host.
+  certResolver: "le"
   # The prod-* Justfile recipes override this and the cbs-example repository
   # below with srdp.toml [deploy].registry. Change the registry there.
   srdpRegistry: "ghcr.io/srdp-hub"
@@ -44,8 +46,7 @@ traefik:
     runAsNonRoot: true
     runAsUser: 65532
 
-  # Enable Let's Encrypt ACME
-  certResolver: "le"
+  # Enable Let's Encrypt ACME. global.certResolver above names this resolver.
   additionalArguments:
     - "--certificatesresolvers.le.acme.tlschallenge=true"
     - "--certificatesresolvers.le.acme.email=john@doe.com" # CHANGE THIS

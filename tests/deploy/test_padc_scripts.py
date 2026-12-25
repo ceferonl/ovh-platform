@@ -163,7 +163,7 @@ class PadcVm(NamedTuple):
 
 @pytest.fixture(scope="module")
 def pid_namespace() -> None:
-    """Skip without unprivileged user and PID namespaces, and fail in CI."""
+    """Skip without unprivileged user and PID namespaces, and fail in CI on Linux."""
     unshare = shutil.which(UNSHARE[0])
     # Fixed argv, no shell string: the arguments are constants of this module.
     usable = (
@@ -174,7 +174,7 @@ def pid_namespace() -> None:
         == 0
     )
     if not usable:
-        if os.environ.get("CI"):
+        if os.environ.get("CI") and sys.platform == "linux":
             pytest.fail("padc-tofu needs unprivileged user and PID namespaces in CI")
         pytest.skip("needs unprivileged user and PID namespaces")
 
@@ -484,6 +484,45 @@ def test_padc_tofu_exit_code_of_file(padc_vm: PadcVm, broken: str, code: int) ->
     assert result.returncode == 1
     assert f"padc-run: plan of dev failed (rc {code})".encode() in result.stderr
     assert log_values(padc_vm, "args") == []
+
+
+@pytest.mark.parametrize("account", ["plan", "apply"])
+def test_padc_run_names_missing_env(padc_vm: PadcVm, account: str) -> None:
+    """An environment without any file on the VM fails before tofu, with the steps to set it up."""
+    stage = project_dir(padc_vm, "stage")
+    stage.mkdir(parents=True)
+    (stage / "default.tfplan").write_bytes(PLAN_BYTES)
+    (padc_vm.etc / "stage").mkdir()
+    result = run_padc_run(padc_vm, "stage", account)
+    assert result.returncode == 1
+    assert result.stderr.decode().splitlines() == [
+        (
+            "padc-run: environment stage is not set up on this Atlantis server. "
+            'See "Add an environment to Atlantis" in docs/06-deployment.md.'
+        ),
+        f"padc-run: {account} of stage failed (rc 7)",
+    ]
+    assert log_values(padc_vm, "args") == []
+
+
+def test_padc_run_shows_plan_failure(padc_vm: PadcVm) -> None:
+    """A tofu error in an environment that is set up fails the plan, with one fixed line."""
+    padc_vm.tofu_fails.touch()
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 1
+    assert result.stderr == b"padc-run: plan of dev failed (rc 1)\n"
+    assert log_values(padc_vm, "args")
+
+
+def test_padc_run_hides_tar_errors(padc_vm: PadcVm) -> None:
+    """A file name of the pull request in an error of tar does not reach the output."""
+    unreadable = project_dir(padc_vm, "dev") / "text-of-the-pull-request.tf"
+    unreadable.write_text("x\n")
+    unreadable.chmod(0)
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 1
+    assert result.stderr == b"padc-run: cannot pack the checkout\n"
+    assert result.stdout == b""
 
 
 def test_padc_tofu_missing_key_exits_3(padc_vm: PadcVm) -> None:
@@ -888,8 +927,8 @@ def test_padc_run_leaves_no_temp(padc_vm: PadcVm) -> None:
     assert list(tmpdir.iterdir()) == []
 
 
-def split(tmp_path: Path, text: str) -> tuple[subprocess.CompletedProcess[str], Path]:
-    """Run padc-split-secrets with sh on text, into a new empty output directory."""
+def split(tmp_path: Path, text: str, locale: str = "C") -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run padc-split-secrets with sh on text in this locale, into a new empty output directory."""
     source = tmp_path / "ovhcloud-dev.secrets"
     source.write_text(text)
     out = tmp_path / "out"
@@ -897,6 +936,7 @@ def split(tmp_path: Path, text: str) -> tuple[subprocess.CompletedProcess[str], 
     # Fixed argv, no shell string: all values are test paths.
     result = subprocess.run(  # noqa: S603
         ["/bin/sh", str(SPLIT), str(source), str(out)],
+        env={**os.environ, "LC_ALL": locale},
         capture_output=True,
         text=True,
         check=False,
@@ -973,6 +1013,14 @@ def test_split_error_hides_value(tmp_path: Path, tail: str, message: str, hidden
     assert result.returncode == 1
     assert message in result.stderr
     assert hidden not in result.stderr + result.stdout
+
+
+def test_split_hides_value_in_utf8_locale(tmp_path: Path) -> None:
+    """A lowercase key stays hidden in a UTF-8 locale, where sh on macOS sorts b to z inside A-Z."""
+    result, _ = split(tmp_path, f"{BOTH_OVH}hunter2=rest\n", locale="en_US.UTF-8")
+    assert result.returncode == 1
+    assert "line 3: unknown key" in result.stderr
+    assert "hunter2" not in result.stderr + result.stdout
 
 
 def test_split_rejects_spaced_key(tmp_path: Path) -> None:

@@ -1910,8 +1910,13 @@ def run_split_recipe(root: Path, fails: str) -> RecipeRun:
     secrets.write_text("OPENBAO_SPIKE_PG_PASSWORD=pg-geheim\nOPENBAO_SPIKE_SPLIT_WRITER_PASSWORD=oud-geheim\n")
     secrets.chmod(0o644)
     script = textwrap.dedent(recipe("spike-pseudo-split-run").partition("\n")[2])
+    edit = subprocess.run(
+        ["just", "--evaluate", "_secrets_edit"],  # noqa: S607 - just of the machine
+        cwd=REPO_ROOT, capture_output=True, text=True, check=True,
+    )  # fmt: skip
     values = {
         "{{_spike_cube_docker}}": ":",
+        "{{_secrets_edit}}": edit.stdout,
         "{{quote(spike_openbao_secrets)}}": str(secrets),
         '{{quote(justfile_directory() / ".data" / "openbao-spike")}}': str(logs),
     }

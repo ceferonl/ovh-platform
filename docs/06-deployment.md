@@ -30,7 +30,8 @@ The main stack in `deploy/opentofu/ovhcloud/` keeps its state in that bucket and
 - Flux, which installs External Secrets Operator from `deploy/gitops/clusters/ovhcloud/demo`.
 
 PostgreSQL runs **in-cluster** through the Bitnami Helm chart.
-The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
+The images come from `ghcr.io/srdp-hub` and `ghcr.io/ceferonl`, so you need no registry of your own.
+The `srdp-setup` Job and the hub come from `ghcr.io/ceferonl`, and [Tags and versions](#tags-and-versions) explains their tags.
 
 ## 1) Prepare the OVHcloud account
 
@@ -55,7 +56,7 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
 In the project `platform-demo`, the path B account holds only the storage and user actions of [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md).
 A fresh `just prod-bootstrap` without a project, or `just iceberg-spike-bucket`, fails on `user/create` there.
 The state bucket of that project no longer exists since #356.
-The [recovery test](#runbook-recovery-test) needs a state bucket and `~/.config/platform/ovhcloud-backend.hcl`, so it needs a new bucket first ([#422](https://github.com/ceferonl/polder/issues/422)).
+The [recovery test](#runbook-recovery-test) needs a state bucket, and [its runbook](#make-a-state-bucket-for-the-test) makes a temporary one.
 
 ## 2) Create the state bucket
 
@@ -276,6 +277,22 @@ This quota leaves room for a rollout and three Dagster runs with a memory limit 
 
 ## 7) Deploy with Helm (staged rollout)
 
+The `prod-*` recipes that upgrade the release `srdp` first apply the CRDs of the subcharts.
+Helm never updates a CRD that exists, and the middleware `no-encoded-slash` needs a field of the new Traefik CRD.
+
+Name the Let's Encrypt resolver in `global.certResolver`.
+If your `values-prod.yaml` has older Traefik keys, rename them before you deploy:
+
+| Old key | New key |
+|:---|:---|
+| `traefik.certResolver` | `global.certResolver` |
+| `traefik.service.type` | `traefik.service.spec.type` |
+| `traefik.service.loadBalancerSourceRanges` | `traefik.service.spec.loadBalancerSourceRanges` |
+| `traefik.ports.web.redirections` | `traefik.ports.web.http.redirections` |
+
+A release from before this change ignores `global.certResolver`.
+Deploy such an older release with the old values file, or it loses its Let's Encrypt certificates.
+
 ### A. Bring up Traefik only (to get the LB IP)
 
 ```bash
@@ -457,16 +474,6 @@ Do not leave it out when a change renames the DNS policy, such as the change to 
 Then run `just padc-hub-plan` without `-exclude`, with a hub account that has `iam/policy/edit`.
 You can run the recipe again after each failure.
 
-Two changes must come before the first `just padc-up stage` or `just padc-up prod`.
-
-1. Pin the leaf of the environment to a chart version that knows `ducklakeStorage.s3.keySecrets`.
-   Version `0.1.0-rc.9` does not know it.
-2. Remove the ExternalSecrets `srdp-ducklake-s3-writer` and `srdp-ducklake-s3-reader` from `deploy/gitops/srdp/ovhcloud/externalsecrets.yaml`.
-   Dev shares this file and needs both until its bucket switch (#388).
-
-The recipe waits until every ExternalSecret is ready.
-Stage and prod do not have the two paths of the shared keys, so without the second change the recipe fails at this wait.
-
 Do not run `just padc-up <env>` or `just padc-apply <env>` after a change of a resource name.
 The plan guard stops a plan that replaces a protected object, but these recipes can still apply false replacements of other types.
 Follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource) instead.
@@ -570,6 +577,8 @@ Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own s
 - It gives a warning and posts no comment when the pull request is still not mergeable after 15 minutes.
 - It then posts `atlantis plan` for dev and stage, `atlantis-prod plan` for prod, or both, as `github-actions[bot]`.
 - A change under `lakehouse/modules/` plans both servers.
+- Atlantis plans only the environments that `atlantis-nonprod.yaml` and `atlantis-prod.yaml` list.
+- `atlantis-nonprod.yaml` lists only dev, because stage does not exist yet (#134).
 - A change of `envs/<env>/DESTROY` plans the server of that environment.
 - A change in the hub or in the docs posts no comment.
 - The authz script on the hub lets `github-actions[bot]` run only `plan`.
@@ -592,6 +601,45 @@ Today only the maintainer and the Apps have write access.
 The workflow is live only after its merge to `main`, because `workflow_run` uses the workflow file of the default branch.
 The authz change is live after a hub apply.
 
+### Add an environment to Atlantis
+
+Stage is not in `atlantis-nonprod.yaml`, so a change of a module gives a plan for dev only (#544).
+Do these steps after `just padc-access stage` and `just padc-bootstrap stage`.
+They were not tested live, because stage does not exist yet.
+
+1. Make sure that `~/.config/platform/` holds `ovhcloud-stage.secrets` and `ovhcloud-stage-backend.hcl`.
+2. Add the key `stage` with `service_name` and `okms_id` to `TF_VAR_environments` in `~/.config/platform/ovhcloud-hub.secrets`.
+3. Make sure that no open pull request changes a `.tf` file, because the hub apply restarts Atlantis.
+4. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, and check that the plan creates `terraform_data.atlantis_env["nonprod/stage"]`.
+5. Run `just padc-hub-apply`.
+6. Add this project to `deploy/opentofu/ovhcloud/lakehouse/atlantis-nonprod.yaml` in a pull request.
+
+   ```yaml
+   - dir: deploy/opentofu/ovhcloud/lakehouse/envs/stage
+     workflow: stage
+     autoplan:
+       enabled: false
+       when_modified: ["*.tf", "../../modules/**/*.tf", "DESTROY"]
+   ```
+
+7. Add stage to `test_nonprod_projects_dev_only` in `tests/deploy/test_atlantis_repo_config.py`, and give the test a new name.
+8. Merge the pull request.
+
+The server already knows the workflow `stage`, so the hub code needs no change.
+Atlantis reads `atlantis-nonprod.yaml` from the branch of the pull request.
+Merge `main` into a branch that is older than a change of this file.
+
+Do not do step 6 before step 5.
+A listed environment without files on the VM gives a red check with this message:
+
+```text
+padc-run: environment stage is not set up on this Atlantis server. See "Add an environment to Atlantis" in docs/06-deployment.md.
+```
+
+The pull request shows only the fixed messages of `padc-run`.
+The output of `padc-tofu` and OpenTofu stays hidden, because it can hold output of the code of the pull request.
+A change of `padc-run` or `padc-tofu` is live on the VM only after `just padc-hub-apply`.
+
 ### Remove an environment
 
 **Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.
@@ -608,14 +656,10 @@ The recipe does these steps.
 8. It checks that `origin/main` and origin hold no open destroy of the environment.
    It copies the lake bucket to `~/.local/share/platform/lake-<env>-<UTC>/<bucket>/`, with the key of the bucket owner.
    It empties the bucket.
-   On dev, it does the same for the old bucket `ducklake_bucket`, with the writer key.
    It opens a pull request from `platform-deploy-agent` that adds `envs/<env>/DESTROY`.
 
-After the merge of the keys per service, run `just padc-apply dev` before the first `just padc-down dev`.
-Without that apply, step 8 fails after the drain, because the output `lake_bucket` does not exist.
-
 Each run of `just padc-down <env>` makes a new copy folder.
-Keep the folders of earlier runs, because an earlier run can already have emptied a bucket.
+Keep the folders of earlier runs, because an earlier run can already have emptied the bucket.
 
 Both `padc-down` and `padc-up` stop with a clear message when `git fetch origin main` fails.
 After step 8, the cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money.
@@ -763,6 +807,7 @@ Each stack sees only its own External Secrets token.
 The recipe `padd-apply` makes the subnet, the gateway, the cluster and Flux.
 For dev it also makes the network.
 It writes the secrets `integration/network`, `integration/postgres` and `integration/api-address` in Secret Manager.
+For dev, it also writes `integration/gateway-edge` and `integration/gateway-entry` for [the public entry of the gateway](#public-entry-of-the-gateway-on-dev).
 For dev, `integration/network` also has the key `ops-lb-ip`, which [the monitoring of dev](#pad-c-monitoring-on-dev) needs.
 No Kustomization reads that key yet.
 The Postgres CA has the key `ca-crt`, because the OVHcloud provider of External Secrets reads a dot in a key name as a path.
@@ -978,6 +1023,215 @@ The quota includes room for Gravitee.
 We computed that room from the requests and limits of chart `apim` 4.14.17.
 No test ran the Gravitee pods under this quota.
 
+### Public entry of the gateway on dev
+
+Only dev has a public entry for the gateway and the developer portal.
+The start page of dev shows the portal when dev pins a chart release that has the value `hub.portal.enabled` ([#531](https://github.com/ceferonl/polder/issues/531)).
+The [design](https://github.com/ceferonl/polder/blob/main/docs/specs/2026-12-25-issue-444-publieke-ingang-gateway-design.md) gives the reasons.
+
+On 2026-12-25, an upgrade of dev with this entry was tested through the public hosts.
+The [test note](https://github.com/ceferonl/polder/blob/main/docs/research/2026-12-25-issue-444-publieke-ingang-dev.md) gives the results and the parts that are not tested.
+
+A call passes these steps.
+
+1. DNS points `gateway.dev.hhs.demo-platform.eu` and `portal.dev.hhs.demo-platform.eu` to the public load balancer of dev.
+2. The public Traefik of the data cluster ends TLS with a certificate of Let's Encrypt.
+3. The public Traefik limits the calls of each client address.
+4. It calls NodePort 30445 of the integration nodes with mutual TLS (mTLS).
+5. The edge proxy `gateway-edge` sends the call to Gravitee over HTTP, inside the integration cluster.
+
+Both proxies refuse encoded characters in the path with `400 Bad Request` ([CVE-2025-66490](04-architecture.md#traefik)).
+The public Traefik refuses `%2F` with the middleware `no-encoded-slash` and the other six on its entrypoints, and `gateway-edge` refuses all seven on its entrypoints.
+
+| Host | Open |
+|:---|:---|
+| `gateway.dev.hhs.demo-platform.eu` | The gateway of Gravitee |
+| `portal.dev.hhs.demo-platform.eu` | The developer portal and its API under `/portal/` |
+
+The edge has no route for `/management`, `/_node` or the console.
+The edge removes `Cookie` on both hosts, and `Authorization` on the portal host.
+Thus you cannot sign in to the portal from the internet.
+Nobody on the internet can then guess the password of `admin`.
+The catalogue stays readable without a login, because both APIs are public.
+
+| Host | Average per client address | Burst |
+|:---|:---|:---|
+| Gateway | 120 calls per minute | 60 |
+| Portal | 20 calls per second | 100 |
+
+Above a limit, the public Traefik answers 429.
+
+The parts come from three places.
+
+- `just padd-apply dev` makes the certificates and writes the node addresses to Secret Manager.
+  It writes `integration/gateway-entry` for the data cluster and `integration/gateway-edge` for the integration cluster.
+- Flux installs the edge from `deploy/gitops/integration/gateway-edge`.
+- Flux adds the routes to HelmRelease `srdp` with the component `deploy/gitops/clusters/ovhcloud/dev/apps/integration-gateway`.
+
+The commands below use the kubeconfigs of both clusters.
+Run `just padc-use-kubeconfig dev` and `just padd-use-kubeconfig dev` first.
+
+#### If the certificate is `TRAEFIK DEFAULT CERT`
+
+At the first rollout, Traefik can ask Let's Encrypt for a certificate before the DNS names exist.
+Let's Encrypt then answers `NXDOMAIN`.
+After five failures for a host name in one hour, it refuses new requests with `rateLimited`.
+Traefik does not try again at a fixed time.
+This occurred on dev on 2026-12-25, and one restart was necessary.
+
+1. Show the issuer of the certificate of both hosts.
+   Continue only if a host shows `TRAEFIK DEFAULT CERT`.
+
+   ```bash
+   for h in gateway portal; do
+     openssl s_client -connect $h.dev.hhs.demo-platform.eu:443 -servername $h.dev.hhs.demo-platform.eu </dev/null 2>/dev/null |
+       openssl x509 -noout -issuer
+   done
+   ```
+
+2. Check that both host names resolve.
+   Each command must show an address.
+
+   ```bash
+   dig +short gateway.dev.hhs.demo-platform.eu
+   dig +short portal.dev.hhs.demo-platform.eu
+   ```
+
+3. Find the time after `retry after` in the log of Traefik.
+   If the command shows no line, go to step 5.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     logs deploy/srdp-traefik -c srdp-traefik | grep rateLimited
+   ```
+
+4. Wait until the latest of those times.
+5. Restart Traefik one time.
+   All public hosts of dev are unavailable for a short time.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp rollout restart deploy/srdp-traefik
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp rollout status deploy/srdp-traefik --timeout=5m
+   ```
+
+6. Wait one minute, and do step 1 again.
+   Both hosts must show `Let's Encrypt`.
+   If a host does not, read the ACME error in the log of Traefik.
+   Do not restart Traefik again before you know the cause.
+
+Traefik keeps the certificates in `acme.json` on the persistent volume `srdp-traefik`.
+On dev, both certificates were still in that file after the entry was removed.
+Never print that file, because it contains private keys.
+
+#### After a change of an integration node
+
+The autoscaler or an upgrade can give the integration cluster other node addresses.
+
+1. Run `just padd-apply dev`.
+2. Wait at most one hour, until External Secrets reads the new addresses.
+   To skip the wait, run this command.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     annotate externalsecrets.external-secrets.io integration-gateway-entry "force-sync=$(date +%s)" --overwrite
+   ```
+
+3. Check the addresses in the EndpointSlice.
+   A label on the Secret starts an upgrade of HelmRelease `srdp`.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     get endpointslices.discovery.k8s.io integration-gateway -o jsonpath='{.endpoints[*].addresses[*]}'
+   ```
+
+4. If the addresses are old, start the upgrade with this command.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     annotate helmreleases.helm.toolkit.fluxcd.io srdp "reconcile.fluxcd.io/requestedAt=$(date +%s)" --overwrite
+   ```
+
+#### Renew the certificates
+
+The server and client certificates are valid for one year.
+`just padd-apply dev` renews them only in the last 30 days.
+Nothing renews them automatically.
+[Issue #535](https://github.com/ceferonl/polder/issues/535) tracks an alert before the certificates expire.
+
+1. Run `just padd-apply dev` in the last 30 days.
+2. Refresh the two ExternalSecrets.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n gateway-edge \
+     annotate externalsecrets.external-secrets.io gateway-edge-tls "force-sync=$(date +%s)" --overwrite
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     annotate externalsecrets.external-secrets.io integration-gateway-client "force-sync=$(date +%s)" --overwrite
+   ```
+
+3. Check that `status.refreshTime` of both ExternalSecrets is new.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n gateway-edge \
+     get externalsecrets.external-secrets.io gateway-edge-tls -o jsonpath='{.status.refreshTime}'
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     get externalsecrets.external-secrets.io integration-gateway-client -o jsonpath='{.status.refreshTime}'
+   ```
+
+4. Restart the edge, because Traefik reads the certificate files when it starts.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n gateway-edge \
+     rollout restart daemonset/gateway-edge-traefik
+   ```
+
+#### After a destroy of the integration cluster
+
+`just padd-down dev` followed by `just padd-apply dev` gives the integration cluster a new CA.
+The data cluster reads the new certificates at most one hour later.
+Until then, the public entry can fail.
+
+1. Refresh the two ExternalSecrets in `srdp`.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     annotate externalsecrets.external-secrets.io integration-gateway-entry integration-gateway-client \
+     "force-sync=$(date +%s)" --overwrite
+   ```
+
+#### Troubleshoot the public entry
+
+First check that `https://api.dev.hhs.demo-platform.eu/persons` answers 401 without a token.
+A different result points to a fault in the public Traefik or the load balancer.
+
+| Symptom | Cause | Action |
+|:---|:---|:---|
+| The hosts do not resolve, or the EndpointSlice is missing | HelmRelease `srdp` did not upgrade | Check `.spec.suspend`, as described below |
+| 503 on both hosts | Traefik keeps the routes, but knows no node address | [Update the node addresses](#after-a-change-of-an-integration-node) |
+| 404 on a host | A route is absent, or the edge or Gravitee does not know the host or path | Check that the component `integration-gateway` is applied and `.spec.suspend` is not `true`. Then check the host and path |
+| 502 or 504 on both hosts, sometimes only on some calls | A node address is old, or the client certificate expired. With two nodes and one gone, only some calls fail | Update the node addresses, then [renew the certificates](#renew-the-certificates) |
+| 500 on both hosts | The public Traefik rejects the certificate of the edge | [Renew the certificates](#renew-the-certificates) |
+| `TRAEFIK DEFAULT CERT` on a host | Traefik asked Let's Encrypt before the DNS name existed | Restart the public Traefik one time |
+
+A suspended HelmRelease still shows `Ready=True`, but it gets no changes.
+Check `.spec.suspend` when the entry does not appear.
+
+```bash
+kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+  get helmreleases.helm.toolkit.fluxcd.io srdp -o jsonpath='{.spec.suspend}'
+```
+
+If the output is `true`, find out who suspended the release before you resume it.
+
+Restart the public Traefik with this command.
+
+```bash
+kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+  rollout restart deploy/srdp-traefik
+```
+
+If the certificate stays wrong, read the ACME error in the log of Traefik.
+Do not restart again, because Let's Encrypt limits failed requests for each host name.
+
 ### Kafka on dev
 
 Only dev has a managed Kafka.
@@ -1170,7 +1424,7 @@ These steps are not tested on dev.
 
    ```bash
    kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
-     delete secrets kafka-cdc-reader kafka-publisher kafka-lineage --ignore-not-found
+     delete secrets kafka-cdc-reader kafka-publisher kafka-lineage kafka-subscriber --ignore-not-found
    kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
      rollout restart deployment/srdp-dagster-user-deployments-hr
    ```
@@ -1269,6 +1523,8 @@ The files are in `deploy/gitops/srdp/`.
 The HelmChart `srdp` reads the chart from `oci://ghcr.io/ceferonl/charts` and checks its cosign signature.
 The HelmRelease `srdp` installs that HelmChart.
 The leaf `deploy/gitops/clusters/ovhcloud/<env>/apps` sets the chart version, the domain and the prefix.
+Flux replaces the CRDs of the chart on each upgrade, because the HelmRelease sets `upgrade.crds: CreateReplace`.
+A values patch of a leaf uses `global.certResolver` for the ACME resolver.
 Two external-dns releases create the DNS records, one for the ingress and one for Traefik.
 Each release has its own `txtOwnerId`.
 Each DNS record gets a TXT record with the owner, such as `extdns-a.<domain>`.
@@ -1318,11 +1574,11 @@ The first pass applies only the network and the cluster.
 The second pass reads the nodes of the cluster and saves a plan of the rest.
 Both passes apply a saved plan that the recipe checks first.
 The recipe stops when the plan creates an object that is already in the state.
-It also stops when the plan deletes anything in `module.storage` or `module.storage_per_service`, as part of a replace too.
+It also stops when the plan deletes anything in `module.storage_per_service`, as part of a replace too.
 Each recipe with the plan guard also stops when the plan deletes or replaces a protected object.
 The protected types are cluster, database, network, subnet, load balancer and bucket.
 `PROTECTED_TYPES` in `src/srdp/setup/plan_guard.py` is the list.
-Atlantis has the same guard, and the VM knows the second module only after a `just padc-hub-apply`.
+Atlantis has the same guard, and the VM knows `module.storage_per_service` only after a `just padc-hub-apply`.
 Only `just padc-s3-key-replace <env> <service>` can replace the S3 user of one service, as the [runbook for a leaked key](12-leaked-s3-key.md) describes.
 In a new environment the state holds no objects, so the first create goes on.
 The recipes `just padd-apply <env>` and `just padc-hub-apply` also apply a saved plan.
@@ -1853,7 +2109,7 @@ The code for monitoring on dev is ready ([#378](https://github.com/ceferonl/pold
 No cluster runs it yet.
 No leaf lists the component, and no Flux Kustomization applies the folder of `integration-dev`.
 The rollout waits for the live steps of [#388](https://github.com/ceferonl/polder/issues/388) on dev.
-Dev pins chart `0.1.0-rc.9`, which has the monitoring, and no leaf turns it on.
+Dev pins chart `0.1.0-rc.12`, which has the monitoring, and no leaf turns it on.
 The integration layer of [#105](https://github.com/ceferonl/polder/issues/105) is verified on `integration-dev`.
 Only offline tests cover this section.
 
@@ -2128,7 +2384,7 @@ You can run the recipe again.
 
 After three failed logins, OpenMetadata blocks the admin account for ten minutes.
 The recipe keeps trying, and the block ends by itself.
-Dev pins chart `0.1.0-rc.9`, whose image reads `OPENMETADATA_SENSOR_AUTOSTART` and starts the sensor stopped.
+Dev pins chart `0.1.0-rc.12`, whose image reads `OPENMETADATA_SENSOR_AUTOSTART` and starts the sensor stopped.
 The image of chart `0.1.0-rc.7` ignores that setting, so its sensor can cause this block before the setup.
 
 The upgrade from chart `0.1.0-rc.5` renames the code location and therefore the sensor.
@@ -2180,7 +2436,6 @@ The root module has these outputs.
 The module `deploy/opentofu/ovhcloud/lakehouse/modules/secrets` builds the data of the Postgres secrets of the environment.
 Secret `srdp/srdp-postgres` has the keys `password`, `username` and `host`.
 Secret `srdp/postgres-ca` has the key `ca.crt`.
-On dev, it also builds `srdp/srdp-ducklake-s3-writer` and `srdp/srdp-ducklake-s3-reader`, with the keys `key-id` and `secret`.
 The same module builds `srdp/srdp-chart-values` with the keys `postgres-host`, `postgres-port`, `s3-host`, `s3-region`, `ducklake-bucket`, `public-ip` and `subnet-cidr`.
 The `valuesFrom` of the HelmRelease `srdp` reads this secret (#131).
 OpenTofu does not write these secrets.
@@ -2227,12 +2482,18 @@ The recipe `just padc-s3-key-check <env>` measures which layers each key opens.
 It reads, lists and writes test objects with each key.
 It succeeds when all answers match the rights for five minutes, and it fails after 20 minutes.
 
-Dev uses the shared keys `srdp-ducklake-s3-writer` and `srdp-ducklake-s3-reader` until its bucket switch (#388).
-Until then, dev has the old module `storage` next to the new module.
-Before that switch, do not pin dev to a chart that knows `ducklakeStorage.s3.keySecrets`.
-Such a chart uses the new keys, and they do not open the old bucket.
-Stage and prod have only the new module.
-Offline tests cover the module and the recipes, and no live run exists yet.
+Dev, stage and prod use only this module.
+
+Dev switched to these keys on 2026-12-25, as an upgrade from chart `0.1.0-rc.9` to `0.1.0-rc.11`.
+The switch moved the data files to the new lake bucket.
+
+- The writers stood still from 11:14 to 11:29 UTC.
+- The copy held 1281 objects and 13552255 bytes, with equal checksums.
+- The 27 lake tables were equal before and after the switch.
+- The job `chain_job` of `hr` succeeded in run `f2836096-8ff5-4415-abcb-58e859e050be`.
+- `just padc-s3-key-check dev` passed after the switch.
+
+Stage and prod did not run live.
 
 The stacks on other clouds also load `values-padc.yaml`, and they keep one writer key and one reader key.
 There, `ducklakeStorage.s3.keySecrets` names the reader Secret for each app.
@@ -2256,7 +2517,7 @@ just prod-use-kubeconfig
 just prod-traefik-only
 just prod-get-values                    # note the LOAD_BALANCER_IP
 # → Update values-prod.yaml with LB IP in domain fields
-# → For the platform layer: set setup.image.tag in values-prod.yaml to the platform release tag
+# → Set setup.image.tag and hub.image.tag in values-prod.yaml to the platform release tag
 just prod-auth-only
 # → Create the Zitadel app and store its client in the srdp-oauth2-proxy Secret (step D)
 just prod-full
@@ -2281,8 +2542,13 @@ From v0.4.0, it also publishes the example project images (`cbs-example`, `srdp-
 Each image is scanned for critical vulnerabilities before it gets a version tag, signed with cosign through GitHub's OIDC identity, and carries a build provenance attestation and an SBOM.
 Each image gets its exact version as a tag, which never moves, and `latest` points at the newest stable release.
 Use `latest` for trying SRDP out, and pin the exact version (or the digest) in a deployment, so it only changes when you change it.
-The Helm chart pulls these images from `ghcr.io/srdp-hub` at its `appVersion`, which is the release version, and the Dagster webserver and daemon run the same `dagster-webserver` image.
+The Helm chart pulls `dagster-webserver`, `duckdb-ui` and the example project images from `ghcr.io/srdp-hub` at its `appVersion`, which is the release version.
+The Dagster webserver and daemon run the same `dagster-webserver` image.
+The chart does not take `hub` and `srdp-setup` from there.
+It pulls `platform-hub` and `srdp-platform-setup` from the project registry at the chart version, as [Tags and versions](#tags-and-versions) describes.
 `just docker-up-release <version>` starts Compose with the published images of that release, the example project images included, and `just docker-up` builds them all from source and tags them `dev`.
+With `just docker-up-release`, the hub is the upstream nginx image `ghcr.io/srdp-hub/hub`.
+That image shows the old start page and ignores the `HUB_*` variables.
 The images of your own project still come from your registry, which is set by `[deploy] registry` in `srdp.toml`.
 
 Check an image before you deploy it, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and the [GitHub CLI](https://cli.github.com/):
@@ -2300,7 +2566,7 @@ gh attestation verify oci://ghcr.io/srdp-hub/srdp-setup:<version> --repo srdp-hu
 ## Releasing the platform
 
 The platform has its own releases, apart from the SRDP releases.
-A release publishes ten project images and two Helm charts to `ghcr.io/ceferonl`.
+A release publishes eleven project images and two Helm charts to `ghcr.io/ceferonl`.
 The registry comes from `[deploy] project_registry` in `srdp.toml`.
 
 ### Tags and versions
@@ -2318,6 +2584,7 @@ The version after `platform-v` is the chart version and the platform version.
 The chart `appVersion` stays the SRDP version.
 The `srdp.image` helper renders the images of the chart's own templates, such as `api`, `hub` and `srdp-setup`.
 For these images, an image with `project: true` takes the chart version as its tag.
+The hub is such an image, with the name `platform-hub`.
 The other images of the helper take `appVersion` as their tag.
 Set `global.imageTag` to replace both defaults.
 An explicit `image.tag` of an image wins over `global.imageTag` and over both defaults.
@@ -2325,6 +2592,12 @@ An explicit `image.tag` of an image wins over `global.imageTag` and over both de
 The `srdp-setup` Job always runs the platform setup image, because the SRDP image does not know every key of `setup.databases`.
 The chart in a checkout has the SRDP version, and no project image exists with that version.
 Set `setup.image.tag` in `values-prod.yaml` to a published platform version before you run `just prod-auth-only` or `just prod-full`.
+
+The hub needs `hub.image.tag` for the same reason.
+Set it next to `setup.image.tag`.
+The image `platform-hub` exists from the first release after `0.1.0-rc.10`.
+Until that release exists, the hub pod of a `prod-*` deploy from a checkout cannot pull its image.
+A kind deploy builds and loads `platform-hub:dev`.
 
 The Dagster subchart does not use the helper and takes explicit tags from the `dagster` values, so `global.imageTag` does not reach it.
 
@@ -2339,6 +2612,7 @@ It publishes these artifacts:
 | OEAPI image | `ghcr.io/ceferonl/srdp-oeapi-api:<version>` |
 | HR dashboard image | `ghcr.io/ceferonl/srdp-hr-dashboard:<version>` |
 | Platform setup image | `ghcr.io/ceferonl/srdp-platform-setup:<version>` |
+| Start page image | `ghcr.io/ceferonl/platform-hub:<version>` |
 | Kafka Connect image with Debezium | `ghcr.io/ceferonl/kafka-connect:<version>` |
 | UC3 image | `ghcr.io/ceferonl/uc3:<version>` |
 | SOAP integration image | `ghcr.io/ceferonl/camel:<version>` |
@@ -2356,6 +2630,10 @@ The workflow runs these jobs in order:
 4. `chart` packages both charts with `helm package --version`, pushes them and signs them.
    It checks that both versions are free before the first push.
 5. `verify` pulls every image and both charts without a login, runs `cosign verify` and runs `helm show chart`.
+
+A new package on ghcr.io is private, so `verify` fails on the first release that has it.
+This applies to `platform-hub`.
+Set the visibility of the package to public once, then run the job again.
 
 The Dockerfiles build on `dhi.io`.
 The workflow logs in with the repository secrets `DHI_USERNAME` and `DHI_TOKEN`.
@@ -2393,10 +2671,12 @@ A custom `cbs-example` item in `values-prod.yaml` therefore has no effect.
 Keep `cbs-example` as the first item.
 Pad C adds its own layer, `values-padc.yaml`, for its environments.
 The files are part of the chart package.
-Pull the chart of the release to get the files that match it, then add them with `-f`:
+Pull the chart of the release to get the files that match it, then add them with `-f`.
+Apply the CRDs before the upgrade, because Helm never updates a CRD that exists:
 
 ```bash
 helm pull oci://ghcr.io/ceferonl/charts/srdp-chart --version <version> --untar
+helm show crds srdp-chart | kubectl apply --server-side --force-conflicts -f -
 helm upgrade --install srdp oci://ghcr.io/ceferonl/charts/srdp-chart \
   --version <version> --namespace srdp \
   -f srdp-chart/values-platform.yaml -f srdp-chart/values-hr.yaml
@@ -2422,9 +2702,11 @@ The Job `srdp-setup` runs at `just prod-auth-only`, before the four recipes.
 The Job uses the image `srdp-platform-setup`.
 Follow these steps in order.
 
-1. Set `setup.image.tag` in `values-prod.yaml` to the platform release tag, for example `0.1.0-rc.6`.
+1. Set `setup.image.tag` and `hub.image.tag` in `values-prod.yaml` to the platform release tag.
    Do this before `just prod-auth-only`.
-   The tag defaults to the SRDP version, which has no platform setup image.
+   Use a release after `0.1.0-rc.10`, because the releases up to that one have no `platform-hub`.
+   Both tags default to the SRDP version, which has no project images.
+   `values-prod.yaml` also overrides the released chart, so use the `<version>` of step 3.
 2. Run `just prod-traefik-only`, `just prod-auth-only` and the Zitadel app step, as the quick reference shows.
 3. Run `just prod-full-platform <version>`.
    The recipe installs the released chart with `values-prod.yaml`, `values-platform.yaml`, `values-hr.yaml` and `values-ovhcloud-hr.yaml`.
@@ -2535,7 +2817,8 @@ helm show chart oci://ghcr.io/ceferonl/charts/srdp-chart --version <version>
 helm show chart oci://ghcr.io/ceferonl/charts/integration-chart --version <version>
 ```
 
-A release `platform-v*` has the ten images and the two charts of [What the workflow publishes](#what-the-workflow-publishes).
+A release `platform-v*` has the eleven images and the two charts of [What the workflow publishes](#what-the-workflow-publishes).
+The image `platform-hub` exists from the first release after `0.1.0-rc.10`.
 The release `platform-v0.1.0-rc.7` has only `hr`, `srdp-oeapi-api`, `srdp-hr-dashboard`, `srdp-platform-setup` and `charts/srdp-chart`.
 A release `hhs-v*` has the images `hhs-hr`, `srdp-hhs-api`, `srdp-hhs-streamlit` and `srdp-hhs-setup`.
 Use the same `cosign verify` call for `charts/srdp-chart` and `charts/integration-chart`.
@@ -2641,26 +2924,23 @@ A versioned bucket keeps old object versions, and `tofu destroy` only deletes an
 ### What was tested
 
 The recovery test of [#383](https://github.com/ceferonl/polder/issues/383) ran on 2026-12-24 and 2026-12-25.
-It destroyed a cluster and its data bucket, and restored the platform in an empty environment.
+A second run for [#422](https://github.com/ceferonl/polder/issues/422) followed on 2026-12-25, with a backup of the nightly Job.
+Both runs destroyed a cluster and its data bucket, and restored the platform in an empty environment.
+Both used OVHcloud Managed Kubernetes Service in GRA11, with Kubernetes v1.36.6 and PostgreSQL 18.6 in the cluster.
+The backup was in OVHcloud Object Storage in region DE, and the Secrets were on the host of the operator.
 
-| Item | Value |
-|:---|:---|
-| Target | OVHcloud Managed Kubernetes Service in GRA11, Kubernetes v1.36.6, PostgreSQL 18.6 in the cluster |
-| Version | Chart `0.1.0-rc.7` with the platform layer and the HR layer |
-| Install | Fresh install, before the loss and at the restore |
-| Backup | OVHcloud Object Storage in region DE, and the Secrets on the host of the operator |
-| Data | Synthetic, 25 tables with 2189 rows, 38 data files and a dump of 4.9 MB |
-| Restore time | 15 min 36 s for the restore, and 18 min 12 s until the platform was usable |
-| Result | All 25 tables were equal to the backup, and the login, a new run and the OEAPI worked |
+| Item | First run (#383) | Second run (#422) |
+|:---|:---|:---|
+| Version, with the platform layer and the HR layer | Chart `0.1.0-rc.7` | Chart `0.1.0-rc.10` |
+| Install | Fresh install, before the loss and at the restore | Fresh install, before the loss and at the restore |
+| Backup made by | The recipe, by hand | The CronJob `srdp-offsite-backup` |
+| Synthetic data | 25 tables with 2189 rows, 38 data files, a dump of 4.9 MB | 25 tables with 2189 rows, 10 data files, a dump of 2.1 MB |
+| Restore | 15 min 36 s | 14 min 31 s |
+| Until the platform was usable | 18 min 12 s | 17 min 48 s |
+| Tables equal to the backup | All 25 | All 25 |
+| Login, new run and OEAPI | Worked | Worked |
 
-The run used the recipes from before #467.
-Since then, the recipes use the new modules.
-A local rehearsal with containers tested the probes, the load of the dump and the HR chain with these modules.
-No run on a cluster has tested the recipes with them.
-
-The [film of the test](#film-the-test) was tested against a fake login and API.
-The local rehearsal filmed it with the stands of a restore in containers and a real Dagster webserver.
-Nobody has tested the film on a cluster.
+The second run used the current recipes, and it made the [film of the test](#film-the-test).
 
 The restore time starts at `just restore-test-restore`.
 It does not include the time to find the loss, to decide, or to clean up the old cluster.
@@ -2672,8 +2952,7 @@ The test does not cover these cases:
 - The integration layer of path D.
 - Recovery to a point in time.
 - Kubernetes of another provider.
-- The nightly Job `srdp-offsite-backup` and a restore from its backup.
-  No run on a cluster has tested them, as [What was tested for the nightly backup](#what-was-tested-for-the-nightly-backup) describes.
+- A restore from an expired backup or from an old version of an object.
 
 ### Nightly backup outside the cluster
 
@@ -2751,9 +3030,10 @@ Without a new state bucket, the recipe does not work in that project.
        region: "<s3_region>"
    ```
 
-4. Use a platform release that contains [#422](https://github.com/ceferonl/polder/issues/422) for the chart and for `setup.image.tag`.
+4. Use a platform release that contains [#422](https://github.com/ceferonl/polder/issues/422) for the chart, for `setup.image.tag` and for `hub.image.tag`.
    The Job runs in the image `srdp-platform-setup`.
    The releases up to `0.1.0-rc.9` do not have the backup module.
+   The releases up to `0.1.0-rc.10` have no `platform-hub`.
 5. Deploy with `just prod-full-platform <version>`, or with `just prod-full` without the platform layer.
 6. Make sure that DuckLake has data files, because the Job fails on an empty data bucket.
 7. Start the first backup by hand.
@@ -2952,8 +3232,18 @@ Copy the old dumps to a place outside the cluster before a new platform runs on 
 
 #### What was tested for the nightly backup
 
-No run on a cluster has tested the nightly Job or a restore from its backup.
-Nobody has tested the restricted key, the versioning or the retention period at OVHcloud.
+A run on 2026-12-25 tested the Job and the bucket on OVHcloud, with chart `0.1.0-rc.10` as a fresh install.
+[What was tested](#what-was-tested) gives the versions.
+
+- The CronJob started the Job itself, on a test schedule of every 15 minutes.
+  The Job took 12 s for a dump of 2.1 MB and 10 data files of 0.1 MB.
+- The backup had the same data files as the data bucket, by name and size.
+- OVHcloud refused a read and a delete with the key of the writer, also for an old version.
+- After the writer replaced an object, the owner still read the old version.
+- OVHcloud gave back the two retention rules, with 14 days for backups and 14 days for old versions.
+
+Nobody has seen the bucket delete an old backup, because that takes at least 14 days.
+Nobody has tested the recipe `just prod-backup-bucket` itself, because the test uses the same module from its own root.
 
 These tests ran without a cluster and without OVHcloud:
 
@@ -2989,7 +3279,7 @@ Nobody has tested a restore with Lakekeeper and OpenFGA.
 On the test cluster, `just restore-test-lose` did step 1 and `just restore-test-restore` did steps 2 to 18.
 The recipe `just restore-test-check` did steps 19 and 20.
 Nobody has done them by hand on another cluster.
-That run used a backup from before the nightly Job, so nobody has restored from a folder of the nightly Job yet.
+The second run restored from a folder of the nightly Job.
 
 First protect the backups, because the bucket also deletes them during the recovery.
 Do one of these two actions before all other work:
@@ -3087,10 +3377,8 @@ Let's Encrypt gives 50 certificates per week for `demo-platform.eu`, for all env
 4. Make sure that the zone `stage.hhs.demo-platform.eu` holds only its own `NS` and `SOA` records.
 5. Make sure that the state bucket in `ovhcloud-backend.hcl` exists, because the test cluster keeps its state there.
 
-The state bucket of `platform-demo` no longer exists since #356.
-`just prod-bootstrap` cannot make a new one, because the path B account may not create a user in that project.
-The test therefore cannot start until an account with that right makes a state bucket.
-Issue [#422](https://github.com/ceferonl/polder/issues/422) needs a new run of this test, so it needs the bucket first.
+The project `platform-demo` has no permanent state bucket since #356.
+Make a temporary one with [Make a state bucket for the test](#make-a-state-bucket-for-the-test).
 
 | File | Keys |
 |:---|:---|
@@ -3105,6 +3393,50 @@ It stops when one of them is not correct.
 It does not check `ffmpeg`, `ffprobe` or `git`.
 The recipe `just restore-test-film` checks these three programs.
 
+#### Make a state bucket for the test
+
+The path B account may not create a user in `platform-demo`, so it cannot make the state bucket.
+The temporary client of the test has this right.
+These steps create that client first, and `just restore-test-up` then uses the same client.
+
+1. Create the client with the admin account.
+
+   ```bash
+   cfg="$HOME/.config/platform"
+   umask 077
+   (
+     set -euo pipefail
+     set -a; . "$cfg/ovhcloud-admin.secrets"; set +a
+     export TF_VAR_service_name="$(. "$cfg/ovhcloud.secrets"; echo "$TF_VAR_service_name")"
+     cd deploy/opentofu/ovhcloud/restore-test/access
+     tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-restore-test-access.tfstate"
+     tofu apply
+     printf 'RESTORE_TEST_CLIENT_ID=%q\nRESTORE_TEST_CLIENT_SECRET=%q\n' \
+       "$(tofu output -raw client_id)" "$(tofu output -raw client_secret)" > "$cfg/ovhcloud-restore-test.secrets"
+   )
+   ```
+
+2. Make a temporary `deploy/opentofu/ovhcloud/secrets.sh` that uses this client.
+   Git ignores the file, and it holds no values.
+   If the file is a symlink, delete the symlink first.
+
+   ```bash
+   cat > deploy/opentofu/ovhcloud/secrets.sh <<'EOF'
+   . "$HOME/.config/platform/ovhcloud.secrets"
+   . "$HOME/.config/platform/ovhcloud-restore-test.secrets"
+   export TF_VAR_service_name OVH_ENDPOINT=ovh-eu
+   export OVH_CLIENT_ID="$RESTORE_TEST_CLIENT_ID" OVH_CLIENT_SECRET="$RESTORE_TEST_CLIENT_SECRET"
+   EOF
+   ```
+
+3. Run `just prod-bootstrap`.
+   If it stops with `InvalidAccessKeyId` or `SignatureDoesNotMatch`, wait two minutes and run it again.
+   A new S3 key does not work immediately.
+4. Put the two `AWS_*` lines in `ovhcloud.secrets`, as [section 2](#2-create-the-state-bucket) describes.
+   The script there replaces lines, so add empty lines for the two keys first if they are absent.
+5. Make `ovhcloud-backend.hcl`, as [section 3](#3-configure-the-backend) describes.
+6. Delete `deploy/opentofu/ovhcloud/secrets.sh`.
+
 #### Run the test
 
 Run the recipes in this order.
@@ -3112,22 +3444,21 @@ Each recipe checks that the run is in the correct phase.
 The two film steps are optional, so `just restore-test-lose` does not wait for the film.
 Only one recipe can run at a time.
 
-| Step | Command | What it does | Time in the run |
+| Step | Command | What it does | Time in the second run |
 |:---|:---|:---|:---|
-| 1 | `just restore-test-up <version>` | Creates the temporary client, the backup bucket, the cluster and the DNS records. Installs the chart, runs the HR chain and checks the platform | 35 min in three attempts |
-| 2 | `just restore-test-backup` | Proves that the key of the nightly backup cannot read or delete. Records the state of all tables, waits for the next nightly Job, compares its backup with the data bucket and saves the Secrets | 138 s, with the old recipe that made the backup itself |
-| 3 | `just restore-test-film before` | [Films](#film-the-test) the platform before the loss. [Look at this part](#film-the-test) before step 4 | Not measured in the run |
-| 4 | `just restore-test-lose` | Changes data after the backup. Then it destroys the cluster and the data bucket | 361 s |
-| 5 | `just restore-test-restore` | Builds an empty cluster and restores the backup | 937 s |
-| 6 | `just restore-test-check` | Compares all tables with the backup, runs the HR chain, checks the OEAPI and the login, and writes the report | 159 s |
-| 7 | `just restore-test-film after` | [Films](#film-the-test) the restored platform and makes the video | Not measured in the run |
-| 8 | `just restore-test-down` | Removes everything and checks that nothing is left | 207 s |
+| 1 | `just restore-test-up <version>` | Creates the temporary client, the backup bucket, the cluster and the DNS records. Installs the chart, runs the HR chain and checks the platform | 1183 s |
+| 2 | `just restore-test-backup` | Proves that the key of the nightly backup cannot read or delete. Records the state of all tables, waits for the next nightly Job, compares its backup with the data bucket and saves the Secrets | 371 s, with a wait of 5 min for the Job |
+| 3 | `just restore-test-film before` | [Films](#film-the-test) the platform before the loss. [Look at this part](#film-the-test) before step 4 | 66 s |
+| 4 | `just restore-test-lose` | Changes data after the backup. Then it destroys the cluster and the data bucket | 366 s |
+| 5 | `just restore-test-restore` | Builds an empty cluster and restores the backup | 872 s |
+| 6 | `just restore-test-check` | Compares all tables with the backup, runs the HR chain, checks the OEAPI and the login, and writes the report | 200 s |
+| 7 | `just restore-test-film after` | [Films](#film-the-test) the restored platform and makes the video | 116 s |
+| 8 | `just restore-test-down` | Removes everything and checks that nothing is left | 260 s |
 
 On the test cluster, the CronJob `srdp-offsite-backup` starts every 15 minutes.
 The recipe `just restore-test-backup` stops the schedules and sensors of Dagster and starts no Job itself.
 It waits at most 30 minutes for a Job that starts after it recorded the tables.
 It stops when that Job fails, or when a data file in the backup differs in name or size from the data bucket.
-Nobody has run this version of the recipe on a cluster.
 
 The recipe `just restore-test-lose` also removes the old load balancer, volumes, gateway and private network.
 The restore needs this, because GRA11 has room for only one gateway and one load balancer.
@@ -3156,9 +3487,29 @@ The report and the logs stay after `just restore-test-down`.
 The saved Secrets in `~/.config/platform/restore-test/` do not stay.
 
 To see what fails without the Secrets of Zitadel, run `just restore-test-restore omit-zitadel-secrets` after step 4.
-This took 1560 s in the run.
+This took 1560 s in the first run.
 Then run steps 4 and 5 again.
-The second `just restore-test-lose` took 213 s, because it only destroys.
+In that run, the second `just restore-test-lose` took 213 s, because it only destroys.
+
+#### Remove the state bucket of the test
+
+The recipe `just restore-test-down` keeps the state bucket, because the bucket existed before the test.
+It removes the client that made the bucket.
+Do these steps after `just restore-test-down` when you made the bucket only for this test.
+
+1. Do steps 1 and 2 of [Make a state bucket for the test](#make-a-state-bucket-for-the-test) again.
+2. Make sure that the object `platform/restore-test.tfstate` has an empty list `resources`.
+   Make sure that the bucket has no other object.
+   If one of these is not true, stop, because the bucket still holds the state of a cluster.
+3. Delete all versions and delete markers in the bucket with the state key.
+4. In `deploy/opentofu/ovhcloud/bootstrap`, run `source ../secrets.sh`.
+5. Run `tofu plan -destroy -out=state.plan`.
+   Make sure that the plan destroys only the user, the key, the policy, the bucket and the suffix.
+6. Run `tofu apply state.plan`, and then delete `state.plan`.
+7. In `deploy/opentofu/ovhcloud/restore-test/access`, run `tofu destroy` with the admin account and the variables of step 1.
+8. Delete these files in `~/.config/platform/`: `ovhcloud-bootstrap.tfstate`, `ovhcloud-backend.hcl`, `ovhcloud-restore-test.secrets` and `ovhcloud-restore-test-access.tfstate`.
+   Delete their `.backup` files too.
+9. Delete the two `AWS_*` lines in `ovhcloud.secrets`, and delete `deploy/opentofu/ovhcloud/secrets.sh`.
 
 #### Film the test
 

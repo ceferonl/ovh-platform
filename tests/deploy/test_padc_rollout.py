@@ -19,8 +19,7 @@ STUBS = {
     "uv": 'echo "uv $* kubeconfig=$KUBECONFIG lake_secret=${PADC_LAKE_SECRET_ACCESS_KEY:+set}" >> "$LOG"\n'
     'case "$*" in *srdp.setup.padc_s3_keys*) env | grep ^PADC_LAKE_ > "$LOG.lake";; esac\n'
     'case "$*" in *"padc_destroy_pr open"*) echo https://github.com/example/demo/pull/7;; esac\n'
-    '[ -n "$FAIL_MODULE" ] && [ "${FAIL_BUCKET:-$PADC_LAKE_BUCKET}" = "$PADC_LAKE_BUCKET" ] && '
-    'case "$*" in *"$FAIL_MODULE"*) exit 1;; esac\n'
+    '[ -n "$FAIL_MODULE" ] && case "$*" in *"$FAIL_MODULE"*) exit 1;; esac\n'
     "exit 0\n",
     "git": 'echo "git $*" >> "$LOG"\n'
     'case "$1" in\nremote) echo https://github.com/example/demo.git;;\n'
@@ -209,11 +208,14 @@ def test_destroy_copies_to_dated_dir(rollout: Rollout) -> None:
     """The copy goes to ~/.local/share/platform/lake-stage-<UTC>/."""
     rollout.run("_padc-destroy")
     (line,) = [line for line in (rollout.root / "log").read_text().splitlines() if "padc_lake copy" in line]
-    assert re.search(rf"{re.escape(str(rollout.root))}/\.local/share/platform/lake-stage-\d{{8}}T\d{{6}}Z\b", line)
+    assert re.search(
+        rf"{re.escape(str(rollout.root))}/\.local/share/platform/lake-stage-\d{{8}}T\d{{6}}Z/value-of-lake_bucket\b",
+        line,
+    )
 
 
-def test_destroy_dev_copies_both_buckets(rollout: Rollout) -> None:
-    """On dev the old bucket follows the lake bucket, and the PR opens after both are empty."""
+def test_destroy_dev_copies_lake_bucket(rollout: Rollout) -> None:
+    """Dev copies and empties the lake bucket only, with the key of its owner."""
     (rollout.root / ".config" / "platform" / "ovhcloud-dev.secrets").write_text("TF_VAR_mesh_router=false\n")
     result = rollout.run("_padc-destroy", "dev")
     assert result.returncode == 0, result.stderr
@@ -222,29 +224,8 @@ def test_destroy_dev_copies_both_buckets(rollout: Rollout) -> None:
         tofu_output("dev", "s3_host"),
         tofu_output("dev", "s3_region"),
         *bucket_steps("dev", "lake_bucket", "lake_owner"),
-        *bucket_steps("dev", "ducklake_bucket", "ducklake_writer"),
         "module padc_destroy_pr open",
     ]
-    log = (rollout.root / "log").read_text().splitlines()
-    copies = [line.split("padc_lake copy ")[-1] for line in log if "padc_lake copy " in line]
-    first, second = (copy.split()[0] for copy in copies)
-    assert first.endswith("/value-of-lake_bucket")
-    assert second.endswith("/value-of-ducklake_bucket")
-    assert Path(first).parent == Path(second).parent
-
-
-@pytest.mark.parametrize("module", ["padc_lake copy", "padc_lake empty"])
-def test_destroy_dev_names_copy_on_2nd(rollout: Rollout, module: str) -> None:
-    """A failure on the old bucket of dev still says where the copies are."""
-    (rollout.root / ".config" / "platform" / "ovhcloud-dev.secrets").write_text("TF_VAR_mesh_router=false\n")
-    result = rollout.run("_padc-destroy", "dev", FAIL_MODULE=module, FAIL_BUCKET="value-of-ducklake_bucket")
-    assert result.returncode != 0
-    (hint,) = re.findall(r"complete copy of: (.*), in ", result.stderr)
-    copied = ["value-of-lake_bucket"]
-    if module == "padc_lake empty":
-        copied.append("value-of-ducklake_bucket")
-    assert hint.split() == copied
-    assert "module padc_destroy_pr open" not in rollout.calls
 
 
 def test_destroy_hides_lake_key(rollout: Rollout) -> None:

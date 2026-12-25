@@ -1,6 +1,9 @@
 # Global settings
 global:
   domain: "srdp.localhost"
+  # ACME certificate resolver of Traefik for every host, see values-prod.example.yaml.
+  # Empty serves the certificate from the Secret custom-ingress-cert.
+  certResolver: ""
   # Differs in production (db-postgresql-primary), see values-prod.example.yaml.
   postgresqlHost: "db-postgresql"
   # Port of the chart's own Postgres clients. Empty keeps 5432. Managed Postgres often listens elsewhere.
@@ -17,8 +20,8 @@ global:
   # repository below, a subchart value the chart cannot template. This
   # default must match srdp.toml, tests/deploy checks it.
   srdpRegistry: "ghcr.io/srdp-hub"
-  # Registry of the platform images SRDP publishes (dagster-webserver, duckdb-ui,
-  # hub). Images marked `platform: true` come from here.
+  # Registry of the platform images SRDP publishes (dagster-webserver,
+  # duckdb-ui). Images marked `platform: true` come from here.
   platformRegistry: "ghcr.io/srdp-hub"
   # Registry of the images this demo adds. Images marked `project: true` come from
   # here, with the chart version as tag.
@@ -76,15 +79,29 @@ traefik:
   ports:
     web:
       nodePort: 30080
+      http:
+        # Traefik allows every encoded character by default (CVE-2025-66490).
+        # The slash stays allowed here: the Middleware no-encoded-slash refuses it
+        # per route, because the Marquez UI needs %2F.
+        encodedCharacters: &encoded-characters
+          allowEncodedSlash: true
+          allowEncodedBackSlash: false
+          allowEncodedNullCharacter: false
+          allowEncodedSemicolon: false
+          allowEncodedPercent: false
+          allowEncodedQuestionMark: false
+          allowEncodedHash: false
     websecure:
       nodePort: 30443
+      http:
+        encodedCharacters: *encoded-characters
   # Only IngressRoutes with the class annotation srdp-traefik are served (ADR 0014).
   providers:
     kubernetesCRD:
       ingressClass: srdp-traefik
   # Same version as Compose (tested). Subchart images without a digest field are pinned by tag.
   image:
-    tag: "v3.6.2@sha256:aaf0f6185419a50c74651448c1a5bf4606bd2d2ddb7b8749eed505d55bf8b8ea"
+    tag: "v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09"
   # The subchart already runs Traefik as 65532 without capabilities. PSA's
   # restricted profile also asks for a seccomp profile.
   podSecurityContext:
@@ -1195,19 +1212,25 @@ duckdbUi:
     platform: true
     pullPolicy: IfNotPresent
 
-# Static hub landing page, served on the bare domain
+# Start page of the platform, served on the bare domain
 hub:
   enabled: true
+  # Name of the platform on the start page.
+  platformName: Dataplatform
+  # Link the developer portal on portal.<domain>.
+  # The portal runs outside this chart, so turn this on only when its public entry exists.
+  portal:
+    enabled: false
   resources:
     requests:
       cpu: 10m
-      memory: 32Mi
+      memory: 48Mi
     limits:
       cpu: 200m
-      memory: 64Mi
+      memory: 128Mi
   image:
-    repository: hub
-    platform: true
+    repository: platform-hub
+    project: true
     pullPolicy: IfNotPresent
 
 # Marquez (OpenLineage backend + UI); upstream images, not built by this repo

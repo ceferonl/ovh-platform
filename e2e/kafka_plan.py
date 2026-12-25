@@ -400,6 +400,26 @@ def version_change(log: str) -> tuple[str, str]:
     return change[1], change[2]
 
 
+def settled_upgrade(apply: RecipeRun, settle: RecipeRun) -> RecipeRun:
+    """Join the apply of an upgrade and the wait until the brokers run the new version.
+
+    Args:
+        apply: Result of `kafka-spike-apply`, with the plan.
+        settle: Result of `kafka-spike-settle`.
+
+    Returns:
+        The log and the start of the apply, with the end of the wait.
+
+    Raises:
+        PlatformCheckError: The wait started before the end of the apply, or was for another version.
+    """
+    _old, new = version_change(apply.log)
+    if settle.started_at < apply.ended_at or f"settled on {new}" not in plain_text(settle.log).splitlines():
+        msg = f"kafka-spike-settle is not of the upgrade to {new}, so run it after kafka-spike-apply"
+        raise PlatformCheckError(msg)
+    return apply.model_copy(update={"ended_at": settle.ended_at})
+
+
 def parse_fault(log: str, kind: str) -> Fault:
     """Read which broker a fault hit and when it was back.
 

@@ -8,6 +8,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import time
 import tomllib
@@ -26,8 +27,10 @@ from tests.deploy.chart_schemas import (
     offline_env,
     unpack_chart,
 )
+from tests.deploy.hub_env import hub_active
 from tests.deploy.test_compose_monitoring import ALLOY_CONFIG, redact_expressions
 
+from srdp.hub.config import HubSettings
 from srdp.resources.k8s import BASE_RUN_K8S_CONFIG
 from srdp.setup.bootstrap import DATABASE_WAIT_SECONDS, DatabaseTarget
 from srdp.setup.garage import GARAGE_WAIT_SECONDS
@@ -52,6 +55,7 @@ PADC_SCALARS = (
     "global.domain=dev.hhs.example.test",
 )
 CHART_VALUES_NAME = "srdp-chart-values"
+NO_SLASH = "srdp-no-encoded-slash@kubernetescrd"
 ICEBERG_FILES = ("values.yaml", "values-platform.yaml", "values-hr.yaml", "values-iceberg.yaml")
 ICEBERG_VALUES = (
     "lakekeeper.projectId=405432919381773573",
@@ -452,7 +456,6 @@ def test_the_justfile_registry_moves_every_srdp_image() -> None:
     platform = {i for i in manifest_images(manifests) if i.startswith(f"{PLATFORM_REGISTRY}/")}
     assert {i.rsplit("/", 1)[1].split(":")[0] for i in platform} >= {
         "duckdb-ui",
-        "hub",
         "dagster-webserver",
     }
     for name in ("marimo", "api", "streamlit", "srdp-setup"):
@@ -1128,7 +1131,7 @@ def test_postgres_exporter_needs_external_db() -> None:
 def test_monitoring_grafana_behind_login(local_monitoring: list[Manifest]) -> None:
     ingress = find(local_monitoring, "Ingress", "monitoring-grafana-ingress")
     middlewares = ingress["metadata"]["annotations"]["traefik.ingress.kubernetes.io/router.middlewares"]
-    assert middlewares == "srdp-oauth-errors@kubernetescrd,srdp-oauth-auth@kubernetescrd"
+    assert middlewares == f"{NO_SLASH},srdp-oauth-errors@kubernetescrd,srdp-oauth-auth@kubernetescrd"
     [rule] = ingress["spec"]["rules"]
     assert rule["host"] == "srdp.localhost"
     [path] = rule["http"]["paths"]
@@ -1875,7 +1878,7 @@ def test_gated_hosts_match_compose(local: list[Manifest]) -> None:
 
 
 PROJECT_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["project_registry"]
-OWN_REGISTRY_IMAGES = {"srdp-oeapi-api", "hr", "srdp-hr-dashboard", "srdp-platform-setup"}
+OWN_REGISTRY_IMAGES = {"srdp-oeapi-api", "hr", "srdp-hr-dashboard", "srdp-platform-setup", "platform-hub"}
 
 
 def chart_version() -> str:
@@ -1896,11 +1899,12 @@ def test_project_images_come_from_project_registry() -> None:
         f"{PROJECT_REGISTRY}/srdp-platform-setup:{chart_version()}",
         f"{PROJECT_REGISTRY}/hr:{chart_version()}",
         f"{PROJECT_REGISTRY}/hr:dev",
+        f"{PROJECT_REGISTRY}/platform-hub:{chart_version()}",
     }
     others = [i for i in images if image_name(i) not in OWN_REGISTRY_IMAGES]
     assert not [i for i in others if i.startswith(f"{PROJECT_REGISTRY}/")]
     srdp = {image_name(i) for i in others if i.startswith(f"{PLATFORM_REGISTRY}/")}
-    assert srdp >= {"dagster-webserver", "duckdb-ui", "hub", "cbs-example", "marimo"}
+    assert srdp >= {"dagster-webserver", "duckdb-ui", "cbs-example", "marimo"}
 
 
 def setup_image(*values_files: str, set_values: tuple[str, ...] = ()) -> str:
@@ -1933,6 +1937,13 @@ def test_kind_builds_and_loads_the_setup_image() -> None:
     assert "{{project_registry}}/srdp-platform-setup:dev" in recipe.split("kind load docker-image", 1)[1]
 
 
+def test_kind_builds_and_loads_the_hub_image() -> None:
+    """Kind never pulls, so the image of the start page is built and loaded."""
+    recipe = (REPO_ROOT / "Justfile").read_text().split("\nkind-load-images:", 1)[1].split("\n\n", 1)[0]
+    assert "docker build -t {{project_registry}}/platform-hub:dev -f services/hub/Dockerfile ." in recipe
+    assert "{{project_registry}}/platform-hub:dev" in recipe.split("kind load docker-image", 1)[1]
+
+
 def test_project_registry_matches_srdp_toml() -> None:
     """The chart default global.projectRegistry equals srdp.toml [deploy] project_registry."""
     values = yaml.safe_load((CHART_DIR / "values.yaml").read_text())
@@ -1949,6 +1960,7 @@ def test_project_image_follows_global_image_tag() -> None:
         f"{PROJECT_REGISTRY}/srdp-hr-dashboard:dev",
         f"{PROJECT_REGISTRY}/srdp-platform-setup:dev",
         f"{PROJECT_REGISTRY}/hr:dev",
+        f"{PROJECT_REGISTRY}/platform-hub:dev",
     }
 
 
@@ -2018,8 +2030,9 @@ def test_packaged_chart_pins_platform_version(tmp_path: Path) -> None:
         f"{PROJECT_REGISTRY}/srdp-hr-dashboard:0.1.0-rc.1",
         f"{PROJECT_REGISTRY}/srdp-platform-setup:0.1.0-rc.1",
         f"{PROJECT_REGISTRY}/hr:0.1.0-rc.1",
+        f"{PROJECT_REGISTRY}/platform-hub:0.1.0-rc.1",
     }
-    assert f"{PLATFORM_REGISTRY}/hub:{chart_app_version()}" in images
+    assert f"{PLATFORM_REGISTRY}/duckdb-ui:{chart_app_version()}" in images
 
 
 PLATFORM = ("values.yaml", "values-platform.yaml", "values-hr.yaml")
@@ -2049,7 +2062,7 @@ def test_platform_layer_alone_has_no_hr() -> None:
     """values-platform.yaml turns on the OEAPI without a database, code location, job or dashboard of HR."""
     manifests = render("values.yaml", "values-platform.yaml")
     images = {image_name(i) for i in manifest_images(manifests)}
-    assert images & OWN_REGISTRY_IMAGES == {"srdp-oeapi-api", "srdp-platform-setup"}
+    assert images & OWN_REGISTRY_IMAGES == {"srdp-oeapi-api", "srdp-platform-setup", "platform-hub"}
     assert "OEAPI_ISSUER" in pod_env(manifests, "Deployment", "api")
     assert not {m["metadata"]["name"] for m in manifests} & {"hr-source-seed", "srdp-dagster-user-deployments-hr"}
 
@@ -2318,7 +2331,7 @@ def test_other_api_paths_keep_login() -> None:
     assert ingress["spec"]["ingressClassName"] == "srdp-traefik"
     assert [p["path"] for p in ingress["spec"]["rules"][0]["http"]["paths"]] == ["/"]
     middlewares = ingress["metadata"]["annotations"][MIDDLEWARES]
-    assert middlewares == "srdp-oauth-errors@kubernetescrd,srdp-oauth-auth-token@kubernetescrd"
+    assert middlewares == f"{NO_SLASH},srdp-oauth-errors@kubernetescrd,srdp-oauth-auth-token@kubernetescrd"
 
 
 def test_oeapi_route_serves_tls() -> None:
@@ -2326,7 +2339,7 @@ def test_oeapi_route_serves_tls() -> None:
     local_ingress = find(render(*PLATFORM), "Ingress", "api-oeapi-ingress")
     assert local_ingress["spec"]["ingressClassName"] == "srdp-traefik"
     assert local_ingress["spec"]["tls"] == [{"hosts": ["api.srdp.localhost"], "secretName": "custom-ingress-cert"}]
-    acme = find(render(*PLATFORM, set_values=("traefik.certResolver=le",)), "Ingress", "api-oeapi-ingress")
+    acme = find(render(*PLATFORM, set_values=("global.certResolver=le",)), "Ingress", "api-oeapi-ingress")
     assert acme["metadata"]["annotations"][CERT_RESOLVER] == "le"
     assert acme["spec"]["tls"] == [{"hosts": ["api.srdp.localhost"]}]
 
@@ -3363,6 +3376,92 @@ def test_padc_requests_fit_dev(padc: list[Manifest]) -> None:
     assert sum(memory_mib(r["memory"]) for r in main) <= DEV_MEMORY_MIB
 
 
+HUB_BASE = {"dagster", "marimo", "streamlit", "api", "duckdb", "marquez", "zitadel"}
+
+
+def hub_environment(manifests: list[Manifest]) -> dict[str, str]:
+    """Return the environment of the start page in the render."""
+    return {name: variable["value"] for name, variable in pod_env(manifests, "Deployment", "hub").items()}
+
+
+def test_hub_follows_the_enabled_apps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the default values the start page gets the domain and every app that is on."""
+    manifests = render("values.yaml")
+    environment = hub_environment(manifests)
+
+    assert hub_active(environment, monkeypatch) == HUB_BASE
+    assert environment["HUB_DOMAIN"] == yaml.safe_load((CHART_DIR / "values.yaml").read_text())["global"]["domain"]
+
+
+@pytest.mark.parametrize(
+    ("setting", "component"),
+    [("quarto.enabled=true", "quarto"), ("monitoring.enabled=true", "grafana"), ("hub.portal.enabled=true", "portal")],
+)
+def test_hub_shows_an_app_that_is_on(setting: str, component: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app that a value turns on is on the start page."""
+    environment = hub_environment(render("values.yaml", set_values=(setting,)))
+
+    assert hub_active(environment, monkeypatch) == HUB_BASE | {component}
+
+
+@pytest.mark.parametrize(
+    ("setting", "component"),
+    [
+        ("dagster.enabled=false", "dagster"),
+        ("marimo.enabled=false", "marimo"),
+        ("streamlit.enabled=false", "streamlit"),
+        ("api.enabled=false", "api"),
+        ("marquez.enabled=false", "marquez"),
+        ("duckdbUi.enabled=false", "duckdb"),
+    ],
+)
+def test_hub_hides_an_app_that_is_off(setting: str, component: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app that a value turns off is not on the start page."""
+    environment = hub_environment(render("values.yaml", set_values=(setting,)))
+
+    assert hub_active(environment, monkeypatch) == HUB_BASE - {component}
+
+
+def test_hub_portal_is_off_by_default() -> None:
+    """The chart cannot see the portal, so it is off until the operator says that it exists."""
+    assert hub_environment(render("values.yaml"))["HUB_COMPONENTS__PORTAL"] == "false"
+
+
+def test_hub_name_default_matches_the_code() -> None:
+    """The chart default of hub.platformName equals the default of the hub."""
+    values = yaml.safe_load((CHART_DIR / "values.yaml").read_text())
+
+    assert values["hub"]["platformName"] == HubSettings.model_fields["name"].default
+
+
+def test_hub_name_comes_from_the_values() -> None:
+    """hub.platformName sets the name on the page."""
+    manifests = render("values.yaml", set_values=("hub.platformName=Proef",))
+
+    assert hub_environment(manifests)["HUB_NAME"] == "Proef"
+
+
+def test_hub_is_ready_when_it_serves() -> None:
+    """The hub gets traffic only when it answers on the port of its Service."""
+    manifests = render("values.yaml")
+    container = find(manifests, "Deployment", "hub")["spec"]["template"]["spec"]["containers"][0]
+    port = find(manifests, "Service", "hub")["spec"]["ports"][0]["targetPort"]
+
+    assert container["readinessProbe"]["httpGet"] == {"path": "/", "port": port}
+
+
+def test_auth_only_stage_links_zitadel_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The auth stage of production runs no app, so the start page links the accounts only."""
+    # The example domain is a placeholder that the hub refuses.
+    manifests = render(
+        "values-prod.example.yaml",
+        set_values=("global.domain=example.test",),
+        extra_args=just_args("prod_auth_only_args"),
+    )
+
+    assert hub_active(hub_environment(manifests), monkeypatch) == {"zitadel"}
+
+
 PADC_KEY_SECRETS = {
     "api": "srdp-ducklake-s3-api",
     "duckdb-ui": "srdp-ducklake-s3-duckdb-ui",
@@ -3584,6 +3683,8 @@ def local_backup_cronjob() -> Manifest:
 
 def run_local_dump(work: Path, hostname: str = "pod-a", dumpall_exit: int = 0) -> subprocess.CompletedProcess[str]:
     """Run the rendered local dump script on `work/dumps`, with the clock at 2026-12-25 02:00:07."""
+    if sys.platform != "linux":
+        pytest.skip("the script runs in a Linux container and needs GNU date and timeout")
     [(_, spec)] = workload_pod_specs([local_backup_cronjob()])
     (work / "bin").mkdir(exist_ok=True)
     (work / "dumps").mkdir(exist_ok=True)
@@ -3696,3 +3797,66 @@ def test_local_retention_reaches_find(tmp_path: Path, setting: str | None, age: 
 def test_local_backup_never_overlaps() -> None:
     """The CronJob that dumps to the PVC runs one Job at a time."""
     assert local_backup_cronjob()["spec"]["concurrencyPolicy"] == "Forbid"
+
+
+def test_ingresses_refuse_encoded_slash() -> None:
+    """Every Ingress and IngressRoute refuses %2F first, except the Marquez UI."""
+    manifests = render(*PLATFORM, set_values=("monitoring.enabled=true", "quarto.enabled=true"))
+    first = {
+        m["metadata"]["name"]: m["metadata"].get("annotations", {}).get(MIDDLEWARES, "").split(",")[0]
+        for m in manifests
+        if m["kind"] == "Ingress"
+    }
+    assert {name for name, middleware in first.items() if middleware != NO_SLASH} == {"marquez-ingress"}
+    routes = [
+        (m["metadata"]["name"], route)
+        for m in manifests
+        if m["kind"] == "IngressRoute"
+        for route in m["spec"]["routes"]
+    ]
+    assert routes, "no IngressRoute in the render"
+    assert not [name for name, r in routes if r.get("middlewares", [None])[0] != {"name": "no-encoded-slash"}]
+    middleware = find(manifests, "Middleware", "no-encoded-slash")
+    assert middleware["spec"] == {"encodedCharacters": {"allowEncodedSlash": False}}
+
+
+@pytest.mark.parametrize("entrypoint", ["web", "websecure"])
+def test_chart_entrypoints_refuse_encoded(local: list[Manifest], entrypoint: str) -> None:
+    """The entrypoints refuse every encoded character but the slash, which the routes refuse."""
+    args = find(local, "Deployment", "srdp-traefik")["spec"]["template"]["spec"]["containers"][0]["args"]
+    prefix = f"--entryPoints.{entrypoint}.http.encodedCharacters.allowEncoded"
+    options = dict(a.removeprefix(prefix).split("=") for a in args if a.startswith(prefix))
+    assert options.pop("Slash") == "true"
+    assert options == dict.fromkeys(
+        ("BackSlash", "NullCharacter", "Semicolon", "Percent", "QuestionMark", "Hash"), "false"
+    )
+
+
+def test_old_cert_resolver_key_fails() -> None:
+    """The subchart schema refuses traefik.certResolver, so an old values file cannot lose its certificates."""
+    args = ["helm", "template", "srdp", str(CHART_DIR), "--set", "traefik.certResolver=le"]
+    # Without the Dagster schema, which refers to the internet.
+    args += ["--set", "dagster.enabled=false"]
+    # Fixed argv, no shell: every argument comes from this test module.
+    result = subprocess.run(args, capture_output=True, text=True, check=False)  # noqa: S603
+    assert result.returncode != 0
+    assert "certResolver" in result.stderr
+
+
+def test_traefik_crd_knows_encoded_chars() -> None:
+    """The Middleware CRD of the subchart has the field, or the API server drops it."""
+    args = ["helm", "show", "crds", str(CHART_DIR)]
+    # Fixed argv, no shell: every argument comes from this test module.
+    crds = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
+    assert "encodedCharacters:" in crds.stdout
+
+
+def test_helm_recipes_apply_traefik_crds() -> None:
+    """Helm never upgrades CRDs, so each deploy recipe applies them before the release."""
+    text = (REPO_ROOT / "Justfile").read_text()
+    recipes = [r for r in re.split(r"\n(?=\S)", text) if re.search(r"helm upgrade (--install )?srdp ", r)]
+    assert recipes
+    for recipe in recipes:
+        calls = re.search(r"_traefik-crds", recipe)
+        assert calls, recipe
+        assert calls.start() < re.search(r"helm upgrade (--install )?srdp ", recipe).start(), recipe

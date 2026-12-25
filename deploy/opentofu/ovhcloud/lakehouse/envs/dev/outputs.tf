@@ -64,41 +64,12 @@ output "kubeconfig" {
 
 output "s3_host" {
   description = "S3 endpoint without scheme, for ducklakeStorage.s3.endpoint."
-  value       = module.storage.s3_host
+  value       = module.storage_per_service.s3_host
 }
 
 output "s3_region" {
   description = "S3 region, for ducklakeStorage.s3.region."
-  value       = module.storage.s3_region
-}
-
-output "ducklake_bucket" {
-  description = "Bucket of the DuckLake data files, for ducklakeStorage.s3.bucket."
-  value       = module.storage.ducklake_bucket
-}
-
-output "ducklake_writer_access_key_id" {
-  description = "key-id in the Secret srdp-ducklake-s3-writer."
-  value       = module.storage.ducklake_writer_access_key_id
-  sensitive   = true
-}
-
-output "ducklake_writer_secret_access_key" {
-  description = "secret in the Secret srdp-ducklake-s3-writer."
-  value       = module.storage.ducklake_writer_secret_access_key
-  sensitive   = true
-}
-
-output "ducklake_reader_access_key_id" {
-  description = "key-id in the Secret srdp-ducklake-s3-reader."
-  value       = module.storage.ducklake_reader_access_key_id
-  sensitive   = true
-}
-
-output "ducklake_reader_secret_access_key" {
-  description = "secret in the Secret srdp-ducklake-s3-reader."
-  value       = module.storage.ducklake_reader_secret_access_key
-  sensitive   = true
+  value       = module.storage_per_service.s3_region
 }
 
 output "lake_bucket" {
