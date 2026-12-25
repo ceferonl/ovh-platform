@@ -2155,6 +2155,7 @@ class World:
         self.offsite_result = "Complete"
         self.offsite_manifest = True
         self.dump_body = DUMP_BODY
+        self.offsite_copy: Callable[[dict[str, bytes]], dict[str, bytes]] = dict
         self.on_dump: Callable[[], object] = lambda: None
         self.nightly_rights: set[str] = set()
 
@@ -2302,11 +2303,16 @@ class World:
             self.on_dump()
 
     def write_folder(self, started: datetime, source: LoggedStore) -> str:
-        """Write one backup folder with the key of the nightly Job, the manifest last, and return its prefix."""
+        """Write one backup folder with the key of the nightly Job, the manifest last, and return its prefix.
+
+        `offsite_copy` gives the data files that the Job copies, and the manifest describes that copy.
+        """
         stamp = f"{started:%Y%m%dT%H%M%SZ}"
         folder, dump = f"{stamp}-{len(self.offsite_jobs):08x}/", f"pg_dumpall-{stamp}.pgdump"
         digest = hashlib.sha256(self.dump_body).hexdigest()
-        lake = {key.removeprefix("restore-test/"): body for key, body in source.objects.items()}
+        prefix = "restore-test/"
+        found = {key.removeprefix(prefix): body for key, body in source.objects.items() if key.startswith(prefix)}
+        lake = self.offsite_copy(found)
         manifest = Manifest(
             started_at=started,
             finished_at=started,
@@ -4093,6 +4099,47 @@ def test_damaged_folder_stops_backup(ready: "rt_cluster.Context", world: World, 
         rt_backup.backup(ready)
     state = ready.store.load()
     assert (state.phase, state.backup_folder) == ("backup_started", "")
+
+
+@pytest.mark.parametrize(
+    ("copy", "message"),
+    [
+        (lambda lake: lake | {"gold/b.parquet": b"b"}, "1 data files differ .*first: gold/b.parquet"),
+        (lambda lake: {"gold/b.parquet": lake["gold/b.parquet"]}, "1 data files differ .*first: bronze/a.parquet"),
+        (lambda lake: lake | {"gold/c.parquet": b"c"}, "1 data files differ .*first: gold/c.parquet"),
+        (lambda _lake: {"other/x.parquet": b"x"}, "3 data files differ .*first: bronze/a.parquet"),
+    ],
+    ids=["size", "missing", "extra", "other-bucket"],
+)
+def test_job_with_other_files_stops_backup(
+    ready: "rt_cluster.Context", world: World, copy: Callable[[dict[str, bytes]], dict[str, bytes]], message: str
+) -> None:
+    """A Job that copies other files than the data bucket holds fails, also when its manifest fits its copy."""
+    world.offsite_copy = copy
+    with pytest.raises(rt_cluster.StepError, match=message):
+        rt_backup.backup(ready)
+    state = ready.store.load()
+    assert (state.phase, state.backup_folder) == ("backup_started", "")
+
+
+def test_object_outside_prefix_fails(ready: "rt_cluster.Context", world: World) -> None:
+    """An object that no backup holds stops the backup."""
+    world.stores["rt-lake"].objects["elsewhere/c.parquet"] = b"c"
+    with pytest.raises(rt_cluster.StepError, match=r"1 objects outside restore-test/ .*first: elsewhere/c\.parquet"):
+        rt_backup.backup(ready)
+    assert ready.store.load().backup_folder == ""
+
+
+def test_manifest_of_other_lake_stops(ready: "rt_cluster.Context", world: World) -> None:
+    """A manifest with another data path than the data bucket of the run stops the backup."""
+
+    def move() -> None:
+        world.data_path = "s3://other/restore-test/"
+
+    world.on_stand = move
+    with pytest.raises(rt_cluster.StepError, match="s3://other/restore-test/"):
+        rt_backup.backup(ready)
+    assert ready.store.load().backup_folder == ""
 
 
 def test_cut_dump_fails(ready: "rt_cluster.Context", world: World) -> None:

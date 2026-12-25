@@ -329,15 +329,48 @@ def _find_backup(store: Store, since: datetime) -> tuple[str, Manifest]:
     return newest, fresh[newest]
 
 
-def _take_backup(ctx: Context, store: Store, since: datetime) -> None:
+def _compare_lake(lake: Store, copied: Mapping[str, int]) -> None:
+    """Compare the data files of a backup with the data bucket, by key and size.
+
+    Args:
+        lake: The data bucket, which nothing writes to.
+        copied: The size of each data file in the backup, by its key below the folder of the lake.
+
+    Raises:
+        StepError: The data bucket holds an object outside the folder of the lake, or a data file differs.
+    """
+    sizes = lake.sizes("")
+    outside = sorted(key for key in sizes if not key.startswith(SOURCE_FOLDER))
+    if outside:
+        msg = f"{len(outside)} objects outside {SOURCE_FOLDER} are in no backup, first: {outside[0]}"
+        raise StepError(msg)
+    expected = {key.removeprefix(SOURCE_FOLDER): size for key, size in sizes.items()}
+    wrong = sorted(key for key in expected.keys() | copied.keys() if expected.get(key) != copied.get(key))
+    if wrong:
+        msg = f"{len(wrong)} data files differ between the data bucket and the backup, first: {wrong[0]}"
+        raise StepError(msg)
+
+
+def _take_backup(ctx: Context, store: Store, lake: Store, since: datetime) -> None:
     """Check the newest backup that started after a moment, and save its folder and sizes.
+
+    Args:
+        ctx: The context.
+        store: The backup bucket.
+        lake: The data bucket, which nothing writes to.
+        since: The moment.
 
     Raises:
         DumpError: The dump differs from the manifest or has no closing line.
-        StepError: There is no such backup, or its data files have another size than in the manifest.
+        StepError: There is no such backup, or it differs from its manifest or from the data bucket.
     """
     folder, manifest = _find_backup(store, since)
-    state = ctx.store.load().model_copy(
+    before = ctx.store.load()
+    expected = lake_path(before.lake_bucket, LAKE_PREFIX)
+    if manifest.data_path != expected:
+        msg = f"backup {folder} is of {manifest.data_path} instead of {expected}"
+        raise StepError(msg)
+    state = before.model_copy(
         update={
             "backup_folder": folder,
             "dump_name": manifest.dump_name,
@@ -352,6 +385,8 @@ def _take_backup(ctx: Context, store: Store, since: datetime) -> None:
     if not is_complete(body[-TAIL_BYTES:].decode(errors="replace")):
         msg = f"dump {manifest.dump_name} has no closing line"
         raise DumpError(msg)
+    prefix = f"{folder}{LAKE_FOLDER}"
+    _compare_lake(lake, {key.removeprefix(prefix): size for key, size in store.sizes(prefix).items()})
     ctx.store.save(state.model_copy(update={"stamps": state.stamps | {"backup_dump": manifest.started_at}}))
     logger.info(
         "Backup %s holds a dump of %d bytes and %d data files of %d bytes.",
@@ -374,7 +409,7 @@ def _save_secrets(ctx: Context) -> None:
     logger.info("Saved %d Secrets.", len(saved))
 
 
-def _back_up(ctx: Context, store: Store) -> None:
+def _back_up(ctx: Context, store: Store, lake: Store) -> None:
     """Take T1, wait for a backup of the off-site CronJob, and save the Secrets.
 
     Raises:
@@ -386,7 +421,7 @@ def _back_up(ctx: Context, store: Store) -> None:
     stand = take_stand(ctx)
     write_private(ctx.state_dir / T1_FILE, stand.model_dump_json(indent=2))
     _wait_for_offsite(ctx, stand.taken_at)
-    _take_backup(ctx, store, stand.taken_at)
+    _take_backup(ctx, store, lake, stand.taken_at)
     late = sorted(read_runs(ctx) - before)
     if late:
         msg = f"runs started during the backup: {', '.join(late)}"
@@ -421,7 +456,7 @@ def backup(ctx: Context) -> None:
     try:
         stop_all(ctx)
         quiet(ctx)
-        _back_up(ctx, store)
+        _back_up(ctx, store, ctx.effects.open_store(lake))
     finally:
         start(ctx, running)
     stamp(ctx, "backup_ended")
