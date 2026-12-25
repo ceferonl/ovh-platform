@@ -4485,14 +4485,15 @@ _padc-destroy env:
 	pairs="lake_bucket:lake_owner"
 	# TODO(#388): the old bucket of dev goes with module.storage.
 	[ "$env" != dev ] || pairs="$pairs ducklake_bucket:ducklake_writer"
-	kept=""
+	copied="" kept=""
 	for pair in $pairs; do
 	  bucket=$(just _padc-tofu "$env" PLAN output -raw "${pair%:*}") || fail 2 copy "$kept"
 	  key_id=$(just _padc-tofu "$env" PLAN output -raw "${pair#*:}_access_key_id") || fail 2 copy "$kept"
 	  secret_key=$(just _padc-tofu "$env" PLAN output -raw "${pair#*:}_secret_access_key") || fail 2 copy "$kept"
 	  export PADC_LAKE_BUCKET="$bucket" PADC_LAKE_ENDPOINT="https://$s3_host" PADC_LAKE_REGION="$region" PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key"
 	  lake copy "$copy/$bucket" || fail 2 copy "$kept"
-	  kept="; the copy of each bucket is in $copy"
+	  copied="$copied $bucket"
+	  kept="; complete copy of:$copied, in $copy"
 	  lake empty || fail 3 empty "$kept"
 	done
 	unset bucket s3_host region key_id secret_key PADC_LAKE_BUCKET PADC_LAKE_ENDPOINT PADC_LAKE_REGION PADC_LAKE_ACCESS_KEY_ID PADC_LAKE_SECRET_ACCESS_KEY

@@ -231,7 +231,11 @@ def test_destroy_dev_names_copy_on_2nd(rollout: Rollout, module: str) -> None:
     (rollout.root / ".config" / "platform" / "ovhcloud-dev.secrets").write_text("TF_VAR_mesh_router=false\n")
     result = rollout.run("_padc-destroy", "dev", FAIL_MODULE=module, FAIL_BUCKET="value-of-ducklake_bucket")
     assert result.returncode != 0
-    assert "the copy of each bucket is in" in result.stderr
+    (hint,) = re.findall(r"complete copy of: (.*), in ", result.stderr)
+    copied = ["value-of-lake_bucket"]
+    if module == "padc_lake empty":
+        copied.append("value-of-ducklake_bucket")
+    assert hint.split() == copied
     assert "module padc_destroy_pr open" not in rollout.calls
 
 
@@ -267,7 +271,7 @@ def test_destroy_stops_at_failed_step(rollout: Rollout, module: str, done: int, 
     result = rollout.run("_padc-destroy", FAIL_MODULE=module)
     assert result.returncode != 0
     assert f"_padc-destroy: {step}" in result.stderr
-    assert ("the copy of each bucket is in" in result.stderr) is hint
+    assert ("complete copy of:" in result.stderr) is hint
     assert rollout.calls == DESTROY_STEPS[:done]
 
 
