@@ -839,7 +839,7 @@ Push niet tussen de commits van stap 3 en stap 6, zodat `authorization = false` 
 ### Terug naar DuckLake
 
 1. Pauzeer de schedule en wacht op de laatste run, zoals in [De keten met de hand draaien](#de-keten-met-de-hand-draaien).
-   Sla deze stap over als de laatste `just beelink-up` faalde, want `just beelink-run` weigert dan.
+   Sla deze stap over als `just beelink-run` weigert, zoals na een mislukte `just beelink-up`.
    Doe de stap in dat geval direct na stap 4.
 2. Start de stack zonder opties met `just beelink-up 9`.
 3. Controleer dat dit commando geen uitvoer geeft.
@@ -868,6 +868,84 @@ Deze onderdelen blijven achter en veranderen niets aan de stack op DuckLake:
 - Het volume `srdp-garage-data` bevat nog de bucket met de Iceberg-tabellen.
 
 De volgende start op Iceberg gebruikt ze opnieuw en begint dus met een gevuld lakehouse.
+
+## DuckLake en Iceberg vergelijken
+
+`just lake-parity` draait de HR-keten op beide formaten en vergelijkt Gold en Platinum.
+`docs/04-architecture.md` beschrijft de opzet onder "Comparing both formats".
+
+De run leegt het DuckLake-lakehouse van de stack.
+Zet het daarna terug met stap 10 en stap 11.
+De run mag niet over 00:00 UTC heen lopen, omdat de assets de datum van vandaag gebruiken.
+
+De stack moet al een keer op Iceberg zijn gestart, zoals in [De stack op Iceberg draaien](#de-stack-op-iceberg-draaien).
+Anders richt de vergelijking de server van Lakekeeper in zonder beheerder.
+Een latere start op Iceberg faalt dan.
+Dit volgt uit de code van `lakekeeper-init` en is niet gemeten.
+Geen commando in dit runbook toont die eerdere start.
+Weet je het niet zeker, doe dan eerst stap 1 tot en met 7 van die sectie en ga terug met [Terug naar DuckLake](#terug-naar-ducklake).
+
+De melding van zo'n mislukte start en de oorzaak staan onder [Lakekeeper is bootstrapped by another identity](../07-troubleshooting.md#lakekeeper-is-bootstrapped-by-another-identity).
+De herstelstappen daar gelden niet voor de Beelink, en voor de Beelink bestaat geen getest herstel.
+
+De vergelijking heeft het standaardprofiel `integratie` nodig, omdat de route over de CDC-topics Kafka leest.
+Draai `unset SRDP_STACK_PROFILE` en laat de variabele voor elke stap leeg.
+
+Doe deze stappen in een eigen worktree, in deze volgorde.
+Geeft een stap exitcode 75, rond dan eerst ander werk af en probeer de stap opnieuw.
+Faalt een van de stappen 5 tot en met 9 met een andere exitcode, ga dan direct naar stap 10.
+Dat geldt ook als stap 9 weigert.
+Begin voor een nieuwe poging na stap 11 weer bij stap 1.
+
+1. Start de gewone stack met `just beelink-up 9`.
+   `just beelink-run` werkt pas na een geslaagde start vanuit je worktree.
+2. Houd de lease vast met `just beelink-claim 240`.
+3. Pauzeer de schedule en wacht op de laatste run, zoals in [De keten met de hand draaien](#de-keten-met-de-hand-draaien).
+4. Zet `authorization = false` in `[setup.lakekeeper]` van `srdp.toml` en commit alleen die wijziging.
+   Push niet tussen deze commit en de commit van stap 10.
+5. Toon de profielen die al aanstaan, met het commando van stap 4 van [De stack op Iceberg draaien](#de-stack-op-iceberg-draaien).
+6. Start de stack met de overlay.
+   Zet de profielen uit stap 5 vóór `iceberg,s3`, met een komma ertussen.
+   Geef `--env LAKE_FORMAT=iceberg` niet mee, want de stack blijft op DuckLake.
+
+   ```bash
+   just beelink-up 9 --compose-file docker-compose.lake-compare.yml --env COMPOSE_PROFILES=iceberg,s3 --env SETUP_GARAGE_ENABLED=true
+   ```
+
+7. Controleer dat `docker logs srdp-lakekeeper-init` eindigt met `Warehouse 'lake-compare' is ready.`
+8. Vul een lege bron met `just beelink-run hr-seed init-if-empty`.
+   Draaide de stack hiervoor als `lakehouse`, draai dan `just beelink-run hr-seed reset` en daarna `just beelink-run hr-seed init`.
+   Wacht 60 seconden als deze stap de bron vulde, zodat Debezium de rijen in de CDC-topics zet.
+9. Vergelijk de formaten met `just beelink-run lake-parity`.
+10. Zet `authorization = true` terug en commit dat, ook als een eerdere stap faalde.
+11. Ga terug naar de gewone stack met de stappen van [Terug naar DuckLake](#terug-naar-ducklake).
+    Die stappen vullen het DuckLake-lakehouse opnieuw en geven de lease vrij.
+
+De uitkomsten van stap 9 betekenen het volgende.
+
+| Exitcode | Betekenis |
+|---|---|
+| 0 | Beide formaten geven dezelfde tabellen. |
+| 1 met `no lease`, `no successful beelink-up` of `containers outside the owner` in de melding | `just beelink-run` weigert, en er is niets gedraaid. |
+| 2 | Het recept weigert de stack en leegt niets. De melding noemt de oorzaak. |
+| 75 | Een andere worktree houdt de stack, en er is niets gedraaid. |
+| Een andere waarde, ook 1 zonder die melding | De vergelijking faalde, of de run stopte. Het lakehouse kan al leeg zijn. |
+
+Noemt de melding `containers outside the owner`, dan bestaat er een container van de stack uit een andere map dan de eigenaar-clone.
+`just beelink-status` toont zo'n container als `foreign container`.
+`just beelink-up` in stap 11 maakt de containers van de actieve diensten opnieuw vanuit de eigenaar-clone, maar controleert niet of er daarna nog zo'n container staat.
+Controleer dat na `just beelink-up` zelf met `just beelink-status`, want `just beelink-run` weigert zolang die er staat.
+
+Het recept toont het rapport en bewaart het in `.lighthouse/work/parity-<stempel>.md` van de eigenaar-clone.
+Het rapport noemt per route en per tabel het aantal rijen en het eerste verschil.
+De route over de CDC-topics leest elk event dat Kafka nog bewaart, dus die telt meer rijen.
+
+Na de terugweg blijven ook deze onderdelen achter, naast die van [Terug naar DuckLake](#terug-naar-ducklake):
+
+- Het warehouse `lake-compare` staat nog in de database `lakekeeper`, met zijn bestanden onder de prefix `lake-compare` in de bucket.
+- De image `hr-parity` staat nog op de host.
+- Het netwerk `srdp-lake-compare` kan blijven staan.
+- De rapporten staan nog in `.lighthouse/work/` van de eigenaar-clone.
 
 ## De stack openen vanaf de Mac
 

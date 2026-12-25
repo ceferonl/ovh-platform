@@ -48,6 +48,7 @@ ALLOWED_RECIPES = frozenset(
         "hr-contract-events",
         "hr-seed",
         "kafka",
+        "lake-parity",
         "openmetadata-env",
         "openmetadata-remove",
         "openmetadata-setup",

@@ -4,7 +4,10 @@
 
 Please do not report security vulnerabilities through public GitHub issues.
 
-Use [GitHub's private vulnerability reporting](https://github.com/srdp-hub/srdp/security/advisories/new) to open a security advisory. This keeps the disclosure confidential while we assess and address it.
+Use [GitHub's private vulnerability reporting](https://github.com/ceferonl/polder/security/advisories/new) to open a security advisory. This keeps the disclosure confidential while we assess and address it.
+
+This repository is a copy of [SRDP](https://github.com/srdp-hub/srdp).
+If the vulnerability is also in SRDP itself, [report it to SRDP](https://github.com/srdp-hub/srdp/security/advisories/new) as well.
 
 Include as much of the following as possible:
 
