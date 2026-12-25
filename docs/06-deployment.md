@@ -387,7 +387,14 @@ Pad C installs Flux and External Secrets on each cluster.
 Flux syncs the leaf `deploy/gitops/clusters/ovhcloud/<env>` with the Kustomizations `infra` and `apps`.
 The leaf holds a ClusterSecretStore that reads OVHcloud Secret Manager.
 The recipe `just padc-access <env>` creates the Secret Manager domain and the token for External Secrets.
-The recipe `just padc-secrets <env>` puts the generated platform secrets, the `okms_secrets` and `lake_service_secrets` outputs of OpenTofu, the DNS key, the Entra values of `srdp-entra` and the `dhi.io` login of `srdp-dhi-pull` in Secret Manager.
+The recipe `just padc-secrets <env>` puts these values in Secret Manager.
+
+- The generated platform secrets.
+- The outputs `okms_secrets` and `lake_service_secrets` of OpenTofu.
+- The DNS key.
+- The Entra values of `srdp-entra`.
+- The `dhi.io` login of `srdp-dhi-pull`.
+
 It keeps a generated value that already exists.
 It replaces the DNS key, the Entra values and the `dhi.io` login when the local files hold other data.
 The recipe `just padc-apply <env>` installs Flux and puts the token in the cluster.
@@ -2122,7 +2129,8 @@ It succeeds when all answers match the rights for five minutes, and it fails aft
 
 Dev uses the shared keys `srdp-ducklake-s3-writer` and `srdp-ducklake-s3-reader` until its bucket switch (#388).
 Until then, dev has the old module `storage` next to the new module.
-Do not pin dev to a chart that knows `ducklakeStorage.s3.keySecrets` before that switch, because the new keys do not open the old bucket.
+Before that switch, do not pin dev to a chart that knows `ducklakeStorage.s3.keySecrets`.
+Such a chart uses the new keys, and they do not open the old bucket.
 Stage and prod have only the new module.
 Offline tests cover the module and the recipes, and no live run exists yet.
 

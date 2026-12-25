@@ -27,6 +27,11 @@ Stage and prod get only the keys per service.
 - On dev, run `just padc-apply dev` one time before the first use of these recipes.
   It creates the S3 users per service.
 - Run `just padc-use-kubeconfig <env>` if `~/.config/platform/kubeconfig-padc-<env>.yaml` does not exist.
+- Make sure that `jq` is installed.
+- Make sure that `~/.config/platform/` holds the files that `just padc-secrets <env>` needs.
+  These are `ovhcloud-<env>.secrets`, `ovhcloud-padc-dns.secrets`, `entra.secrets`, `entra-user.secrets` and `dhi.secrets`.
+  `just padc-access <env>` writes the first file, and `just padc-hub-apply` writes the DNS file.
+  [Pad C: accounts per environment](06-deployment.md#pad-c-accounts-per-environment) describes the other files.
 - Never put the secret of a key in a chat, an issue, a log or a shell argument.
   The `key-id` is enough to find the service.
 
@@ -69,12 +74,15 @@ A key that can write can also change and delete the files of its layers.
 **Caution:** the service has no valid key from the apply until the restart of its pods.
 Active Dagster runs of `hr` or `cbs-example` fail when you replace the user of that service.
 
-1. Look for a key file of an earlier leak.
-   Run `ls -l ~/.config/platform/s3-old-key-<env>-<service>.json`.
-2. If this file exists and belongs to an earlier leak, move it to another name.
+1. Look for a key file of an earlier run.
+   Run `jq -r '."key-id"' ~/.config/platform/s3-old-key-<env>-<service>.json`.
+   If the file does not exist, go to step 3.
+2. Compare the output with the leaked `key-id`.
+   If they are the same, leave the file in place.
+   If they differ, the file belongs to an earlier leak, so move it to another name.
 3. Run `just padc-s3-key-replace <env> <service>`.
 4. If the recipe warns that the key file exists, follow [The key file exists](#the-key-file-exists).
-5. Wait until the recipe prints the command that measures the refusal.
+5. Wait until the recipe prints a command with `just padc-s3-key-check`.
 6. For `hr` or `cbs-example`, start the failed Dagster runs again.
 7. Go to [Measure the refusal](#measure-the-refusal).
 
@@ -95,19 +103,37 @@ To wait longer, set the variable `PADC_SYNC_TIMEOUT` to a number of seconds.
 ### The key file exists
 
 A key file can come from an earlier run of the same leak, or from an earlier leak.
-The recipe never overwrites it, and it prints a warning with the date of the file.
+The recipe never overwrites it, and it prints a warning.
+Compare the `key-id` in the file with the leaked `key-id`, as step 1 of [Replace the user](#replace-the-user) shows.
 
-If the date belongs to the current leak, let the recipe continue.
-If the file belongs to an earlier leak, the recipe does not save the newly leaked key.
-Do these steps then.
+If they are the same, let the recipe continue.
+If they differ, the recipe did not save the newly leaked key.
+Do these steps if the apply did not start yet.
 
-1. Stop the recipe with Ctrl-C, before the apply starts.
+1. Stop the recipe with Ctrl-C.
 2. Move the file to another name.
 3. Run the recipe again.
 
-If the apply already started, let the recipe finish.
-The recipe then has no copy of the leaked key.
-To measure the refusal, write the leaked key to a JSON file with mode 600 and the fields `key-id` and `secret`.
+Do these steps if the apply already started.
+
+1. Let the recipe finish.
+2. Do not run the `just padc-s3-key-check` command that the recipe prints.
+   **Caution:** that command tests the key of the earlier leak.
+   S3 refuses that key at once, also while the newly leaked key still works.
+3. Make an empty file with mode 600.
+   Run `install -m 600 /dev/null ~/.config/platform/s3-old-key-<env>-<service>-new.json`.
+4. Open this file in an editor.
+5. Write the leaked key as `{"key-id": "<key-id>", "secret": "<secret>"}`.
+   Copy the secret exactly, because a wrong secret also gives a refusal.
+6. Follow [Measure the refusal](#measure-the-refusal), and use this file in each step.
+   Run `just padc-s3-key-check <env> ~/.config/platform/s3-old-key-<env>-<service>-new.json`.
+7. Delete the new file after the refusal.
+   Run `rm ~/.config/platform/s3-old-key-<env>-<service>-new.json`.
+8. Delete the file of the earlier leak too.
+   Run `rm ~/.config/platform/s3-old-key-<env>-<service>.json`.
+
+If you do not have the leaked secret, you cannot measure the refusal.
+Check then in the OVHcloud console that no user has the leaked `key-id`.
 
 ### The recipe stops
 
@@ -135,26 +161,33 @@ The section "Recover a falsely deleted object" in [Pad C: public load balancer](
 A replaced user does not close the lake at once.
 Measure until S3 refuses the leaked key.
 
-1. Run `just padc-s3-key-check <env> ~/.config/platform/s3-old-key-<env>-<service>.json`.
+1. Make sure that the file holds the leaked `key-id`.
+   Run `jq -r '."key-id"' ~/.config/platform/s3-old-key-<env>-<service>.json`.
+   If the `key-id` differs, follow [The key file exists](#the-key-file-exists).
+2. Run `just padc-s3-key-check <env> ~/.config/platform/s3-old-key-<env>-<service>.json`.
    Use an absolute path, because a relative path starts at the root of the repository.
-2. Wait for the message `S3 refuses the old key`.
+3. Wait for the message `S3 refuses the old key`.
    The recipe waits at most 30 minutes.
-3. If the recipe fails, look in the OVHcloud console whether the old user is gone.
-   Then run the recipe again.
-4. Delete the key file after the refusal.
+4. If the recipe fails, look in the OVHcloud console for a user with the leaked `key-id`.
+   If that user exists, the leaked key stays valid, so delete that user in the console.
+   **Caution:** the new user of the service can have the same description.
+   Compare the `key-id`, and do not delete the new user.
+5. After a failure, run the recipe again.
+6. Delete the key file after the refusal.
    Run `rm ~/.config/platform/s3-old-key-<env>-<service>.json`.
 
-Do not skip step 4.
+Do not skip step 6.
 With this file in place, the recipe does not save the key of a next leak.
 
 Only HTTP 403 with the code `SignatureDoesNotMatch` counts as a refusal.
 The recipe needs three refusals in a row.
 A wrong secret in the file gives the same answer.
-Use the file that the recipe wrote, and do not edit it.
+Do not edit the file that the recipe wrote.
 
 To check the rights of all new keys, run `just padc-s3-key-check <env>` without a file.
 This check takes 5 to 20 minutes.
 It writes test objects in `<prefix>/<layer>/_s3_key_check/` and removes them at the end.
+The removal can add up to 10 minutes.
 
 ## Do not only revoke the credential
 
@@ -176,7 +209,8 @@ The measurements are in the notes of [spike #164](research/2026-12-23-toegang-op
 
 An S3 key opens files, and small tables have no files.
 DuckLake keeps the rows of a small table in its catalog, which is a PostgreSQL database.
-In a local test with DuckDB 2.0.0, a table of 10 rows had no file, and a table of 11 rows had one.
+In a local test with DuckDB 2.0.0, a table of 10 rows had no file.
+A table of 11 rows had one.
 
 - A leaked S3 key does not open the rows in the catalog.
 - A new S3 user does not protect these rows.

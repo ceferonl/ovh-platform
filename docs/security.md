@@ -166,7 +166,8 @@ SRDP applies this to what an image contains, who runs it, what it can change and
 - Docker Compose reads them from `.env`.
 - With S3 storage, the apps get a read-only key.
   Only Dagster and the setup service get the key that can write.
-- On path C, each service has its own S3 key that opens only its own layers.
+- The code of path C gives each service its own S3 key, which opens only its own layers.
+  Only offline tests cover this code.
   The key of `hr` opens all layers, because `hr` writes the whole chain and runs the lake maintenance.
   The key of `duckdb-ui` can read all layers.
   Dev uses the shared keys until its bucket switch (#388).
