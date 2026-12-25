@@ -407,10 +407,10 @@ def scaleway_sandbox(tmp_path: Path) -> dict[str, str]:
     return {**os.environ, "HOME": str(tmp_path), "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
 
 
-def run_recipe(tmp_path: Path, recipe: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def run_recipe(tmp_path: Path, recipe: str, env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
     """Run one recipe of the copied Justfile in tmp_path, without stdin."""
     return subprocess.run(  # noqa: S603
-        ["just", recipe],  # noqa: S607
+        ["just", recipe, *args],  # noqa: S607
         cwd=tmp_path,
         env=env,
         stdin=subprocess.DEVNULL,

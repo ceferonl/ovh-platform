@@ -172,14 +172,18 @@ for arg; do case "$previous" in -out|-keyout) : > "$arg" ;; esac; previous="$arg
 """
 
 
-@pytest.fixture
-def cluster(stubs: Stubs, tmp_path: Path) -> Stubs:
-    """Add a running lakehouse and stub answers for the integration layer."""
-    stub_dir = tmp_path / "bin"
+def add_integration_stubs(stub_dir: Path) -> None:
+    """Put the stubs of the integration layer in front of the stubs of the lakehouse."""
     for name, body in (("kubectl", KUBECTL), ("helm", HELM), ("uv", UV), ("tofu", TOFU)):
         (stub_dir / name).rename(stub_dir / f"{name}-lakehouse")
         write_stub(stub_dir / name, body)
     write_stub(stub_dir / "openssl", OPENSSL)
+
+
+@pytest.fixture
+def cluster(stubs: Stubs, tmp_path: Path) -> Stubs:
+    """Add a running lakehouse and stub answers for the integration layer."""
+    add_integration_stubs(tmp_path / "bin")
     kubeconfig_path(stubs).write_text(OUTPUTS["kubeconfig"])
     accounts = accounts_path(stubs)
     accounts.parent.mkdir()

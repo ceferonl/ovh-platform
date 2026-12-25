@@ -5046,7 +5046,10 @@ prod-uninstall:
 
 # ─── Scaleway lakehouse testrun (#349) ────────────────────────────────────────
 
-# Shell prelude of the Scaleway recipes: drop ambient credentials, read scaleway.secrets, set the paths, define write_backend.
+# Platform release of the Scaleway testrun, the same version as deploy/gitops/srdp/base/helmchart.yaml.
+scaleway_platform_version := "0.1.0-rc.11"
+
+# Shell prelude of the Scaleway recipes: drop ambient credentials, read scaleway.secrets, set the paths, define the shared checks and state functions.
 _scaleway_prelude := '''
 set -euo pipefail
 umask 077
@@ -5067,6 +5070,21 @@ stack=deploy/opentofu/scaleway
 boot_state="$cfg/scaleway-bootstrap.tfstate"
 backend="$cfg/scaleway-backend.hcl"
 kubeconfig_file="$cfg/kubeconfig-scaleway.yaml"
+accounts="$cfg/scaleway/zitadel-service-accounts-kind.secrets"
+integration_marker="$cfg/scaleway-integration.on"
+require_billing_alert() {
+  [ "${SRDP_BILLING_ALERT:-}" = set ] || { echo "billing alert missing: set SRDP_BILLING_ALERT=set in $secrets after the 200 euro alert exists" >&2; exit 1; }
+}
+# Flux reads the branch on origin, so the local commit must be pushed.
+require_pushed_head() {
+  local branch remote_ref remote_sha
+  branch="$(git branch --show-current)"
+  [ -n "$branch" ] || { echo "HEAD is detached, check out the branch that Flux must read" >&2; exit 1; }
+  # ls-remote asks origin itself. It runs outside a pipe, so pipefail cannot hide its exit code.
+  remote_ref="$(git ls-remote --exit-code origin "refs/heads/$branch")" || { echo "branch $branch is not on origin, run git push -u origin HEAD" >&2; exit 1; }
+  remote_sha="${remote_ref%%[[:space:]]*}"
+  [ "$(git rev-parse HEAD)" = "$remote_sha" ] || { echo "HEAD differs from $branch on origin, push first, because Flux reads the branch on origin" >&2; exit 1; }
+}
 # Write the S3 backend config of the stack from the bootstrap outputs. Each step returns 1 on failure, also inside an if.
 write_backend() {
   local bucket s3_region endpoint
@@ -5075,6 +5093,12 @@ write_backend() {
   endpoint="$(cd "$stack/bootstrap" && tofu output -raw s3_endpoint)" || return 1
   printf 'bucket = "%s"\nregion = "%s"\nendpoints = {\n  s3 = "%s"\n}\n' "$bucket" "$s3_region" "$endpoint" > "$backend" || return 1
   chmod 600 "$backend"
+}
+# Connect this worktree to the state of the bootstrap and of the stack. Each step returns 1 on failure, also inside an if.
+init_stack() {
+  (cd "$stack/bootstrap" && tofu init -input=false -reconfigure -backend-config="path=$boot_state") || return 1
+  write_backend || return 1
+  (cd "$stack" && tofu init -input=false -reconfigure -backend-config="$backend") || return 1
 }
 # Set the ACL of the Kubernetes API to the current operator IP, so a changed IP cannot block tofu or kubectl.
 # It runs only with a known IP and an ACL in the state. The targeted plan refreshes only the ACL, the cluster and the gateway IP.
@@ -5107,23 +5131,17 @@ export TF_VAR_project_id="$SCW_DEFAULT_PROJECT_ID" TF_VAR_tofu_access_key="$SCW_
 export TF_VAR_region="$region" TF_VAR_zone="$zone"
 TF_VAR_git_branch="$(git branch --show-current)"
 export TF_VAR_git_branch
+# Only the marker of scaleway-integration-up counts, not a value from scaleway.secrets or the shell.
+export TF_VAR_integration_enabled=false
+if [ -f "$integration_marker" ]; then TF_VAR_integration_enabled=true; fi
 '''
 
 # Scaleway testrun (#349): build the lakehouse in nl-ams as a fresh install, from the pushed branch. Needs SRDP_BILLING_ALERT=set in ~/.config/platform/scaleway.secrets.
 scaleway-up:
 	#!/usr/bin/env bash
 	{{_scaleway_prelude}}
-	if [ "${SRDP_BILLING_ALERT:-}" != set ]; then
-		echo "billing alert missing: set SRDP_BILLING_ALERT=set in $secrets after the 200 euro alert exists" >&2
-		exit 1
-	fi
-	# Flux reads the branch on origin, so the local commit must be pushed.
-	branch="$(git branch --show-current)"
-	[ -n "$branch" ] || { echo "HEAD is detached, check out the branch that Flux must read" >&2; exit 1; }
-	# ls-remote asks origin itself. It runs outside a pipe, so pipefail cannot hide its exit code.
-	remote_ref="$(git ls-remote --exit-code origin "refs/heads/$branch")" || { echo "branch $branch is not on origin, run git push -u origin HEAD" >&2; exit 1; }
-	remote_sha="${remote_ref%%[[:space:]]*}"
-	[ "$(git rev-parse HEAD)" = "$remote_sha" ] || { echo "HEAD differs from $branch on origin, push first, because Flux reads the branch on origin" >&2; exit 1; }
+	require_billing_alert
+	require_pushed_head
 	{{_scaleway_env}}
 	echo "== bootstrap: the state bucket"
 	(cd "$stack/bootstrap" && tofu init -input=false -reconfigure -backend-config="path=$boot_state" && tofu apply -input=false -auto-approve)
@@ -5193,6 +5211,47 @@ scaleway-up:
 	echo "kubernetes_version: $kubernetes_version"
 	echo "postgres_version: $postgres_version"
 	echo "flux2-sync revision: $revision"
+
+# Add the integration layer to a running Scaleway testrun: the nodes and logical WAL, then Kafka, Gravitee and the integration chart. A second run is safe
+scaleway-integration-up:
+	#!/usr/bin/env bash
+	{{_scaleway_prelude}}
+	require_billing_alert
+	if [ ! -s "$kubeconfig_file" ]; then echo "kubeconfig not found or empty, run 'just scaleway-up' first" >&2; exit 1; fi
+	require_pushed_head
+	{{_scaleway_env}}
+	export KUBECONFIG="$kubeconfig_file"
+	init_stack || { echo "cannot open the state of the stack, see the error above. Without a stack, run 'just scaleway-up' first" >&2; exit 1; }
+	# The kubeconfig can stay after scaleway-down, so the state decides. Without outputs in the state, only -json exits 1.
+	domain="$(cd "$stack" && tofu output -json domain | jq -er .)" || { echo "no domain in the state, run 'just scaleway-up' first" >&2; exit 1; }
+	# Every check that can fail before the paid apply comes first.
+	uv run python scripts/cluster_integration_secrets.py --check "$accounts" || { echo "nothing was changed: fix the error above and run the recipe again" >&2; exit 1; }
+	touch "$integration_marker"
+	export TF_VAR_integration_enabled=true
+	trap '[ "$?" = 0 ] || echo "scaleway-integration-up stopped. The extra nodes may be on and each node costs money: fix the error and run the recipe again, or run just scaleway-down" >&2' EXIT
+	update_acl
+	(cd "$stack" && tofu apply -input=false -auto-approve)
+	# Fills srdp-hr-source, srdp-gravitee and srdp-uc3, and keeps the keys that exist.
+	uv run --no-project python src/srdp/setup/local_secrets.py kind srdp
+	{{_self_just}} _cluster-integration-up "$kubeconfig_file" scaleway "$domain" "$accounts" "{{scaleway_platform_version}}"
+
+# Run the test set against the Scaleway testrun with profile lakehouse or integratie, see docs/demo/testset-cloudrun.md. It wipes the demo data.
+scaleway-testset profile="lakehouse":
+	#!/usr/bin/env bash
+	profile={{quote(profile)}}
+	case "$profile" in
+	  lakehouse|integratie) ;;
+	  *) echo "unknown profile '$profile', use lakehouse or integratie" >&2; exit 2 ;;
+	esac
+	{{_scaleway_prelude}}
+	if [ ! -s "$kubeconfig_file" ]; then echo "kubeconfig not found or empty, run 'just scaleway-up' first" >&2; exit 1; fi
+	operator_ip_optional=yes
+	{{_scaleway_env}}
+	init_stack || { echo "cannot open the state of the stack, see the error above. Without a stack, run 'just scaleway-up' first" >&2; exit 1; }
+	update_acl
+	# Without outputs in the state, -raw exits 0 with a warning on stdout, and -json exits 1.
+	domain="$(cd "$stack" && tofu output -json domain | jq -er .)" || { echo "no domain in the state, run 'just scaleway-up' first" >&2; exit 1; }
+	{{_self_just}} _cluster-testset "$kubeconfig_file" "$domain" "$profile" "$accounts"
 
 # Scaleway testrun (#349): remove SRDP from the cluster, destroy the stack and the bootstrap, then count what is left in the Project. Exits 1 on a leftover or a failed destroy.
 scaleway-down:

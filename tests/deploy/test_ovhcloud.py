@@ -499,6 +499,7 @@ SCALEWAY_ALLOWED_FILES = {
     "docs/demo/testrun-scaleway.md",
     "src/srdp/io/storage.py",
     "tests/deploy/test_integration_in_cluster.py",
+    "tests/deploy/test_justfile_scaleway_integration.py",
     "tests/deploy/test_kafka_profile_clouds.py",
     "tests/deploy/test_ovhcloud.py",
     "tests/deploy/test_scaleway.py",
