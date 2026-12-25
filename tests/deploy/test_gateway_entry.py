@@ -267,7 +267,7 @@ def test_gateway_entry_routes(tmp_path: Path) -> None:
         "external-dns.kubernetes.io/target": "api.dev.hhs.demo-platform.eu",
     }
     assert route["spec"]["entryPoints"] == ["websecure"]
-    assert route["spec"]["tls"] == {"certResolver": "le"}
+    assert route["spec"]["tls"] == {"certResolver": "le", "secretName": "integration-gateway-client"}
     backend = {"name": "integration-gateway", "port": 443, "scheme": "https", "serversTransport": "integration-gateway"}
     assert [(r["match"], r["middlewares"], r["services"]) for r in route["spec"]["routes"]] == [
         (
