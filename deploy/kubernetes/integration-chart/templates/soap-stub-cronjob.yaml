@@ -23,7 +23,11 @@ spec:
               image: {{ include "integration.image" (list . "soap-stub") }}
               args: ["send", "valid"]
               {{- include "integration.containerSecurityContext" . | nindent 14 }}
+              resources:
+                {{- toYaml .Values.soapStub.resources | nindent 16 }}
               env:
+                - name: JDK_JAVA_OPTIONS
+                  value: {{ .Values.soapStub.javaOpts | quote }}
                 - name: SOAP_ENDPOINT
                   value: http://camel-soap:8080/soap/contractmutatie
                 {{- include "integration.secretEnv" (list "SOAP_SENDER_KEYSTORE_PASSWORD" "integration-soap" "sender-keystore-password") | nindent 16 }}

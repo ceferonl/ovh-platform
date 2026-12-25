@@ -853,6 +853,43 @@ Set `TF_VAR_integration_api=false` in the secrets file, or remove the line.
 The recipes read that file, so an inline variable does not override it.
 Then run `just padc-apply <env>`.
 
+### Resource requests and limits of the integration layer
+
+Every container of the chart `integration-chart` has requests and limits for CPU and memory.
+The defaults are in `deploy/kubernetes/integration-chart/values.yaml`.
+Each component has its own key: `kafkaConnect`, `uc3`, `camelSoap`, `soapStub`, `kafkaVerify`, `uc3SftpReceiver` and `graviteeSetup`.
+
+- Change one value in your values file, for example `kafkaConnect.resources.limits.memory`.
+  With Flux, change it in git, because Flux reverts a live edit.
+  Set it in `spec.values` of the HelmRelease `integration`.
+  For dev, edit `deploy/gitops/clusters/ovhcloud/integration-dev/apps/integration-values.yaml`.
+- Change the `uc3` key to change `uc3-replay`, because both use its resources and heap.
+- Change `<component>.javaOpts` together with `<component>.resources.limits.memory`.
+  Keep the Java heap (`-Xmx`) at half of the limit or less.
+
+A namespace with a `ResourceQuota` on CPU and memory needs no `LimitRange` for the pods of this chart.
+For example, use this quota:
+
+```yaml
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: integration
+  namespace: integration
+spec:
+  hard:
+    requests.cpu: "2"
+    requests.memory: 4Gi
+    limits.cpu: "10"
+    limits.memory: 8Gi
+```
+
+The chart ran under this quota on kind 0.33.0 with Kubernetes 1.37.0, without Gravitee.
+The run was a fresh install, followed by a `helm upgrade` that raised the memory request of Camel.
+The quota includes room for Gravitee.
+We computed that room from the requests and limits of chart `apim` 4.14.17.
+No test ran the Gravitee pods under this quota.
+
 ### Kafka on dev
 
 Only dev has a managed Kafka.

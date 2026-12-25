@@ -20,6 +20,8 @@ spec:
         - name: camel-soap
           image: {{ include "integration.image" (list . "camel") }}
           {{- include "integration.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.camelSoap.resources | nindent 12 }}
           ports:
             - containerPort: 8080
           # soap-stub sends once and does not retry, so the Service must not route to a pod that still starts.
@@ -28,6 +30,8 @@ spec:
               port: 8080
             periodSeconds: 5
           env:
+            - name: JDK_JAVA_OPTIONS
+              value: {{ .Values.camelSoap.javaOpts | quote }}
             {{- include "integration.kafkaCamelEnv" "kafka-camel-soap" | nindent 12 }}
             {{- include "integration.secretEnv" (list "SOAP_TRUSTSTORE_PASSWORD" "integration-soap" "truststore-password") | nindent 12 }}
           volumeMounts:
