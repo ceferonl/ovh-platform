@@ -56,9 +56,12 @@ De Flux-sync van het datacluster ging met `kubectl patch` in plaats van met `jus
 
 Alle aanroepen in deze tabel gingen van buiten via de publieke Traefik.
 De aanroepen met een token of een wachtwoord, de beelden en de video kwamen pas nadat het certificaat geldig was, en controleerden dat certificaat.
-De andere controles liepen vóór dat moment en zonder controle van het certificaat (`curl -k`).
+De anonieme aanroepen, de limieten, de registratie, de lege EndpointSlice en de eerste controles van de paden liepen vóór dat moment en zonder controle van het certificaat (`curl -k`).
+De rij over het certificaat in de tabel controleerde het certificaat wel.
+Het zoeken naar `apim.example.com` in de geladen pagina's was een controle in de browser met een geldig certificaat.
 De controles van de paden naar `/management` met `..`, ook gecodeerd, zijn daarna herhaald met controle van het certificaat.
-Die herhaling gaf dezelfde aantallen, met op de portal 7 keer 400 en 3 keer 404, en op de gateway 10 keer 404.
+Die herhaling liep over 10 paden per host, meer dan de tabel toont.
+Zij gaf dezelfde aantallen, met op de portal 7 keer 400 en 3 keer 404, en op de gateway 10 keer 404.
 
 | Aanroep | Gemeten |
 |---|---|

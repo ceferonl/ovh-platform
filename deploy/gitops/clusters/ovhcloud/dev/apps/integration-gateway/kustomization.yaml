@@ -9,3 +9,4 @@ patches:
     target:
       kind: HelmRelease
       name: srdp
+  - path: srdp-hub.yaml

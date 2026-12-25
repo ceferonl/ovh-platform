@@ -982,7 +982,7 @@ No test ran the Gravitee pods under this quota.
 ### Public entry of the gateway on dev
 
 Only dev has a public entry for the gateway and the developer portal.
-The start page of dev shows the portal from the first chart release that has the value `hub.portal.enabled` ([#531](https://github.com/ceferonl/polder/issues/531)).
+The start page of dev shows the portal when dev pins a chart release that has the value `hub.portal.enabled` ([#531](https://github.com/ceferonl/polder/issues/531)).
 The [design](https://github.com/ceferonl/polder/blob/main/docs/specs/2026-12-25-issue-444-publieke-ingang-gateway-design.md) gives the reasons.
 
 On 2026-12-25, an upgrade of dev with this entry was tested through the public hosts.
