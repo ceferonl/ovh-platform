@@ -2513,12 +2513,12 @@ An account with separate actions needs these rights:
 - The actions to create, read and change a bucket.
 - `storage/object/bucket/lifecycle/get` and `storage/object/bucket/lifecycle/edit`.
 
-In the project `srdp-hhs-demo`, the account `srdp-hhs-demo-opentofu` does not have `user/create` or the two lifecycle actions.
+In the project `platform-demo`, the path B account does not have `user/create` or the two lifecycle actions.
 [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md) lists its rights.
 Use another account that has these rights.
 
 The recipe also needs the state bucket of sections 2 and 3.
-The state bucket of `srdp-hhs-demo` was removed in [#356](https://github.com/ceferonl/polder/issues/356).
+The state bucket of `platform-demo` was removed in [#356](https://github.com/ceferonl/polder/issues/356).
 Without a new state bucket, the recipe does not work in that project.
 
 #### Turn on the nightly backup
@@ -2992,6 +2992,8 @@ The same change then stops each later run of the recipe.
 
     - The state user `platform OpenTofu state` and the state bucket `platform-tfstate-<suffix>`.
       Before the rename of #356, their names were `srdp-hhs OpenTofu state` and `srdp-hhs-tfstate-<suffix>`.
+    - The users `platform backup` and `platform backup writer` and the bucket `platform-backup-<suffix>`.
+      This bucket holds the [nightly backups](#nightly-backup-outside-the-cluster) of the platform.
     - The integration cluster of dev, its network and its gateway.
       Their name is `platform-dev-integration`, or `srdp-hhs-dev-integration` before the rename of #356.
 

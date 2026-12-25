@@ -3415,7 +3415,7 @@ def test_state_key_is_not_shared() -> None:
     """No root in the repo uses the state key of the test, because `down` destroys all that this state holds."""
     texts = [path.read_text() for path in (REPO_ROOT / "deploy" / "opentofu").rglob("*.tf")]
     keys = {key for text in texts for key in re.findall(r'^\s*key\s*=\s*"([^"]+\.tfstate)"', text, re.MULTILINE)}
-    assert "platform/prod.tfstate" in keys
+    assert {"platform/prod.tfstate", "platform/backup.tfstate"} <= keys
     assert rt_cluster.STATE_KEY == "platform/restore-test.tfstate"
     assert rt_cluster.STATE_KEY not in keys
 
@@ -3450,13 +3450,18 @@ def test_runbook_names_what_to_delete() -> None:
 
 
 def test_runbook_names_what_to_keep() -> None:
-    """The manual cleanup names the state user, the state bucket and the cluster of dev as resources that stay."""
+    """The manual cleanup names the state, the nightly backups and the cluster of dev as resources that stay."""
     bootstrap = (REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "bootstrap" / "main.tf").read_text()
     (state_user,) = re.findall(r'description\s*=\s*"([^"]+)"', bootstrap)
     (state_bucket,) = re.findall(r'state_bucket\s*=\s*"([^"$]+)\$\{random_id', bootstrap)
-    _, keep = _cleanup_lists()
+    backup = OVHCLOUD_DIR / "backup"
+    (backup_bucket,) = re.findall(r'bucket_name\s*=\s*"([^"$]+)\$\{random_id', (backup / "main.tf").read_text())
+    backups = (*_backup_module_users(backup), f"{backup_bucket}<suffix>")
+    assert len(backups) == 3
+    delete, keep = _cleanup_lists()
     kept = (state_user, f"{state_bucket}<suffix>", "srdp-hhs OpenTofu state", "srdp-hhs-tfstate-<suffix>", *DEV_NAMES)
-    assert all(f"`{name}`" in keep for name in kept)
+    assert all(f"`{name}`" in keep for name in (*kept, *backups))
+    assert not any(f"`{name}`" in delete for name in backups)
 
 
 def test_access_uses_admin_only(ctx: "rt_cluster.Context", world: World) -> None:
