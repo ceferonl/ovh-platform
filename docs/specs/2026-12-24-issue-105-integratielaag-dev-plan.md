@@ -18,8 +18,8 @@ Lees ook `docs/research/2026-12-23-managed-kafka-ovhcloud.md` (vraag 2 en "Versc
 
 - Dit plan heeft twee delen. Deel 1 (Task 1 tot en met 17) is deze branch en eindigt met een PR met `Refs #105`. Deel 2 (Task 18 en 19) start op `main` na de merge van deel 1.
 - Flux van het integratiecluster volgt `main` (`pad-d/envs/dev/variables.tf:54-58`). De live uitrol gebeurt dus pas in deel 2, op de merge-commit van deel 1 (spec §8.2, r1-f12).
-- De releaseversie van deel 2 is `0.1.0-rc.8`, met tag `platform-v0.1.0-rc.8`, want `platform-v0.1.0-rc.7` bestaat al (#355). Deel 1 pint alleen de chart `integration-chart` op die versie.
-- De pin van `srdp-chart` blijft `0.1.0-rc.5` in elke leaf tot #356. Dit plan verandert die pin niet. Deel 2 start daarom pas als #356 dev op een `platform-v*`-chart heeft gezet.
+- De releaseversie van deel 2 is `0.1.0-rc.9`, met tag `platform-v0.1.0-rc.9`. De tag `platform-v0.1.0-rc.8` staat op `d5c1f10c`, maar zijn release-run stopte op de scan van `soap-stub` en publiceerde geen versie. Deel 1 pinde de chart `integration-chart` op `0.1.0-rc.8`, en deel 2 zet die pin op `0.1.0-rc.9`.
+- Deel 1 verandert de pin van `srdp-chart` niet. #490 zette hem op `0.1.0-rc.7`, en deel 2 zet hem na de release op `0.1.0-rc.9`.
 - Kafka: managed Kafka van OVHcloud, versie `4.3`, plan `production`, 3 nodes `b3-8` in `RBX`, op het privénetwerk van `pad-d/envs/dev`, in het project `var.integration_service_name` (D9-2, D9-11).
 - De IP-restrictie van Kafka is de CIDR van het gedeelde subnet. Geen `/32` van de Beelink.
 - `deletion_protection = false` op de Kafka-dienst, want `padd-kafka-down` verwijdert hem.
@@ -1280,13 +1280,12 @@ De PR van deel 1 gebruikt `Refs #105`, want de live criteria volgen in deel 2.
 
 Deel 2 start op `main` na de merge van deel 1, in een nieuwe worktree, met `/superpowers:executing-plans` op dit plan vanaf Task 18.
 
-### Task 18: Release `0.1.0-rc.8`
+### Task 18: Release `0.1.0-rc.9`
 
-Voorwaarde voor alles behalve de eerste opdracht van Step 0: #356 is gesloten en Flux op dev reconcilieert een `platform-v*`-chart van `srdp-chart`. De chart `0.1.0-rc.5` kent de publicatie `hr_cdc`, de database `gravitee` en de Kafka-instellingen van `hr` niet. Is #356 open, stop dan na die eerste opdracht en meld het op #105.
+Dev draait sinds #490 op een `platform-v*`-chart van `srdp-chart`, dus de voorwaarde op #356 is vervuld.
+De pin van `srdp-chart` in dev en alle stappen van Task 19 wachten op #493, volgens de richting op #105 van 25 december 2026.
 
-Let op de wachtcirkel. Deel 2 wacht op #356, en #356 staat geparkeerd achter #105. De merge van deel 1 is genoeg om #356 te starten. De blokkade van #356 door #105 kan na die merge dus weg.
-
-Flux volgt `main`. Pin na de tag `srdp-chart` in dev op `0.1.0-rc.8`, in een eigen PR. Flux haalt hem dan op, en de seed-hook `cdc-publication` faalt zonder de rol `hr_cdc` (Task 9). Daarom komen pad C en pad D vóór de tag.
+Flux volgt `main`. Pin na de tag `srdp-chart` in dev op `0.1.0-rc.9`, in een eigen PR. Flux haalt hem dan op, en de seed-hook `cdc-publication` faalt zonder de rol `hr_cdc` (Task 9). Daarom komen pad C en pad D vóór de tag.
 Gravitee komt uit de upstream-chart en installeert al bij de merge, vóór de database `gravitee` bestaat. Die install faalt, en Task 19 Step 3 herstelt hem.
 
 - [ ] **Step 0: Pas pad C en pad D toe, vóór de tag**
@@ -1302,11 +1301,17 @@ Een 403 in dat plan betekent dat het plan geen antwoord gaf. Je weet dan niet of
 Run daarna, op `main` en in deze volgorde: `just padc-apply dev`, `just padc-secrets dev`, `just padd-plan dev`, `just padd-secrets dev`, `just padc-oidc dev`.
 Expected: elke stap eindigt zonder fout. `padc-apply` maakt `hr_cdc`, `padd-plan` toont geen wijziging, en de OKMS-paden `integration/srdp-gravitee`, `integration/srdp-hr-cdc` en `integration/uc3-client` bestaan. Toont `padd-plan` wel een wijziging, draai dan eerst `just padd-apply dev`.
 
-- [ ] **Step 1: Tag de merge-commit**
+Step 0 is gedaan op 25 december 2026, met lege plannen van `padd-plan` en `padc-plan`.
 
-Run: `git fetch origin && git tag -l 'platform-v0.1.0-rc.8'`
+- [ ] **Step 1: Scan de Java-images en tag de merge-commit**
+
+De CI scant de images van de integratielaag pas in de release-run, en die run stopt op een kritieke CVE met een fix.
+Bouw daarom eerst `soap-stub`, `uc3` en `camel` met `docker build --load -f integration/<naam>/Dockerfile integration`, en scan elk image met `trivy image --severity CRITICAL --ignore-unfixed --ignorefile .trivyignore --exit-code 1`.
+Expected: geen enkele kritieke CVE.
+
+Run: `git fetch origin && git tag -l 'platform-v0.1.0-rc.9'`
 Expected: geen uitvoer. Bestaat de tag al, stop dan en stel de keuze voor een nieuwe versie met `lighthouse ask`.
-Run: `git tag -a platform-v0.1.0-rc.8 -m "Platform 0.1.0-rc.8" origin/main && git push origin platform-v0.1.0-rc.8`
+Run: `git tag -a platform-v0.1.0-rc.9 -m "Platform 0.1.0-rc.9" origin/main && git push origin platform-v0.1.0-rc.9`
 
 - [ ] **Step 2: Vraag de gebruiker de pakketten openbaar te zetten**
 
@@ -1333,13 +1338,13 @@ Expected: geen wijziging.
 - [ ] **Step 3: Wacht op Flux**
 
 Run: `flux --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml get helmreleases -n srdp`
-Expected: `srdp` is `Ready` op `0.1.0-rc.8`. De setup-hook heeft dan de database `gravitee` gemaakt, en de seed-hook de publicatie `hr_cdc`.
+Expected: `srdp` is `Ready` op `0.1.0-rc.9`. De setup-hook heeft dan de database `gravitee` gemaakt, en de seed-hook de publicatie `hr_cdc`.
 Is `srdp` niet `Ready`, draai dan `flux --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml reconcile helmrelease srdp -n srdp --force` en controleer opnieuw.
 Run: `flux --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml reconcile helmrelease gravitee -n integration --force`
 Run: `flux --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml reconcile helmrelease integration -n integration --force`
 Run: `flux --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml get helmreleases -n integration`
-Expected: `gravitee` en `integration` zijn `Ready`, met chart `integration-chart` `0.1.0-rc.8` en de revisie van de merge-commit.
-Is een release na de geforceerde reconcile niet `Ready`, lees dan `flux events` en de pods. Een fout in de code herstel je in een PR met een nieuwe versie `0.1.0-rc.9`, via Task 18.
+Expected: `gravitee` en `integration` zijn `Ready`, met chart `integration-chart` `0.1.0-rc.9` en de revisie van de merge-commit.
+Is een release na de geforceerde reconcile niet `Ready`, lees dan `flux events` en de pods. Een fout in de code herstel je in een PR met een nieuwe versie `0.1.0-rc.10`, via Task 18.
 
 - [ ] **Step 3a: Meet de eerste start van de management-API en de verbindingen**
 
