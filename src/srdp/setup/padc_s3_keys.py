@@ -30,6 +30,7 @@ from srdp.setup.padc_lake import (
     DeleteRequest,
     DeleteResponse,
     LakeSettings,
+    ObjectEntry,
     Page,
     make_client,
     read_settings,
@@ -45,6 +46,8 @@ REFUSALS_IN_A_ROW = 3
 CHECK_FOLDER = "_s3_key_check"
 CHECK_CONTENT = b"Test object of just padc-s3-key-check.\n"
 CLEAN_PASSES = 10
+CLEAN_WAIT_SECONDS = 5
+CLEAN_LIMIT_SECONDS = 600
 LAYERS = ("main", "bronze", "silver", "gold", "platinum", "quarantine")
 SECRET_PATH = "srdp/srdp-ducklake-s3-"  # noqa: S105  # path prefix, not a secret
 
@@ -228,16 +231,18 @@ def expected_outcomes(services: Mapping[str, Service]) -> dict[Probe, Outcome]:
 
 def result_line(probe: Probe, outcome: Outcome | None, expected: Outcome) -> str:
     """Return the outcome and the expectation of a probe as text."""
-    return f"{probe}: {outcome or 'no answer'}, expected {expected}"
+    return f"{probe}: {outcome or 'not measured'}, expected {expected}"
 
 
 def deviations(outcomes: Mapping[Probe, Outcome], expected: Mapping[Probe, Outcome]) -> list[str]:
-    """Return a text for each probe with another outcome than expected."""
-    return [
-        result_line(probe, outcomes.get(probe), outcome)
+    """Return a text for each measured outcome that is not as expected, and one for all missing outcomes."""
+    wrong = [
+        result_line(probe, outcomes[probe], outcome)
         for probe, outcome in expected.items()
-        if outcomes.get(probe) != outcome
+        if probe in outcomes and outcomes[probe] != outcome
     ]
+    missing = len(expected.keys() - outcomes.keys())
+    return [*wrong, f"{missing} combinations not measured"] if missing else wrong
 
 
 def check(
@@ -246,7 +251,7 @@ def check(
     """Repeat the round until every outcome is as expected for ``GOOD_SECONDS`` without a break.
 
     Args:
-        rounds: Runs one round and returns the outcome of each probe.
+        rounds: Runs one round and returns the outcome of each probe. A round without every probe is not good.
         expected: The expected outcome of each probe.
         clock: The clock.
 
@@ -254,26 +259,34 @@ def check(
         The outcomes of the last round.
 
     Raises:
-        RuntimeError: No good series within ``LIMIT_SECONDS``. The message names the deviations of the last bad round.
+        RuntimeError: No good series ended within ``LIMIT_SECONDS``. The message names the deviations of the last bad
+            round, and those of an incomplete last round.
     """
-    start = clock.now()
+    deadline = clock.now() + LIMIT_SECONDS
     good_since: float | None = None
     last_bad: list[str] = []
     while True:
         round_start = clock.now()
         outcomes = rounds()
+        round_end = clock.now()
         bad = deviations(outcomes, expected)
+        complete = expected.keys() <= outcomes.keys()
         if bad:
-            good_since, last_bad = None, bad
+            good_since = None
+            last_bad = bad if complete else last_bad
         elif good_since is None:
             # The series runs from the end of its first round to the start of its last round.
-            good_since = clock.now()
-        elif round_start - good_since >= GOOD_SECONDS:
+            good_since = round_end
+        elif round_start - good_since >= GOOD_SECONDS and round_end <= deadline:
             return outcomes
-        logger.info("%s of %s combinations are right", len(expected) - len(bad), len(expected))
-        if clock.now() - start >= LIMIT_SECONDS:
-            msg = f"no series of {GOOD_SECONDS} s with only good rounds within {LIMIT_SECONDS} s, last bad round: "
-            raise CheckError(msg + ("; ".join(last_bad) or "none"))
+        right = sum(outcomes.get(probe) == outcome for probe, outcome in expected.items())
+        logger.info("%s of %s combinations are right", right, len(expected))
+        if round_end + ROUND_SECONDS > deadline:
+            msg = f"no series of {GOOD_SECONDS} s with only good rounds within {LIMIT_SECONDS} s"
+            msg += f", last bad round: {'; '.join(last_bad) or 'none'}"
+            if not complete:
+                msg += f", incomplete last round: {'; '.join(bad)}"
+            raise CheckError(msg)
         clock.sleep(ROUND_SECONDS)
 
 
@@ -316,8 +329,11 @@ class LakeProbes:
         self._services = services
 
     @contextmanager
-    def objects(self) -> Generator[None]:
+    def objects(self, clock: Clock) -> Generator[None]:
         """Put one object of the owner in each layer, and empty every check folder at the end.
+
+        Args:
+            clock: The clock for the waits and the limit of the clean-up.
 
         Raises:
             CheckError: The owner cannot write an object, or objects stay after a block without an error.
@@ -329,14 +345,28 @@ class LakeProbes:
             yield
         finally:
             logger.info("Removing the test objects")
-            left = [folder for folder in map(self._folder, LAYERS) if not self._emptied(folder)]
+            left = self._clean(clock)
         if left:
             msg = f"test objects can remain in {', '.join(left)}, run the check again"
             raise CheckError(msg)
 
-    def run(self, probes: Iterable[Probe]) -> dict[Probe, Outcome]:
-        """Run one round and return the outcome of each probe."""
-        return {probe: outcome_of(lambda probe=probe: self._send(probe), str(probe)) for probe in probes}
+    def run(self, probes: Iterable[Probe], clock: Clock, deadline: float) -> dict[Probe, Outcome]:
+        """Run one round.
+
+        Args:
+            probes: The probes of the round.
+            clock: The clock.
+            deadline: The time on the clock after which no probe starts.
+
+        Returns:
+            The outcome of each probe that started.
+        """
+        outcomes: dict[Probe, Outcome] = {}
+        for probe in probes:
+            if clock.now() > deadline:
+                break
+            outcomes[probe] = outcome_of(partial(self._send, probe), str(probe))
+        return outcomes
 
     def _send(self, probe: Probe) -> None:
         client = self._services[probe.service]
@@ -366,21 +396,36 @@ class LakeProbes:
             # The cause can hold a key.
             raise CheckError(msg) from None
 
+    def _clean(self, clock: Clock) -> list[str]:
+        """Empty the check folders, and return the folders that are not known to be empty."""
+        deadline = clock.now() + CLEAN_LIMIT_SECONDS
+        left = [self._folder(layer) for layer in LAYERS]
+        for clean_pass in range(CLEAN_PASSES):
+            if clean_pass:
+                clock.sleep(CLEAN_WAIT_SECONDS)
+            left = [folder for folder in left if clock.now() > deadline or not self._emptied(folder)]
+            if not left or clock.now() > deadline:
+                break
+        if left:
+            logger.warning("objects can remain in %s", ", ".join(left))
+        return left
+
     def _emptied(self, folder: str) -> bool:
-        """Delete every object in the folder and return whether the folder is empty."""
+        """Delete the first page of objects in the folder and return whether the folder is empty after that."""
         try:
-            for _ in range(CLEAN_PASSES):
-                entries = self._owner.list_objects_v2(Bucket=self._bucket, Prefix=folder).get("Contents", [])
-                if not entries:
-                    return True
-                keys: DeleteRequest = {"Objects": [{"Key": entry["Key"]} for entry in entries], "Quiet": True}
-                self._owner.delete_objects(Bucket=self._bucket, Delete=keys)
+            entries = self._list(folder)
+            if not entries:
+                return True
+            keys: DeleteRequest = {"Objects": [{"Key": entry["Key"]} for entry in entries], "Quiet": True}
+            self._owner.delete_objects(Bucket=self._bucket, Delete=keys)
+            return not self._list(folder)
         except Exception as err:  # noqa: BLE001
-            # An error in one folder must not stop the other folders.
+            # The next pass tries this folder again, and an error must not stop the other folders.
             logger.warning("cannot empty %s: %s", folder, describe(err))
             return False
-        logger.warning("objects remain in %s", folder)
-        return False
+
+    def _list(self, folder: str) -> list[ObjectEntry]:
+        return self._owner.list_objects_v2(Bucket=self._bucket, Prefix=folder).get("Contents", [])
 
 
 def read_variable(environ: Mapping[str, str], suffix: str) -> str:
@@ -497,16 +542,18 @@ def run_check(environ: Mapping[str, str], connect: Connect, clock: Clock) -> Non
     expected = expected_outcomes(settings.services)
     last: dict[Probe, Outcome] = {}
 
-    def one_round() -> Mapping[Probe, Outcome]:
-        last.update(probes.run(expected))
+    def one_round(deadline: float) -> Mapping[Probe, Outcome]:
+        last.clear()
+        last.update(probes.run(expected, clock, deadline))
         return dict(last)
 
     try:
-        with probes.objects():
-            check(one_round, expected, clock)
+        with probes.objects(clock):
+            check(partial(one_round, clock.now() + LIMIT_SECONDS), expected, clock)
     finally:
-        for probe, outcome in last.items():
-            logger.info("%s", result_line(probe, outcome, expected[probe]))
+        # An interrupted round leaves no outcomes, so there is nothing to show then.
+        for probe, outcome in expected.items() if last else ():
+            logger.info("%s", result_line(probe, last.get(probe), outcome))
     logger.info("Every key opens only its own layers, for %s s", GOOD_SECONDS)
 
 

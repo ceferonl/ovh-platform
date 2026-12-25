@@ -293,7 +293,7 @@ def test_round_without_a_probe_is_bad() -> None:
     """A missing outcome is never good."""
     clock = FakeClock()
 
-    with pytest.raises(RuntimeError, match="cbs-example read silver"):
+    with pytest.raises(RuntimeError, match="1 combinations not measured"):
         check(lambda: {READ_MAIN: Outcome.ALLOWED}, EXPECTED, clock)
 
 
@@ -309,6 +309,37 @@ def test_check_stops_at_the_limit() -> None:
     assert clock.now() == LIMIT_SECONDS == 1200
     assert "cbs-example read silver: allowed, expected denied" in str(err.value)
     assert "read main" not in str(err.value)
+
+
+def test_series_past_the_limit_fails() -> None:
+    """Rounds of 5 s that are good from second 880 do not reach 300 s before the limit."""
+    clock = FakeClock()
+    starts: list[float] = []
+
+    def five_seconds() -> Mapping[Probe, Outcome]:
+        starts.append(clock.now())
+        clock.sleep(5)
+        return EXPECTED if starts[-1] >= 880 else EXPECTED | {READ_SILVER: Outcome.ALLOWED}
+
+    with pytest.raises(RuntimeError, match="cbs-example read silver: allowed"):
+        check(five_seconds, EXPECTED, clock)
+
+    assert max(starts) <= LIMIT_SECONDS
+    assert clock.now() <= LIMIT_SECONDS + 5
+
+
+def test_series_that_ends_past_the_limit_fails() -> None:
+    """A last round that starts before the limit and ends after it does not complete the series."""
+    clock = FakeClock()
+
+    def slow_at_the_end() -> Mapping[Probe, Outcome]:
+        start = clock.now()
+        clock.sleep(40 if start >= 1180 else 0)
+        return EXPECTED if start >= 870 else EXPECTED | {READ_SILVER: Outcome.ALLOWED}
+
+    clock.sleep(10)
+    with pytest.raises(RuntimeError, match="within 1200 s"):
+        check(slow_at_the_end, EXPECTED, clock)
 
 
 def test_old_key_needs_three_refusals_in_a_row() -> None:
@@ -447,6 +478,68 @@ def test_clean_up_goes_on_after_an_error() -> None:
 
     assert "dev/gold/" not in str(err.value)
     assert {key.split("/")[1] for key in s3.objects} == {"silver", "main"}
+
+
+@pytest.mark.usefixtures("environ")
+def test_hanging_round_stops_at_the_limit(caplog: pytest.LogCaptureFixture) -> None:
+    """A hang from second 1000 stops the round one request past the limit, and the log shows only that round."""
+    clock = FakeClock()
+
+    def hang(user: str, action: str, key: str) -> BaseException | None:
+        del action, key
+        if user == "owner" or clock.now() < 1000:
+            return None
+        clock.sleep(60)
+        return TimeoutError("read timeout")
+
+    s3 = FakeS3(extra={("api", "write", "gold")}, fail=hang)
+
+    with pytest.raises(SystemExit) as err:
+        main(["check"], s3.connect, clock)
+
+    assert clock.now() <= LIMIT_SECONDS + 60
+    assert s3.objects == {LAKE_FILE: b"rows"}
+    assert "last bad round: api write gold: allowed, expected denied" in str(err.value)
+    assert "110 combinations not measured" in str(err.value)
+    table = Counter(line.split(": ")[1].split(",")[0] for line in caplog.messages if ", expected " in line)
+    assert table == {"error": 4, "not measured": 110}
+
+
+@pytest.mark.parametrize("broken", ["list", "delete"])
+@pytest.mark.usefixtures("environ")
+def test_clean_up_survives_one_error(broken: str) -> None:
+    """One lost connection in the clean-up of a layer leaves no object and no failure."""
+    errors = [ConnectionError("reset")]
+
+    def fail(user: str, action: str, key: str) -> BaseException | None:
+        return errors.pop() if errors and (user, action) == ("owner", broken) and "/main/" in key else None
+
+    s3 = FakeS3(fail=fail)
+
+    main(["check"], s3.connect, FakeClock())
+
+    assert errors == []
+    assert s3.objects == {LAKE_FILE: b"rows"}
+
+
+@pytest.mark.usefixtures("environ")
+def test_hanging_clean_up_is_bounded() -> None:
+    """When S3 hangs in the clean-up, every layer gets a try and the end comes within eleven minutes."""
+    clock = FakeClock()
+    tried: set[str] = set()
+
+    def hang(user: str, action: str, key: str) -> BaseException | None:
+        if (user, action) != ("owner", "list"):
+            return None
+        tried.add(key)
+        clock.sleep(60)
+        return TimeoutError("read timeout")
+
+    with pytest.raises(SystemExit, match="dev/quarantine/_s3_key_check/"):
+        main(["check"], FakeS3(fail=hang).connect, clock)
+
+    assert tried == {f"dev/{layer}/_s3_key_check/" for layer in ALL_LAYERS}
+    assert clock.now() <= GOOD_SECONDS + 660
 
 
 @pytest.mark.usefixtures("environ")
