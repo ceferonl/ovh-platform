@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from tests.deploy.test_chart import CHART_DIR, CLASS_ANNOTATION, PADC_FILES, PADC_SCALARS, find, render
+from tests.deploy.test_chart import CHART_DIR, CLASS_ANNOTATION, PADC_FILES, PADC_SCALARS, containers, find, render
 from tests.deploy.test_integration_chart import (
     INTEGRATION_CHART,
     KAFKA_DEPLOYMENTS,
@@ -1616,6 +1616,19 @@ def test_dev_private_traefik_network_policy(tmp_path: Path) -> None:
     assert rule["ports"] == [{"protocol": "TCP", "port": "websecure"}]
     (container,) = deployment["spec"]["template"]["spec"]["containers"]
     assert "websecure" in {p["name"] for p in container["ports"]}
+
+
+def test_private_traefik_resources(tmp_path: Path) -> None:
+    """Every container of the private Traefik, shared and in dev, sets CPU and memory requests and limits."""
+    missing = [
+        f"{release_name}/{container['name']}: {kind}.{unit}"
+        for release_name, release in (("shared", private_release()), ("dev", dev_private_release()))
+        for container in containers(private_pod_spec(render_private_traefik(tmp_path, release)))
+        for kind in ("requests", "limits")
+        for unit in ("cpu", "memory")
+        if not (container.get("resources") or {}).get(kind, {}).get(unit)
+    ]
+    assert missing == []
 
 
 def test_dev_private_traefik_values_from() -> None:
