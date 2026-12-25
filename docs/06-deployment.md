@@ -2028,7 +2028,7 @@ All Flux Kustomizations of both clusters must also be `Ready`.
 
 Connect to Prometheus with `kubectl -n srdp port-forward svc/monitoring-prometheus 9090`.
 Run each query on `http://localhost:9090`.
-Each result must have the value 1.
+Each series in a result must have the value 1.
 
 | Query | Expected series |
 |:---|:---|
@@ -2040,6 +2040,8 @@ Each result must have the value 1.
 | `up{job="node"}` | one for each node of both clusters |
 | `up{job="kubelet"}` | one for each node of both clusters |
 | `up{job="cadvisor"}` | one for each node of both clusters |
+| `up{job="gravitee-gateway"}` | one, after the metrics of the gateway are on |
+| `up{job="uc3-camel"}` | one while [Kafka](#kafka-on-dev) is on, none while UC3 has 0 replicas |
 
 Then check the pods, the logs and the access.
 
