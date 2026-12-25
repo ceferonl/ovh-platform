@@ -156,6 +156,76 @@ def test_parallel_first_writes(iceberg_lake):
         assert [len(iceberg_lake.reader.table_versions(reader, "silver", table, 10)) for table in tables] == [1] * 4
 
 
+# Rights of the reader
+
+NEW_TABLE = "CREATE TABLE ducklake.silver.by_reader (id INTEGER)"
+NEW_SCHEMA = "CREATE SCHEMA ducklake.by_reader"
+# What the error of Lakekeeper names, and the error of Garage for a key that only reads.
+REFUSED_COMMIT = r"(?s)Forbidden_403.*Table action `can_commit` forbidden"
+REFUSED_UPLOAD = r"error uploading to 's3://.*HTTP 403 Forbidden"
+
+
+def _as_reader(lake: "IcebergLake", s3_key: str) -> IcebergCatalog:
+    """Return the catalog with the login of the reader, and the S3 key of the reader or the writer."""
+    return IcebergCatalog(lake.reader._settings, getattr(lake, s3_key)._s3)
+
+
+def _schemas(conn: duckdb.DuckDBPyConnection) -> set[str]:
+    names = conn.execute("SELECT schema_name FROM duckdb_schemas() WHERE database_name = 'ducklake'")
+    return {name for (name,) in names.fetchall()}
+
+
+@pytest.mark.parametrize(("s3_key", "refused_insert"), [("reader", REFUSED_UPLOAD), ("writer", REFUSED_COMMIT)])
+def test_reader_cannot_write_or_drop(iceberg_lake, conn, s3_key, refused_insert):
+    """With authorization on, Lakekeeper refuses each change of the reader, also with an S3 key that writes."""
+    _write(iceberg_lake, conn, pl.DataFrame({"id": [1]}))
+    refusals = {
+        f"INSERT INTO {ORDERS} VALUES (2)": refused_insert,
+        f"ALTER TABLE {ORDERS} ADD COLUMN extra INTEGER": REFUSED_COMMIT,
+        NEW_TABLE: r"Forbidden_403.*`can_create_table` forbidden",
+        NEW_SCHEMA: r"Forbidden_403.*`can_create_namespace` forbidden",
+        f"DROP TABLE {ORDERS}": r"Forbidden_403.*`can_drop` forbidden",
+    }
+
+    with _as_reader(iceberg_lake, s3_key).connect() as reader:
+        assert _rows(reader) == [(1,)]
+        for statement, refusal in refusals.items():
+            with pytest.raises(duckdb.Error, match=refusal):
+                reader.execute(statement)
+
+    with iceberg_lake.writer.connect() as after:
+        assert _rows(after) == [(1,)]
+        assert _columns(after) == {"id": "BIGINT"}
+        assert after.execute("SELECT table_name FROM duckdb_tables() WHERE schema_name = 'silver'").fetchall() == [
+            ("orders",)
+        ]
+        assert "by_reader" not in _schemas(after)
+
+
+def test_reader_writes_without_authorization(iceberg_lake_allowall):
+    """With ``allowall`` the login of the reader changes the catalog, and only its S3 key still stops new files."""
+    lake = iceberg_lake_allowall
+    with lake.writer.connect(writer=True) as conn:
+        _write(lake, conn, pl.DataFrame({"id": [1]}))
+
+    with _as_reader(lake, "reader").connect() as reader:
+        with pytest.raises(duckdb.HTTPException, match=REFUSED_UPLOAD):
+            reader.execute(f"INSERT INTO {ORDERS} VALUES (2)")
+        reader.execute(NEW_TABLE)
+        reader.execute(NEW_SCHEMA)
+    with _as_reader(lake, "writer").connect() as reader:
+        reader.execute(f"INSERT INTO {ORDERS} VALUES (2)")
+
+    with lake.writer.connect() as after:
+        assert _rows(after) == [(1,), (2,)]
+        assert after.execute("SELECT count(*) FROM ducklake.silver.by_reader").fetchall() == [(0,)]
+        assert "by_reader" in _schemas(after)
+    with _as_reader(lake, "reader").connect() as reader:
+        reader.execute(f"DROP TABLE {ORDERS}")
+    with lake.writer.connect() as after, pytest.raises(duckdb.CatalogException, match="orders does not exist"):
+        _rows(after)
+
+
 # Overwrites
 
 

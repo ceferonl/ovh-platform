@@ -169,15 +169,14 @@ def postgres_cluster() -> Iterator[Postgres]:
         yield server
 
 
-@pytest.fixture
-def lakekeeper() -> "ProbeSettings":
-    """Return the settings of the Iceberg probe stack, or skip the test without ``LAKEKEEPER_TEST_URL``.
+def _probe_settings(url_variable: str) -> "ProbeSettings":
+    """Return the settings of the Iceberg probe stack for the server in a variable, or skip the test without it.
 
     The other settings come only from the secret file that ``just iceberg-probe-up`` writes.
     """
-    url = os.environ.get("LAKEKEEPER_TEST_URL")
+    url = os.environ.get(url_variable)
     if not url:
-        pytest.skip("needs LAKEKEEPER_TEST_URL, see just iceberg-probe-test")
+        pytest.skip(f"needs {url_variable}, see just iceberg-probe-test")
     from iceberg_probe_client import SECRET_FILE, ProbeSettings
     from pydantic import ValidationError
     from tests.lakekeeper import missing_settings
@@ -193,11 +192,26 @@ def lakekeeper() -> "ProbeSettings":
 
 
 @pytest.fixture
+def lakekeeper() -> "ProbeSettings":
+    """Return the settings of the Iceberg probe stack, with the Lakekeeper that checks privileges."""
+    return _probe_settings("LAKEKEEPER_TEST_URL")
+
+
+@pytest.fixture
 def iceberg_lake(lakekeeper: "ProbeSettings") -> Iterator["IcebergLake"]:
     """Create an empty Iceberg warehouse for one test, and remove it afterwards."""
     from tests.lakekeeper import temporary_warehouse
 
     with temporary_warehouse(lakekeeper) as lake:
+        yield lake
+
+
+@pytest.fixture
+def iceberg_lake_allowall() -> Iterator["IcebergLake"]:
+    """Create an empty warehouse on the Lakekeeper that checks no privileges, and remove it afterwards."""
+    from tests.lakekeeper import temporary_warehouse
+
+    with temporary_warehouse(_probe_settings("LAKEKEEPER_ALLOWALL_TEST_URL"), with_grants=False) as lake:
         yield lake
 
 

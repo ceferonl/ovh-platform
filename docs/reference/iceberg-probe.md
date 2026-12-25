@@ -61,12 +61,15 @@ De probe draait in een eigen Compose-project `srdp-iceberg-probe`, met `deploy/d
 |---|---|---|
 | Lakekeeper | `http://127.0.0.1:18181` | `http://lakekeeper:8181` |
 | Zitadel, de issuer | `https://auth.iceberg-probe.localhost:18443` | hetzelfde adres, als alias van `tls-proxy` |
+| Lakekeeper met `allowall`, met een eigen database | `http://127.0.0.1:18182` | `http://lakekeeper-allowall:8181` |
 | Garage, S3 | `http://s3.iceberg-probe.localhost:3900` | hetzelfde adres, als alias van `garage` |
 | Garage, beheer | `http://127.0.0.1:13903` | `http://garage:3903` |
 
 De S3-naam is op de host en in Lakekeeper gelijk, omdat `*.localhost` op de host naar loopback wijst.
 Een test op de host heeft daarom geen aparte instelling voor S3 nodig.
 Voor zo'n test is `LAKEKEEPER_TEST_URL` gelijk aan `http://127.0.0.1:18181`.
+`LAKEKEEPER_ALLOWALL_TEST_URL` wijst naar de tweede server, die wel de login maar geen rechten controleert.
+Die server heeft geen vast warehouse, want alleen de tests gebruiken hem.
 De test leest alle andere instellingen uit het secretsbestand van de probe, en faalt als daar een waarde ontbreekt.
 Elke test maakt een eigen warehouse met een eigen `key-prefix` in de bucket `lake`, en ruimt dat na afloop op.
 
@@ -140,7 +143,7 @@ DuckDB schrijft een `DELETE` als merge-on-read en laat de oude databestanden in 
 | 30 | 31 | 30 | 0,26 tot 0,36 s | 0,17 tot 0,20 s |
 | 60 | 61 | 60 | 0,34 tot 0,36 s | 0,16 tot 0,20 s |
 
-De tijden zijn de laagste en de hoogste waarde uit drie runs.
+De tijden zijn de laagste en de hoogste gemeten waarde.
 De tabel groeit dus met elke overschrijving, en alleen onderhoud buiten DuckDB kan dat terugbrengen.
 `write.delete.mode = copy-on-write` helpt niet, want DuckDB weigert dan de `DELETE` met `DuckDB-Iceberg only supports merge-on-read for deletes, updates and merges`.
 
@@ -265,6 +268,32 @@ De lezer zag het schema en de tabel, en las de rijen.
 De tabel hield zijn rijen.
 De lezer kon zichzelf via de management-API ook geen `modify` geven en kreeg HTTP 403 op `can_grant_modify`.
 
+### De lezer zonder rechtencontrole
+
+Deze tabel komt van de tweede server, die met `LAKEKEEPER__AUTHZ_BACKEND=allowall` draait.
+De login van de lezer is dezelfde, en Lakekeeper controleert zijn token nog steeds.
+
+| Actie van de lezer | Met zijn eigen S3-sleutel | Met de S3-sleutel van de schrijver |
+|---|---|---|
+| `INSERT`, `DELETE` | Garage weigert het bestand, HTTP 403 | werkt |
+| `ALTER TABLE`, `CREATE TABLE`, `CREATE SCHEMA`, `DROP TABLE` | werkt | werkt |
+
+Een lezer kan dan dus een tabel verwijderen, ook met een S3-sleutel die alleen leest.
+De tests `test_reader_cannot_write_or_drop` en `test_reader_writes_without_authorization` leggen beide tabellen vast.
+
+### Wisselen tussen `openfga` en `allowall`
+
+Een losse Lakekeeper met een eigen database en een eigen OpenFGA wisselde van backend, met `lakekeeper-init` na elke wissel.
+
+| Volgorde | Uitkomst |
+|---|---|
+| Bootstrap onder `allowall`, daarna `openfga` | `lakekeeper-init` stopt met `Lakekeeper is bootstrapped by another identity than the one in ICEBERG_CLIENT_ID, which is no administrator.` |
+| Bootstrap onder `openfga`, daarna `allowall` en weer `openfga` | `lakekeeper-init` werkt elke keer, en de tabellen van voor de wissel blijven leesbaar |
+| Een schema of een tabel die onder `allowall` ontstond, daarna gelezen onder `openfga` | Schrijver en lezer krijgen `does not exist`. De schrijver kan de tabel ook niet verwijderen, en een schema met die naam geeft `Conflict_409` |
+
+Onder `allowall` gebruikt Lakekeeper OpenFGA niet, dus daar ontbreken een nieuw schema en een nieuwe tabel.
+Verwijder wat onder `allowall` ontstond daarom ook onder `allowall`.
+
 ## Vraag 6: rechten van de schrijver
 
 Een eigen account kreeg per ronde één set rechten op het warehouse.
@@ -292,7 +321,9 @@ De S3-sleutel van de lezer schermt de data dus af, en het recht in Lakekeeper ni
 - `DROP SCHEMA ... CASCADE` geeft `Not implemented Error: DROP SCHEMA <schema_name> CASCADE is not supported for Iceberg schemas currently`, ook op een leeg schema.
 - `DROP SCHEMA` op een schema met een tabel geeft `Conflict_409` met `NamespaceNotEmptyException`.
 - Eerst elke tabel verwijderen en daarna het schema werkt.
-- `DROP TABLE` stuurt `purgeRequested=false` en laat alle bestanden in de bucket staan.
+- `DROP TABLE` laat alle bestanden in de bucket staan.
+  DuckDB vraagt dat zelf, met `purgeRequested=false` in het adres van de aanroep.
+  Dat adres staat in de melding van een geweigerde `DROP TABLE`: `Request to 'http://127.0.0.1:18181/catalog/v1/<warehouse-id>/namespaces/<schema>/tables/<tabel>?purgeRequested=false' returned a non-200 status code (Forbidden_403)`.
 - Met `PURGE_REQUESTED true` in `ATTACH` verwijdert Lakekeeper de bestanden op de achtergrond, in de metingen na 0,4 tot 7,7 seconden.
 
 ## Vraag 8: gelijktijdig een schema maken
@@ -345,7 +376,10 @@ In de bucket en in de logs staan ze niet.
 `srdp.io.lake_dlt` geeft de catalogus daarom mee aan de destination, en dan staan ze ook niet in die werkmap.
 
 dlt bewaart zijn status in `_dlt_loads`, `_dlt_pipeline_state` en `_dlt_version` als bestanden in de bucket, buiten de catalogus.
-Een `DROP TABLE` of `DROP SCHEMA` raakt die bestanden niet, dus een cursor van `incremental` blijft dan staan.
+Een `DROP TABLE` of `DROP SCHEMA` raakt die bestanden niet.
+De verwachting is dat een cursor van `incremental` dan blijft staan, want dlt haalt de cursor uit die bestanden.
+Dat laatste is getest met een tweede run vanuit een lege werkmap, in `tests/io/test_lake_dlt_lakekeeper.py`.
+Een run van `incremental` na alleen een `DROP TABLE` is niet gemeten.
 
 ## Gevolgen voor de bouw
 
@@ -370,6 +404,7 @@ Deze uitkomsten zijn één keer gemeten, buiten `iceberg_lakekeeper.py`.
 - Een tabel van een miljoen rijen schrijven en lezen met `httplib` in de container.
 - De lezer die zichzelf `modify` geeft.
 - dlt met `replace`, en dlt zonder `s3.endpoint`, `s3.region` of `s3.force-virtual-addressing`.
+- De wissel tussen `openfga` en `allowall`, op 25 december 2026.
 - Het secret in `trace.pickle` van dlt, gemeten bij de bouw van `dlt_destination`.
 - DuckDB 2.0.1.
 - De laatste kolom verwijderen, `ADD COLUMN` met een genest type, en `CREATE TABLE ... AS` zonder rijen.

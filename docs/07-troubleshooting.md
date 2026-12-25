@@ -118,6 +118,106 @@ icon: lucide/life-buoy
   Setup grants the rights and creates the catalog tables on every run.
 - With `setup.manageDatabases: false`, grant the rights yourself, as the deployment page describes.
 
+### A fresh install on Iceberg
+
+Lakekeeper needs service accounts, and only a running Zitadel can make them.
+The first start is therefore on DuckLake.
+Do these steps for the Compose stack in this order.
+
+1. Start the stack without `LAKE_FORMAT` and without the profile `iceberg`.
+   Use `just docker-up`.
+2. Run `just docker-lakekeeper` in a second terminal.
+   It stores the project ID and the three accounts in `deploy/docker/.env`.
+3. Set `LAKE_FORMAT=iceberg` and `SETUP_GARAGE_ENABLED=true` in `deploy/docker/.env`.
+4. Add `iceberg` and `s3` to `COMPOSE_PROFILES` in the same file, for example `COMPOSE_PROFILES=iceberg,s3`.
+   Do not use the option `--profile` of `docker compose`, because setup does not see it.
+5. Start the stack again with `just docker-up`.
+
+On the shared Beelink stack, follow `docs/demo/beelink-runbook.md` instead.
+On Kubernetes, the header of `values-iceberg.yaml` gives the order.
+
+### `srdp-setup` stops with `Invalid setup config` on Iceberg
+
+`srdp-setup` checks the settings before it changes anything.
+Read the message with `docker logs srdp-setup` or `kubectl -n srdp logs job/srdp-setup`.
+
+| Message | Fix |
+|:---|:---|
+| `LAKE_FORMAT=iceberg needs Lakekeeper and Garage.` | Set `COMPOSE_PROFILES=iceberg,s3` in Compose, or `lakekeeper.enabled: true` in the chart. |
+| `The Compose profile iceberg needs the profile s3.` | Add `s3` to `COMPOSE_PROFILES`. |
+| `The Compose profile iceberg needs the Garage step of setup.` | Set `SETUP_GARAGE_ENABLED=true`. |
+| `LAKEKEEPER_ENCRYPTION_KEY is empty, and Lakekeeper needs it.` The message can also name `OPENFGA_PRESHARED_KEY`. | On a new install, run `just docker-secrets`. If Lakekeeper ran before, restore the old encryption key from your backup. |
+| `LAKEKEEPER_AUTHZ_BACKEND is 'allowall', but [setup.lakekeeper] authorization is true in srdp.toml.` | Remove the variable. Only `authorization = false` in `srdp.toml` can turn off the check of privileges. |
+| ``Only `authorization` in [setup.lakekeeper] of srdp.toml decides on this, so remove the variable.`` | Remove `SETUP_LAKEKEEPER__AUTHORIZATION` from the environment. |
+
+The profiles must come from `COMPOSE_PROFILES`.
+With `docker compose --profile iceberg`, setup does not see the profile and makes no databases, so OpenFGA cannot start.
+
+When `srdp-setup` stops, a Lakekeeper that already ran keeps running with its old settings.
+Stop it with `docker stop srdp-lakekeeper` if those settings are not safe.
+
+In the chart, the Lakekeeper pod checks the encryption key itself.
+Its init container `check-encryption-key` fails with `The key encryption-key of the Secret srdp-lakekeeper is empty.`
+
+### `lakekeeper-init` fails, and Dagster and the apps do not start
+
+- Cause: The clients of the lake start only after `lakekeeper-init` succeeded.
+- Read the message with `docker logs srdp-lakekeeper-init` or `kubectl -n srdp logs job/srdp-lakekeeper-init`.
+
+| Message | Fix |
+|:---|:---|
+| `ICEBERG_CLIENT_ID has no account of Zitadel yet.` The message can also name `LAKEKEEPER_WRITER_USER_ID` or `LAKEKEEPER_READER_USER_ID`. | Follow [A fresh install on Iceberg](#a-fresh-install-on-iceberg). On Kubernetes, create the Secrets of the accounts. |
+| `Lakekeeper runs with 'allowall', but LAKEKEEPER_AUTHZ_BACKEND is 'openfga'.`, or the other way around | Lakekeeper still runs with old settings. Start the stack again, so that Compose or Helm replaces it. |
+| `Lakekeeper is bootstrapped by another identity than the one in ICEBERG_CLIENT_ID` | See [Lakekeeper is bootstrapped by another identity](#lakekeeper-is-bootstrapped-by-another-identity). |
+| `Warehouse 'lake' is at another place than the settings say.` | Restore the settings that the message names. Setup does not move a warehouse. |
+| `HTTP 400` on `storage-credential` | Lakekeeper cannot write with its S3 key. Check `LAKEKEEPER_S3_KEY_ID` and `LAKEKEEPER_S3_SECRET`, and the rights of that key on the bucket. |
+| `Lakekeeper not ready yet`, 30 times | Lakekeeper does not run. Read `docker logs srdp-lakekeeper`. It stops when it cannot reach the login on `auth.<domain>` or OpenFGA at its start. |
+
+### Lakekeeper is bootstrapped by another identity
+
+- Cause 1: Another account did the first setup of this server.
+  Restore the client ID and the secret of that account.
+- Cause 2: The first start of this server had the check of privileges off (`allowall`).
+  Lakekeeper then stored no administrator, so no account can give privileges after you turn the check on.
+  The message is the same, although the account is the right one.
+- Fix for cause 2, only when you can lose the lake: Stop the clients, `srdp-lakekeeper` and `srdp-openfga`.
+  Drop the databases `lakekeeper` and `openfga`, and start the stack again.
+  This deletes the catalog of all Iceberg tables.
+  The old files stay in the bucket, so empty the bucket too.
+  This fix follows from a test on a separate Lakekeeper, and nobody has done it on the full stack.
+- To prevent this, do the first start with `authorization = true`.
+
+### A table exists, but the writer and the reader get `does not exist`
+
+- Cause: The table or its schema was created with `allowall`, and the check of privileges is on again.
+  OpenFGA does not know the table, so Lakekeeper hides it from every client.
+  A new schema with the same name fails with `Conflict_409`.
+- Fix: Turn the check off again, drop the table and the schema, and turn the check on.
+  Then run the pipeline again.
+
+### Rotate a key of Iceberg
+
+The writer, the reader and Lakekeeper each have an S3 key.
+Setup adds a new key to Garage, and it does not remove the old one.
+Do these steps in Compose.
+
+1. Write down the old key ID, for example `LAKEKEEPER_S3_KEY_ID`.
+2. Make both the key ID and the secret of that key empty in `deploy/docker/.env`.
+3. Start the stack again with `just docker-up`.
+   `just docker-secrets` fills in a new key, `srdp-setup` adds it to Garage, and `lakekeeper-init` gives Lakekeeper its key.
+4. Check that `srdp-lakekeeper-init` ended with exit code 0.
+5. Delete the old key with `docker exec srdp-garage /garage key delete --yes <old key ID>`.
+
+With an external S3 server, make the new key there, change the Secret, and deploy again.
+
+For the secret of a service account, make `LAKEKEEPER_WRITER_CLIENT_SECRET` empty, or the one of the reader or the admin.
+Then run `just docker-lakekeeper`.
+It makes a new secret, which ends the old one, and it restarts Lakekeeper and its clients.
+
+Do not change `LAKEKEEPER_ENCRYPTION_KEY`.
+Lakekeeper then cannot read the S3 key that it stored.
+Keep the key in one backup with the databases `lakekeeper` and `openfga`.
+
 ### Updated container image not picked up after rebuild
 
 - Cause: The default `imagePullPolicy` is `IfNotPresent`. If you rebuild an image with the same tag, Kubernetes keeps using the cached version.

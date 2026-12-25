@@ -1,6 +1,7 @@
 """A temporary Iceberg warehouse on the probe stack, for the tests with the marker ``lakekeeper``.
 
-``just iceberg-probe-up`` starts the stack. ``LAKEKEEPER_TEST_URL`` gives the address of Lakekeeper.
+``just iceberg-probe-up`` starts the stack. ``LAKEKEEPER_TEST_URL`` gives the address of Lakekeeper, and
+``LAKEKEEPER_ALLOWALL_TEST_URL`` that of the server that checks no privileges.
 All other settings come from the secret file of the probe, ``SECRET_FILE``.
 """
 
@@ -107,13 +108,16 @@ def s3_settings(settings: ProbeSettings, account: Account, prefix: str) -> Icebe
 
 
 @contextmanager
-def temporary_warehouse(settings: ProbeSettings) -> Generator[IcebergLake]:
-    """Create a warehouse with its own name and key prefix, and remove it with its files afterwards."""
+def temporary_warehouse(settings: ProbeSettings, *, with_grants: bool = True) -> Generator[IcebergLake]:
+    """Create a warehouse with its own name and key prefix, and remove it with its files afterwards.
+
+    A server on ``allowall`` has no privileges to give, so it needs ``with_grants=False``.
+    """
     name = f"test-{uuid.uuid4().hex[:12]}"
     admin = lakekeeper_api(settings, "admin")
     create_warehouse(admin, settings, name, prefix=name)
     try:
-        for account, relations in GRANTS.items():
+        for account, relations in GRANTS.items() if with_grants else ():
             set_warehouse_grants(admin, settings.clients[account].lakekeeper_id, relations, name)
         writer, reader = (
             IcebergCatalog(iceberg_settings(settings, account, name), s3_settings(settings, account, name))

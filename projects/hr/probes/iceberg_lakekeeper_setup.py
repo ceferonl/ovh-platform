@@ -3,7 +3,7 @@
 
 ``just iceberg-probe-up`` runs both steps. Each step changes only what is missing, so a second run is safe.
 The step ``identities`` needs Zitadel, and writes the project id and the clients to the secret file.
-The step ``warehouse`` needs Lakekeeper, which reads that project id as audience at its start.
+The step ``warehouse`` needs both servers of Lakekeeper, which read that project id as audience at their start.
 """
 
 import logging
@@ -33,6 +33,7 @@ from srdp.setup.local_secrets import set_env
 logger = logging.getLogger(__name__)
 
 GARAGE_ADMIN_URL = "http://127.0.0.1:13903"
+ALLOWALL_URL = "http://127.0.0.1:18182"
 PROJECT = "iceberg-probe"
 # Question 6 of the probe uses candidate, with other privileges in each round.
 ACCOUNTS: tuple[Account, ...] = ("admin", "writer", "reader", "candidate")
@@ -96,12 +97,19 @@ def setup_identities(settings: ProbeSettings) -> None:
     logger.info("Zitadel project and %d accounts are ready.", len(ACCOUNTS))
 
 
-def setup_warehouse(settings: ProbeSettings) -> None:
-    """Bootstrap Lakekeeper, create the warehouse and give the writer and the reader their privileges."""
-    admin = lakekeeper_api(settings, "admin")
+def _bootstrap(admin: HttpApi) -> None:
+    """Make the admin the administrator of a new server."""
     if not admin.call("GET", "/management/v1/info")["bootstrapped"]:
         admin.call("POST", "/management/v1/bootstrap", {"accept-terms-of-use": True})
         logger.info("Lakekeeper bootstrapped.")
+
+
+def setup_warehouse(settings: ProbeSettings) -> None:
+    """Bootstrap both servers, and on the one with privileges create the warehouse and the privileges."""
+    # The tests make their own warehouses on the server without privileges.
+    _bootstrap(lakekeeper_api(settings.model_copy(update={"lakekeeper_url": ALLOWALL_URL}), "admin"))
+    admin = lakekeeper_api(settings, "admin")
+    _bootstrap(admin)
     if warehouse_id(admin) is None:
         create_warehouse(admin, settings)
     for name in ACCOUNTS:

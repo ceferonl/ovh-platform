@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -16,6 +17,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 12, 22, 7, 10, tzinfo=UTC)
+OVERLAY = "docker-compose.lake-compare.yml"
 
 
 @pytest.fixture(scope="module")
@@ -120,8 +122,8 @@ def test_active_lease_ends_at_expiry(stack, tmp_path):
 
 
 def test_lease_json_round_trip(stack, tmp_path):
-    """dump_lease and parse_lease are inverse and use the five keys."""
-    lease = lease_of(stack, tmp_path, commit="abc")
+    """dump_lease and parse_lease are inverse and use the seven keys."""
+    lease = replace(lease_of(stack, tmp_path, commit="abc"), extras=stack.Extras({"LAKE_FORMAT": "iceberg"}, OVERLAY))
     assert stack.parse_lease(stack.dump_lease(lease)) == lease
     assert set(json.loads(stack.dump_lease(lease))) == {
         "worktree",
@@ -129,7 +131,31 @@ def test_lease_json_round_trip(stack, tmp_path):
         "deployed_commit",
         "since",
         "expires",
+        "env",
+        "compose_file",
     }
+
+
+def test_old_lease_has_no_extras(stack, tmp_path):
+    """A lease of an older version of the script has no keys for the extras."""
+    data = json.loads(stack.dump_lease(lease_of(stack, tmp_path)))
+    del data["env"], data["compose_file"]
+    assert stack.parse_lease(json.dumps(data)).extras == stack.Extras()
+
+
+def test_unknown_lease_key_is_ignored(stack, tmp_path):
+    """A lease of a newer version of the script, with a key that this one does not know, stays readable."""
+    lease = lease_of(stack, tmp_path)
+    data = {**json.loads(stack.dump_lease(lease)), "later": 1}
+    assert stack.parse_lease(json.dumps(data)) == lease
+
+
+@pytest.mark.parametrize(("field", "value"), [("env", []), ("env", {"LAKE_FORMAT": 1}), ("compose_file", 5)])
+def test_parse_lease_refuses_wrong_extras(stack, tmp_path, field, value):
+    """Extras of another type raise StackRefusedError."""
+    data = {**json.loads(stack.dump_lease(lease_of(stack, tmp_path))), field: value}
+    with pytest.raises(stack.StackRefusedError):
+        stack.parse_lease(json.dumps(data))
 
 
 @pytest.mark.parametrize("text", ["{", '{"worktree": "x"}'])
@@ -166,7 +192,12 @@ def test_foreign_containers_outside_owner(stack, tmp_path):
 
 
 SCRIPT = REPO_ROOT / "scripts" / "beelink_stack.py"
-FAKE_JUST = '#!/usr/bin/env bash\necho "$PWD $*" >> "$FAKE_LOG"\nexit "${FAKE_JUST_EXIT:-0}"\n'
+# The fake just logs each call, and its environment as one JSON object per line.
+FAKE_JUST = f"""#!/usr/bin/env bash
+echo "$PWD $*" >> "$FAKE_LOG"
+{sys.executable} -c 'import json, os; print(json.dumps(dict(os.environ)))' >> "$FAKE_LOG.env"
+exit "${{FAKE_JUST_EXIT:-0}}"
+"""
 FAKE_DOCKER = '#!/usr/bin/env bash\n[ -f "$FAKE_DOCKER_PS" ] && cat "$FAKE_DOCKER_PS"\nexit 0\n'
 
 
@@ -667,7 +698,145 @@ def test_down_clears_deployed_commit(repos, stack_env):
     assert lease["worktree"] == str(repos["a"])
 
 
+ICEBERG = {
+    "LAKE_FORMAT": "iceberg",
+    "COMPOSE_PROFILES": "openmetadata,iceberg,s3",
+    "SETUP_GARAGE_ENABLED": "true",
+    "LAKEKEEPER_AUTHZ_BACKEND": "allowall",
+}
+ICEBERG_ARGS = [arg for key, value in ICEBERG.items() for arg in ("--env", f"{key}={value}")]
+EXTRA_KEYS = {*ICEBERG, "SRDP_EXTRA_COMPOSE_FILE"}
+
+
+def recipe_extras(env):
+    """Return the extras in the environment of each just call."""
+    lines = Path(env["FAKE_LOG"] + ".env").read_text().splitlines()
+    return [{key: value for key, value in json.loads(line).items() if key in EXTRA_KEYS} for line in lines]
+
+
+def commit_overlay(repos, env, name="a"):
+    """Commit the overlay in a worktree."""
+    overlay = repos[name] / "deploy" / "docker" / OVERLAY
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text("services: {}\n")
+    git(repos[name], env, "add", ".")
+    git(repos[name], env, "commit", "-q", "-m", "overlay")
+
+
+def test_up_passes_the_extras(repos, stack_env):
+    """Up gives the extras to both owner recipes, and keeps them in the lease next to the commit."""
+    commit_overlay(repos, stack_env)
+    done = run_stack(repos["a"], stack_env, repos["owner"], "up", *ICEBERG_ARGS, "--compose-file", OVERLAY)
+    assert done.returncode == 0, done.stderr
+    assert recipe_extras(stack_env) == [{**ICEBERG, "SRDP_EXTRA_COMPOSE_FILE": OVERLAY}] * 2
+    lease = read_lease(stack_env)
+    assert (lease["env"], lease["compose_file"]) == (ICEBERG, OVERLAY)
+    assert lease["deployed_commit"] == head(repos["owner"], stack_env)
+
+
+@pytest.mark.parametrize("command", [["run", "hr-seed", "reset"], ["oidc"], ["zitadel"], ["lakekeeper"], ["down"]])
+def test_later_recipes_get_the_extras(repos, stack_env, command):
+    """Each owner recipe after an up with extras gets the same extras, also after a claim."""
+    commit_overlay(repos, stack_env)
+    run_stack(repos["a"], stack_env, repos["owner"], "up", *ICEBERG_ARGS, "--compose-file", OVERLAY)
+    run_stack(repos["a"], stack_env, repos["owner"], "claim")
+    done = run_stack(repos["a"], stack_env, repos["owner"], *command)
+    assert done.returncode == 0, done.stderr
+    assert recipe_extras(stack_env)[2:] == [{**ICEBERG, "SRDP_EXTRA_COMPOSE_FILE": OVERLAY}]
+
+
+def test_run_adds_the_overlay_last(repos, stack_env):
+    """Run adds the overlay to the list of files that beelink-run gives."""
+    commit_overlay(repos, stack_env)
+    run_stack(repos["a"], stack_env, repos["owner"], "up", "--compose-file", OVERLAY)
+    stack_env["COMPOSE_FILE"] = "a.yml:b.yml"
+    run_stack(repos["a"], stack_env, repos["owner"], "run", "hr-seed", "reset")
+    last = json.loads(Path(stack_env["FAKE_LOG"] + ".env").read_text().splitlines()[-1])
+    assert last["COMPOSE_FILE"] == f"a.yml:b.yml:{OVERLAY}"
+
+
+def test_up_without_extras_wipes_them(repos, stack_env):
+    """A second up without extras starts the default stack, and the next run too."""
+    run_stack(repos["a"], stack_env, repos["owner"], "up", *ICEBERG_ARGS)
+    up_ok(repos, stack_env)
+    run_stack(repos["a"], stack_env, repos["owner"], "run", "hr-seed", "reset")
+    assert recipe_extras(stack_env)[2:] == [{}] * 3
+    assert (read_lease(stack_env)["env"], read_lease(stack_env)["compose_file"]) == ({}, None)
+
+
+def test_next_holder_gets_no_extras(repos, stack_env):
+    """The up of the next holder does not take over the extras of an expired lease."""
+    run_stack(repos["a"], stack_env, repos["owner"], "up", *ICEBERG_ARGS)
+    lease = {**read_lease(stack_env), "expires": (datetime.now(UTC) - timedelta(hours=1)).isoformat()}
+    lease_path(stack_env).write_text(json.dumps(lease))
+    up_ok(repos, stack_env, "b")
+    assert recipe_extras(stack_env)[2:] == [{}] * 2
+    assert read_lease(stack_env)["env"] == {}
+
+
+def test_shell_gives_no_extras(repos, stack_env):
+    """A variable of the caller does not change the stack, because the lease would not show it."""
+    up_ok(repos, {**stack_env, **ICEBERG, "SRDP_EXTRA_COMPOSE_FILE": OVERLAY})
+    assert recipe_extras(stack_env) == [{}] * 2
+
+
+def test_failed_up_keeps_the_extras(repos, stack_env):
+    """After a failed start, down still gets the extras of the containers that did start."""
+    run_stack(repos["a"], {**stack_env, "FAKE_JUST_EXIT": "3"}, repos["owner"], "up", *ICEBERG_ARGS)
+    run_stack(repos["a"], stack_env, repos["owner"], "down")
+    assert recipe_extras(stack_env)[-1] == ICEBERG
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--env", "SRDP_REGISTRY=evil"],
+        ["--env", "COMPOSE_FILE=other.yml"],
+        ["--env", "LAKE_FORMAT"],
+        ["--env", "LAKE_FORMAT="],
+        ["--env", "LAKE_FORMAT=Iceberg"],
+        ["--env", "LAKE_FORMAT=iceberg\n"],
+        ["--env", "COMPOSE_PROFILES=iceberg,$(id)"],
+        ["--env", "COMPOSE_PROFILES=iceberg, s3"],
+        ["--env", "COMPOSE_PROFILES=iceberg\ns3"],
+        ["--env", "COMPOSE_PROFILES=*"],
+        ["--env", "SETUP_GARAGE_ENABLED=yes"],
+        ["--env", "LAKEKEEPER_AUTHZ_BACKEND=none"],
+        ["--compose-file", "docker-compose.prod.yml"],
+        ["--compose-file", f"../{OVERLAY}"],
+    ],
+)
+def test_up_refuses_other_extras(repos, stack_env, args):
+    """An unknown key, a value of another form or another file is a usage error, before any lease."""
+    done = run_stack(repos["a"], stack_env, repos["owner"], "up", *args)
+    assert done.returncode == 2
+    assert args[0] in done.stderr
+    assert not lease_path(stack_env).exists()
+    assert fake_log(stack_env) == []
+
+
+def test_up_refuses_a_missing_overlay(repos, stack_env):
+    """An overlay that the commit does not hold gives exit 1 with its path, also when it exists untracked."""
+    overlay = repos["a"] / "deploy" / "docker" / OVERLAY
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text("services: {}\n")
+    done = run_stack(repos["a"], stack_env, repos["owner"], "up", "--compose-file", OVERLAY)
+    assert done.returncode == 1
+    assert f"deploy/docker/{OVERLAY} is not in the commit" in done.stderr
+    assert not lease_path(stack_env).exists()
+
+
+def test_status_names_what_differs(repos, stack_env):
+    """Status names the extras of the stack, and nothing about them on a default stack."""
+    up_ok(repos, stack_env)
+    assert "extras" not in run_stack(repos["b"], stack_env, repos["owner"], "status").stderr
+    run_stack(repos["a"], stack_env, repos["owner"], "up", *ICEBERG_ARGS)
+    shown = run_stack(repos["b"], stack_env, repos["owner"], "status").stderr
+    assert "extras    LAKE_FORMAT=iceberg COMPOSE_PROFILES=openmetadata,iceberg,s3" in shown
+
+
 JUST = shutil.which("just")
+UV = shutil.which("uv")
 JUSTFILE = REPO_ROOT / "Justfile"
 needs_just = pytest.mark.skipif(JUST is None, reason="needs just")
 
@@ -710,6 +879,80 @@ def test_public_recipe_calls_the_script(args, sub, tmp_path):
     """Each public recipe passes the owner and its subcommand to the script."""
     result = run_just(just_env(SRDP_STACK_OWNER=str(tmp_path)), "--dry-run", *args)
     assert f"scripts/beelink_stack.py --owner '{tmp_path}' {sub}" in result.stderr
+
+
+# just itself runs uv to read srdp.toml, so only the call of the lease script is a stub.
+STUB_UV = """#!/usr/bin/env bash
+case "$*" in *beelink_stack.py*) printf '<%s>' "$@" > "$STUB_LOG" ;; *) exec "$REAL_UV" "$@" ;; esac
+"""
+
+
+@needs_just
+def test_beelink_up_passes_extras_literally(tmp_path):
+    """The recipe gives each option to the script as one argument, and no shell reads it."""
+    stub = tmp_path / "uv"
+    stub.write_text(STUB_UV)
+    stub.chmod(0o755)
+    env = just_env(PATH=f"{tmp_path}:{os.environ['PATH']}", REAL_UV=str(UV), STUB_LOG=str(tmp_path / "log"))
+    value = f"LAKE_FORMAT=$(touch {tmp_path}/ran) x"
+    result = run_just(env, "beelink-up", "9", "--env", value, "--compose-file", OVERLAY)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "log").read_text().endswith(f"<up><--wait><9><--env><{value}><--compose-file><{OVERLAY}>")
+    assert not (tmp_path / "ran").exists()
+
+
+@needs_just
+@pytest.mark.parametrize(
+    ("extra", "last"), [({}, "docker-compose.beelink.yml"), ({"SRDP_EXTRA_COMPOSE_FILE": OVERLAY}, OVERLAY)]
+)
+def test_overlay_loads_last(extra, last):
+    """The extra file comes after the Beelink override, and the default list has none."""
+    files = run_just(just_env(**extra), "--evaluate", "beelink_compose_files").stdout.strip().split(":")
+    assert files[-1] == last
+    assert files.count("docker-compose.beelink.yml") == 1
+
+
+# The stub answers with the services of the active profiles. A --profile option replaces COMPOSE_PROFILES, as in Compose.
+STUB_DOCKER = """#!/usr/bin/env bash
+echo "$* [$COMPOSE_FILE]" >> "$STUB_LOG"
+profiles="${COMPOSE_PROFILES:-}"
+case "$*" in *--profile*) profiles="iceberg,s3" ;; esac
+case "$*" in
+  *"config --services")
+    echo postgres
+    case ",$profiles," in *,iceberg,*) printf 'openfga\nlakekeeper\n' ;; esac
+    case ",$profiles," in *,s3,*) echo garage ;; esac ;;
+esac
+"""
+
+
+@needs_just
+@pytest.mark.parametrize(
+    ("profiles", "removed"),
+    [("", "garage lakekeeper openfga"), ("monitoring,s3", "lakekeeper openfga"), ("iceberg,s3", "")],
+)
+def test_inactive_lake_services_are_removed(tmp_path, profiles, removed):
+    """Only services of the profiles iceberg and s3 go, and only when their profile is off. Volumes stay."""
+    stub = tmp_path / "docker"
+    stub.write_text(STUB_DOCKER)
+    stub.chmod(0o755)
+    log = tmp_path / "log"
+    env = just_env(PATH=f"{tmp_path}:{os.environ['PATH']}", STUB_LOG=str(log), COMPOSE_PROFILES=profiles)
+    result = run_just(env, "_beelink-remove-inactive")
+    assert result.returncode == 0, result.stderr
+    calls = [line for line in log.read_text().splitlines() if " rm " in line]
+    files = run_just(just_env(), "--evaluate", "beelink_compose_files").stdout.strip()
+    wanted = f"compose --profile iceberg --profile s3 rm --stop --force {removed} [{files}]"
+    assert calls == ([wanted] if removed else [])
+
+
+@needs_just
+def test_up_and_down_remove_inactive_services():
+    """Up removes them after the start, and down before it, because they keep the networks in use."""
+    recipes = json.loads(run_just(just_env(), "--dump", "--dump-format", "json").stdout)["recipes"]
+    for recipe, before in (("_beelink-up", 0), ("_beelink-down", 1)):
+        assert [entry["recipe"] for entry in recipes[recipe]["dependencies"]] == ["_beelink-remove-inactive"]
+        assert recipes[recipe]["priors"] == before
 
 
 @needs_just

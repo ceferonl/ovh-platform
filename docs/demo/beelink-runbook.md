@@ -530,8 +530,10 @@ Gebruik deze commando's.
 | Commando | Wat het doet |
 |---|---|
 | `just beelink-up` | Neemt of verlengt de lease en zet de commit van je worktree op de stack. |
+| `just beelink-up <minuten> --env KEY=VALUE --compose-file <naam>` | Start de stack met andere instellingen, zie [Extra opties van `beelink-up`](#extra-opties-van-beelink-up). Geef eerst het aantal minuten. |
 | `just beelink-run <recept> [args]` | Draait een recept bij de eigenaar. Alleen de recepten in `ALLOWED_RECIPES` van `scripts/beelink_stack.py` mogen draaien. `platform-up`, `platform-down` en `demo-accounts` staan daar niet in. |
 | `just beelink-zitadel [secrets-map]` | Zet de Zitadel-instellingen van het platform bij de eigenaar, zoals `demo-accounts` dat doet. |
+| `just beelink-lakekeeper` | Maakt de accounts van Lakekeeper bij de eigenaar, zie [De stack op Iceberg draaien](#de-stack-op-iceberg-draaien). |
 | `just beelink-claim [minuten]` | Houdt de lease langer vast. De standaard is 60 minuten en het maximum is 480. |
 | `just beelink-release` | Geeft de lease terug. |
 
@@ -549,10 +551,39 @@ Het commando stopt ook met exitcode 75 als een commando van een andere worktree 
 Rond dan eerst ander werk af en probeer het opnieuw met `just beelink-up 9`.
 Het getal is het aantal minuten dat het recept wacht, met een nieuwe poging elke 15 seconden.
 Exitcode 1 betekent bij `beelink-claim`, `beelink-release` en `beelink-status` dat het recept de actie weigert.
-`beelink-up`, `beelink-run`, `beelink-oidc`, `beelink-zitadel` en `beelink-down` weigeren ook met exitcode 1.
+`beelink-up`, `beelink-run`, `beelink-oidc`, `beelink-zitadel`, `beelink-lakekeeper` en `beelink-down` weigeren ook met exitcode 1.
 Als ze niet weigeren, geven ze de exitcode van het recept bij de eigenaar door.
 Een andere exitcode dan 0 kan dus ook betekenen dat dat recept faalde.
 Exitcode 2 betekent een fout in het gebruik.
+
+### Extra opties van `beelink-up`
+
+`--env` en `--compose-file` veranderen de stack tot de volgende `just beelink-up`.
+De `.env` van de eigenaar blijft daarbij gelijk.
+Je mag `--env` vaker geven.
+
+| Optie | Toegestane waarden |
+|---|---|
+| `--env LAKE_FORMAT=` | `ducklake` of `iceberg` |
+| `--env COMPOSE_PROFILES=` | namen van profielen met een komma ertussen, zoals `iceberg,s3` |
+| `--env LAKEKEEPER_AUTHZ_BACKEND=` | `openfga` of `allowall` |
+| `--env SETUP_GARAGE_ENABLED=` | `true` of `false` |
+| `--compose-file` | `docker-compose.lake-compare.yml`, als de commit van je worktree dat bestand bevat |
+
+`COMPOSE_PROFILES` vervangt de waarde uit de `.env` van de eigenaar.
+Noem daarom ook elk profiel dat al aanstaat.
+Elke andere sleutel, waarde of naam geeft exitcode 2.
+
+De lease bewaart de opties, en `just beelink-status` toont ze op de regel `extras`.
+`beelink-run`, `beelink-oidc`, `beelink-zitadel`, `beelink-lakekeeper` en `beelink-down` gebruiken ze ook.
+Een `just beelink-up` zonder opties wist ze, ook als een andere sessie dat doet.
+Een variabele uit je eigen shell heeft geen effect.
+
+Compose laat de containers van een uitgezet profiel staan, ook met `--remove-orphans`.
+`beelink-up` en `beelink-down` verwijderen daarom zelf de containers van `iceberg` en `s3` als hun profiel uitstaat.
+De volumes blijven staan.
+Een branch zonder deze opties start de standaard-stack ook, maar ruimt deze containers niet op.
+Zet de stack daarom zelf terug voordat je de lease vrijgeeft.
 
 ### Runs zonder proces na een uitrol
 
@@ -632,6 +663,76 @@ Zet OpenMetadata uit in deze volgorde.
 2. Stop en verwijder de vier OpenMetadata-containers met `just beelink-run openmetadata-remove`.
    De volumes met de catalogus blijven staan.
 3. Start de stack opnieuw met `just beelink-up 9`, zodat `dagster-code-hr` de sensor niet meer laadt.
+
+## De stack op Iceberg draaien
+
+De stack draait standaard op DuckLake.
+`docs/04-architecture.md` beschrijft de opzet met Lakekeeper en OpenFGA.
+Beide formaten bewaren hun eigen data.
+Doe deze stappen in een eigen worktree, in deze volgorde.
+Geeft een stap exitcode 75, rond dan eerst ander werk af en probeer de stap opnieuw.
+
+1. Start de stack op DuckLake met `just beelink-up 9`.
+   Zitadel moet draaien voordat het de accounts van Lakekeeper kan maken.
+2. Maak de accounts met `just beelink-lakekeeper`.
+   Het recept zet ze in de `.env` van de eigenaar.
+   Zonder draaiende Lakekeeper eindigt het met `Lakekeeper does not run, so nothing restarts.`
+3. Toon de profielen die al aanstaan.
+
+   ```bash
+   sed -n 's/^COMPOSE_PROFILES=//p' "${SRDP_STACK_OWNER:-$HOME/repositories/polder-stack}/deploy/docker/.env"
+   ```
+
+4. Start de stack op Iceberg.
+   Zet de profielen uit stap 3 vóór `iceberg,s3`, met een komma ertussen.
+
+   ```bash
+   just beelink-up 9 --env LAKE_FORMAT=iceberg --env COMPOSE_PROFILES=iceberg,s3 --env SETUP_GARAGE_ENABLED=true
+   ```
+
+5. Controleer dat `docker logs srdp-lakekeeper-init` eindigt met `Warehouse 'lake' is ready.`
+   Faalt de start, zoek de melding dan op in `docs/07-troubleshooting.md`.
+6. Start de job `hr_chain_job` in Dagster, of wacht op de volgende tick van `hr_chain_schedule`.
+   Wacht tot de job slaagt.
+7. Controleer de rechten van de lezer met `just beelink-run check-lake-access refused`.
+
+De controle maakt als schrijver de tabel `access_check.orders`, probeert die als lezer te wijzigen en ruimt hem weer op.
+De schrijver is het account van `srdp-dagster-code`, en de lezer is het account van `srdp-marimo`.
+Exitcode 0 betekent deze uitkomst.
+
+| Actie van de lezer | Met `refused` | Met `allowed` |
+|---|---|---|
+| `SELECT` | toegestaan | toegestaan |
+| `INSERT` | geweigerd door de S3-sleutel | geweigerd door de S3-sleutel |
+| `CREATE TABLE`, `CREATE SCHEMA` en `DROP TABLE` | geweigerd door Lakekeeper | toegestaan |
+
+De S3-sleutel van de lezer kan alleen lezen, dus `INSERT` zegt niets over Lakekeeper.
+De andere drie acties wijzigen alleen de catalogus en tonen dus de rechten in Lakekeeper.
+
+### Zonder rechtencontrole
+
+Doe dit alleen voor een test, en alleen na de stappen 1 tot en met 7 hierboven.
+Een schema of een tabel die nu ontstaat, is onzichtbaar zodra de controle weer aanstaat.
+Draai daarom geen `hr-seed reset` tijdens deze stappen.
+
+1. Zet `authorization = false` in `[setup.lakekeeper]` van `srdp.toml` en commit dat.
+2. Start de stack met de opties van stap 4 hierboven, en voeg `--env LAKEKEEPER_AUTHZ_BACKEND=allowall` toe.
+3. Controleer de lezer met `just beelink-run check-lake-access allowed`.
+4. Zet `authorization = true` terug en commit dat.
+5. Start de stack opnieuw, op Iceberg met de opties van stap 4 hierboven of op DuckLake zoals hieronder.
+
+### Terug naar DuckLake
+
+1. Start de stack zonder opties met `just beelink-up 9`.
+2. Controleer dat dit commando geen uitvoer geeft.
+
+   ```bash
+   docker ps -a --format '{{.Names}}' | grep -xE 'srdp-(garage|openfga|openfga-migrate|lakekeeper|lakekeeper-migrate)'
+   ```
+
+   Staat het profiel `s3` in de `.env` van de eigenaar, dan hoort `srdp-garage` er wel te staan.
+3. Zet de bron en het lakehouse terug met `just beelink-run hr-seed reset`.
+4. Geef de lease vrij met `just beelink-release`.
 
 ## De stack openen vanaf de Mac
 

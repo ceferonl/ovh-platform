@@ -24,14 +24,16 @@ The model lives in the `architecture/` folder of the repository.
 ## Service topology
 
 Both deployment targets (Docker Compose and Helm) run the same logical services.
-Compose runs 17 containers (15 long-running, 2 that run once) and 1 optional container.
+Compose runs 18 containers (15 long-running, 3 that run once).
+The profile `s3` adds 1 container, the profile `iceberg` adds 4, and the profile `monitoring` adds 7.
 Quarto is a Helm chart service that is off by default.
 Compose does not run it.
 
 | Container | Role | Image | Notes |
 |:---|:---|:---|:---|
-| `srdp-postgres` | Shared platform database | `postgres:18-alpine` | Hosts databases for Zitadel, Dagster, Marquez and DuckLake |
+| `srdp-postgres` | Shared platform database | `postgres:18-alpine` | Hosts databases for Zitadel, Dagster, Marquez and DuckLake, and with Iceberg also for Lakekeeper and OpenFGA |
 | `srdp-setup` | Creates databases, roles and the Garage bucket | Built from `deploy/docker/srdp-setup.Dockerfile` | Runs on every deploy, then exits |
+| `srdp-lakekeeper-init` | Prepares Lakekeeper: administrator, warehouse and privileges | Same image as `srdp-setup` | Runs on every deploy, then exits, at once without Iceberg |
 | `srdp-traefik` | Reverse proxy, TLS termination | `traefik:v3.6.2` | |
 | `srdp-zitadel-init` | Database schema bootstrap | `ghcr.io/zitadel/zitadel:v4.11.1` | Runs once then exits |
 | `srdp-zitadel` | Identity provider (OIDC) | `ghcr.io/zitadel/zitadel:v4.11.1` | API, console, OIDC endpoints |
@@ -47,7 +49,10 @@ Compose does not run it.
 | `srdp-hub` | Landing page with links to the apps | Built from `services/hub/` | |
 | `srdp-marquez` | Lineage API | `marquezproject/marquez:0.51.1` | |
 | `srdp-marquez-web` | Lineage UI | `marquezproject/marquez-web:0.51.1` | |
-| `srdp-garage` | S3 server for testing DuckLake on S3 | `dxflrs/garage:v2.4.1` | Optional, Compose profile `s3` |
+| `srdp-garage` | S3 server for testing DuckLake on S3, and the storage of Iceberg in Compose | `dxflrs/garage:v2.4.1` | Optional, Compose profile `s3` |
+| `srdp-lakekeeper` | Iceberg REST catalog | `quay.io/lakekeeper/catalog:v0.15.3` | Optional, Compose profile `iceberg` |
+| `srdp-openfga` | Stores and checks the privileges of Lakekeeper | `openfga/openfga:v1.14.0` | Optional, Compose profile `iceberg` |
+| `srdp-lakekeeper-migrate`, `srdp-openfga-migrate` | Database migrations of the two servers | Same images as their servers | Run on every start with the profile `iceberg`, then exit |
 
 **Why so many containers?** Zitadel requires a one-time init container and ships its login UI as a separate app since v4. Dagster requires three processes by design: the code server (isolates user code), the webserver (UI), and the daemon (runs schedules/sensors/backfills). These cannot be merged without breaking the tools' architecture.
 
@@ -272,6 +277,11 @@ srdp-hub
 srdp-marquez
 srdp-marquez-web
 srdp-garage
+srdp-lakekeeper
+srdp-lakekeeper-init
+srdp-lakekeeper-migrate
+srdp-openfga
+srdp-openfga-migrate
 ```
 
 Every container has an explicit `container_name` in `docker-compose.yml` to prevent auto-generated names.
@@ -281,7 +291,7 @@ Every container has an explicit `container_name` in `docker-compose.yml` to prev
 | Name | Purpose |
 |:---|:---|
 | `srdp-app` | Services exposed via Traefik (HTTP traffic) |
-| `srdp-db` | Database access (PostgreSQL only) |
+| `srdp-db` | Access to PostgreSQL, Garage, Lakekeeper and OpenFGA |
 | `srdp-issuer` | Way of the Dagster code servers and Lakekeeper to the login on Traefik |
 | `srdp-monitoring` | Traffic between Prometheus, Loki, Alloy, Grafana and the two exporters, with the `monitoring` profile |
 | `srdp-socket` | Internal network for `socket-proxy` and Alloy only, with the `monitoring` profile |
@@ -293,7 +303,7 @@ Every container has an explicit `container_name` in `docker-compose.yml` to prev
 | `srdp-pgdata` | PostgreSQL data directory |
 | `srdp-dagster-compute-logs` | Dagster compute log storage |
 | `srdp-ducklake-data` | DuckLake data files on a local volume |
-| `srdp-garage-data` | Garage data, with the `s3` profile |
+| `srdp-garage-data` | Garage data, with the `s3` profile. On Iceberg it holds the data files of the lake |
 
 ### Domains
 
@@ -320,8 +330,10 @@ One shared PostgreSQL instance. Each service gets its own database and user, cre
 | `dagster` | `dagster` | Dagster run/event storage |
 | `marquez` | `marquez` | Marquez lineage storage |
 | `ducklake` | `postgres` | DuckLake catalog metadata (one schema per catalog) |
+| `lakekeeper` | `lakekeeper` | Iceberg catalog of Lakekeeper, only when Lakekeeper is on |
+| `openfga` | `openfga` | Privileges of Lakekeeper in OpenFGA, only when Lakekeeper is on |
 
-Today DuckLake uses its default metadata schema (`public`) in the `ducklake` database. The planned catalog definition ([ADR-0012](adr/0012-dlt-alongside-dagster.md)) gives each DuckLake catalog its own metadata schema. By default a tenant's projects share one catalog, and a project that is split out into a dedicated catalog gets its own schema (for example `ducklake_sales`, see [ADR-0006](adr/0006-deployment-and-project-isolation-model.md)). All four databases live in the single PostgreSQL instance, so one backup covers them.
+Today DuckLake uses its default metadata schema (`public`) in the `ducklake` database. The planned catalog definition ([ADR-0012](adr/0012-dlt-alongside-dagster.md)) gives each DuckLake catalog its own metadata schema. By default a tenant's projects share one catalog, and a project that is split out into a dedicated catalog gets its own schema (for example `ducklake_sales`, see [ADR-0006](adr/0006-deployment-and-project-isolation-model.md)). All databases live in the single PostgreSQL instance, so one backup covers them.
 On Kubernetes, the Bitnami subchart's `auth.*` fields create `zitadel` instead, so its entry in `setup.databases` is disabled.
 
 ## Component configuration
@@ -354,13 +366,94 @@ Lineage uses one namespace per table format, `ducklake` or `iceberg`, so that th
 The function `lineage_namespace` returns it.
 In OpenMetadata, the setup maps the namespace of the deploy to the service `srdp_ducklake` for both formats, so a table keeps its entity.
 
-Some code still depends on DuckLake.
-The `srdp-setup` service builds a `DuckLakeCatalog` directly, and the report reads an earlier version of a table with `AT (VERSION => ...)` in its own SQL.
+Some code knows the format.
+On DuckLake, `srdp-setup` builds a `DuckLakeCatalog` to prepare the catalog tables, and on Iceberg `lakekeeper-init` does the preparation.
+The report reads an earlier version of a table with `AT (VERSION => ...)` in its own SQL, which works on both formats.
+
+#### Lakekeeper and OpenFGA
+
+On Iceberg, Lakekeeper holds the catalog and OpenFGA holds the privileges on it.
+The data files are in an S3 bucket, which is the bundled Garage in Compose and an external bucket on Kubernetes.
+Neither server has a host port or a route.
+
+```mermaid
+flowchart LR
+    Z["Zitadel, behind Traefik<br/>(issuer)"]
+    D[Dagster code servers] -->|writer account| L[Lakekeeper]
+    A["Marimo, Streamlit, API, DuckDB UI"] -->|reader account| L
+    I[lakekeeper-init] -->|admin account| L
+    D & A & I -.->|token| Z
+    L --> F[OpenFGA]
+    L --> P[(PostgreSQL)]
+    F --> P
+    L -->|own S3 key| B[(Bucket)]
+    D -->|writer key| B
+    A -->|reader key| B
+```
+
+Three service accounts in the Zitadel project `lakekeeper` log in with client credentials.
+Lakekeeper accepts only tokens with the ID of that project as audience.
+
+| Account | Used by | Privileges on the warehouse | S3 key |
+|:---|:---|:---|:---|
+| `lakekeeper-writer` | Dagster code servers | `create` and `modify` | `srdp-iceberg-s3-writer`, reads and writes |
+| `lakekeeper-reader` | Marimo, Streamlit, the API and the DuckDB UI | `select` | `srdp-iceberg-s3-reader`, only reads |
+| `lakekeeper-admin` | `lakekeeper-init` | administrator of the server | None |
+
+Lakekeeper itself has a third S3 key, in the Secret `srdp-lakekeeper`, because it writes the metadata files of each table.
+`lakekeeper-init` gives Lakekeeper that key, and it gets only the user IDs of the writer and the reader.
+
+A client uses its own S3 key for the data files, because the storage gives out no temporary keys.
+The privileges in Lakekeeper therefore protect the catalog, and the S3 keys protect the files.
+Without the check in Lakekeeper, the reader account could still create and drop tables, because those changes need no S3 key of the client.
+
+The switch for that check is `authorization` in `[setup.lakekeeper]` of `srdp.toml`, or `lakekeeper.authorization` in the chart.
+The default is `true`.
+The variable `LAKEKEEPER_AUTHZ_BACKEND=allowall` alone does not turn it off, because `srdp-setup` then stops the deploy.
+With the check off, Lakekeeper still asks for a login.
+
+#### Start order on Iceberg
+
+In Compose, the steps wait for each other in this order:
+
+1. `srdp-setup` checks the settings and creates the databases, the bucket and its three keys.
+2. `openfga-migrate` and then `openfga` start.
+3. `lakekeeper-migrate` and then `lakekeeper` start. Lakekeeper reads the login settings of the issuer once, so Traefik must be healthy.
+4. `lakekeeper-init` makes its account the administrator of a new server, creates the warehouse, sends the S3 key and sets the privileges.
+5. The Dagster code servers and the apps start, only after `lakekeeper-init` succeeded.
+
+`lakekeeper-init` runs in every deploy, because the clients always wait for it.
+Without Lakekeeper it ends at once with exit code 0.
+
+The accounts must exist before step 4, and only a running Zitadel can make them.
+A fresh install on Iceberg therefore starts on DuckLake first, as [Troubleshooting](07-troubleshooting.md#a-fresh-install-on-iceberg) describes.
+
+The network `srdp-issuer` lets the code servers and Lakekeeper reach the login on Traefik without a place on `srdp-app`.
+The gRPC port of a code server has no login, so the code servers stay off `srdp-app`, where the hub and OAuth2-Proxy could reach it.
+
+#### Turn on Iceberg
+
+| Target | Settings |
+|:---|:---|
+| Compose | `LAKE_FORMAT=iceberg`, `COMPOSE_PROFILES=iceberg,s3` and `SETUP_GARAGE_ENABLED=true` |
+| Beelink stack | The same values as `--env` options of `just beelink-up`, see `docs/demo/beelink-runbook.md` |
+| Chart | `values-iceberg.yaml`, which sets `lake.format: iceberg` and `lakekeeper.enabled: true`, with `lakekeeper.projectId` and `lakekeeper.s3` in your own values file |
+
+Set the profiles with `COMPOSE_PROFILES`, in `.env` or in the environment.
+Setup reads that variable, and it cannot see the option `--profile` of `docker compose`.
+
+`lake.format` chooses the format of the clients, and `lakekeeper.enabled` runs the two servers.
+The chart refuses `lake.format: iceberg` without `lakekeeper.enabled`.
+Lakekeeper can also run next to a lake on DuckLake, and then no client uses it.
+
+A change of format moves no data.
+Each format keeps its own tables, and the pipelines fill an empty lake again.
 
 #### Versions and resets on Iceberg
 
 The technical schema `_lake` holds one register per table, `_lake."<schema>__<table>"`, with the snapshot of each write.
 An overwrite makes two snapshots, and only the last one counts as a version.
+The versions are in the order of the time that the writer registered.
 The API and the OpenMetadata setup leave `_lake` out of their lists.
 
 The register is a second commit after the table, because Iceberg has no commit over two tables.
@@ -373,6 +466,19 @@ DuckDB cannot add a nested column to an existing Iceberg table.
 An asset with a new or changed struct or list column therefore fails, and the old version stays.
 Drop the table to continue, which also ends its history.
 
+#### Limits of Iceberg
+
+- Every overwrite adds a data file and a delete file to the table, and keeps the old ones.
+  A platform in production needs maintenance, which SRDP does not have yet.
+  [Spike #369](research/2026-12-24-iceberg-s3-ovhcloud.md) measured that `expire_snapshots` and `remove_orphan_files` of Trino delete the old files, and that `expire_snapshots` of PyIceberg deletes no objects.
+- Maintenance that expires snapshots must also delete their rows from the register in `_lake`.
+  Otherwise the register lists versions that nobody can read.
+- A schema or table that was created with the check of privileges off is not visible after the check is on again.
+- One backup must hold the databases `lakekeeper` and `openfga` from the same moment, and `encryption-key` of the Secret `srdp-lakekeeper` (`LAKEKEEPER_ENCRYPTION_KEY` in Compose).
+  Without that key, Lakekeeper cannot read the S3 key that it stored.
+- kind does not support Iceberg, because `curl` in the wait containers sends names on `.localhost` to loopback.
+- The templates for Iceberg in the chart are tested as renders, and they never ran in a cluster.
+
 #### dlt and dbt on Iceberg
 
 On Iceberg, `dlt_destination` returns a destination of its own, `IcebergRestDestination`, and the table format `iceberg` to pass to `pipeline.run`.
@@ -382,16 +488,12 @@ dlt normally reads that catalog from its process-wide configuration, and then wr
 dlt writes each table to the fixed path `<warehouse>/<schema>/<table>/`, and keeps its state files next to the tables.
 PyIceberg writes the tables with PyArrow, and dlt writes its state files with s3fs.
 On OVHcloud the process therefore needs `AWS_RESPONSE_CHECKSUM_VALIDATION=when_required`, because PyIceberg with PyArrow cannot read there without it.
-No deploy sets this variable yet.
+`values-iceberg.yaml` sets this variable on the code locations.
+Compose does not set it, because Iceberg runs there on Garage.
 `ICEBERG_CA_CERT_FILE` applies to the catalog and the token endpoint in dlt, and not to the bucket.
 
 dbt runs on DuckLake only.
 With `LAKE_FORMAT=iceberg` the dbt plugin raises `NotImplementedError`, because dbt-duckdb builds a table with a temporary table, a rename and a drop.
-
-#### Not built yet
-
-- Neither Docker Compose nor the Helm chart runs Lakekeeper.
-- Neither Docker Compose nor the Helm chart passes `LAKE_FORMAT` to a container.
 
 ### Traefik
 

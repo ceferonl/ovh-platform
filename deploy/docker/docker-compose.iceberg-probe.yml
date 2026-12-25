@@ -23,6 +23,13 @@ x-lakekeeper-env: &lakekeeper-env
   SSL_CERT_FILE: /etc/certs/ca.crt
   RUST_LOG: info
 
+# The same server without privileges, on its own database. It still checks the login.
+x-lakekeeper-allowall-env: &lakekeeper-allowall-env
+  <<: *lakekeeper-env
+  LAKEKEEPER__PG_DATABASE_URL_READ: postgresql://lakekeeper:${ICEBERG_PROBE_LAKEKEEPER_DB_PASSWORD:?run just iceberg-probe-up}@postgres:5432/lakekeeper_allowall
+  LAKEKEEPER__PG_DATABASE_URL_WRITE: postgresql://lakekeeper:${ICEBERG_PROBE_LAKEKEEPER_DB_PASSWORD:?run just iceberg-probe-up}@postgres:5432/lakekeeper_allowall
+  LAKEKEEPER__AUTHZ_BACKEND: allowall
+
 services:
   postgres:
     <<: *hardened
@@ -198,6 +205,57 @@ services:
       tls-proxy:
         condition: service_healthy
       openfga:
+        condition: service_healthy
+      garage:
+        condition: service_healthy
+
+  # The init script of postgres runs only on an empty volume, so this step also serves a probe that ran before.
+  lakekeeper-allowall-db:
+    <<: *hardened
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: ${ICEBERG_PROBE_PG_PASSWORD:?run just iceberg-probe-up}
+    entrypoint: ["sh", "-c"]
+    command:
+      - psql -tAc "SELECT 1 FROM pg_database WHERE datname = 'lakekeeper_allowall'" | grep -qx 1 || createdb -O lakekeeper lakekeeper_allowall
+    networks: [probe]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  lakekeeper-allowall-migrate:
+    <<: *hardened
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    environment: *lakekeeper-allowall-env
+    command: ["migrate"]
+    networks: [probe]
+    restart: "no"
+    depends_on:
+      lakekeeper-allowall-db:
+        condition: service_completed_successfully
+
+  # Shows what the reader can do when srdp.toml turns the authorization off.
+  lakekeeper-allowall:
+    <<: *hardened
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    environment: *lakekeeper-allowall-env
+    command: ["serve"]
+    volumes:
+      - ${ICEBERG_PROBE_DIR:?run just iceberg-probe-up}/certs/ca.crt:/etc/certs/ca.crt:ro,z
+    ports:
+      - "127.0.0.1:18182:8181"
+    networks: [probe]
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 2s
+      retries: 30
+    depends_on:
+      lakekeeper-allowall-migrate:
+        condition: service_completed_successfully
+      tls-proxy:
         condition: service_healthy
       garage:
         condition: service_healthy

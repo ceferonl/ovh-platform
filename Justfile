@@ -28,8 +28,9 @@ local_domain_args := domain_args + " --set-json 'zitadel.login.customConfigmapCo
 # also covers a client project's own hostnames under the domain.
 domain_hosts := '"' + domain + '" "*.' + domain + '" "auth.' + domain + '" "marimo.' + domain + '" "dagster.' + domain + '" "streamlit.' + domain + '" "marquez.' + domain + '" "api.' + domain + '" "duckdb.' + domain + '"'
 # Compose files of the Beelink stack, in load order and relative to deploy/docker,
-# where the docker-* recipes run. The Beelink override loads last, after the platform, HR and integration overlays.
-beelink_compose_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.platform.yml") == "true" { ":docker-compose.platform.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr.yml") == "true" { ":docker-compose.hr.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.integration.yml") == "true" { ":docker-compose.integration.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr-integration.yml") == "true" { ":docker-compose.hr-integration.yml" } else { "" }) + ":docker-compose.beelink.yml"
+# where the docker-* recipes run. The Beelink override loads after the platform, HR and integration overlays.
+# Only the file that `beelink-up --compose-file` adds comes later, see scripts/beelink_stack.py.
+beelink_compose_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.platform.yml") == "true" { ":docker-compose.platform.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr.yml") == "true" { ":docker-compose.hr.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.integration.yml") == "true" { ":docker-compose.integration.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr-integration.yml") == "true" { ":docker-compose.hr-integration.yml" } else { "" }) + ":docker-compose.beelink.yml" + (if env("SRDP_EXTRA_COMPOSE_FILE", "") == "" { "" } else { ":" + env("SRDP_EXTRA_COMPOSE_FILE") })
 # Staged prod rollout: apps that every partial stage leaves off.
 prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false --set lakekeeper.enabled=false --set lake.format=ducklake"
 prod_traefik_only_args := "--set zitadel.enabled=false --set zitadel-db.enabled=false --set oauth2-proxy.enabled=false --set setup.enabled=false --set hub.enabled=false " + prod_apps_off
@@ -538,6 +539,21 @@ demo-accounts secrets_dir="~/.config/platform":
 	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py demo-accounts-compose deploy/docker/.env '{{domain}}' {{quote(secrets_dir)}}
 	cd deploy/docker && if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{platform_compose}}"; fi && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose up -d --no-deps oauth2-proxy
 
+# On a stack with LAKE_FORMAT=iceberg, check what the login of the apps can change in the lake, with a scratch table of Dagster.
+# Give refused with authorization on, or allowed with [setup.lakekeeper] authorization = false. Run it through beelink-run.
+check-lake-access expected:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	expected={{quote(expected)}}
+	case "$expected" in refused|allowed) ;; *) echo "Give refused or allowed, not '$expected'." >&2; exit 2 ;; esac
+	step() { docker exec -i "$1" python - "${@:2}" < scripts/lake_access_check.py; }
+	trap 'code=$?; step srdp-dagster-code cleanup || code=1; exit $code' EXIT
+	step srdp-dagster-code prepare
+	result=0
+	step srdp-marimo attempt "$expected" || result=1
+	step srdp-dagster-code verify "$expected" || result=1
+	exit $result
+
 # ─── Beelink (rootless Podman, loopback only) ────────────────────────────────
 
 # Clone that owns the shared Beelink stack, from SRDP_STACK_OWNER.
@@ -545,8 +561,10 @@ stack_owner := env("SRDP_STACK_OWNER", home_directory() / "repositories" / "pold
 beelink_stack := "uv run --no-project python scripts/beelink_stack.py --owner " + quote(stack_owner)
 
 # Take the lease and start the shared Beelink stack from this worktree. Pass minutes to wait for a busy stack.
-beelink-up wait='0':
-	{{beelink_stack}} up --wait {{quote(wait)}}
+# After the minutes, `--env KEY=VALUE` and `--compose-file <name>` change this stack until the next beelink-up.
+[positional-arguments]
+beelink-up wait='0' *args:
+	{{beelink_stack}} up --wait {{quote(wait)}} "${@:2}"
 
 # Run a stack recipe of the owner clone, at the deployed commit, on the shared stack, such as hr-seed.
 beelink-run recipe *args:
@@ -581,8 +599,20 @@ beelink-status:
 	{{beelink_stack}} status
 
 # Owner recipe for beelink-up. Start the Compose stack on the Beelink, detached. See docs/demo/beelink-runbook.md.
-_beelink-up *args:
+_beelink-up *args: && _beelink-remove-inactive
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just docker-up -d {{args}}
+
+# Remove the containers of the Compose profiles iceberg and s3 when their profile is off. The volumes stay.
+# Compose itself leaves them on `up --remove-orphans` and on `down`, because it knows their services.
+_beelink-remove-inactive:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	export COMPOSE_FILE='{{beelink_compose_files}}' SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}'
+	cd deploy/docker
+	active=$(docker compose config --services | sort)
+	optional=$(docker compose --profile iceberg --profile s3 config --services | sort)
+	inactive=$(comm -13 <(echo "$active") <(echo "$optional"))
+	if [ -n "$inactive" ]; then docker compose --profile iceberg --profile s3 rm --stop --force $inactive; fi
 
 # Owner recipe for beelink-up. Mark a STARTED run as failed when its code server container started after the run.
 _beelink-fail-orphaned-runs:
@@ -599,7 +629,7 @@ _beelink-lakekeeper: && _beelink-fail-orphaned-runs
 _beelink-zitadel *args:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just demo-accounts {{args}}
 
-_beelink-down:
+_beelink-down: _beelink-remove-inactive
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just docker-down
 
 # ─── Spike Camel with Kafka (#95, separate Compose project) ──────────────────
@@ -903,7 +933,7 @@ _iceberg-probe-secret:
 iceberg-probe-up: _iceberg-probe-secret
 	{{_spike_cube_docker}}; {{_iceberg_probe_compose}} up -d --wait tls-proxy openfga garage
 	{{_iceberg_probe_python}}/iceberg_lakekeeper_setup.py identities
-	{{_spike_cube_docker}}; {{_iceberg_probe_compose}} up -d --wait lakekeeper
+	{{_spike_cube_docker}}; {{_iceberg_probe_compose}} up -d --wait lakekeeper lakekeeper-allowall
 	{{_iceberg_probe_python}}/iceberg_lakekeeper_setup.py warehouse
 
 # Run the questions of the Iceberg probe, all of them or the given ones, such as 4 7. Logs a RESULT line per outcome.
@@ -916,7 +946,7 @@ iceberg-probe-run-container:
 
 # Run the tests with the marker lakekeeper against the Iceberg probe stack, all of them or with arguments for pytest.
 iceberg-probe-test *args:
-	LAKEKEEPER_TEST_URL=http://127.0.0.1:18181 uv run --extra ducklake --extra openlineage --extra api --extra dbt --extra platform pytest -m lakekeeper {{args}}
+	LAKEKEEPER_TEST_URL=http://127.0.0.1:18181 LAKEKEEPER_ALLOWALL_TEST_URL=http://127.0.0.1:18182 uv run --extra ducklake --extra openlineage --extra api --extra dbt --extra platform pytest -m lakekeeper {{args}}
 
 # Stop the Iceberg probe stack. The data and the secret file stay.
 iceberg-probe-stop:
