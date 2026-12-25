@@ -69,7 +69,7 @@ ducklake_catalog = false
 enabled = false
 # Lakekeeper checks the privileges of every user. false allows LAKEKEEPER_AUTHZ_BACKEND=allowall,
 # and then every client can write. Only this file can turn it off, an environment variable is refused.
-authorization = false
+authorization = true
 url = "http://lakekeeper:8181"
 warehouse = "lake"
 
