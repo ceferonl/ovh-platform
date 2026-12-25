@@ -8,6 +8,7 @@ import importlib
 import importlib.util
 import io
 import json
+import logging
 import os
 import re
 import shlex
@@ -5496,6 +5497,18 @@ def test_wait_reports_the_exit_code(tmp_path: Path) -> None:
 QUIET = "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL"
 
 
+@pytest.fixture
+def root_logger_restored() -> Iterator[None]:
+    """Remove the handlers that ``run.py`` adds to the root logger, because their stream closes with the test."""
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    yield
+    for handler in [handler for handler in root.handlers if handler not in handlers]:
+        root.removeHandler(handler)
+    root.setLevel(level)
+
+
+@pytest.mark.usefixtures("root_logger_restored")
 def test_cli_masks_unexpected_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -5516,6 +5529,7 @@ def test_cli_masks_unexpected_errors(
     assert "demo-project-1" not in shown
 
 
+@pytest.mark.usefixtures("root_logger_restored")
 def test_cli_runs_the_film(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The subcommand film hands the part to the recorder, not to another command."""
     config = tmp_path / ".config/platform"
@@ -5529,6 +5543,7 @@ def test_cli_runs_the_film(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert parts == ["after"]
 
 
+@pytest.mark.usefixtures("root_logger_restored")
 @pytest.mark.parametrize("held", [True, False])
 def test_lock_lives_as_long_as_the_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, held: bool) -> None:
     """A tofu that outlives its command still refuses the next one, and another program does not."""
@@ -5556,6 +5571,7 @@ def test_cli_runs_one_command_at_a_time(tmp_path: Path) -> None:
         pass
 
 
+@pytest.mark.usefixtures("root_logger_restored")
 @pytest.mark.parametrize(
     ("args", "module", "extra"),
     [

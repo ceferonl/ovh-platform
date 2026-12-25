@@ -221,6 +221,13 @@ def test_empty_debug_env_passes():
         "https://dagster.d.test/runs?access_token=abc",
         "http://dagster.d.test/runs",
         "https://other.test/runs",
+        "https://d.test/",
+        "https://d.test/oauth2/sign_in",
+        "https://d.test/grafana-other/",
+        "https://d.test/x/grafana/",
+        "https://other.test/grafana/",
+        "http://d.test/grafana/",
+        "https://d.test/grafana/token",
     ],
 )
 def test_unsafe_navigation_stops(url):
@@ -245,6 +252,7 @@ def test_navigation_message_hides_query():
         "https://dagster.d.test/runs/abc",
         "https://marquez.d.test/lineage/dataset/x",
         "https://duckdb.d.test/",
+        "https://d.test/grafana/d/api-gateway?viewPanel=panel-4",
         "about:blank",
     ],
 )

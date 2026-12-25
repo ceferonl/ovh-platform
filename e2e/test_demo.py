@@ -13,8 +13,8 @@ from pydantic import SecretStr
 
 from etl.platinum import PLATINUM_SCHEMA
 from etl.quarantine import ENTITIES, QUARANTINE_ASSETS
-from etl.rules import EMPLOYEE_ROLE, PERSON_ID_NAMESPACE, stable_uuid
 from etl.silver import FTE_DTYPE
+from hr_model.rules import EMPLOYEE_ROLE, PERSON_ID_NAMESPACE
 from oeapi import (
     HTTP_OK,
     NO_ROLE_ACCOUNT,
@@ -34,6 +34,7 @@ from seed.source import (
     MUTATION_FTE_BEFORE,
 )
 from srdp.layers import BRONZE_SCHEMA, GOLD_SCHEMA, QUARANTINE_SCHEMA, SILVER_SCHEMA
+from srdp.oeapi.identifiers import stable_uuid
 from srdp.quarantine import CHECK_NAME
 from stack import Chain, Clock, Runner, cdc_offsets, container_now, read_frame, seed, wait_for_cdc
 

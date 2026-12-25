@@ -38,6 +38,7 @@ ALLOWED_RECIPES = frozenset(
         "check-uc3",
         "demo-presentation",
         "demo-record",
+        "demo-record-full",
         "demo-record-viewer",
         "entra-check",
         "events",

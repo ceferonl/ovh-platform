@@ -110,7 +110,8 @@ Every active Zitadel user can therefore open every app behind that forwardAuth, 
 Three routes of the platform skip the forwardAuth.
 The Gravitee gateway and portal routes run no forwardAuth (`config/traefik/dynamic/gateway.yml`).
 The OEAPI paths `/persons` and `/organisations` of the OEAPI run no forwardAuth, on Compose and on Kubernetes.
-The API checks the token and the `hr-reader` role itself on every OEAPI route (`projects/hr/src/api/auth.py`).
+The API checks the token and the `hr-reader` role itself on every OEAPI route (`src/srdp/oeapi/auth.py`).
+The app names that role in `projects/oeapi/src/api/app.py`.
 A machine with a service account can therefore call these paths without a browser sign-in.
 Compose routes them in `config/traefik/dynamic/oeapi.yml`.
 The chart routes them in the Ingress `api-oeapi-ingress`, which exists only with `api.oeapi.enabled`.

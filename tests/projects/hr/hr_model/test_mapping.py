@@ -6,8 +6,8 @@ from datetime import date
 import polars as pl
 import pytest
 
-from api.mapping import to_organisations, to_persons
-from etl.rules import ORGANISATION_ID_NAMESPACE, PERSON_ID_NAMESPACE
+from hr_model.mapping import to_organisations, to_persons
+from hr_model.rules import ORGANISATION_ID_NAMESPACE, PERSON_ID_NAMESPACE
 from seed.generate import REFERENCE_DATE
 
 TODAY = date(2026, 6, 1)

@@ -32,7 +32,7 @@ class PlatformCheckError(AssertionError):
 
 
 class PlatformScene(BaseModel, frozen=True):
-    """One scene of the platform video with its subtitle texts."""
+    """One scene of a video with its subtitle texts."""
 
     key: str
     texts: tuple[str, ...]

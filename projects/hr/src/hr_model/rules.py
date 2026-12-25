@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Business rules shared by the gold and platinum layers."""
+"""HR rules and codes that the HR chain and the OEAPI API share."""
 
 import uuid
 from datetime import date
@@ -31,17 +31,3 @@ def is_active(reference_date: date) -> pl.Expr:
         & (pl.col("end_date").is_null() | (pl.col("end_date") >= reference_date))
         & (pl.col("fte") > 0)
     ).fill_null(value=False)
-
-
-def stable_uuid(namespace: uuid.UUID, codes: pl.Series) -> pl.Series:
-    """Derive a stable uuid string from each code.
-
-    Args:
-        namespace: Namespace of the uuid5 values.
-        codes: String codes, possibly with nulls.
-
-    Returns:
-        String series with `str(uuid5(namespace, code))` per code, null where the code is null.
-    """
-    lookup = {code: str(uuid.uuid5(namespace, code)) for code in codes.drop_nulls().unique().to_list()}
-    return codes.replace_strict(lookup, default=None, return_dtype=pl.String)

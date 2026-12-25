@@ -119,6 +119,7 @@ QUERY_RESULT_TEXT = {
     "Q3": ("employment_id", QUERY_ROW),
     "Q4": ("valid_from", QUERY_ROW),
     "Q5": ("rejection_rule", "cost_centre_unknown"),
+    "Q7": ("_kafka_offset", QUERY_ROW),
 }
 LAYER_QUERIES = ("Q2", "Q3", "Q4")
 DUCKDB_NEW_NOTEBOOK = "/notebooks/create"

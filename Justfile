@@ -48,7 +48,7 @@ help:
 # Build the project images (hr, srdp-oeapi-api, srdp-hr-dashboard), tagged dev, and load them into kind
 kind-load-project-images: kind-up
 	docker build -t {{project_registry}}/hr:dev -f projects/hr/Dockerfile .
-	docker build -t {{project_registry}}/srdp-oeapi-api:dev -f projects/hr/api/Dockerfile .
+	docker build -t {{project_registry}}/srdp-oeapi-api:dev -f projects/oeapi/Dockerfile .
 	docker build -t {{project_registry}}/srdp-hr-dashboard:dev -f projects/hr/report/Dockerfile .
 	kind load docker-image {{project_registry}}/hr:dev {{project_registry}}/srdp-oeapi-api:dev {{project_registry}}/srdp-hr-dashboard:dev --name srdp
 
@@ -444,6 +444,11 @@ demo-record-viewer:
 # Only Python gets the stack CA, so that uv and the Chromium download keep the system trust store.
 demo-record:
 	SRDP_DOMAIN='{{domain}}' PYTHONPATH=projects/hr/src:e2e uv run --group recording --extra api --extra ducklake --extra platform --extra openlineage sh -c 'playwright install chromium && SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" python e2e/record.py'
+
+# Film the whole chain as video 1, with a failed delivery and its recovery (<= 360 s). It wipes the demo data and stops the SFTP receiver for some minutes. Run it through beelink-run.
+# Only Python gets the stack CA, so that uv and the Chromium download keep the system trust store.
+demo-record-full:
+	SRDP_DOMAIN='{{domain}}' PYTHONPATH=projects/hr/src:e2e uv run --group recording --extra api --extra ducklake --extra platform --extra openlineage sh -c 'playwright install chromium && export SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" && exec python e2e/record_full.py'
 
 # Log in as hr-demo through the Microsoft button, check hr-reader in the token and GET /catalog/tables. Run it through beelink-run, see docs/reference/zitadel-entra.md.
 # The env is beelink (default, mkcert CA), dev, stage or prod. A pad C env uses <env>.hhs.<padc_zone> and sets no CA, so Python trusts the system store.
@@ -987,6 +992,52 @@ spike-openbao-run: _spike-openbao-secret
 	"${compose[@]}" ps -a --format 'STATE {{{{.Service}} {{{{.Status}}' kluis
 	"${compose[@]}" logs --no-log-prefix kluis klantkluis > "$logs/openbao.log" 2>&1
 	run check scan-logs || rc=1
+	exit "$rc"
+
+# Run the split Gold (#421) from empty volumes: load batch and CDC, build and check four catalogs, let an analyst try to link persons, and rotate the key. Logs a RESULT line per outcome, and exits with 1 if a check fails.
+spike-pseudo-split-run: _spike-openbao-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	secrets={{quote(spike_openbao_secrets)}}
+	logs={{quote(justfile_directory() / ".data" / "openbao-spike")}}
+	cd spikes/openbao-pseudonimisering
+	compose=(docker compose --env-file "$secrets")
+	# An init phase prints secrets on stdout, so only its stderr goes to the screen and to a log that the scan reads.
+	run_init() { local log=$1; shift; { "${compose[@]}" --profile run run --rm --no-deps -T runner "$@" 2>&1 1>&3 | tee -a "$logs/$log.log" >&2; } 3>&1; }
+	# Every other phase logs both streams, because a library can print a source value on stdout.
+	# dlt logs the error of a load job itself, with the message of the database. That can hold a source value.
+	# The analyst mounts `/cache`, so the home of these phases is a volume that only the runner has.
+	run() { "${compose[@]}" --profile run run --rm --no-deps -T -e HOME=/work -e RUNTIME__LOG_LEVEL=CRITICAL -e SPIKE_SCRIPT=split.py runner "$@" 2>&1 | tee -a "$logs/split.log" >&2; }
+	run_analyst() { "${compose[@]}" --profile run run --rm --no-deps -T analist "$@" 2>&1 | tee -a "$logs/analist.log" >&2; }
+	mkdir -p "$logs"
+	"${compose[@]}" --profile run down -v --remove-orphans
+	rm -f "$logs"/*.log
+	chmod 600 "$secrets"
+	sed -i '/^OPENBAO_SPIKE_PG_PASSWORD=/!d' "$secrets"
+	for role in WRITER READER ANALYST; do printf 'OPENBAO_SPIKE_SPLIT_%s_PASSWORD=%s\n' "$role" "$(openssl rand -hex 24)"; done >> "$secrets"
+	"${compose[@]}" up -d --wait hr-source lake-db
+	"${compose[@]}" up -d klantkluis
+	run_init setup init-klant >> "$secrets"
+	"${compose[@]}" up -d kluis
+	run_init setup init-kluis >> "$secrets"
+	run prepare
+	run source
+	run bronze batch
+	run change
+	run bronze batch
+	run bronze cdc
+	run silver batch
+	run silver cdc
+	rc=0
+	run build batch || rc=1
+	run build cdc || rc=1
+	run check || rc=1
+	# Both vaults and the source stay up, so that a refused connection says something about the network.
+	run_analyst analist || rc=1
+	run rotate || rc=1
+	"${compose[@]}" logs --no-log-prefix kluis klantkluis > "$logs/openbao.log" 2>&1
+	run scan-logs || rc=1
 	exit "$rc"
 
 # Stop the OpenBao spike stack, then remove its volumes, its logs and its secret file.

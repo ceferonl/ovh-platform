@@ -8,7 +8,7 @@ from typing import Annotated
 from fastapi import FastAPI, Query
 from pydantic import BaseModel, Field
 
-from api.ods import OdsReader
+from srdp.ods.reader import OdsReader
 
 _MAX_PAGE_SIZE = 100
 
