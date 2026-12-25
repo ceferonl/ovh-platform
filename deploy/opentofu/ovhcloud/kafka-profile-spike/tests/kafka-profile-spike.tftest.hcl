@@ -25,8 +25,8 @@ run "names_carry_the_spike_prefix" {
   command = plan
 
   assert {
-    condition     = startswith(ovh_cloud_project_kube.spike.name, "srdp-hhs-kafka-profile-spike-") && startswith(ovh_cloud_project_kube_nodepool.spike.name, "srdp-hhs-kafka-profile-spike-")
-    error_message = "Cluster and node pool names must start with srdp-hhs-kafka-profile-spike-."
+    condition     = startswith(ovh_cloud_project_kube.spike.name, "platform-kafka-profile-spike-") && startswith(ovh_cloud_project_kube_nodepool.spike.name, "platform-kafka-profile-spike-")
+    error_message = "Cluster and node pool names must start with platform-kafka-profile-spike-."
   }
 }
 

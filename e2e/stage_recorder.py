@@ -75,7 +75,7 @@ class StageSettings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="SRDP_", hide_input_in_errors=True)
 
-    output_root: Path = Field(default_factory=lambda: Path.home() / ".local/share/srdp-hhs/opname")
+    output_root: Path = Field(default_factory=lambda: Path.home() / ".local/share/platform/opname")
 
 
 class Studio(NamedTuple):

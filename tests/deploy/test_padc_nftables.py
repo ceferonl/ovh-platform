@@ -10,7 +10,7 @@ import pytest
 
 pytestmark = pytest.mark.xdist_group("tofu")
 
-TEMPLATE = Path(__file__).resolve().parents[2] / "deploy/opentofu/ovhcloud/pad-c/templates/nftables.conf.tftpl"
+TEMPLATE = Path(__file__).resolve().parents[2] / "deploy/opentofu/ovhcloud/lakehouse/templates/nftables.conf.tftpl"
 ANYWHERE = ["0.0.0.0/0"]
 ATLANTIS_UI_RULE = {
     "comment": "Atlantis UI over the mesh",

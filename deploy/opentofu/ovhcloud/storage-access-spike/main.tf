@@ -6,12 +6,12 @@ resource "random_id" "suffix" {
 }
 
 locals {
-  bucket = "srdp-hhs-storage-access-spike-${random_id.suffix.hex}"
+  bucket = "platform-storage-access-spike-${random_id.suffix.hex}"
 }
 
 resource "ovh_cloud_project_user" "seed" {
   service_name = var.service_name
-  description  = "srdp-hhs storage access spike (seed)"
+  description  = "platform storage access spike (seed)"
   role_names   = ["objectstore_operator"]
 }
 
@@ -57,7 +57,7 @@ resource "ovh_cloud_project_user_s3_policy" "seed" {
 resource "ovh_cloud_project_user" "layer" {
   for_each     = toset(var.layers)
   service_name = var.service_name
-  description  = "srdp-hhs storage access spike (${each.key})"
+  description  = "platform storage access spike (${each.key})"
   role_names   = ["objectstore_operator"]
 }
 

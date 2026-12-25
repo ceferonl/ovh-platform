@@ -2679,7 +2679,7 @@ def test_api_ods_port() -> None:
 
 @pytest.fixture(scope="module")
 def padc() -> list[Manifest]:
-    """Render the four layers of path C with the scalar paths that valuesFrom sets."""
+    """Render the five layers of path C with the scalar paths that valuesFrom sets."""
     return render(*PADC_FILES, set_values=PADC_SCALARS)
 
 

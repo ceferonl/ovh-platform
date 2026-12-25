@@ -353,11 +353,11 @@ def test_setup_adds_only_openmetadata(env: str) -> None:
 
 
 @pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
-@pytest.mark.parametrize("location", ["hhs-hr", "hr"])
-def test_env_patch_hits_code_location(env: str, location: str) -> None:
-    """The post-renderer matches the Deployment of rc.5 and of the renamed chart, and no other."""
+def test_env_patch_hits_code_location(env: str) -> None:
+    """The post-renderer matches the Deployment of the code location hr, and no other."""
     patch = env_patch(env)
-    assert re.fullmatch(patch["target"]["name"], f"srdp-dagster-user-deployments-{location}")
+    assert re.fullmatch(patch["target"]["name"], "srdp-dagster-user-deployments-hr")
+    assert not re.fullmatch(patch["target"]["name"], "srdp-dagster-user-deployments-hhs-hr")
     assert not re.fullmatch(patch["target"]["name"], "srdp-dagster-user-deployments-cbs-example")
     added = {op["value"]["name"]: op["value"] for op in yaml.safe_load(patch["patch"])}
     assert {k: v["value"] for k, v in added.items() if "value" in v} == {
@@ -481,7 +481,7 @@ def test_policy_sources(env: str) -> None:
                 {
                     "podSelector": {
                         "matchLabels": {"component": "user-deployments"},
-                        "matchExpressions": [{"key": "deployment", "operator": "In", "values": ["hr", "hhs-hr"]}],
+                        "matchExpressions": [{"key": "deployment", "operator": "In", "values": ["hr"]}],
                     }
                 },
             ],
