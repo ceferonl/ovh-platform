@@ -434,6 +434,7 @@ With a mesh router, `padc-up` stops at the hub plan.
 To leave out the DNS policy, run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, and then `just padc-hub-apply`.
 Do not leave it out when a change renames the DNS policy, such as the change to `platform-dns-<env>` (#356).
 Then run `just padc-hub-plan` without `-exclude`, with a hub account that has `iam/policy/edit`.
+To rename a resource of an environment, follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource).
 You can run the recipe again after each failure.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
@@ -1459,6 +1460,7 @@ The delete of a node through the OVHcloud API also lowers `desiredNodes` of the 
 
 **After a new mesh router.**
 A new mesh router has a new private address.
+A [rename](#pad-c-rename-a-cloud-resource) also replaces the router.
 The listener allows the old address until `ops-lb-apply` reads the new one.
 
 1. Run `just padc-apply dev`.
@@ -1478,6 +1480,101 @@ The output `node_addresses` can be stale in the same way.
 1. Remove `ops` from the dev leaf.
 2. Run `just ops-lb-down dev`.
 3. Set `TF_VAR_ops_lb_access` to `false` and run `just padc-access dev`.
+
+## Pad C: rename a cloud resource
+
+The provider renames a resource in place, but its plan shows the `id` as `known after apply`.
+Each dependent resource then looks like a replacement in a full plan.
+This includes the cluster, the node pool, the subnet and the load balancer.
+
+**Warning:** never apply such a full plan, because it deletes the cluster.
+The plan guard does not stop the replacement of a cluster.
+Read each plan yourself.
+
+These facts come from the live run of 2026-12-25.
+
+### Order
+
+Rename one resource in each step, in this order.
+
+| Root | Recipe | Order of the `-target` addresses |
+|:---|:---|:---|
+| `lakehouse/envs/<env>` | `just _padc-tofu <env> APPLY` | 1. `module.network.ovh_cloud_network_private_vrack.this`<br>2. `module.network.ovh_cloud_network_private_vrack_subnet.this`<br>3. `module.network.ovh_cloud_gateway.this`<br>4. `module.public_lb.ovh_cloud_floating_ip.this`<br>5. `module.public_lb.ovh_cloud_loadbalancer.this`<br>6. `module.cluster.ovh_cloud_project_kube.this`<br>7. `module.cluster.ovh_cloud_project_kube_nodepool.this`, then `module.public_lb.ovh_cloud_loadbalancer_pool.this`<br>8. `module.public_lb.ovh_cloud_loadbalancer_listener.this`<br>9. `module.postgres.ovh_cloud_project_database.this` |
+| `integration/envs/<env>` | `just _padd-tofu <env> APPLY` | 1. `ovh_cloud_network_private_vrack.integration` (dev only)<br>2. `ovh_cloud_network_private_vrack_subnet.integration`<br>3. `ovh_cloud_gateway.integration`<br>4. `module.cluster.ovh_cloud_project_kube.this` |
+| `ops-lb/envs/dev` | `just _ops-lb-tofu dev APPLY` | 1. `ovh_cloud_loadbalancer.this`<br>2. `ovh_cloud_loadbalancer_pool.this`<br>3. `ovh_cloud_loadbalancer_listener.this` and `ovh_cloud_loadbalancer_pool_member.this` |
+
+Do `ops-lb` after the mesh router step of `lakehouse`, because its listener names the `/32` of the router.
+
+Give each address without an index, so that the step covers all instances.
+`just` drops the quotes of an address such as `-target='x["80"]'`.
+
+### Before the first step
+
+1. Run the recipes from the repo root, on your own machine.
+2. Save the IDs of the network, subnet, gateway, cluster and load balancer.
+   Use the recipe of the root.
+
+```bash
+just _padc-tofu <env> PLAN show -json | jq -r '.values.root_module | recurse(.child_modules[]?) | .resources[]?
+  | select(.type | test("^ovh_cloud_(network_private_vrack(_subnet)?|gateway|loadbalancer|project_kube)$"))
+  | "\(.address) \(.values.id)"'
+```
+
+### Each step
+
+1. Make a private directory for the plan, because a saved plan holds secrets.
+2. Save a plan of one address with `-target` and `-out`.
+3. Read the plan with `tofu show -json`.
+4. Stop if a line holds `delete`.
+5. Apply exactly the saved plan file.
+6. Make a new plan of the same address.
+   The ID is known again, and the false replacements are gone.
+
+```bash
+umask 077
+dir=$(mktemp -d)
+just _padc-tofu <env> APPLY plan -input=false -target=<address> -out="$dir/plan.tfplan"
+just _padc-tofu <env> APPLY show -json "$dir/plan.tfplan" |
+  jq -r '.resource_changes[] | select(.change.actions != ["no-op"]) | .address + " " + (.change.actions | join(","))'
+just _padc-tofu <env> APPLY apply -input=false "$dir/plan.tfplan"
+rm -rf "$dir"
+```
+
+### Check after each step
+
+1. Run the command of "Before the first step" again.
+2. Compare the IDs with the saved IDs.
+3. Run `just padc-use-kubeconfig <env>`, or `just padd-use-kubeconfig <env>` for `integration`.
+4. Run `kubectl get nodes` with that kubeconfig.
+5. Stop if an ID differs or a node is not `Ready`.
+
+### The rest of each root
+
+1. After the last address, make a full plan of the root.
+2. In `lakehouse`, add `-exclude=module.mesh_router` to that plan.
+3. Save, read and apply it as in "Each step".
+
+### Mesh router
+
+The rename changes the `cloud_init` of the mesh router, so OpenTofu replaces the router.
+Do this as the last, separate step of `lakehouse`.
+
+1. Save a plan with `-target=module.mesh_router`.
+2. Check that each `delete` is in `module.mesh_router`.
+3. Apply the saved plan.
+4. Do the steps under "After a new mesh router" in [the private Traefik section](#pad-c-private-traefik-for-operator-routes).
+
+### Display name of an OKMS domain
+
+A new `display_name` of `ovh_okms` needs more actions on the domain than other changes.
+Give the temporary admin policy of `just padc-access <env>` these actions on the domain.
+
+- `okms:apiovh:resource/update`
+- `okms:apiovh:services/get`
+- `okms:apiovh:services/edit`
+
+The last two actions are necessary only for a rename.
+Without them, the provider gives a 404 `Service not found`.
 
 ## Pad C: monitoring on dev
 
@@ -2328,8 +2425,10 @@ The second `just restore-test-lose` took 213 s, because it only destroys.
 If you press Ctrl-C while OpenTofu runs, wait until the recipe ends.
 OpenTofu then saves its state, and a second Ctrl-C can prevent this.
 If you stop the test, run `just restore-test-down`.
+A test from before #356 has its state under another key.
+Do not run `just restore-test-down` for such a test from a newer checkout.
+It removes the backup and leaves the cluster.
 Run it from the checkout that started the test.
-A test from before #356 has its state under another key, and a newer checkout does not find its cluster.
 If this recipe fails, something can be left that costs money.
 The temporary client and `~/.config/platform/restore-test/` then stay, so that you can run the recipe again.
 
@@ -2354,10 +2453,10 @@ The same change then stops each later run of the recipe.
    Compare the full name, because the resources of dev have almost the same names.
    Never delete these resources, because they are not of this test:
 
-   - The state user `platform OpenTofu state` and the state bucket `platform-tfstate-<suffix>`.
-     Before the rename of #356, their names were `srdp-hhs OpenTofu state` and `srdp-hhs-tfstate-<suffix>`.
-   - The integration cluster of dev, its network and its gateway.
-     Their name is `platform-dev-integration`, or `srdp-hhs-dev-integration` before the rename of #356.
+    - The state user `platform OpenTofu state` and the state bucket `platform-tfstate-<suffix>`.
+      Before the rename of #356, their names were `srdp-hhs OpenTofu state` and `srdp-hhs-tfstate-<suffix>`.
+    - The integration cluster of dev, its network and its gateway.
+      Their name is `platform-dev-integration`, or `srdp-hhs-dev-integration` before the rename of #356.
 
 3. If the item belongs to this test, delete it by hand.
 4. If the item belongs to dev, change `before.json` as the table below shows.

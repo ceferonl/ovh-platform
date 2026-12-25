@@ -9,9 +9,8 @@ import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
 from recording_plan import RecordingMeta, employee_summary, format_date_nl, local_page
 
-# The chart that runs on the pad C environments names the job this way.
-PLATFORM_JOB = "hhs_hr_chain_job"
-PLATFORM_LOCATION = "hhs-hr"
+PLATFORM_JOB = "hr_chain_job"
+PLATFORM_LOCATION = "hr"
 LATEST_RUN_QUERY = (
     f'{{ runsOrError(filter: {{pipelineName: "{PLATFORM_JOB}", statuses: [SUCCESS]}}, limit: 1) '
     "{ ... on Runs { results { runId endTime } } } }"

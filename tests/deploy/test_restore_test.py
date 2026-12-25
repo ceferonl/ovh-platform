@@ -3183,25 +3183,35 @@ def test_state_key_is_not_shared() -> None:
     assert rt_cluster.STATE_KEY not in keys
 
 
-def test_runbook_names_what_to_delete() -> None:
-    """The manual cleanup gives the full names of the test and names what must stay."""
+def _cleanup_lists() -> tuple[str, str]:
+    """Return what the manual cleanup lets the operator delete, and what it says must stay."""
     runbook = (REPO_ROOT / "docs" / "06-deployment.md").read_text().split("### Runbook: recovery test")[1]
-    cleanup = runbook.split("#### When a recipe fails")[1].split("## 8) Clean up")[0]
+    delete, keep = runbook.split("#### When a recipe fails")[1].split("## 8) Clean up")[0].split("Never delete ")
+    return delete, keep
+
+
+def test_runbook_names_what_to_delete() -> None:
+    """The manual cleanup gives the full names of the users and buckets of the test, and no short name."""
     root = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud"
     test_roots = (root / "storage.tf").read_text() + (RESTORE_DIR / "main.tf").read_text()
     users = re.findall(r'description\s*=\s*"([^"]+)"\s*role_names', test_roots)
     buckets = re.findall(r'bucket\s*=\s*"([^"$]+)\$\{random_id', test_roots)
     assert (len(users), len(buckets)) == (3, 2)
-    bootstrap = (root / "bootstrap" / "main.tf").read_text()
-    (state_user,) = re.findall(r'description\s*=\s*"([^"]+)"', bootstrap)
-    (state_bucket,) = re.findall(r'state_bucket\s*=\s*"([^"$]+)\$\{random_id', bootstrap)
-    delete, keep = cleanup.split("Never delete ")
+    delete, _ = _cleanup_lists()
     assert all(f"`{name}`" in delete for name in users)
     assert all(f"`{name}<suffix>`" in delete for name in buckets)
-    kept = (state_user, f"{state_bucket}<suffix>", "srdp-hhs OpenTofu state", "srdp-hhs-tfstate-<suffix>", *DEV_NAMES)
-    assert all(f"`{name}`" in keep for name in kept)
     assert "`platform`" not in delete
     assert "`srdp-hhs`" not in delete
+
+
+def test_runbook_names_what_to_keep() -> None:
+    """The manual cleanup names the state user, the state bucket and the cluster of dev as resources that stay."""
+    bootstrap = (REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "bootstrap" / "main.tf").read_text()
+    (state_user,) = re.findall(r'description\s*=\s*"([^"]+)"', bootstrap)
+    (state_bucket,) = re.findall(r'state_bucket\s*=\s*"([^"$]+)\$\{random_id', bootstrap)
+    _, keep = _cleanup_lists()
+    kept = (state_user, f"{state_bucket}<suffix>", "srdp-hhs OpenTofu state", "srdp-hhs-tfstate-<suffix>", *DEV_NAMES)
+    assert all(f"`{name}`" in keep for name in kept)
 
 
 def test_access_uses_admin_only(ctx: "rt_cluster.Context", world: World) -> None:

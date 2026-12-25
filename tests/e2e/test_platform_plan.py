@@ -2,9 +2,13 @@
 
 import traceback
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import pytest
+import yaml
 from platform_plan import (
+    PLATFORM_JOB,
+    PLATFORM_LOCATION,
     PLATFORM_SCENES,
     PlatformCheckError,
     chart_version,
@@ -15,6 +19,8 @@ from platform_plan import (
 )
 from recording_plan import SEGMENT_TAIL_SECONDS, RecordingMeta
 from subtitles import MAX_CUE_SECONDS, MAX_LINE_CHARS, MAX_LINES, cue_seconds, hold_seconds, wrap_cue
+
+from srdp.orchestration.chain import CHAIN_JOB_NAME
 
 NOW = datetime(2027, 1, 14, 12, 0, tzinfo=UTC)
 RUN_ID = "11111111-2222-3333-4444-555555555555"
@@ -140,3 +146,16 @@ def test_chart_version_comes_from_the_pin():
 def test_manifest_without_pin_is_refused():
     with pytest.raises(PlatformCheckError, match="HelmChart"):
         chart_version("kind: HelmRelease\nspec:\n  values: {}\n")
+
+
+def test_location_is_in_chart_layer() -> None:
+    """The recording opens a code location that the HR values layer of the chart deploys."""
+    layer = Path(__file__).parents[2] / "deploy" / "kubernetes" / "srdp-chart" / "values-hr.yaml"
+    deployments = yaml.safe_load(layer.read_text(encoding="utf-8"))["dagster"]["dagster-user-deployments"]
+
+    assert PLATFORM_LOCATION in [item["name"] for item in deployments["deployments"]]
+
+
+def test_job_is_the_chain_job() -> None:
+    """The recording queries the job that the code location defines."""
+    assert PLATFORM_JOB == CHAIN_JOB_NAME
