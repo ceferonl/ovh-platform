@@ -14,7 +14,14 @@ KEPT_SPIKE = "deploy/opentofu/ovhcloud/ducklake-s3-spike/"
 
 def test_no_hhs_in_cloud_names() -> None:
     """Only the hostname label, the fixed lakehouse prefix of dev and the kept spike still hold hhs."""
-    listed = subprocess.run(["git", "ls-files", *ROOTS], cwd=REPO_ROOT, capture_output=True, text=True, check=True)
+    # Fixed argv: git with the constant ROOTS.
+    listed = subprocess.run(  # noqa: S603
+        ["git", "ls-files", *ROOTS],  # noqa: S607
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
     left = [
         f"{name}:{number}: {line}"
         for name in listed.stdout.splitlines()
