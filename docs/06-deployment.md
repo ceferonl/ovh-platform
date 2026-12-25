@@ -863,7 +863,7 @@ A change that adds no key does not stop these Kustomizations.
 Do these steps one time, before you turn on Kafka for the first time.
 
 1. Check that the leaves of dev use a published release with both charts.
-   `srdp-chart` `0.1.0-rc.5` does not have the Kafka settings of `hr`.
+   `srdp-chart` `0.1.0-rc.7` does not have the Kafka settings of `hr`.
 2. Run `just padc-access dev`, which gives the accounts of dev their Kafka actions in `platform-demo`.
    This step ran on dev on 2026-12-24 (#105), so skip it there unless `lakehouse/access` changed.
 3. Run `just padc-apply dev`, which makes the role `hr_cdc`.
@@ -1239,9 +1239,9 @@ The core chart keeps the read-write webserver as the default.
 
 To add the layer to a leaf, do these steps.
 
-1. Release the chart with the class filters and the pad C API switch.
-2. Set the new chart pin in the leaf.
-   Dev keeps chart `0.1.0-rc.5` until #356 and does steps 1 and 2 in another way, as step 10 of [the dev route section](#dev-temporary-route-through-the-demo-project) describes.
+1. Release a chart with the class filters and the pad C API switch.
+   Chart `0.1.0-rc.7` has both, so skip this step for that pin or a newer one.
+2. Set the chart pin in the leaf.
 3. Add `ops` to `apps/kustomization.yaml` of the leaf.
    Do this only after step 2. Without the new chart release, the public Traefik also serves `dagster.ops`, the cluster has two default IngressClasses, and the API calls the blocked read-write webserver.
 4. Run `just padc-oidc <env>` again, so that Zitadel knows the callback of `dagster.ops.<domain>`.
@@ -1311,12 +1311,11 @@ Do these steps in this order.
 9. Run `just padd-netcheck dev`.
 10. Do the steps under "To add the layer to a leaf" for the dev leaf.
     The public Traefik needs the class filter of [#297](https://github.com/ceferonl/polder/issues/297) first.
-    Chart `0.1.0-rc.5` does not have it, so the patch `srdp-operator-split.yaml` of the dev leaf sets it.
-    The patch also points the API at the read-only Dagster webserver.
+    Chart `0.1.0-rc.7` of the dev leaf has the filter.
+    It also points the API at the read-only Dagster webserver.
     Check that the arguments of the Deployment `srdp-traefik` contain `--providers.kubernetesingress.ingressClass=srdp-traefik`.
     Check that `DAGSTER_GRAPHQL_URL` of the Deployment `api` names `srdp-dagster-webserver-read-only`.
     Merge `ops` last, in a separate change.
-    Remove the patch when #356 pins a `platform-v*` chart.
 11. Run `just padd-netcheck dev` again, which now checks the NodePort.
 
 Step 4 can fail because another port in demo already has `10.10.15.253`.
@@ -1447,12 +1446,11 @@ You can run the recipe again.
 
 After three failed logins, OpenMetadata blocks the admin account for ten minutes.
 The recipe keeps trying, and the block ends by itself.
-Dev pins chart `0.1.0-rc.5`, whose image starts the sensor in the running state.
+Dev pins chart `0.1.0-rc.7`, whose image starts the sensor in the running state.
 That image ignores `OPENMETADATA_SENSOR_AUTOSTART`, so the sensor can cause this block before the setup.
 
-Issue #356 pins a `platform-v*` chart, which renames the code location and therefore the sensor.
-The new sensor starts stopped.
-Run `just padc-openmetadata-setup dev` again after that change.
+The upgrade from chart `0.1.0-rc.5` renames the code location and therefore the sensor.
+Run `just padc-openmetadata-setup dev` again after that upgrade.
 
 ### Log in
 

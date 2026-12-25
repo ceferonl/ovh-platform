@@ -176,16 +176,24 @@ def test_srdp_release_uses_helmchart() -> None:
 
 
 def test_srdp_chart_layers() -> None:
-    """The HelmChart merges the four chart layers in order."""
+    """The HelmChart merges the five chart layers in order."""
     values_files = srdp_chart()["spec"]["valuesFiles"]
-    assert values_files == ["values.yaml", "values-prod.example.yaml", "values-hhs.yaml", "values-padc.yaml"]
+    assert tuple(values_files) == PADC_FILES
 
 
 def test_srdp_chart_verifies_cosign() -> None:
-    """The HelmChart verifies cosign against the hhs-release workflow."""
+    """The HelmChart accepts only a platform-v* tag of platform-release.yml in ceferonl/polder."""
     verify = srdp_chart()["spec"]["verify"]
     assert verify["provider"] == "cosign"
-    assert "hhs-release\\.yml" in verify["matchOIDCIdentity"][0]["subject"]
+    (identity,) = verify["matchOIDCIdentity"]
+    workflows = "https://github.com/ceferonl/polder/.github/workflows"
+    assert re.search(identity["subject"], f"{workflows}/platform-release.yml@refs/tags/platform-v0.1.0-rc.7")
+    for refused in (
+        f"{workflows}/platform-release.yml@refs/heads/main",
+        f"{workflows}/images.yml@refs/tags/platform-v0.1.0",
+        "https://github.com/ceferonl/srdp-hhs-demo/.github/workflows/hhs-release.yml@refs/tags/hhs-v0.1.0-rc.5",
+    ):
+        assert not re.search(identity["subject"], refused)
 
 
 def opentofu_chart_values() -> set[str]:
@@ -231,15 +239,18 @@ def test_values_from_paths_not_in_layer() -> None:
 
 
 def test_srdp_repo_is_oci() -> None:
-    """The HelmRepository points at the OCI chart registry."""
+    """The HelmRepository platform points at the OCI chart registry."""
     repo = yaml.safe_load((SRDP_BASE / "helmrepository.yaml").read_text())
+    assert repo["metadata"]["name"] == "platform"
+    assert srdp_chart()["spec"]["sourceRef"] == {"kind": "HelmRepository", "name": "platform"}
     assert repo["spec"]["type"] == "oci"
     assert repo["spec"]["url"] == "oci://ghcr.io/ceferonl/charts"
 
 
 def test_srdp_base_builds() -> None:
     """Kustomize build succeeds on the SRDP base."""
-    assert "name: srdp-hhs" in kustomize_build(SRDP_BASE)
+    repos = [d for d in yaml.safe_load_all(kustomize_build(SRDP_BASE)) if d["kind"] == "HelmRepository"]
+    assert [repo["metadata"]["name"] for repo in repos] == ["platform"]
 
 
 SECRETS_TOML = REPO_ROOT / "deploy/secrets.toml"
@@ -615,26 +626,20 @@ def test_leaf_traefik_fixed_node_ports(env: str, tmp_path: Path) -> None:
     assert {port["name"]: port["nodePort"] for port in service["spec"]["ports"]} == TRAEFIK_NODE_PORTS
 
 
-def test_dev_leaf_public_traefik_class() -> None:
-    """The dev leaf itself limits the public Traefik to its class, because the pinned chart does not."""
-    traefik = built_release("dev")["spec"]["values"]["traefik"]
+def test_padc_layer_public_traefik_class() -> None:
+    """The layer values-padc.yaml limits the public Traefik to its class, which is not the default."""
+    traefik = yaml.safe_load(PADC_VALUES.read_text())["traefik"]
     assert traefik["providers"]["kubernetesIngress"]["ingressClass"] == "srdp-traefik"
     assert traefik["ingressClass"]["isDefaultClass"] is False
 
 
-def test_dev_leaf_api_reads_only_dagster() -> None:
-    """The dev leaf points the API at the read-only Dagster webserver and keeps the Traefik post-renderer."""
-    patches = [p for r in built_release("dev")["spec"]["postRenderers"] for p in r["kustomize"]["patches"]]
-    by_target = {p["target"]["name"]: yaml.safe_load(p["patch"]) for p in patches}
-    assert set(by_target) == {"srdp-traefik", "api", "srdp-dagster-user-deployments-(hhs-)?hr"}
-    (container,) = by_target["api"]["spec"]["template"]["spec"]["containers"]
-    assert container["name"] == "api"
-    assert container["env"] == [
-        {
-            "name": "DAGSTER_GRAPHQL_URL",
-            "value": "http://srdp-dagster-webserver-read-only.srdp.svc.cluster.local:80/graphql",
-        }
-    ]
+def test_padc_layer_api_reads_only_dagster() -> None:
+    """The layer values-padc.yaml points the API at the read-only webserver, and the dev leaf keeps it."""
+    assert yaml.safe_load(PADC_VALUES.read_text())["api"]["dagsterReadOnlyWebserver"] is True
+    release = built_release("dev")["spec"]
+    assert "api" not in release["values"]
+    patches = [p for r in release["postRenderers"] for p in r["kustomize"]["patches"]]
+    assert {p["target"]["name"] for p in patches} == {"srdp-traefik", "srdp-dagster-user-deployments-hr"}
 
 
 DNS_CLASS = "srdp-traefik"
