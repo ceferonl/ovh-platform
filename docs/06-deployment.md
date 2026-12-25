@@ -982,6 +982,10 @@ The recipe does these steps.
 8. It runs the seed command `cdc-reset`, because each new Kafka starts at offset 0.
 9. It restarts `hr`, which reads the Kafka Secrets only at its start.
 
+The Dagster UI keeps its old list of sensors after the restart of `hr`.
+Select **Reload** for the code location `hr` to see `gold_event_sensor`, `uc3_delivery_sensor` and `uc3_lineage_sensor`.
+The sensors run without that reload.
+
 If the recipe stops after step 1, Kafka can be on and cost money.
 Repair the error and run the recipe again, or run `just padd-kafka-down dev`.
 
@@ -1186,7 +1190,19 @@ It had `wal_level = logical`, `max_replication_slots = 20` and `max_wal_senders 
 It used 31 of its 100 connections before Gravitee was installed.
 
 The trial did not measure Kafka Connect with Debezium, UC3 or Camel against this Kafka.
-The recipes `padd-kafka-up`, `padd-kafka-down`, `padd-soap-send`, `padd-uc3-check` and `padd-uc3-replay` have not run on dev yet.
+
+The whole chain ran on dev on 2026-12-25, as a fresh install of the integration layer with `integration-chart` `0.1.0-rc.9`.
+[The verification note](research/2026-12-25-issue-105-verificatie-dev.md) has the versions and all results.
+
+| Question | Result |
+|:---|:---|
+| Duration of `padd-kafka-up` | 9 min 22 s, of which 6 min 39 s for the Kafka service |
+| Duration of `padd-uc3-check` | 8 min 22 s, because the chain starts every ten minutes |
+| Duration of `padd-kafka-down` | 2 min 21 s, and the state was empty after it |
+| Memory of the integration node while Kafka is on | 4006 Mi, which is 67 % |
+| Connections on Postgres before and after `padd-kafka-up` | 62 and 67 of 100 |
+
+The recipe `padd-uc3-replay` ended without an error, but there was no failed event to deliver.
 
 ## Pad C: SRDP through Flux
 
