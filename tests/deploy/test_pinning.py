@@ -298,3 +298,11 @@ def test_ignored_by_git_fails_outside_repo(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     with pytest.raises(RuntimeError, match="git check-ignore failed"):
         ignored_by_git([tmp_path / "values.yaml"], tmp_path)
+
+
+def test_traefik_pins_are_equal() -> None:
+    """Every pinned Traefik under deploy/ has one version, the mirror source included."""
+    text = "\n".join(p.read_text() for p in (REPO_ROOT / "deploy").rglob("*.y*ml") if "charts" not in p.parts)
+    versions = set(re.findall(r"traefik:v?(\d[\d.]*)@", text))
+    versions |= {v.lstrip("v") for v in re.findall(r'tag: "?(v3\.\d+\.\d+)"?', text)}
+    assert versions == {"3.8.3"}

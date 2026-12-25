@@ -3,13 +3,13 @@
 - op: replace
   path: /spec/values/service
   value:
-    type: NodePort
     spec:
+      type: NodePort
       externalTrafficPolicy: Local
+# Add only the port, so the encoded character filter of the base stays on websecure.
 - op: add
-  path: /spec/values/ports/websecure
-  value:
-    nodePort: 30444
+  path: /spec/values/ports/websecure/nodePort
+  value: 30444
 - op: add
   path: /spec/values/ports/web/expose
   value:

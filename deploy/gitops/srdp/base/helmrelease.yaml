@@ -20,16 +20,18 @@ spec:
       retries: 3
   upgrade:
     disableWait: true
+    # Flux skips CRDs on an upgrade by default. The chart needs the Middleware field of the new Traefik CRDs.
+    crds: CreateReplace
   values:
     traefik:
       service:
         # MKS without public networking makes only private load balancers.
         # A load balancer from OpenTofu with a Floating IP sends traffic to the fixed NodePorts 30080 and 30443.
-        type: NodePort
-        # values-prod.example.yaml sets spec.type, and the Traefik chart writes type itself.
-        # The post-renderer of helm-controller rejects the duplicate key.
-        # Helm 4 renders a null spec.type as "type: null", so null removes the whole spec.
-        spec: null
+        # The Traefik chart writes spec literally into the Service.
+        # values-prod.example.yaml sets spec.clusterIP to an empty string, and null unsets it.
+        spec:
+          type: NodePort
+          clusterIP: null
       # The ACME volume is ReadWriteOnce, so a new pod on another node waits until the old pod is gone.
       updateStrategy:
         rollingUpdate:
