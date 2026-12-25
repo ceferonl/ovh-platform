@@ -2,6 +2,7 @@
 
 Deze pagina beschrijft de zes end-to-end video's van [#447](https://github.com/ceferonl/polder/issues/447).
 Ze noemt de eisen aan elke video, de controles tijdens de opname en per video het recept met de voorwaarden.
+Video 3 heeft nog geen recept.
 [Opname en presentatie](opname.md) beschrijft de oudere opname `demo-keten.webm` van `just demo-record`.
 
 ## Eisen aan elke video
@@ -37,11 +38,11 @@ De maintainer beslist of een video publiek wordt.
 - Tijdens het filmen leest een scan elke 500 ms de tekst en de invulvelden van de pagina.
 - De scan zoekt de geheimen die de opname kent, en e-mailadressen, IP-adressen, account-ID's en bedragen.
 - Zit er meer dan 2 seconden tussen twee volledige scans, dan stopt de opname van video 2.
-  De opname van video 1 filmt dat segment opnieuw, hooguit twee keer, en stopt daarna ook.
+  De opnames van video 1, 4, 5 en 6 filmen dat segment opnieuw, hooguit twee keer, en stoppen daarna ook.
 - Na het samenvoegen controleert de opname de video en de gegevens over het bestand op de bekende geheimen.
   Ze controleert de ondertitels, `rapport.txt` en `record.log` ook op de persoonsgegevens en accountgegevens.
 - De opname stopt als een ondertitel buiten de grenzen valt of niet in zijn segment past.
-- De opname stopt als video 1 langer dan 360 seconden is, of video 2 langer dan 180 seconden.
+- De opname stopt als video 1 langer dan 360 seconden is, of een andere video langer dan 180 seconden.
 - De scènes op het platform controleren een deel van wat de ondertitels zeggen, en de opname stopt als zo'n controle faalt.
 
 | Scène van video 1 | Controle |
@@ -243,11 +244,391 @@ Neem dan opnieuw op wanneer de machine rustig is.
 
 ![Begin, midden en einde van video 2](images/video-2.jpg)
 
-## De andere video's
+## Een video in stappen opnemen
+
+De video's 4, 5 en 6 volgen werk dat uren kan duren.
+De opname filmt daarom per aanroep één stap en sluit daarna af.
+De opname leest alleen, en de beheerder draait zelf elk recept dat iets wijzigt.
+
+- De eerste stap van een video maakt een nieuwe map voor de opname.
+  Elke volgende stap gaat verder in de nieuwste map van die video.
+- Een stap die mislukt, verwijdert alleen zijn eigen bestanden.
+  De andere stappen blijven staan, en de stap kan opnieuw.
+- Met `retake` als laatste argument filmt het recept een stap opnieuw.
+  De oude beelden van die stap verdwijnen pas als de nieuwe klaar zijn.
+- De opname weigert de log van een recept dat vóór haar eerste stap startte.
+- `finish` maakt de video en weigert dat zolang er een stap ontbreekt.
+  Draai `finish` na een `retake` opnieuw.
+  Mislukt een herhaalde `finish`, dan kan ook de eerdere video weg zijn.
+  De losse beelden blijven dan staan.
+
+In de map van de opname staan daardoor twee extra onderdelen.
+
+| Bestand | Inhoud |
+|---|---|
+| `manifest.json` | De stappen die al gefilmd zijn, met hun ondertitels |
+| `scenes/` | De losse beelden, waar het AI-label nog niet in staat |
+
+`finish` laat beide staan.
+Verwijder ze met de hand nadat je de hele video hebt bekeken.
+
+## Video 4: een verse installatie op OVHcloud
+
+Het bestand heet `video-4-installatie-ovhcloud`.
+De video begint bij een lege lijst van OpenTofu en toont de nieuwe servers en de onderdelen van het platform.
+Daarna toont hij de inlogpagina, de startpagina, een run van de HR-keten en drie antwoorden van de API.
+
+### Voorwaarden
+
+- `secrets.sh` en `backend.hcl` staan klaar, zoals [de deploymentgids](../06-deployment.md#3-configure-the-backend) beschrijft.
+- Er staat geen andere installatie in dezelfde state.
+- `uv`, `just`, `ffmpeg`, `ffprobe`, `certutil`, `git`, `tofu`, `kubectl`, `helm`, `jq` en `systemd-run` staan geïnstalleerd.
+- De variabelen `DEBUG` en `PWDEBUG` zijn leeg.
+- `SRDP_KUBE_REGION` noemt de regio als het cluster niet in `GRA11` komt.
+  De titelpagina toont deze waarde, en alleen de stap `empty` heeft hem nodig.
+
+### Opnemen
+
+1. Draai `tofu init` in deze werkkopie, want het recept van de opname doet dat niet.
+
+   ```bash
+   cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -backend-config=backend.hcl
+   ```
+
+2. Ga terug naar de hoofdmap en controleer de lijst van OpenTofu tegen de echte state.
+
+   ```bash
+   just prod-state-list
+   ```
+
+   Het recept hoort niets te tonen en zonder fout te eindigen.
+   Mislukt later de stap `empty`, dan toont dit recept de reden.
+3. Film de lege lijst voordat de installatie begint.
+
+   ```bash
+   just demo-record-install empty
+   ```
+
+4. Start `prod-apply` in een eigen unit, die de log, de tijden en de exitcode bewaart.
+
+   ```bash
+   logs="$HOME/.config/platform/ovhcloud-install-logs"
+   mkdir -p "$logs" && chmod 700 "$logs" && rm -f "$logs"/prod-apply.{log,start,end,rc}
+   systemd-run --user --collect --unit="prod-apply-$(date +%s)" --setenv=PATH="$PATH" -p WorkingDirectory="$PWD" \
+     bash -c 'umask 077; f="$1/prod-apply"; date +%s > "$f.start"; rc=0; just prod-apply > "$f.log" 2>&1 || rc=$?; date +%s > "$f.end"; echo "$rc" > "$f.rc"' bash "$logs"
+   ```
+
+5. Wacht tot `prod-apply.rc` bestaat en `0` bevat.
+6. Draai `just prod-use-kubeconfig` en film de servers.
+
+   ```bash
+   just demo-record-install cluster
+   ```
+
+7. Zet het platform op het cluster volgens [pad B](../06-deployment.md#run-the-platform-layer-on-path-b), tot en met `oidc-kind`.
+8. Maak de kijkgebruiker en film meteen de login, want die heeft de keten niet nodig.
+
+   ```bash
+   just prod-demo-viewer
+   just demo-record-install login
+   ```
+
+9. Film de onderdelen als alle pods draaien.
+
+   ```bash
+   just demo-record-install platform
+   ```
+
+10. Draai de HR-keten en film hem binnen 30 minuten.
+
+    ```bash
+    just prod-hr-chain
+    just demo-record-install chain
+    ```
+
+    De schedule start elke tien minuten een nieuwe run.
+    Is de nieuwste run nog bezig, dan stopt de stap.
+    Draai hem dan enkele minuten later opnieuw.
+11. Film de antwoorden van de API en maak de video.
+
+    ```bash
+    just demo-record-install answers
+    just demo-record-install finish
+    ```
+
+12. Bekijk de video en breek daarna de installatie af, zoals [de deploymentgids](../06-deployment.md#8-clean-up) beschrijft.
+
+Na een afbraak begint een nieuwe opname weer bij `empty`.
+Een tweede `prod-apply` overschrijft de log van de eerste.
+Een `retake` van `cluster` toont dan het aantal en de duur van de laatste.
+
+### Controles per scène
+
+| Scène | Controle |
+|---|---|
+| Lege lijst | `prod-state-list` geeft geen enkele regel. |
+| Installatie | `prod-apply` startte na het begin van de opname, eindigde met exitcode 0 en maakte minstens één onderdeel. De duur komt uit `.start` en `.end`. |
+| Servers | Er is minstens één server, en elke server is `Ready`. |
+| Onderdelen | `srdp-zitadel`, `srdp-dagster-webserver` en `api` hebben een pod die gereed is. |
+| Login | Het veld voor de naam verschijnt en is leeg. |
+| Startpagina | Na het inloggen verschijnt minstens één kaart. |
+| Run | De nieuwste `hr_chain_job` slaagde en eindigde hooguit 30 minuten geleden, en zijn rij toont `Success`. |
+| Antwoorden | De codes zijn precies 401, 403 en 200. |
+
+De laatste regel van de scène met de onderdelen telt de pods die niet gereed zijn.
+De opname stopt daar niet op.
+De beheerder beslist of de stap een `retake` nodig heeft.
+
+Geen controle toetst de volgende uitspraken uit het beeld en de ondertitels.
+
+- Het cluster draait bij OVHcloud, in de regio van de titelpagina.
+- Alle gegevens zijn verzonnen.
+- Eén commando maakt de onderdelen in de cloud.
+- Het platform kwam na het cluster.
+- Elk onderdeel draait apart.
+- De startpagina opent de onderdelen.
+- De keten verwerkt de HR-gegevens, en de API geeft die gegevens.
+
+Een lege lijst zegt niets over andere onderdelen in hetzelfde project.
+De video zegt niet of de schedule of de beheerder de getoonde run startte.
+
+### Wat afwijkt van de live installatie
+
+- De scènes met een commando tonen een nagemaakte terminalpagina met een deel van de echte uitvoer.
+  De tabel met servers toont een nummer in plaats van de naam.
+- De tabel met pods toont hooguit tien regels.
+- Het wachten op `prod-apply` is geknipt, en de ondertitel noemt de echte duur.
+- Het invullen van de naam en het wachtwoord is geknipt.
+- De aanmaak van de Secrets, de Helm-installatie en de inrichting van Zitadel komen niet in beeld.
+
+## Video 5: managed Kafka met een upgrade
+
+Het bestand heet `video-5-managed-kafka`.
+De video toont de Kafka-dienst van OVHcloud met drie brokers.
+Hij volgt één wijziging uit een bron-Postgres tot het bericht op Kafka.
+Daarna krijgt de dienst een nieuwere versie terwijl een testprogramma berichten stuurt.
+De video eindigt met de telling van die berichten.
+
+### Voorwaarden
+
+- `~/.config/platform/ovhcloud-kafka-spike.secrets` bestaat, zoals voor de [spike van managed Kafka](../research/2026-12-23-managed-kafka-ovhcloud.md).
+  De opname weigert te starten zonder dit bestand, want de scan zoekt de waarden eruit.
+- `uv`, `just`, `ffmpeg`, `ffprobe`, `certutil`, `git`, `tofu`, `docker`, `jq`, `curl`, `openssl` en `systemd-run` staan geïnstalleerd.
+- De variabelen `DEBUG` en `PWDEBUG` zijn leeg.
+- Zet `KAFKA_SPIKE_HIDE_COST=1` voor elke aanroep van een `kafka-spike-*`-recept.
+  `kafka-spike-apply` en `kafka-spike-run` zetten anders een bedrag in hun log.
+- `SRDP_KAFKA_REGION` noemt de regio als de dienst niet meer in `RBX` draait.
+
+### Opnemen
+
+`kafka-spike-bg-wait` eindigt met exitcode 75 zolang het recept nog draait.
+Herhaal het dan tot exitcode 0.
+
+1. Maak de tijdelijke client.
+   Stuur de uitvoer naar `/dev/null`, want het recept toont de budgetalert.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-access > /dev/null
+   ```
+
+2. Controleer met `just kafka-spike-availability` dat versie 4.2 en 4.3 nog te bestellen zijn.
+3. Bouw de images, maak de dienst en film de brokers.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-build
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-spike-apply
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg-wait kafka-spike-apply
+   just demo-record-kafka managed cluster
+   ```
+
+4. Maak de wijziging in de bron en film haar.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run local
+   just demo-record-kafka managed change
+   ```
+
+5. Start de testprogramma's en film de teller.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-start
+   just demo-record-kafka managed flow
+   ```
+
+6. Draai de upgrade en film hem als het recept klaar is.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-spike-apply kafka_version=4.3
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg-wait kafka-spike-apply
+   just demo-record-kafka managed upgrade
+   ```
+
+7. Stop de testprogramma's pas na de upgrade, film de telling en maak de video.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-stop
+   just demo-record-kafka managed count
+   just demo-record-kafka managed finish
+   ```
+
+8. Bekijk de video, breek de dienst af en verwijder daarna de client.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-destroy
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-access-destroy
+   ```
+
+Doe stap 8 ook als de opname is mislukt, want de dienst kost geld zolang hij bestaat.
+Film `cluster` niet opnieuw na de upgrade, want de tabel toont dan de nieuwe versie.
+Na de afbraak zijn `cluster`, `flow` en `upgrade` niet meer te filmen.
+`finish` werkt dan nog wel.
+
+### Controles per scène
+
+| Scène | Controle |
+|---|---|
+| Brokers | De dienst en precies drie nodes hebben in de API de status `READY`. |
+| Wijziging in de bron | De nieuwste `kafka-spike-run local` startte na het begin van de opname, en Postgres meldt `UPDATE 1`. |
+| Bericht | Het bericht is een update van medewerker 2, met de afdeling van diezelfde run. |
+| Teller | De tweede meting ligt hoger dan de eerste, met minstens vier seconden ertussen. |
+| Upgrade | Het recept startte na het begin van de opname en eindigde met exitcode 0. Beide versies komen uit het plan van OpenTofu, en de duur uit `.start` en `.end`. |
+| Na de upgrade | De API geeft de nieuwe versie uit het plan, en drie nodes hebben de status `READY`. |
+| Telling | Er is minstens één bericht verstuurd, en geen bericht is verloren, dubbel of mislukt. De testprogramma's startten vóór de upgrade, en de log van `probe-stop` is van na de upgrade. |
+
+De API geeft de versie per dienst en niet per node, dus de tabel herhaalt die versie op elke regel.
+
+Geen controle toetst de volgende uitspraken uit het beeld en de ondertitels.
+
+- De dienst draait in de regio van de titelpagina.
+  Een test vergelijkt die regio wel met de code van OpenTofu.
+- Alle gegevens zijn verzonnen.
+- OVHcloud beheert de dienst.
+- Het programma Debezium maakt het bericht.
+- Het testprogramma verhoogt de teller elke seconde.
+
+De telling gaat over de berichten die het testprogramma rechtstreeks naar Kafka stuurt.
+De log van `probe-stop` heeft ook een telling `cdc` van de wijzigingen uit de bron.
+De opname toont en controleert die telling niet.
+
+## Video 6: Strimzi met uitval
+
+Het bestand heet `video-6-strimzi-uitval`.
+De video toont Kafka op een eigen cluster, met Strimzi als beheerprogramma.
+De eerste storing verwijdert één broker, en de tweede herstart de server onder een broker.
+Na elke storing toont de video de tijd tot de broker terug is en de telling van de berichten.
+
+### Voorwaarden
+
+De voorwaarden van [video 5](#video-5-managed-kafka-met-een-upgrade) gelden ook hier, behalve die over de regio.
+De titelpagina leest de regio uit het bestand dat `kafka-profile-spike-up` schrijft.
+Installeer daarnaast `kubectl` en `helm`.
+
+### Opnemen
+
+1. Maak de tijdelijke client, bouw de images en maak het cluster.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-access > /dev/null
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-build
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-profile-spike-up
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg-wait kafka-profile-spike-up
+   ```
+
+2. Film de brokers.
+
+   ```bash
+   just demo-record-kafka strimzi cluster
+   ```
+
+3. Start de testprogramma's en film de teller.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-start
+   just demo-record-kafka strimzi flow
+   ```
+
+4. Start de eerste storing en meteen daarna de opname.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-profile-spike-fault broker && just demo-record-kafka strimzi broker
+   ```
+
+   De broker is na ongeveer een halve minuut terug, dus wacht niet tussen beide recepten.
+   De opname bewaart de tabel met de broker die niet gereed is.
+   Daarna wacht ze hooguit 20 minuten op het einde van het recept.
+5. Stop de testprogramma's en film de telling.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-stop
+   just demo-record-kafka strimzi broker_count
+   ```
+
+6. Start de testprogramma's opnieuw en herhaal de stappen 4 en 5 voor de tweede storing.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-start
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-profile-spike-fault node && just demo-record-kafka strimzi node
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-stop
+   just demo-record-kafka strimzi node_count
+   ```
+
+7. Maak de video.
+
+   ```bash
+   just demo-record-kafka strimzi finish
+   ```
+
+8. Bekijk de video, breek het cluster af en verwijder daarna de client.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-profile-spike-down
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg-wait kafka-profile-spike-down
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-access-destroy
+   ```
+
+Doe stap 8 ook als de opname is mislukt, want het cluster kost geld zolang het bestaat.
+
+Een nieuwe poging of een `retake` van `broker` of `node` vraagt een nieuwe storing.
+Draai dan `probe-start`, de storing met de opname, `probe-stop` en de telling opnieuw.
+Film `broker_count` voordat de tweede storing begint, want die overschrijft de log van de eerste.
+
+### Controles per scène
+
+| Scène | Controle |
+|---|---|
+| Brokers | Er zijn precies drie brokers, en elke broker is `Ready`. |
+| Teller | De tweede meting ligt hoger dan de eerste, met minstens vier seconden ertussen. |
+| Storing | Kubernetes meldde tijdens het recept dat de getroffen broker niet gereed was, of dat zijn pod even weg was. |
+| Herstel | Het recept startte na het begin van de opname en eindigde met exitcode 0. De log is van de soort storing van deze stap, en noemt dezelfde broker als gereed. |
+| Telling | Er is minstens één bericht verstuurd, en geen bericht is verloren, dubbel of mislukt. De testprogramma's startten vóór de storing, en de log van `probe-stop` is van na het herstel. |
+
+Geen controle toetst de volgende uitspraken uit het beeld en de ondertitels.
+
+- Het cluster draait bij OVHcloud, in de regio van de titelpagina.
+- Alle gegevens zijn verzonnen.
+- Strimzi beheert de brokers.
+- Het testprogramma verhoogt de teller elke seconde.
+
+Ook hier toont en controleert de opname de telling `cdc` niet.
+
+### Wat afwijkt van de live uitvoering
+
+Dit geldt voor video 5 en video 6.
+
+- De scènes met een commando tonen een nagemaakte terminalpagina met een deel van de echte uitvoer.
+  De opname maakt de tabellen zelf uit de antwoorden van de API en van Kubernetes.
+- De pagina's met de wijziging tonen de kern van de opdracht die het recept in een container uitvoert.
+- Het wachten op de upgrade en op het herstel is geknipt.
+  De ondertitels noemen de echte duur.
+- De tabel met de broker die niet gereed is, komt van het moment van de storing.
+  De opname filmt haar pas na het herstel.
+- De versie in die tabel is na het herstel gelezen.
+
+## Video's zonder opname
 
 | Video | Onderwerp | Bestandsnaam | Status |
 |---|---|---|---|
 | 3 | Van pull request tot draaiend platform op dev | `video-3-pr-tot-platform` | nog niet opgenomen |
 | 4 | Een verse installatie op OVHcloud | `video-4-installatie-ovhcloud` | nog niet opgenomen |
-| 5 | De CDC-keten op managed Kafka | `video-5-managed-kafka` | nog niet opgenomen |
-| 6 | Uitval bij Kafka met Strimzi | `video-6-strimzi-uitval` | nog niet opgenomen |
+| 5 | Managed Kafka met een upgrade | `video-5-managed-kafka` | nog niet opgenomen |
+| 6 | Strimzi met uitval | `video-6-strimzi-uitval` | nog niet opgenomen |
