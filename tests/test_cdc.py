@@ -140,7 +140,7 @@ def _exception_chain(err: BaseException | None) -> list[BaseException]:
             _course_event({"field": "at", "name": ZONED_TIMESTAMP_TYPE}, SOURCE_VALUE), SOURCE_VALUE, id="timestamp"
         ),
         pytest.param(
-            _course_event({"field": "fee", "name": DECIMAL_TYPE, "parameters": {"scale": "2"}}, SOURCE_VALUE + "é"),
+            _course_event({"field": "fee", "name": DECIMAL_TYPE, "parameters": {"scale": "2"}}, SOURCE_VALUE),
             SOURCE_VALUE,
             id="decimal",
         ),

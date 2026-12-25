@@ -93,7 +93,7 @@ def _convert(value: JsonValue, field: FieldSchema) -> object:
     if field.name == ZONED_TIMESTAMP_TYPE:
         return datetime.fromisoformat(str(value))
     if field.name == DECIMAL_TYPE:
-        unscaled = int.from_bytes(base64.b64decode(str(value)), "big", signed=True)
+        unscaled = int.from_bytes(base64.b64decode(str(value), validate=True), "big", signed=True)
         return Decimal(unscaled).scaleb(-int(field.parameters["scale"]))
     return value
 
