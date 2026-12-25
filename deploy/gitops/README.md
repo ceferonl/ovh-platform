@@ -47,7 +47,7 @@ Two folders hold the monitoring of dev, and both use `monitoring/base`.
   It needs a Flux Kustomization of its own with `postBuild.substituteFrom`, for the variable `OPS_LB_IP`.
 
 No Flux Kustomization applies these folders yet, so no cluster runs them.
-The rollout waits for #356 and #105.
+The rollout waits for the live steps of #388 on dev.
 The section "Pad C: monitoring on dev" in `docs/06-deployment.md` gives the steps.
 
 The Flux path of a cluster is `deploy/gitops/clusters/<cloud>/<env>`.
@@ -106,7 +106,7 @@ The leaf folder `clusters/ovhcloud/integration-dev/apps` has these files.
 | `integration-values.yaml` | The patch with the chart version, the domain, the URLs of Gravitee and the parts that only dev runs |
 | `externalsecret-db.yaml` | `integration-db` with the Postgres address, its CA and the passwords of the database roles |
 | `externalsecret-kafka.yaml` | `kafka-cdc-connect`, `kafka-uc3`, `kafka-camel-soap` and `kafka-verify`, each with a client certificate |
-| `externalsecret-gravitee.yaml` | `integration-gravitee` with the admin password, the JWT secret and the node password |
+| `externalsecret-gravitee.yaml` | `integration-gravitee` with the admin password, the JWT secret, the node password and the encryption secret for API properties |
 | `externalsecret-uc3.yaml` | `integration-uc3` with the Zitadel client and the SFTP keys of UC3 |
 | `externalsecret-soap.yaml` | `integration-soap` with the keystores of the SOAP integration and their passwords |
 

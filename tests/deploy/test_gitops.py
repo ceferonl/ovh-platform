@@ -1045,6 +1045,7 @@ INTEGRATION_SECRETS = {
         ("admin-password", "integration/srdp-gravitee", "admin-password"),
         ("jwt-secret", "integration/srdp-gravitee", "jwt-secret"),
         ("node-password", "integration/srdp-gravitee", "node-password"),
+        ("properties-encryption-secret", "integration/srdp-gravitee", "properties-encryption-secret"),
     },
     "integration-uc3": {
         ("client-id", "integration/uc3-client", "client-id"),
@@ -1237,6 +1238,16 @@ def test_gravitee_admin_password_from_secret() -> None:
     assert values["security"]["providers"] == compose["security"]["providers"]
     assert values["inMemoryAuth"]["enabled"] is False
     assert values["graviteeRepoAuth"]["enabled"] is False
+
+
+def test_gravitee_shares_the_encryption_secret() -> None:
+    """The management API encrypts the API properties and the gateway decrypts them, so both read one Secret key."""
+    values = gravitee_values()
+    refs = {
+        part: secret_refs(values[part]["env"]).get("gravitee_api_properties_encryption_secret")
+        for part in ("api", "gateway")
+    }
+    assert refs == dict.fromkeys(refs, ("integration-gravitee", "properties-encryption-secret"))
 
 
 def test_gravitee_values_hold_no_secret() -> None:

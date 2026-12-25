@@ -5,6 +5,25 @@ global:
     cluster: integration-dev
 scrape_config_files:
   - /etc/prometheus/scrape.d/*.yml
+# The job names and paths equal those of config/prometheus/scrape.d/integration.yml, because the dashboards filter on them.
+scrape_configs:
+  - job_name: gravitee-gateway
+    scrape_interval: 30s
+    metrics_path: /_node/metrics/prometheus
+    basic_auth:
+      username: admin
+      password_file: /etc/prometheus/gravitee/node-password
+    dns_sd_configs:
+      - names: [gravitee-gateway-metrics.integration.svc.cluster.local]
+        type: A
+        port: 18082
+  - job_name: uc3-camel
+    scrape_interval: 30s
+    metrics_path: /observe/metrics
+    dns_sd_configs:
+      - names: [uc3-metrics.integration.svc.cluster.local]
+        type: A
+        port: 9876
 remote_write:
   - url: https://metrics.ops.dev.hhs.demo-platform.eu/api/v1/write
     basic_auth:

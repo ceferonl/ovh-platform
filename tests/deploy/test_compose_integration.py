@@ -19,7 +19,13 @@ BASE_COMPOSE = REPO_ROOT / "deploy" / "docker" / "docker-compose.yml"
 MANAGEMENT_CONFIG = REPO_ROOT / "config" / "gravitee" / "management-api.yml"
 KAFKA_CONNECT = REPO_ROOT / "deploy" / "docker" / "kafka-connect"
 ROUTING_MOUNT = "../../config/traefik/dynamic/gateway.yml:/etc/traefik/dynamic/gateway.yml:ro"
-GRAVITEE_SECRETS = {"GRAVITEE_DB_PASSWORD", "GRAVITEE_ADMIN_PASSWORD", "GRAVITEE_JWT_SECRET", "GRAVITEE_NODE_PASSWORD"}
+GRAVITEE_SECRETS = {
+    "GRAVITEE_DB_PASSWORD",
+    "GRAVITEE_ADMIN_PASSWORD",
+    "GRAVITEE_JWT_SECRET",
+    "GRAVITEE_NODE_PASSWORD",
+    "GRAVITEE_PROPERTIES_ENCRYPTION_SECRET",
+}
 KAFKA_INIT = REPO_ROOT / "deploy" / "docker" / "kafka-init.sh"
 SECRETS_TOML = REPO_ROOT / "deploy" / "secrets.toml"
 SOAP_SECRETS = {"SOAP_SENDER_KEYSTORE_PASSWORD", "SOAP_TRUSTSTORE_PASSWORD", "KAFKA_CAMEL_SOAP_PASSWORD"}
@@ -130,6 +136,17 @@ def test_management_config_has_admin_only() -> None:
         "gravitee_jwt_secret": "GRAVITEE_JWT_SECRET",
     }
     assert {key: env[key].removeprefix("${").split(":?")[0] for key in expected} == expected
+
+
+def test_gravitee_shares_the_encryption_secret() -> None:
+    """The management API encrypts the API properties and the gateway decrypts them, so both read one required value."""
+    services = integration_services()
+    values = {
+        name: services[name]["environment"].get("gravitee_api_properties_encryption_secret")
+        for name in ("gravitee-management-api", "gravitee-gateway")
+    }
+    expected = "${GRAVITEE_PROPERTIES_ENCRYPTION_SECRET:?set it in deploy/docker/.env}"
+    assert values == dict.fromkeys(values, expected)
 
 
 def test_gateway_trusts_the_mkcert_ca() -> None:
