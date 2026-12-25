@@ -3433,6 +3433,15 @@ def test_hub_name_comes_from_the_values() -> None:
     assert hub_environment(manifests)["HUB_NAME"] == "Proef"
 
 
+def test_hub_is_ready_when_it_serves() -> None:
+    """The hub gets traffic only when it answers on the port of its Service."""
+    manifests = render("values.yaml")
+    container = find(manifests, "Deployment", "hub")["spec"]["template"]["spec"]["containers"][0]
+    port = find(manifests, "Service", "hub")["spec"]["ports"][0]["targetPort"]
+
+    assert container["readinessProbe"]["httpGet"] == {"path": "/", "port": port}
+
+
 def test_auth_only_stage_links_zitadel_only(monkeypatch: pytest.MonkeyPatch) -> None:
     """The auth stage of production runs no app, so the start page links the accounts only."""
     # The example domain is a placeholder that the hub refuses.
