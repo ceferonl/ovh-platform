@@ -244,7 +244,7 @@ def test_srdp_base_builds() -> None:
 
 SECRETS_TOML = REPO_ROOT / "deploy/secrets.toml"
 SRDP_OVHCLOUD = GITOPS / "srdp/ovhcloud"
-NO_PADC_SECRETS = {"srdp-garage"}
+NO_PADC_SECRETS = {"srdp-garage", "srdp-backup-s3-writer"}
 # The dev component of the monitoring holds the ExternalSecrets of these, not srdp/ovhcloud.
 DEV_MONITORING_SECRETS = {"srdp-postgres-monitoring", "srdp-monitoring-write"}
 EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"}

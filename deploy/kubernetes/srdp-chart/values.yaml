@@ -850,6 +850,43 @@ garage:
     pullPolicy: IfNotPresent
   size: 4Gi
 
+# Nightly copy of the Postgres dump and the DuckLake data files to a bucket outside the cluster,
+# see templates/offsite-backup-cronjob.yaml. Only with ducklakeStorage.backend: s3 and
+# zitadel-db.enabled: true. The key of the bucket comes from the Secret srdp-backup-s3-writer
+# (keys key-id, secret).
+offsiteBackup:
+  enabled: false
+  # UTC, before the local dump (02:00) and the lake maintenance (04:30 Europe/Amsterdam).
+  schedule: "0 1 * * *"
+  activeDeadlineSeconds: 7200
+  # Size limit of the work volume. It holds the dump and one data file at a time.
+  workSize: 10Gi
+  s3:
+    # Must differ from ducklakeStorage.s3.bucket.
+    bucket: ""
+    prefix: ""
+    # Bare host[:port], no scheme; useSsl picks https or http.
+    endpoint: ""
+    urlStyle: path
+    region: ""
+    useSsl: true
+  # The container that copies to the bucket.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 192Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  # The container that runs pg_dumpall.
+  dumpResources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 256Mi
+
 # Optional monitoring, the counterpart of the Compose profile monitoring:
 # Prometheus, Loki, Alloy and Grafana. Prometheus and Loki keep
 # monitoring.retention and have no route. Grafana serves /grafana on

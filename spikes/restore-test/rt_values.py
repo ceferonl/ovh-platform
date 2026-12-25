@@ -14,7 +14,7 @@ PLACEHOLDER_DOMAIN = "LOAD_BALANCER_IP.nip.io"
 ACME_EMAIL_FLAG = "--certificatesresolvers.le.acme.email"
 FULL_VALUES = ("values-platform.yaml", "values-hr.yaml", "values-ovhcloud-hr.yaml")
 
-APPS = ("dagster", "marimo", "quarto", "streamlit", "api", "duckdbUi", "marquez")
+APPS = ("dagster", "marimo", "quarto", "streamlit", "api", "duckdbUi", "marquez", "offsiteBackup")
 TRAEFIK_OFF = ("zitadel", "zitadel-db", "oauth2-proxy", "setup", "hub", *APPS)
 LAYER_SWITCHES: dict[Layer, dict[str, bool]] = {
     "traefik": dict.fromkeys(TRAEFIK_OFF, False),

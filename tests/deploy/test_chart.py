@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import re
 import shlex
 import shutil
@@ -3061,8 +3062,20 @@ def test_azure_apps_get_no_writer_secret(azure: list[Manifest]) -> None:
 
 
 RESOURCE_KEYS = [(kind, unit) for kind in ("requests", "limits") for unit in ("cpu", "memory")]
+# Turns the off-site backup on, with the lake on S3.
+OFFSITE = (
+    "offsiteBackup.enabled=true",
+    "ducklakeStorage.backend=s3",
+    "ducklakeStorage.s3.bucket=lake-example",
+    "ducklakeStorage.s3.endpoint=s3.example.internal",
+    "ducklakeStorage.s3.region=gra",
+    "offsiteBackup.s3.bucket=backup-example",
+    "offsiteBackup.s3.endpoint=s3.backup.example.internal",
+    "offsiteBackup.s3.region=rbx",
+)
 RESOURCE_RENDERS = {
     **RENDERS,
+    "offsite-backup": (("values.yaml",), OFFSITE),
     "quarto": (("values.yaml",), ("quarto.enabled=true",)),
     "platform-hr": (SCHEMA_LAYERS["platform-hr"], ()),
     "platform-hr-cdc": (SCHEMA_LAYERS["platform-hr"], ("hrSource.cdcPublication=true",)),
@@ -3258,3 +3271,143 @@ def test_padc_requests_fit_dev(padc: list[Manifest]) -> None:
     ]
     assert sum(cpu_millis(r["cpu"]) for r in main) <= DEV_CPU_MILLIS
     assert sum(memory_mib(r["memory"]) for r in main) <= DEV_MEMORY_MIB
+
+
+OFFSITE_JOB = "srdp-offsite-backup"
+
+
+def offsite_cronjobs(manifests: list[Manifest]) -> list[str]:
+    """Return the names of the off-site backup CronJobs in a render."""
+    return [m["metadata"]["name"] for m in manifests if m["kind"] == "CronJob" and m["metadata"]["name"] == OFFSITE_JOB]
+
+
+def offsite_pod(*set_values: str) -> Manifest:
+    """Return the pod spec of the off-site backup CronJob, rendered with OFFSITE and these values."""
+    cronjob = find(render("values.yaml", set_values=(*OFFSITE, *set_values)), "CronJob", OFFSITE_JOB)
+    return cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+
+
+def test_offsite_backup_is_off_by_default() -> None:
+    """The default render holds no off-site backup CronJob."""
+    values_files, set_values = RENDERS["default"]
+    assert offsite_cronjobs(render(*values_files, set_values=set_values)) == []
+
+
+def test_offsite_backup_never_overlaps() -> None:
+    """One run at a time, without retries, with a deadline that ends a run whose containers hang."""
+    spec = find(render("values.yaml", set_values=OFFSITE), "CronJob", OFFSITE_JOB)["spec"]
+    assert spec["concurrencyPolicy"] == "Forbid"
+    assert spec["failedJobsHistoryLimit"] == 3
+    assert spec["startingDeadlineSeconds"] == 3600
+    job = spec["jobTemplate"]["spec"]
+    assert job["backoffLimit"] == 0
+    assert job["activeDeadlineSeconds"] == 7200
+    assert job["template"]["spec"]["restartPolicy"] == "Never"
+
+
+def test_offsite_backup_uses_reader_and_own_key() -> None:
+    """`backup` reads with the reader roles and writes with its own key, only `dump` is the superuser."""
+    refs = {c["name"]: {name for name, _ in _secret_refs(c)} for c in containers(offsite_pod())}
+    assert refs == {
+        "backup": {"srdp-ducklake-pg-reader", "srdp-ducklake-s3-reader", "srdp-backup-s3-writer"},
+        "dump": {"srdp-postgres"},
+    }
+
+
+def test_offsite_containers_share_the_work_folder() -> None:
+    """Both containers run as the pod's user on one work folder, and both get the Postgres CA with TLS on."""
+    spec = offsite_pod("global.postgresqlSslMode=verify-full")
+    assert spec["automountServiceAccountToken"] is False
+    assert {"name": "work", "emptyDir": {"sizeLimit": "10Gi"}} in spec["volumes"]
+    for container in containers(spec):
+        assert "runAsUser" not in container["securityContext"], container["name"]
+        assert container["securityContext"]["readOnlyRootFilesystem"] is True
+        mounts = {m["name"]: m["mountPath"] for m in container["volumeMounts"]}
+        assert mounts == {"work": "/work", "postgres-ca": "/etc/srdp/postgres-ca"}, container["name"]
+        assert "PGSSLMODE" in {e["name"] for e in container["env"]}, container["name"]
+    env = {c["name"]: {e["name"]: e.get("value") for e in c["env"]} for c in containers(spec)}
+    assert env["backup"]["TMPDIR"] == env["dump"]["WORK_DIR"] == "/work"
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ("ducklakeStorage.backend=local", "ducklakeStorage.backend: s3"),
+        ("zitadel-db.enabled=false", "zitadel-db.enabled: true"),
+        ("offsiteBackup.s3.bucket=", "offsiteBackup.s3.bucket"),
+        ("offsiteBackup.s3.bucket=lake-example", "offsiteBackup.s3.bucket must differ from ducklakeStorage.s3.bucket"),
+        ("offsiteBackup.s3.endpoint=", "offsiteBackup.s3.endpoint"),
+        ("offsiteBackup.s3.region=", "offsiteBackup.s3.region"),
+    ],
+)
+def test_offsite_backup_refuses(override: str, message: str) -> None:
+    """A setup the backup cannot serve fails the render with a message that names the value."""
+    assert message in render_error("values.yaml", set_values=(*OFFSITE, override))
+
+
+@pytest.mark.parametrize("variable", ["prod_traefik_only_args", "prod_auth_only_args"])
+def test_staged_rollout_turns_offsite_off(variable: str) -> None:
+    """A staged rollout renders with a values file that turns the backup on."""
+    manifests = render("values-prod.example.yaml", set_values=(*OFFSITE, *just_evaluate(variable)))
+    assert offsite_cronjobs(manifests) == []
+
+
+def run_dump_script(work: Path, dumpall_exit: int = 0, timeout: float = 30) -> subprocess.CompletedProcess[str]:
+    """Run the rendered script of `dump` with `sh` on `work`, with a fake pg_dumpall that records its arguments."""
+    [dump] = [c for c in offsite_pod()["containers"] if c["name"] == "dump"]
+    bin_dir = work / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "pg_dumpall"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'echo "$@" > "$WORK_DIR/args"\n'
+        'for arg; do case $arg in --file=*) echo dump > "${arg#--file=}" ;; esac; done\n'
+        f"exit {dumpall_exit}\n"
+    )
+    fake.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "WORK_DIR": str(work)}
+    # The script comes from the chart of this repo.
+    return subprocess.run(  # noqa: S603
+        dump["command"], env=env, capture_output=True, text=True, check=False, timeout=timeout
+    )
+
+
+def test_dump_script_waits_for_the_lock(tmp_path: Path) -> None:
+    """Without `locked` or `stop` the script keeps waiting and dumps nothing."""
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_dump_script(tmp_path, timeout=2)
+    assert not (tmp_path / "args").exists()
+
+
+def test_dump_script_stops_without_a_lock(tmp_path: Path) -> None:
+    """A backup that ends before it holds the lock gives exit 1 and no dump."""
+    (tmp_path / "stop").touch()
+    assert run_dump_script(tmp_path).returncode == 1
+    assert not (tmp_path / "args").exists()
+    assert not (tmp_path / "dump.pgdump").exists()
+
+
+def test_dump_script_hands_over_the_dump(tmp_path: Path) -> None:
+    """A good dump is written aside and renamed to `dump.pgdump`."""
+    (tmp_path / "locked").touch()
+    result = run_dump_script(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "dump.pgdump").read_text() == "dump\n"
+    assert not (tmp_path / "dump.part").exists()
+    assert not (tmp_path / "dump.failed").exists()
+    assert (tmp_path / "args").read_text().split() == [
+        "--clean",
+        "--if-exists",
+        "--load-via-partition-root",
+        "--quote-all-identifiers",
+        "--no-password",
+        f"--file={tmp_path}/dump.part",
+    ]
+
+
+def test_dump_script_reports_a_failed_dump(tmp_path: Path) -> None:
+    """A failed pg_dumpall gives `dump.failed`, exit 1 and no `dump.pgdump`."""
+    (tmp_path / "locked").touch()
+    assert run_dump_script(tmp_path, dumpall_exit=1).returncode == 1
+    assert (tmp_path / "dump.failed").exists()
+    assert not (tmp_path / "dump.pgdump").exists()

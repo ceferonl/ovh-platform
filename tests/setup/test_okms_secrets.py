@@ -118,6 +118,11 @@ def test_skipped_paths_are_never_touched() -> None:
     assert {"client-id", "client-secret"}.isdisjoint(store.data["srdp/srdp-oauth2-proxy"])
 
 
+def test_backup_key_is_no_platform_secret() -> None:
+    """The key of the backup bucket comes from OpenTofu, so Secret Manager gets no value for it."""
+    assert "srdp-backup-s3-writer" not in {s.secret for s in platform_secrets(load_secrets())}
+
+
 @pytest.mark.parametrize("fail_on", ["srdp/srdp-oauth2-proxy", DNS_PATH, ENTRA_PATH, "srdp/postgres-ca"])
 def test_read_error_writes_nothing(fail_on: str) -> None:
     """A failing read on a platform, OpenTofu or DNS path stops run before any write."""
