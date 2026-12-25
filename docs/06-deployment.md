@@ -442,7 +442,7 @@ Then run `just padc-hub-plan` without `-exclude`, with a hub account that has `i
 You can run the recipe again after each failure.
 
 Do not run `just padc-up <env>` or `just padc-apply <env>` after a change of a resource name.
-The plan guard stops a plan that replaces the cluster, but these recipes can still apply other false replacements.
+The plan guard stops a plan that replaces a protected object, but these recipes can still apply false replacements of other types.
 Follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource) instead.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
@@ -1258,10 +1258,13 @@ For `just padc-hub-apply`, run `just padc-hub-plan` first.
 No recipe removes a single protected object.
 To remove a whole stack on purpose, use its destroy recipe:
 
-- `just padc-down <env>` removes the pad C environment, with its cluster, network, load balancer, lake bucket and Postgres.
+- `just padc-down <env>` deletes the volumes, empties the lake bucket and opens a destroy pull request.
+  The cluster, network, load balancer and Postgres stay until Atlantis applies it, see [Destroy through Atlantis](#destroy-through-atlantis).
 - `just padd-down <env>` removes the integration cluster of pad D and its network. On dev, it also removes Kafka.
 - `just padd-kafka-down dev` removes the managed Kafka of dev, with its topics and users.
 - `just ops-lb-down <env>` removes the ops load balancer.
+
+Remove the stacks in this order: `ops-lb-down` (dev only), `padd-down`, then `padc-down`.
 
 **Recover tainted DuckLake storage.**
 The first create of the bucket can fail while a new S3 user propagates.
@@ -1306,7 +1309,7 @@ So `just padc-apply <env>`, `just padd-apply <env>`, `just padc-up <env>`, `just
 An Atlantis apply (`padc-tofu`) stops too, and `padc-run` reports this message:
 
 ```text
-padc-run: the plan of <env> creates an object that is already in the state, or deletes or replaces a protected object (#261, #483). To see the addresses, run just _padc-tofu <env> PLAN plan -input=false on your own machine. See "Recover a falsely deleted object" and "Pad C: rename a cloud resource" in docs/06-deployment.md.
+padc-run: the plan of <env> creates an object that is already in the state, or deletes or replaces a protected object (#261, #483). To see the addresses, run just _padc-tofu <env> PLAN plan -input=false on your own machine, from the branch of the pull request. See "Recover a falsely deleted object", "Recover tainted DuckLake storage" and "Pad C: rename a cloud resource" in docs/06-deployment.md.
 ```
 
 For a false 404, run the recipe again, because the next plan usually has no such change.
@@ -1534,7 +1537,7 @@ The separate steps of this section use `-target` and run outside the plan guard.
 Read each saved plan yourself before you apply it.
 
 The plan guard does not stop the replacement of other types, such as the gateway or the node pool.
-Therefore these commands can still apply a part of a false replacement.
+Therefore these commands can still apply a false replacement of those types.
 Do not use them until the full plan of each root shows `No changes`.
 This is also true when another section or page tells you to run one of them.
 

@@ -198,11 +198,12 @@ def format_stop(findings: list[Finding], retry: str) -> str:
             f" Run {retry} again."
             ' If an object is really gone, see "Recover a falsely deleted object" in docs/06-deployment.md.'
         )
-    if any(f.protected for f in findings):
+    if any(f.protected and f.address != STATE_BUCKET for f in findings):
         advice.append(
             "A rename can show a false replacement."
             ' Do the steps of "Pad C: rename a cloud resource" in docs/06-deployment.md, one address at a time.'
-            " For a deliberate removal, use the destroy recipe of the stack."
+            " No recipe removes a single protected object. A destroy recipe removes the whole stack and its data,"
+            ' see "Pad C: public load balancer" in docs/06-deployment.md.'
         )
     return "\n".join([head, *(f.describe() for f in findings), *advice])
 

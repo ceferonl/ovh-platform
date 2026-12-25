@@ -13,6 +13,7 @@ from srdp.setup import plan_guard
 from srdp.setup.plan_guard import (
     DESTROY_MODE,
     PROTECTED_TYPES,
+    STATE_BUCKET,
     DestroyRule,
     Finding,
     ResourceChange,
@@ -184,6 +185,15 @@ def test_state_bucket_message(*, tainted: bool, expected: str) -> None:
     assert expected in message
     assert "DuckLake" not in message
     assert "again." not in message
+
+
+@pytest.mark.parametrize("reason", ["replace_because_tainted", None], ids=["tainted", "not-tainted"])
+def test_state_bucket_delete_advice(reason: str | None) -> None:
+    """A delete of the state bucket gives no rename advice and names no destroy recipe."""
+    change = _change(STATE_BUCKET, ["delete"], reason, resource_type="ovh_cloud_storage_object_bucket")
+    message = format_stop(find_false_recreates(frozenset(), [change], ""), RETRY)
+    assert RENAME_SECTION not in message
+    assert "destroy recipe" not in message
 
 
 def test_main_exit_codes(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -363,6 +373,7 @@ def _unlisted_types(root: Path) -> set[str]:
 
 def test_ovhcloud_types_are_listed() -> None:
     """Each OVHcloud resource type of a protected kind is in PROTECTED_TYPES or is a known child."""
+    assert any(OVHCLOUD_DIR.rglob("*.tf"))
     assert _unlisted_types(OVHCLOUD_DIR) == set()
 
 

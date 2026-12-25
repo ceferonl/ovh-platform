@@ -84,7 +84,7 @@ if [ "$account" = apply ]; then
     if [ "$rc" = 5 ] && [ "$destroy" = yes ]; then
       echo "padc-run: the destroy plan of $env creates or changes an object, or deletes a Secret Manager secret (#337). Remove a secret from the state with tofu state rm on your own machine, then run atlantis plan on the destroy PR again." >&2
     elif [ "$rc" = 5 ]; then
-      echo "padc-run: the plan of $env creates an object that is already in the state, or deletes or replaces a protected object (#261, #483). To see the addresses, run just _padc-tofu $env PLAN plan -input=false on your own machine. See \"Recover a falsely deleted object\" and \"Pad C: rename a cloud resource\" in docs/06-deployment.md." >&2
+      echo "padc-run: the plan of $env creates an object that is already in the state, or deletes or replaces a protected object (#261, #483). To see the addresses, run just _padc-tofu $env PLAN plan -input=false on your own machine, from the branch of the pull request. See \"Recover a falsely deleted object\", \"Recover tainted DuckLake storage\" and \"Pad C: rename a cloud resource\" in docs/06-deployment.md." >&2
     fi
     if [ "$rc" = 6 ]; then
       echo "padc-run: the plan guard of $env cannot run, so nothing was applied. Check /usr/bin/python3 and /usr/local/lib/padc/plan_guard.py on the Atlantis VM." >&2

@@ -2257,7 +2257,7 @@ padd-kafka-up env *flags:
 	    {kafkaConnect: {replicas: 1}, uc3: {replicas: 1}, camelSoap: {replicas: 1}}
 	EOF
 	reconcile_integration
-	# A rerun can replace Kafka or a user while the ConfigMap stays the same, and a running client keeps its old certificate.
+	# A rerun can replace a user while the ConfigMap stays the same, and a running client keeps its old certificate.
 	ki rollout restart deployment/kafka-connect deployment/uc3 deployment/camel-soap
 	# Ready of the HelmRelease says nothing about pods (disableWait), so ask the connector itself.
 	connect_limit="${PADD_KAFKA_CONNECT_TIMEOUT:-600}"
