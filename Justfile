@@ -28,10 +28,13 @@ local_domain_args := domain_args + " --set-json 'zitadel.login.customConfigmapCo
 # also covers a client project's own hostnames under the domain.
 domain_hosts := '"' + domain + '" "*.' + domain + '" "auth.' + domain + '" "marimo.' + domain + '" "dagster.' + domain + '" "streamlit.' + domain + '" "marquez.' + domain + '" "api.' + domain + '" "duckdb.' + domain + '"'
 # Compose files of the Beelink stack, in load order and relative to deploy/docker,
-# where the docker-* recipes run. The Beelink override loads last, after the platform, HR and integration overlays.
-beelink_compose_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.platform.yml") == "true" { ":docker-compose.platform.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr.yml") == "true" { ":docker-compose.hr.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.integration.yml") == "true" { ":docker-compose.integration.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr-integration.yml") == "true" { ":docker-compose.hr-integration.yml" } else { "" }) + ":docker-compose.beelink.yml"
+# where the docker-* recipes run. The Beelink override loads after the platform, HR and integration overlays.
+beelink_default_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.platform.yml") == "true" { ":docker-compose.platform.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr.yml") == "true" { ":docker-compose.hr.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.integration.yml") == "true" { ":docker-compose.integration.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr-integration.yml") == "true" { ":docker-compose.hr-integration.yml" } else { "" }) + ":docker-compose.beelink.yml"
+# The files for the owner recipes, with the extra file that scripts/beelink_stack.py passes from the lease.
+# Only the private _beelink-* recipes use this list. In a public recipe, the variable would come from the shell of the caller.
+beelink_compose_files := beelink_default_files + (if env("SRDP_EXTRA_COMPOSE_FILE", "") == "" { "" } else { ":" + env("SRDP_EXTRA_COMPOSE_FILE") })
 # Staged prod rollout: apps that every partial stage leaves off.
-prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false"
+prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false --set lakekeeper.enabled=false --set lake.format=ducklake"
 prod_traefik_only_args := "--set zitadel.enabled=false --set zitadel-db.enabled=false --set oauth2-proxy.enabled=false --set setup.enabled=false --set hub.enabled=false " + prod_apps_off
 # Traefik, the hub page and the auth stack (Zitadel, its database, OAuth2-Proxy).
 prod_auth_only_args := "--set zitadel.enabled=true --set oauth2-proxy.enabled=true " + prod_apps_off
@@ -207,6 +210,37 @@ docker-up-release version *args: docker-tls docker-secrets
 docker-oidc:
 	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py oidc-compose deploy/docker/.env '{{domain}}'
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' docker compose up -d --no-deps oauth2-proxy
+
+# Create the project and the service accounts of Lakekeeper in the Compose Zitadel and store them in .env.
+# When Lakekeeper runs, start srdp-setup, Lakekeeper, lakekeeper-init and the clients of the lake again with them.
+docker-lakekeeper: && _lakekeeper-restart
+	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py lakekeeper-compose deploy/docker/.env '{{domain}}'
+
+# The files and the image tag come from the running stack, so the clients keep their overlays and version.
+_lakekeeper-restart:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	id=$(docker ps -aq --filter label=com.docker.compose.project=srdp --filter label=com.docker.compose.service=lakekeeper)
+	if [ -z "$id" ]; then echo "Lakekeeper does not run, so nothing restarts."; exit 0; fi
+	files=$(docker inspect --format '{{{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$id")
+	image=$(docker inspect --format '{{{{.Config.Image}}' srdp-setup)
+	export COMPOSE_FILE="${COMPOSE_FILE:-${files//,/:}}" SRDP_VERSION="${image##*:}" SRDP_REGISTRY='{{registry}}'
+	export SRDP_UID="$(id -u)" SRDP_GID="$(id -g)" SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}'
+	cd deploy/docker
+	services=$(docker compose config --services)
+	if ! grep -qx lakekeeper <<< "$services"; then echo "The profile iceberg is off, so nothing restarts."; exit 0; fi
+	clients=$(docker compose config --format json | uv run --no-project python -c 'import json, sys; services = json.load(sys.stdin)["services"]; print(*sorted(n for n, s in services.items() if "ICEBERG_CATALOG_URL" in (env := s.get("environment") or {}) and env.get("LAKE_FORMAT") == "iceberg"))')
+	run_once() {
+		docker compose up -d --no-deps --no-build "$1" && [ "$(docker wait "$(docker compose ps -aq "$1")")" = 0 ] && return
+		docker compose logs --tail 20 "$1" >&2
+		return 1
+	}
+	# srdp-setup refuses settings that make Lakekeeper unsafe, so it goes first.
+	if ! run_once srdp-setup; then echo "srdp-setup failed, so Lakekeeper did not restart." >&2; exit 1; fi
+	docker compose up -d --no-deps --no-build --wait lakekeeper
+	if ! run_once lakekeeper-init; then docker compose stop lakekeeper; echo "lakekeeper-init failed, so Lakekeeper stopped and the clients did not restart." >&2; exit 1; fi
+	if [ -z "$clients" ]; then echo "No service runs on LAKE_FORMAT=iceberg, so no client restarts."; exit 0; fi
+	docker compose up -d --no-deps --no-build $clients
 
 # Stop the Docker Compose stack
 docker-down:
@@ -544,6 +578,21 @@ demo-accounts secrets_dir="~/.config/platform":
 	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py demo-accounts-compose deploy/docker/.env '{{domain}}' {{quote(secrets_dir)}}
 	cd deploy/docker && if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{platform_compose}}"; fi && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose up -d --no-deps oauth2-proxy
 
+# On a stack with LAKE_FORMAT=iceberg, check what the login of the apps can change in the lake, with a scratch table of Dagster.
+# Give refused with authorization on, or allowed with [setup.lakekeeper] authorization = false. Run it through beelink-run.
+check-lake-access expected:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	expected={{quote(expected)}}
+	case "$expected" in refused|allowed) ;; *) echo "Give refused or allowed, not '$expected'." >&2; exit 2 ;; esac
+	step() { docker exec -i "$1" python - "${@:2}" < scripts/lake_access_check.py; }
+	trap 'code=$?; step srdp-dagster-code cleanup || code=1; exit $code' EXIT
+	step srdp-dagster-code prepare
+	result=0
+	step srdp-marimo attempt "$expected" || result=1
+	step srdp-dagster-code verify "$expected" || result=1
+	exit $result
+
 # ─── Beelink (rootless Podman, loopback only) ────────────────────────────────
 
 # Clone that owns the shared Beelink stack, from SRDP_STACK_OWNER.
@@ -551,16 +600,22 @@ stack_owner := env("SRDP_STACK_OWNER", home_directory() / "repositories" / "pold
 beelink_stack := "uv run --no-project python scripts/beelink_stack.py --owner " + quote(stack_owner)
 
 # Take the lease and start the shared Beelink stack from this worktree. Pass minutes to wait for a busy stack.
-beelink-up wait='0':
-	{{beelink_stack}} up --wait {{quote(wait)}}
+# After the minutes, `--env KEY=VALUE` and `--compose-file <name>` change this stack until the next beelink-up.
+[positional-arguments]
+beelink-up wait='0' *args:
+	{{beelink_stack}} up --wait {{quote(wait)}} "${@:2}"
 
 # Run a stack recipe of the owner clone, at the deployed commit, on the shared stack, such as hr-seed.
 beelink-run recipe *args:
-	COMPOSE_FILE='{{beelink_compose_files}}' {{beelink_stack}} run {{quote(recipe)}} {{args}}
+	COMPOSE_FILE='{{beelink_default_files}}' {{beelink_stack}} run {{quote(recipe)}} {{args}}
 
 # Create or update the oauth2-proxy app in the Beelink Zitadel and recreate oauth2-proxy.
 beelink-oidc:
 	{{beelink_stack}} oidc
+
+# Create the service accounts of Lakekeeper in the Beelink Zitadel, see docker-lakekeeper.
+beelink-lakekeeper:
+	{{beelink_stack}} lakekeeper
 
 # Set the Zitadel settings of the platform in the Beelink stack, see demo-accounts.
 beelink-zitadel *args:
@@ -583,8 +638,20 @@ beelink-status:
 	{{beelink_stack}} status
 
 # Owner recipe for beelink-up. Start the Compose stack on the Beelink, detached. See docs/demo/beelink-runbook.md.
-_beelink-up *args:
+_beelink-up *args: && _beelink-remove-inactive
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just docker-up -d {{args}}
+
+# Remove the containers of the Compose profiles iceberg and s3 when their profile is off. The volumes stay.
+# Compose itself leaves them on `up --remove-orphans` and on `down`, because it knows their services.
+_beelink-remove-inactive:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	export COMPOSE_FILE='{{beelink_compose_files}}' SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}'
+	cd deploy/docker
+	active=$(docker compose config --services | sort)
+	optional=$(docker compose --profile iceberg --profile s3 config --services | sort)
+	inactive=$(comm -13 <(echo "$active") <(echo "$optional"))
+	if [ -n "$inactive" ]; then docker compose --profile iceberg --profile s3 rm --stop --force $inactive; fi
 
 # Owner recipe for beelink-up. Mark a STARTED run as failed when its code server container started after the run.
 _beelink-fail-orphaned-runs:
@@ -593,11 +660,15 @@ _beelink-fail-orphaned-runs:
 _beelink-oidc:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just docker-oidc
 
+# Owner recipe for beelink-lakekeeper. The restart can recreate a code server, so mark its runs as failed afterwards.
+_beelink-lakekeeper: && _beelink-fail-orphaned-runs
+	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just docker-lakekeeper
+
 # Owner recipe for beelink-zitadel. Set the Zitadel settings of the platform in the Beelink stack, see demo-accounts.
 _beelink-zitadel *args:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just demo-accounts {{args}}
 
-_beelink-down:
+_beelink-down: _beelink-remove-inactive
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just docker-down
 
 # ─── Spike Camel with Kafka (#95, separate Compose project) ──────────────────
@@ -860,6 +931,71 @@ spike-lakekeeper-authz-run: _spike-lakekeeper-authz-secret
 spike-lakekeeper-authz-down:
 	{{_spike_cube_docker}}; f={{quote(spike_lakekeeper_authz_secrets)}}; if [ -f "$f" ]; then cd spikes/lakekeeper-authz && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
 	rm -f {{quote(spike_lakekeeper_authz_secrets)}}
+
+# ─── Probe Iceberg on Lakekeeper with Garage (#382, separate Compose project) ─
+
+# Secret file of the probe, with the clients of Zitadel after the first iceberg-probe-up.
+iceberg_probe_secrets := home_directory() / ".config" / "platform" / "iceberg-probe.secrets"
+# The own CA of the probe, its server certificate and the admin token of the probe Zitadel.
+iceberg_probe_dir := home_directory() / ".config" / "platform" / "iceberg-probe"
+_iceberg_probe_compose := 'docker compose --env-file ' + quote(iceberg_probe_secrets) + ' -p srdp-iceberg-probe -f deploy/docker/docker-compose.iceberg-probe.yml'
+_iceberg_probe_python := "uv run --extra ducklake --extra dlt python projects/hr/probes"
+
+# Create the secret file with mode 600, the CA and the server certificate of the probe when they are missing.
+_iceberg-probe-secret:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	f={{quote(iceberg_probe_secrets)}}
+	d={{quote(iceberg_probe_dir)}}
+	mkdir -p "$d/certs" "$d/pat"
+	if [ ! -f "$f" ]; then
+	  {
+	    printf 'ICEBERG_PROBE_DIR=%s\n' "$d"
+	    for name in PG_PASSWORD LAKEKEEPER_DB_PASSWORD OPENFGA_DB_PASSWORD ZITADEL_DB_PASSWORD OPENFGA_KEY GARAGE_ADMIN_TOKEN; do printf 'ICEBERG_PROBE_%s=%s\n' "$name" "$(openssl rand -hex 24)"; done
+	    printf 'ICEBERG_PROBE_ZITADEL_MASTERKEY=%s\n' "$(openssl rand -hex 16)"
+	    printf 'ICEBERG_PROBE_ZITADEL_ADMIN_PASSWORD=Aa1!%s\n' "$(openssl rand -hex 16)"
+	    for name in LAKEKEEPER_ENCRYPTION_KEY GARAGE_RPC_SECRET; do printf 'ICEBERG_PROBE_%s=%s\n' "$name" "$(openssl rand -hex 32)"; done
+	    for role in WRITER READER; do printf 'ICEBERG_PROBE_S3_%s_KEY_ID=GK%s\nICEBERG_PROBE_S3_%s_SECRET=%s\n' "$role" "$(openssl rand -hex 12)" "$role" "$(openssl rand -hex 32)"; done
+	  } > "$f"
+	fi
+	if [ ! -f "$d/certs/tls.crt" ]; then
+	  cd "$d/certs"
+	  openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj '/CN=iceberg-probe CA' -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout ca.key -out ca.crt 2>/dev/null
+	  openssl req -newkey rsa:2048 -nodes -subj '/CN=auth.iceberg-probe.localhost' -keyout tls.key -out tls.csr 2>/dev/null
+	  openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile <(printf 'subjectAltName=DNS:auth.iceberg-probe.localhost\nauthorityKeyIdentifier=keyid\nbasicConstraints=CA:FALSE\n') -out tls.crt 2>/dev/null
+	  chmod 644 ca.crt
+	  rm tls.csr
+	fi
+
+# Start the Iceberg probe stack and set up its bucket, accounts, warehouse and grants. A second run changes only what is missing.
+iceberg-probe-up: _iceberg-probe-secret
+	{{_spike_cube_docker}}; {{_iceberg_probe_compose}} up -d --wait tls-proxy openfga garage
+	{{_iceberg_probe_python}}/iceberg_lakekeeper_setup.py identities
+	{{_spike_cube_docker}}; {{_iceberg_probe_compose}} up -d --wait lakekeeper lakekeeper-allowall
+	{{_iceberg_probe_python}}/iceberg_lakekeeper_setup.py warehouse
+
+# Run the questions of the Iceberg probe, all of them or the given ones, such as 4 7. Logs a RESULT line per outcome.
+iceberg-probe-run *questions:
+	{{_iceberg_probe_python}}/iceberg_lakekeeper.py {{questions}}
+
+# Run the login of the Iceberg probe from a container in the network of the stack.
+iceberg-probe-run-container:
+	{{_spike_cube_docker}}; {{_iceberg_probe_compose}} --profile run run --rm -T runner
+
+# Run the tests with the marker lakekeeper against the Iceberg probe stack, all of them or with arguments for pytest.
+iceberg-probe-test *args:
+	LAKEKEEPER_TEST_URL=http://127.0.0.1:18181 LAKEKEEPER_ALLOWALL_TEST_URL=http://127.0.0.1:18182 uv run --extra ducklake --extra openlineage --extra api --extra dbt --extra platform pytest -m lakekeeper {{args}}
+
+# Stop the Iceberg probe stack. The data and the secret file stay.
+iceberg-probe-stop:
+	{{_spike_cube_docker}}; {{_iceberg_probe_compose}} stop
+
+# Remove the Iceberg probe stack with its volumes, its secret file and its CA.
+iceberg-probe-down:
+	{{_spike_cube_docker}}; if [ -f {{quote(iceberg_probe_secrets)}} ]; then {{_iceberg_probe_compose}} --profile run down -v --remove-orphans; fi
+	rm -rf {{quote(iceberg_probe_dir)}}
+	rm -f {{quote(iceberg_probe_secrets)}}
 
 # ─── Spike data catalog: OpenMetadata and DataHub (#168, separate Compose project) ─
 
@@ -1754,7 +1890,7 @@ _ovhcloud-tofu stack env account *args:
 _padc-tofu env account *args:
 	@just _ovhcloud-tofu lakehouse {{quote(env)}} {{quote(account)}} {{args}}
 
-# Owner recipe of padc-apply, padd-apply, padd-kafka-up and ops-lb-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes protected storage (#261).
+# Owner recipe of padc-apply, padd-apply, padd-kafka-up and ops-lb-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes or replaces a protected object (#261, #483).
 _ovhcloud-guarded-apply stack env *plan_args:
 	#!/usr/bin/env bash
 	stack={{quote(stack)}}
@@ -2257,7 +2393,7 @@ padd-kafka-up env *flags:
 	    {kafkaConnect: {replicas: 1}, uc3: {replicas: 1}, camelSoap: {replicas: 1}}
 	EOF
 	reconcile_integration
-	# A rerun can replace Kafka or a user while the ConfigMap stays the same, and a running client keeps its old certificate.
+	# A rerun can replace a user while the ConfigMap stays the same, and a running client keeps its old certificate.
 	ki rollout restart deployment/kafka-connect deployment/uc3 deployment/camel-soap
 	# Ready of the HelmRelease says nothing about pods (disableWait), so ask the connector itself.
 	connect_limit="${PADD_KAFKA_CONNECT_TIMEOUT:-600}"

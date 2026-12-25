@@ -442,7 +442,8 @@ Then run `just padc-hub-plan` without `-exclude`, with a hub account that has `i
 You can run the recipe again after each failure.
 
 Do not run `just padc-up <env>` or `just padc-apply <env>` after a change of a resource name.
-Follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource) instead, because these recipes can then delete the cluster.
+The plan guard stops a plan that replaces a protected object, but these recipes can still apply false replacements of other types.
+Follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource) instead.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
 Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-platform-atlantis-<server>.pem` and `atlantis-<server>.secrets` in `~/.config/platform/`, for each server in `TF_VAR_atlantis_servers`.
@@ -1244,11 +1245,26 @@ The second pass reads the nodes of the cluster and saves a plan of the rest.
 Both passes apply a saved plan that the recipe checks first.
 The recipe stops when the plan creates an object that is already in the state.
 It also stops when the plan deletes anything in `module.storage`, as part of a replace too.
+Each recipe with the plan guard also stops when the plan deletes or replaces a protected object.
+The protected types are cluster, database, network, subnet, load balancer and bucket.
+`PROTECTED_TYPES` in `src/srdp/setup/plan_guard.py` is the list.
 In a new environment the state holds no objects, so the first create goes on.
 The recipes `just padd-apply <env>` and `just padc-hub-apply` also apply a saved plan.
-They stop only when the plan creates an object that is already in the state.
-They have no protected prefix, so a plan that deletes an object does not stop them.
+They have no protected prefix.
+So a deletion of another type, such as an S3 key, does not stop them.
 For `just padc-hub-apply`, run `just padc-hub-plan` first.
+
+**Caution:** each destroy recipe removes a whole stack and its data.
+No recipe removes a single protected object.
+To remove a whole stack on purpose, use its destroy recipe:
+
+- `just padc-down <env>` deletes the volumes, empties the lake bucket and opens a destroy pull request.
+  The cluster, network, load balancer and Postgres stay until Atlantis applies it, see [Destroy through Atlantis](#destroy-through-atlantis).
+- `just padd-down <env>` removes the integration cluster of pad D and its network. On dev, it also removes Kafka.
+- `just padd-kafka-down dev` removes the managed Kafka of dev, with its topics and users.
+- `just ops-lb-down <env>` removes the ops load balancer.
+
+Remove the stacks in this order: `ops-lb-down` (dev only), `padd-down`, then `padc-down`.
 
 **Recover tainted DuckLake storage.**
 The first create of the bucket can fail while a new S3 user propagates.
@@ -1259,6 +1275,15 @@ Do these steps. They are not tested live.
 2. If the bucket exists, run `just _padc-tofu <env> APPLY untaint <address>` with the address from the message.
 3. If the bucket does not exist, run `just _padc-tofu <env> APPLY state rm <address>`.
 4. Run `just padc-apply <env>` again.
+
+The same steps apply to another tainted protected object, such as a cluster.
+In steps 2 and 3, use the command for your stack from step 3 of "Recover a falsely deleted object".
+In step 2, replace `state rm <address>` with `untaint <address>`.
+In step 4, run the apply recipe of that stack, such as `just padd-kafka-up dev --yes` for Kafka.
+
+**Caution:** the deletion of a database or a bucket loses its data for good.
+If the tainted object exists but is broken, delete it in the OVHcloud console.
+Then do steps 3 and 4.
 
 In a new environment `just padc-plan <env>` fails until the cluster exists, with `Invalid for_each argument`.
 Run `just padc-up <env>` or `just padc-apply <env>` for the first build.
@@ -1281,12 +1306,18 @@ A full plan can show any object as deleted and created again, such as the bucket
 The OVHcloud API sometimes answers 404 for an object that exists, and the provider then removes the object from its state (#261).
 An apply of such a plan tries to create the object again.
 So `just padc-apply <env>`, `just padd-apply <env>`, `just padc-up <env>`, `just padc-hub-apply`, `just padc-access <env>`, `just padc-bootstrap <env>` and `just prod-bootstrap` stop with an error that names the object.
-An Atlantis apply (`padc-tofu`) stops too, and `padc-run` reports `padc-run: the plan of <env> creates an object that is already in the state, or deletes protected storage (#261).`
-Run the recipe again, because the next plan usually has no such change.
+An Atlantis apply (`padc-tofu`) stops too, and `padc-run` reports this message:
+
+```text
+padc-run: the plan of <env> creates an object that is already in the state, or deletes or replaces a protected object (#261, #483). To see the addresses, run just _padc-tofu <env> PLAN plan -input=false on your own machine, from the branch of the pull request. See "Recover a falsely deleted object", "Recover tainted DuckLake storage" and "Pad C: rename a cloud resource" in docs/06-deployment.md.
+```
+
+For a false 404, run the recipe again, because the next plan usually has no such change.
 For Atlantis, comment `atlantis plan` and then `atlantis apply`.
 Never run `tofu apply` without the recipe.
 The exception is a change of a resource name.
-Then do not run these recipes, and follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource), which checks each saved plan itself.
+Then do not run these recipes, and follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource).
+Its separate steps run outside the plan guard, so they check each saved plan themselves.
 
 **Recover a falsely deleted object.**
 Use these steps when the recipe stops again with the same address.
@@ -1297,6 +1328,8 @@ Do these steps. They are not tested live.
 3. If the object does not exist, remove the address from the state with the command for your stack.
    - Pad C: `just _padc-tofu <env> APPLY state rm <address>`
    - Pad D: `just _padd-tofu <env> APPLY state rm <address>`
+   - Kafka: `just _padd-kafka-tofu dev APPLY state rm <address>`
+   - Ops load balancer: `just _ops-lb-tofu <env> APPLY state rm <address>`
    - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/lakehouse/hub`
    - Access: if only `~/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate` exists, first rename it to `ovhcloud-access-platform-<env>.tfstate`.
      Go to `deploy/opentofu/ovhcloud/lakehouse/access`.
@@ -1499,9 +1532,12 @@ Each dependent resource then looks like a replacement in a full plan.
 This includes the cluster, the node pool, the subnet and the load balancer.
 
 **Warning:** never apply such a full plan, because it deletes the cluster.
-The plan guard does not stop the replacement of a cluster until [#483](https://github.com/ceferonl/polder/issues/483) is done.
+The plan guard stops a recipe or an Atlantis apply when its plan replaces a protected object, such as the cluster ([#483](https://github.com/ceferonl/polder/issues/483)).
+The separate steps of this section use `-target` and run outside the plan guard.
+Read each saved plan yourself before you apply it.
 
-These commands can apply such a plan.
+The plan guard does not stop the replacement of other types, such as the gateway or the node pool.
+Therefore these commands can still apply a false replacement of those types.
 Do not use them until the full plan of each root shows `No changes`.
 This is also true when another section or page tells you to run one of them.
 
@@ -2735,6 +2771,8 @@ The schedule `lake_maintenance_schedule` starts it each day at 04:30 (Europe/Ams
 The schedule is on by default.
 It skips a day while a run of the job is still active.
 Only the code location `hr` has this job, so a deploy without `hr` has no maintenance.
+With `LAKE_FORMAT=iceberg`, the schedule skips every day, because the platform has no maintenance for Iceberg tables.
+[Limits of Iceberg](04-architecture.md#limits-of-iceberg) describes what that means.
 
 The job does four steps in this order:
 
@@ -2758,6 +2796,12 @@ The chart has an empty prefix by default, so the data path is then the whole buc
 - Do not put the data path of another catalog below it.
 - If two catalogs share a bucket, give each catalog its own prefix.
 - Do not put one of these prefixes below another one.
+- Give the warehouse of Iceberg its own bucket, or a prefix outside the data path.
+
+`srdp-setup` and the chart enforce this last rule, also when the deploy uses only one of the two formats.
+They refuse one bucket with equal prefixes, or with one prefix below the other.
+An empty prefix is the whole bucket.
+They compare the names of the buckets and not the endpoints.
 
 A restored copy of the catalog can point at a live bucket.
 The newer files in that bucket are orphaned files for this older catalog.

@@ -116,6 +116,53 @@ def test_fresh_garage_gets_layout_bucket_keys_and_grants() -> None:
     assert garage.grant_for(READER_KEY_ID) == {"read": True, "write": False, "owner": False}
 
 
+ICEBERG_KEYS = {"iceberg-writer": "GK" + "1" * 24, "iceberg-reader": "GK" + "2" * 24, "lakekeeper": "GK" + "3" * 24}
+
+
+def iceberg_target() -> GarageTarget:
+    """The Garage step with the bucket and the keys of the warehouse."""
+    return settings().model_copy(
+        update={
+            "iceberg_bucket": "iceberg",
+            "iceberg_writer_key_id": ICEBERG_KEYS["iceberg-writer"],
+            "iceberg_writer_secret": SecretStr("1" * 64),
+            "iceberg_reader_key_id": ICEBERG_KEYS["iceberg-reader"],
+            "iceberg_reader_secret": SecretStr("2" * 64),
+            "lakekeeper_key_id": ICEBERG_KEYS["lakekeeper"],
+            "lakekeeper_secret": SecretStr("3" * 64),
+        }
+    )
+
+
+def test_iceberg_gets_own_bucket_and_keys() -> None:
+    """The writer and Lakekeeper write in the bucket iceberg, the reader reads, and no key reaches the other bucket."""
+    garage = FakeGarage()
+
+    setup_garage(iceberg_target(), admin=garage, iceberg=True)
+
+    iceberg = garage.buckets["iceberg"]
+    writes = {"read": True, "write": True, "owner": False}
+    reads = {"read": True, "write": False, "owner": False}
+    assert {key: grant for (bucket, key), grant in garage.grants.items() if bucket == iceberg} == {
+        ICEBERG_KEYS["iceberg-writer"]: writes,
+        ICEBERG_KEYS["lakekeeper"]: writes,
+        ICEBERG_KEYS["iceberg-reader"]: reads,
+    }
+    assert {key for bucket, key in garage.grants if bucket == garage.buckets[BUCKET]} == {WRITER_KEY_ID, READER_KEY_ID}
+    names = {body["accessKeyId"]: body["name"] for call, body in garage.calls if call == "ImportKey" and body}
+    assert {name: key for key, name in names.items() if key in ICEBERG_KEYS.values()} == ICEBERG_KEYS
+
+
+def test_iceberg_bucket_only_on_request() -> None:
+    """Without Lakekeeper there is one bucket with two keys."""
+    garage = FakeGarage()
+
+    setup_garage(iceberg_target(), admin=garage)
+
+    assert set(garage.buckets) == {BUCKET}
+    assert set(garage.keys) == {WRITER_KEY_ID, READER_KEY_ID}
+
+
 def test_rerun_changes_nothing() -> None:
     garage = FakeGarage()
     setup_garage(settings(), admin=garage)

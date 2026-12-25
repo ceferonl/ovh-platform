@@ -22,8 +22,7 @@ spec:
         {{- index .Values "oauth2-proxy" "hostAliases" | toYaml | nindent 8 }}
       {{- end }}
       initContainers:
-        {{- include "srdp.waitForDucklakeDb" . | nindent 8 }}
-        {{- include "srdp.waitForDucklakeBucket" (dict "root" . "secret" "srdp-ducklake-s3-reader") | nindent 8 }}
+        {{- include "srdp.waitForLake" . | nindent 8 }}
       containers:
         - name: api
           image: {{ include "srdp.image" (list . .Values.api.image) }}
