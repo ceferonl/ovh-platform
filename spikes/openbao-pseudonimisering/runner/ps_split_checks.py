@@ -29,11 +29,11 @@ from ps_split_storage import CATALOGS, ROUTES, catalog_db, list_files, ods, stor
 from ps_treatment import ColumnRule, HmacBatch
 from ps_vault import call, vault_client
 
-from api.ods import POOL_SIZE, OdsReader, open_pool
-from etl.rules import is_active
 from etl.silver import RULE_COLUMN
+from hr_model.rules import is_active
 from seed.generate import REFERENCE_DATE
 from srdp.layers import GOLD_SCHEMA, QUARANTINE_SCHEMA, SILVER_SCHEMA, current_rows
+from srdp.ods.reader import POOL_SIZE, OdsReader, open_pool
 from srdp.ods.tables import checksum
 
 if TYPE_CHECKING:
