@@ -58,6 +58,7 @@ PLATFORM_REQUIRED_ENV = {
     "GRAVITEE_ADMIN_PASSWORD": "synthetic",
     "GRAVITEE_JWT_SECRET": "synthetic",
     "GRAVITEE_NODE_PASSWORD": "synthetic",
+    "GRAVITEE_PROPERTIES_ENCRYPTION_SECRET": "synthetic",
     "GRAFANA_ADMIN_PASSWORD": "synthetic",
     "POSTGRES_MONITORING_PASSWORD": "synthetic",
     "XDG_RUNTIME_DIR": "/run/user/1000",
@@ -180,7 +181,7 @@ def test_beelink_lakehouse_has_no_integration(tmp_path: Path, monkeypatch: pytes
         monkeypatch.delenv(name, raising=False)
     services = render_project(tmp_path, PLATFORM_REQUIRED_ENV, files=tuple(beelink_files("lakehouse")))["services"]
     layer = yaml.load(INTEGRATION_FILE.read_text(), Loader=ComposeLoader)["services"]  # noqa: S506
-    shared = {"traefik", "prometheus", "postgres"}
+    shared = {"traefik", "prometheus", "postgres", "hub"}
     assert not (set(layer) - shared) & set(services)
     targets = {mount["target"] for name in shared for mount in services[name].get("volumes", [])}
     assert not {"/etc/traefik/dynamic/gateway.yml", "/etc/prometheus/scrape.d/integration.yml"} & targets

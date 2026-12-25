@@ -17,8 +17,8 @@ global:
   # repository below, a subchart value the chart cannot template. This
   # default must match srdp.toml, tests/deploy checks it.
   srdpRegistry: "ghcr.io/srdp-hub"
-  # Registry of the platform images SRDP publishes (dagster-webserver, duckdb-ui,
-  # hub). Images marked `platform: true` come from here.
+  # Registry of the platform images SRDP publishes (dagster-webserver,
+  # duckdb-ui). Images marked `platform: true` come from here.
   platformRegistry: "ghcr.io/srdp-hub"
   # Registry of the images this demo adds. Images marked `project: true` come from
   # here, with the chart version as tag.
@@ -1195,19 +1195,21 @@ duckdbUi:
     platform: true
     pullPolicy: IfNotPresent
 
-# Static hub landing page, served on the bare domain
+# Start page of the platform, served on the bare domain
 hub:
   enabled: true
+  # Name of the platform on the start page.
+  platformName: Dataplatform
   resources:
     requests:
       cpu: 10m
-      memory: 32Mi
+      memory: 48Mi
     limits:
       cpu: 200m
-      memory: 64Mi
+      memory: 128Mi
   image:
-    repository: hub
-    platform: true
+    repository: platform-hub
+    project: true
     pullPolicy: IfNotPresent
 
 # Marquez (OpenLineage backend + UI); upstream images, not built by this repo

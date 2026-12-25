@@ -72,6 +72,8 @@ services:
       <<: *gravitee-jdbc
       gravitee_analytics_type: none
       gravitee_jwt_secret: "${GRAVITEE_JWT_SECRET:?set it in deploy/docker/.env}"
+      # The management API encrypts the API properties with this key and the gateway decrypts them.
+      gravitee_api_properties_encryption_secret: "${GRAVITEE_PROPERTIES_ENCRYPTION_SECRET:?set it in deploy/docker/.env}"
       # config/gravitee/management-api.yml defines admin as the only in-memory user.
       gravitee_security_providers_0_users_0_password: "${GRAVITEE_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
       gravitee_installation_standalone_portal_url: "https://portal.${SRDP_DOMAIN:?set it in srdp.toml, use just integration-up}"
@@ -110,6 +112,8 @@ services:
       # Prometheus scrapes the node API; it binds on loopback by default.
       gravitee_services_core_http_host: 0.0.0.0
       gravitee_services_core_http_authentication_users_admin: "${GRAVITEE_NODE_PASSWORD:?set it in deploy/docker/.env}"
+      # The gateway decrypts the API properties that the management API encrypted with this key.
+      gravitee_api_properties_encryption_secret: "${GRAVITEE_PROPERTIES_ENCRYPTION_SECRET:?set it in deploy/docker/.env}"
       gravitee_services_metrics_enabled: "true"
       gravitee_services_metrics_prometheus_enabled: "true"
       gravitee_services_metrics_labels_0: http_method
@@ -175,6 +179,10 @@ services:
       - uc3-metrics
     depends_on:
       - gravitee-gateway
+
+  hub:
+    environment:
+      HUB_COMPONENTS__PORTAL: "true"
 
   # The alias auth.<domain> lets uc3-camel fetch its token on the integration network.
   traefik:

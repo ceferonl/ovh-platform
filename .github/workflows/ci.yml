@@ -138,6 +138,41 @@ jobs:
       - run: test "$PYTEST_RESULT" = success
         env:
           PYTEST_RESULT: ${{ needs.pytest.result }}
+  # The recipes and scripts also run on macOS, where sed, stat and mktemp are the BSD versions.
+  # Branch protection does not require this check.
+  test-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          version: "0.13.5"
+          enable-cache: true
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: "1.59.0"
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: "1.13.13"
+          tofu_wrapper: false
+      - run: uv sync --locked --group dev --extra ducklake --extra openlineage --extra api --extra dbt --extra platform
+      - run: >-
+          uv run pytest -n auto --dist loadgroup
+          tests/deploy/test_ducklake_s3_spike.py
+          tests/deploy/test_iceberg_s3_spike.py
+          tests/deploy/test_justfile_record_install.py
+          tests/deploy/test_justfile_record_kafka.py
+          tests/deploy/test_justfile_s3_key_replace.py
+          tests/deploy/test_kafka_profile_spike.py
+          tests/deploy/test_kafka_spike.py
+          tests/deploy/test_netproef.py
+          tests/deploy/test_pad_c.py
+          tests/deploy/test_padc_scripts.py
+          tests/deploy/test_shell_portability.py
+          tests/deploy/test_storage_access_spike.py
+          tests/spikes/test_pseudonimisering_splitsing.py
   architecture:
     runs-on: ubuntu-24.04
     steps:

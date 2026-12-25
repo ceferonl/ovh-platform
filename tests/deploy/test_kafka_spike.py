@@ -143,6 +143,7 @@ def test_tfvars_changes_one_key(tmp_path: Path) -> None:
     text = path.read_text()
     assert 'kafka_version = "4.3"' in text
     assert "phase3        = false" in text
+    assert list(path.parent.iterdir()) == [path]
 
 
 def test_tfvars_formats_egress_list(tmp_path: Path) -> None:
@@ -186,7 +187,7 @@ def test_keystore_from_pem(tmp_path: Path) -> None:
             *[openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=spike", "-days", "1"],
             *["-keyout", str(pkcs8), "-out", str(keydir / "spike-camel.cert")],
         ],
-        [openssl, "rsa", "-traditional", "-in", str(pkcs8), "-out", str(keydir / "spike-camel.key")],
+        [openssl, "pkey", "-traditional", "-in", str(pkcs8), "-out", str(keydir / "spike-camel.key")],
     ):
         subprocess.run(argv, capture_output=True, check=True)  # noqa: S603
     assert (keydir / "spike-camel.key").read_text().startswith(f"-----BEGIN RSA {PEM_KEY_LABEL}-----")
@@ -587,7 +588,7 @@ def test_probe_cleanup_and_slot_drop() -> None:
     assert 'rm -f "$logs/probe.run"' in shown
     assert "docker container inspect kafka-spike-probe-produce" in shown
     assert "pg_drop_replication_slot" in shown
-    assert "timeout 60 docker wait kafka-spike-probe-produce" in shown
+    assert "{{ _limit }} 60 docker wait kafka-spike-probe-produce" in shown
     assert "grep '^{' | tail -n 1" in shown
 
 
@@ -740,4 +741,5 @@ def test_access_destroy_removes_empty_dir(tmp_path: Path) -> None:
     result = run_just("kafka-spike-access-destroy", env=env)
     assert result.returncode == 0, result.stderr
     assert "KAFKA_SPIKE_CLIENT_" not in (cfg / "ovhcloud-kafka-spike.secrets").read_text()
+    assert not list(cfg.glob("*.bak"))
     assert not (cfg / "kafka-spike").exists()
