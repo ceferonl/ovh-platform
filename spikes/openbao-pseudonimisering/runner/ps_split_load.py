@@ -10,6 +10,7 @@ from typing import NamedTuple
 from uuid import uuid4
 
 import polars as pl
+from duckdb import DuckDBPyConnection
 from ps_bao import KEY_NAME, BaoHmac
 from ps_chain import ODS_TABLES, Tables, build_gold, build_quarantine, build_silver, ods_rows, project_rows
 from ps_ingest import ingest, keep_page, make_pipeline, postgres_pages
@@ -121,9 +122,13 @@ class SplitLoader:
         expected = build_fte_per_ou(gold["hr_contract"], gold["hr_organisation"], REFERENCE_DATE)
         return times, _same_rows(stored, expected, "org_unit_id")
 
+    def connect(self, route: str, catalog: str) -> DuckDBPyConnection:
+        """Open a catalog of a route with its reader role. The caller closes the connection."""
+        return self._settings.catalog(route, catalog).connect()
+
     def layer(self, route: str, catalog: str, schema: str) -> Tables:
         """Return every table of one schema, read with the reader role. An unknown schema has no tables."""
-        with closing(self._settings.catalog(route, catalog).connect()) as lake:
+        with closing(self.connect(route, catalog)) as lake:
             return {
                 name: lake.sql(f'SELECT * FROM ducklake.{schema}."{name}"').pl()  # noqa: S608 - names come from the catalog
                 for name in table_names(lake, schema)

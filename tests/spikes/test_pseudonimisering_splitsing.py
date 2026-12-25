@@ -3,6 +3,7 @@
 
 import base64
 import functools
+import hashlib
 import hmac
 import importlib
 import json
@@ -11,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import uuid
 from collections import Counter
 from collections.abc import Callable
 from contextlib import closing
@@ -21,6 +23,7 @@ from types import ModuleType, SimpleNamespace
 import duckdb
 import httpx
 import polars as pl
+import psycopg2
 import pytest
 import yaml
 from polars.testing import assert_frame_equal
@@ -53,6 +56,8 @@ split = load("ps_split")
 cdc_route = load("ps_split_cdc")
 storage = load("ps_split_storage")
 loading = load("ps_split_load")
+split_checks = load("ps_split_checks")
+analyst = load("ps_split_analyst")
 write_tables = load("ps_load").write_tables
 
 Tables = dict[str, pl.DataFrame]
@@ -622,10 +627,11 @@ class FakeVault:
 
     def client(self, _host: str) -> httpx.Client:
         """Return a client that asks this vault."""
-        return httpx.Client(transport=httpx.MockTransport(self._answer), base_url="http://kluis/v1/")
+        return httpx.Client(transport=httpx.MockTransport(self.answer), base_url="http://kluis/v1/")
 
-    def _answer(self, request: httpx.Request) -> httpx.Response:
-        token = request.headers["X-Vault-Token"]
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        """Rotate the key, or return the digests."""
+        token = request.headers.get("X-Vault-Token")
         if request.url.path == "/v1/transit/keys/hr-pseudoniem/rotate":
             if (request.method, token) != ("POST", "beheer"):
                 return httpx.Response(403)
@@ -645,13 +651,13 @@ class FakeVault:
 class LocalRun(SimpleNamespace):
     """A ``SplitLoader`` on local files, with its settings, its vault and the rows of each ODS."""
 
+    root: Path
     loader: "loading.SplitLoader"
     vault: FakeVault
     ods: dict[str, Tables]
 
 
-@pytest.fixture
-def local_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LocalRun:
+def make_local_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LocalRun:
     """Replace the Postgres databases and OpenBao by local ones, and keep the lake real."""
     spike = loading.SpikeSettings(pg_password="x", kluis_token="beheer", pipeline_token="pipeline")  # noqa: S106 - made-up secrets
     catalogs, vault, projected = LocalCatalogs(tmp_path), FakeVault(), {}
@@ -669,11 +675,17 @@ def local_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LocalRun:
 
     monkeypatch.setattr(loading, "connect", lambda settings: SimpleNamespace(db=settings.db, close=lambda: None))
     monkeypatch.setattr(loading, "project_rows", lambda conn, rows: projected.update({conn.db: rows}))
-    monkeypatch.setattr(loading, "postgres_tables", postgres_tables)
-    monkeypatch.setattr(loading, "storage", local_storage)
-    monkeypatch.setattr(loading, "vault_client", vault.client)
+    for module in (loading, split_checks):
+        monkeypatch.setattr(module, "postgres_tables", postgres_tables)
+        monkeypatch.setattr(module, "storage", local_storage)
+        monkeypatch.setattr(module, "vault_client", vault.client)
     loader = loading.SplitLoader(spike, catalogs)
-    return LocalRun(loader=loader, spike=spike, catalogs=catalogs, vault=vault, ods=projected)
+    return LocalRun(root=tmp_path, loader=loader, spike=spike, catalogs=catalogs, vault=vault, ods=projected)
+
+
+@pytest.fixture
+def local_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LocalRun:
+    return make_local_run(tmp_path, monkeypatch)
 
 
 def load_local(run: LocalRun, route: str) -> None:
@@ -837,3 +849,475 @@ def test_refused_rotation_stops(local_run: LocalRun) -> None:
     refused = local_run.spike.model_copy(update={"kluis_token": local_run.spike.pipeline_token})
     with pytest.raises(loading.VaultError, match="403"):
         loading.rotate(local_run.loader, refused)
+
+
+SECRETS = source.secret_values(*cdc_route.split_sources())
+
+
+@pytest.mark.parametrize("catalog", ["gold", "identity", "sensitive"])
+@pytest.mark.parametrize("route", [batch, cdc])
+def test_each_part_holds_only_its_kinds(route, catalog: str) -> None:
+    silver, gold = route()
+    tables = getattr(split.split_gold(gold, split.build_keys(silver, fake_hmac)), catalog)
+    text = "\n".join(map(scan.frame_text, tables.values()))
+    passed, detail = split_checks.judge_kinds(text, SECRETS, split_checks.EXPECTED[catalog])
+    assert passed, detail
+
+
+@pytest.mark.parametrize(
+    ("text", "expected", "passed"),
+    [("", set(), False), ("schoon", set(), True), ("persnr", set(), False), ("persnr", {"persnr"}, True),
+     ("persnr", {"persnr", "bsn"}, False), ("schoon", {"persnr"}, False), ("persnr", {"salaris"}, False)],
+)  # fmt: skip
+def test_kinds_are_judged_both_ways(text: str, expected: set[str], *, passed: bool) -> None:
+    text = text.replace("persnr", min(SECRETS.employee_ids))
+    assert split_checks.judge_kinds(text, SECRETS, frozenset(expected))[0] is passed
+
+
+def test_a_blind_scan_proves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(split_checks, "find_kinds", lambda _text, _secrets: {})
+    assert split_checks.judge_kinds("schoon", SECRETS, frozenset())[0] is False
+
+
+def test_absence_dates_are_a_kind() -> None:
+    start, end = next(dates for dates in SECRETS.absences.values() if dates[1] is not None and dates[1] != dates[0])
+    assert split_checks.find_kinds(f"a {start} b {end}T00:00:00", SECRETS) == {"verzuimdatum": 2}
+    assert split_checks.find_kinds(str(REFERENCE_DATE), SECRETS) == {}
+
+
+def test_only_unique_profiles_link() -> None:
+    gold = pl.DataFrame({"unit": ["a", "a", "b", "c"]})
+    ods = pl.DataFrame({"unit": ["a", "b", "c", "c"]})
+    assert split_checks.linkable_share(gold, ods) == 0.25
+
+
+def test_empty_profile_values_link() -> None:
+    rows = pl.DataFrame({"unit": ["a", "a", "b"], "fte": [None, 1.0, 1.0]})
+    assert split_checks.linkable_share(rows, rows.reverse()) == 1.0
+
+
+def test_profiles_hold_only_active_persons() -> None:
+    """The fte counts active contracts only, and the history counts every current contract."""
+    start = date(2020, 1, 1)
+    employees = pl.DataFrame(
+        {"person": ["p", "q"], "employment_status": ["A", "U"], "primary_org_unit_id": ["X", "Y"],
+         "first_start_date": [start, start]}
+    )  # fmt: skip
+    contracts = pl.DataFrame(
+        {"person": ["p", "p", "q"], "fte": [0.5, 0.25, 1.0], "start_date": [start] * 3,
+         "end_date": [None, date(2021, 1, 1), None], "day": [date(2022, 2, 2), date(2021, 1, 1), start],
+         "moment": [datetime(2022, 2, 2, 1, tzinfo=UTC), datetime(2021, 1, 1, 1, tzinfo=UTC),
+                    datetime(2020, 1, 1, tzinfo=UTC)]}
+    )  # fmt: skip
+    found = {name: rows.rows() for name, rows in split_checks.profiles(employees, contracts).items()}
+    assert found == {
+        "unit-fte-start": [("X", 0.5, start)],
+        "with-dates": [("X", 0.5, start, "2021-01-01,2022-02-02")],
+        "with-moments": [("X", 0.5, start, "1609462800000000,1643763600000000")],
+    }
+
+
+def test_no_active_person_gives_no_share() -> None:
+    """Without anyone to link, the share says nothing."""
+    parts = split_batch()
+    gold = parts.gold | {"hr_employee": parts.gold["hr_employee"].with_columns(employment_status=pl.lit("U"))}
+    ods = chain.ods_rows(batch()[1])
+    stored = ods | {"hr_employee": ods["hr_employee"].with_columns(employment_status=pl.lit("U"))}
+    loader = SimpleNamespace(parts=lambda _route: parts._replace(gold=gold), ods_tables=lambda _route, _kind: stored)
+    assert split_checks._measure_shares(loader, "batch") == (False, {"persons": [0]})
+
+
+@pytest.mark.parametrize(
+    ("change", "passed"),
+    [(lambda ids: ids, True), (lambda _ids: ["100001"], False), (lambda _ids: [" 100001 "], False),
+     (lambda _ids: [], False), (lambda _ids: [" ", None], False)],
+    ids=["rejected", "leak", "leak-with-spaces", "none", "blank"],
+)  # fmt: skip
+def test_rejected_ids_stay_out(change: Callable[[list[str]], list[str | None]], *, passed: bool) -> None:
+    """The contract of the deleted person is in the quarantine and in gold, and does not count."""
+    quarantine = chain.build_quarantine(cdc()[0], "run")
+    persons = quarantine["hr_person"]
+    ids = pl.DataFrame(
+        {"employee_id": change(persons["employee_id"].to_list())}, schema={"employee_id": pl.String}
+    ).with_columns(pl.lit("bsn_missing").alias("rejection_rule"))
+    found = split_checks.judge_rejected(quarantine | {"hr_person": ids}, split_route(cdc).identity)
+    assert found[0] is passed
+    assert found[1]["hr_employment"] == {"rejected": 3, "in_identity": 0}
+
+
+@pytest.mark.parametrize(
+    ("rows", "passed"),
+    [([f"k{number}" for number in range(100, 200)], True), ([f"k{number}" for number in range(200, 100, -1)], False),
+     (["k1"], False), (None, False)],
+    ids=["sorted", "reversed", "without-a-file", "without-a-table"],
+)  # fmt: skip
+def test_order_is_read_from_the_files(tmp_path: Path, rows: list[str] | None, *, passed: bool) -> None:
+    catalogs = LocalCatalogs(tmp_path)
+    good = pl.DataFrame({"key": [f"k{number}" for number in range(100, 200)]})
+    for catalog in ("gold", "identity", "sensitive"):
+        with closing(catalogs.catalog("batch", catalog, writer=True).connect()) as lake:
+            if catalog != "identity":
+                write_tables(lake, catalog, {"hr_employee": good})
+            elif rows is not None:
+                write_tables(lake, catalog, {"hr_employee": pl.DataFrame({"key": rows})})
+    assert split_checks.judge_order(loading.SplitLoader(None, catalogs), "batch")[0] is passed
+
+
+class LocalOds:
+    """Runs the queries of the data API on the rows of a local ODS."""
+
+    def __init__(self, tables: Tables) -> None:
+        """Store the rows."""
+        self.tables = tables
+
+    def frame(self, query: str, params: dict[str, object]) -> pl.DataFrame:
+        """Return the rows of a query with ``psycopg2`` parameters."""
+        with duckdb.connect() as db:
+            for name, rows in self.tables.items():
+                db.register(name, rows)
+            found = db.execute(re.sub(r"%\((\w+)\)s", r"$\1", query), params)
+            names = [name for name, *_ in found.description]
+            return pl.DataFrame(found.fetchall(), schema=names, orient="row", infer_schema_length=None)
+
+
+@pytest.fixture(scope="module")
+def built_run(tmp_path_factory: pytest.TempPathFactory) -> LocalRun:
+    """Build both routes once. The tests may not change these files."""
+    with pytest.MonkeyPatch.context() as patch:
+        run = make_local_run(tmp_path_factory.mktemp("built"), patch)
+        for route in ("batch", "cdc"):
+            load_local(run, route)
+            run.loader.build(route, loading.BaoHmac(run.vault.client("kluis"), "pipeline"))
+    return run
+
+
+@pytest.fixture
+def check_run(built_run: LocalRun, monkeypatch: pytest.MonkeyPatch) -> LocalRun:
+    run = make_local_run(built_run.root, monkeypatch)
+    run.ods.update(built_run.ods)
+    pool = SimpleNamespace(closeall=lambda: None)
+    monkeypatch.setattr(
+        split_checks, "open_pool", lambda settings: lambda: SimpleNamespace(**vars(pool), db=settings.db)
+    )
+    monkeypatch.setattr(split_checks, "OdsReader", lambda pool, _slots: LocalOds(run.ods[pool().db]))
+    return run
+
+
+def change_layer(run: LocalRun, place: tuple[str, str, str], change: Callable[[Tables], Tables]) -> None:
+    """Let the loader return other tables for one schema."""
+    layer = run.loader.layer
+    run.loader.layer = lambda *asked: change(layer(*asked)) if asked == place else layer(*asked)
+
+
+def add_to_gold(run: LocalRun, route: str, value: str) -> None:
+    def change(tables: Tables) -> Tables:
+        return tables | {"hr_employee": tables["hr_employee"].with_columns(pl.lit(value).alias("extra"))}
+
+    change_layer(run, (route, "gold", "gold"), change)
+
+
+def leak_in_an_old_file(run: LocalRun) -> None:
+    pl.DataFrame({"reason": [min(SECRETS.reasons)]}).write_parquet(run.root / "batch_gold" / "leak.parquet")
+
+
+def empty_a_gold_table(run: LocalRun) -> None:
+    change_layer(run, ("cdc", "gold", "platinum"), lambda tables: {name: rows.clear() for name, rows in tables.items()})
+
+
+def break_the_lake(run: LocalRun) -> None:
+    def fail(_tables: Tables) -> Tables:
+        raise duckdb.IOException(min(SECRETS.reasons))
+
+    change_layer(run, ("batch", "gold", "gold"), fail)
+
+
+def add_key_to_both_ods(run: LocalRun) -> None:
+    for name in ("cdc_ods_direct", "cdc_ods_split"):
+        rows = run.ods[name]
+        run.ods[name] = rows | {"hr_contract": rows["hr_contract"].with_columns(pl.lit("k").alias("person_key"))}
+
+
+def empty_both_ods(run: LocalRun) -> None:
+    for name in ("cdc_ods_direct", "cdc_ods_split"):
+        run.ods[name] = {table: rows.clear() for table, rows in run.ods[name].items()}
+
+
+def change_a_key(run: LocalRun) -> None:
+    def change(tables: Tables) -> Tables:
+        first = pl.int_range(pl.len()) == 0
+        return with_value(tables, "hr_employee", first, person_key=pl.lit(f"persnr_{'0' * 32}"))
+
+    change_layer(run, ("cdc", "gold", "gold"), change)
+
+
+def hold_wrong_values(run: LocalRun) -> None:
+    """Break seven checks with values that may not be there."""
+    add_to_gold(run, "batch", min(SECRETS.names))
+    add_to_gold(run, "cdc", min(scan.person_ids(["100001"])))
+    leak_in_an_old_file(run)
+    change_ods(run)
+    add_key_to_both_ods(run)
+    change_a_key(run)
+
+
+def hold_nothing(run: LocalRun) -> None:
+    """Break the checks of places without content."""
+    hide_the_catalog(run)
+    empty_a_gold_table(run)
+    empty_both_ods(run)
+
+
+def break_the_services(run: LocalRun) -> None:
+    """Break the lake for one schema, and cut the connection to OpenBao."""
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(min(SECRETS.reasons))
+
+    break_the_lake(run)
+    run.vault.answer = answer
+
+
+CHECKS = {
+    f"{route}-{name}"
+    for route in ("batch", "cdc")
+    for name in (
+        *(f"{catalog}-{place}" for catalog in ("werk", "gold", "identity", "sensitive")
+          for place in ("tabellen", "bestanden", "catalogus")),
+        "gold-personid", "ods", "api", "ods-equal", "order", "rejected", "linkable-share",
+    )
+} | {"same-keys", "hmac-finds-everyone", "hmac-needs-token"}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("sabotage", "failures"),
+    [
+        (break_nothing, set()),
+        (hold_wrong_values, {"batch-gold-tabellen", "batch-gold-bestanden", "cdc-gold-personid", "batch-ods-equal",
+                             "cdc-ods-equal", "same-keys", "hmac-finds-everyone"}),
+        (hold_nothing, {"batch-gold-catalogus", "batch-gold-personid", "cdc-gold-tabellen", "cdc-gold-personid",
+                        "cdc-ods", "cdc-api", "cdc-ods-equal", "cdc-linkable-share"}),
+        (break_the_services, {"batch-gold-tabellen", "batch-gold-personid", "batch-linkable-share", "same-keys",
+                              "hmac-finds-everyone", "hmac-needs-token"}),
+    ],
+    ids=["nothing", "wrong-values", "no-content", "broken-services"],
+)  # fmt: skip
+def test_check_finds_the_faults(
+    check_run: LocalRun, caplog: pytest.LogCaptureFixture, sabotage: Callable[[LocalRun], None], failures: set[str]
+) -> None:
+    """Check two real builds on local files. A group of faults breaks exactly its own checks."""
+    sabotage(check_run)
+    try:
+        with caplog.at_level(logging.INFO):
+            assert split_checks.check_split(check_run.spike, check_run.loader) is not bool(failures)
+    finally:
+        (check_run.root / "batch_gold" / "leak.parquet").unlink(missing_ok=True)
+    lines = result_lines(caplog)
+    assert set(lines) == CHECKS
+    assert failed(caplog) == failures
+    assert split_checks.find_kinds(caplog.text, SECRETS) == {}
+    assert not re.search(r"(persnr|contract|verzuim)_[0-9a-f]", caplog.text)
+    if not failures:
+        assert lines["batch-linkable-share"]["outcome"] == "measured"
+        assert lines["batch-linkable-share"]["detail"]["persons"] == 186
+        assert lines["cdc-linkable-share"]["detail"]["persons"] == 185
+
+
+@pytest.mark.parametrize(
+    ("statuses", "passed"),
+    [((400, 403, 200), True), ((403, 403, 200), True), ((200, 403, 200), False), ((403, 200, 200), False),
+     ((400, 400, 400), False), ((503, 503, 200), False)],
+)  # fmt: skip
+def test_only_a_refusal_proves_the_token(statuses: tuple[int, int, int], *, passed: bool) -> None:
+    """A path that refuses the real token too proves nothing."""
+    without, invented, real = statuses
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        token = request.headers.get("X-Vault-Token")
+        return httpx.Response(without if token is None else real if token == "pipeline" else invented)  # noqa: S105 - a made-up token
+
+    http = httpx.Client(transport=httpx.MockTransport(answer), base_url="http://kluis/v1/")
+    assert split_checks.judge_token(http, "pipeline")[0] is passed
+
+
+REFUSED = [f"{r}_{c}" for r in ("batch", "cdc") for c in ("werk", "identity", "sensitive", "ods_direct", "ods_split")]
+GOOD = dict.fromkeys(REFUSED, "denied") | {"batch_gold": "open", "cdc_gold": "open", "postgres": "denied"}
+
+
+@pytest.mark.parametrize(
+    ("change", "passed"),
+    [({}, True), ({"postgres": "open"}, False), ({"batch_identity": "error"}, False),
+     ({"batch_gold": "error"}, False), ({"batch_gold": "denied"}, False)],
+)  # fmt: skip
+def test_only_a_refusal_proves_the_rights(change: dict[str, str], *, passed: bool) -> None:
+    assert analyst.judge_databases(GOOD | change)[0] is passed
+
+
+def test_unlisted_database_fails() -> None:
+    outcomes = {name: outcome for name, outcome in GOOD.items() if name != "cdc_identity"}
+    assert analyst.judge_databases(outcomes)[0] is False
+
+
+def test_guessing_finds_only_weak_keys() -> None:
+    numbers = [str(number) for number in range(100_000, 100_300)]
+    strong = split.build_keys(batch()[0], fake_hmac)["hr_person_key"]["person_key"].to_list()
+    weak = [f"persnr_{key}" for key in analyst.weak_keys(["100042"])]
+    assert len(set(weak)) == 7
+    assert analyst.guess_keys(strong, numbers) == 0
+    assert analyst.guess_keys([*strong, *weak], numbers) == 7
+
+
+def test_weak_keys_are_the_known_hashes() -> None:
+    """The first values are the uuid5 of the demo and the MD5 of the number, from another tool."""
+    keys = list(analyst.weak_keys(["100042"]))
+    assert keys[0] == str(uuid.uuid5(uuid.UUID("bf338ab9-5755-4c18-8d87-fc716194b69b"), "100042")).replace("-", "")
+    assert hashlib.md5(b"100042").hexdigest() in keys  # noqa: S324 - the weak hash is the subject
+    assert hashlib.sha256(b"persnr:100042").hexdigest()[:32] in keys
+
+
+def test_split_log_scan_reads_every_file(tmp_path: Path) -> None:
+    audit = tmp_path / "audit.log"
+    audit.write_text("schoon")
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "split.log").write_text("schoon")
+    assert split_checks.scan_split_logs(logs, audit, SECRETS) is True
+    (logs / "analist.log").write_text(min(SECRETS.reasons))
+    assert split_checks.scan_split_logs(logs, audit, SECRETS) is False
+
+
+@pytest.mark.parametrize("fault", ["no-logs", "empty-log", "no-audit", "date-in-audit", "same-name"])
+def test_split_log_scan_needs_every_log(tmp_path: Path, fault: str) -> None:
+    """An absence date is a source value too, and no log hides another log of the same name."""
+    day = str(next(iter(SECRETS.absences.values()))[0])
+    logs, audit = tmp_path / "logs", tmp_path / "audit.log"
+    logs.mkdir()
+    if fault != "no-logs":
+        (logs / "split.log").write_text("" if fault == "empty-log" else "schoon")
+    if fault == "same-name":
+        (logs / "audit.log").write_text(day)
+    if fault != "no-audit":
+        audit.write_text(day if fault == "date-in-audit" else "schoon")
+    assert split_checks.scan_split_logs(logs, audit, SECRETS) is False
+
+
+class AnalystWorld(SimpleNamespace):
+    """What the analyst meets: its settings, the error per role and database, the open hosts and the paths."""
+
+    errors: dict[tuple[str, str], str]
+    hosts: set[str]
+
+
+@pytest.fixture
+def analyst_world(built_run: LocalRun, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AnalystWorld:
+    """Let the roles of gold open only their own database, and let only ``lake-db`` answer."""
+    names = list(GOOD)
+    readers = ("batch_gold_reader", "cdc_gold_reader")
+    errors = {
+        (user, db): f'FATAL:  permission denied for database "{db}"'
+        for user in readers
+        for db in names
+        if user != f"{db}_reader"
+    }
+    world = AnalystWorld(errors=errors, hosts={"lake-db"}, tmp_path=tmp_path)
+    catalogs = LocalCatalogs(built_run.root)
+    world.settings = SimpleNamespace(
+        analyst_password=SimpleNamespace(get_secret_value=lambda: "x"),
+        gold=lambda route: catalogs.catalog(route, "gold"),
+    )
+
+    def connect(settings: SimpleNamespace) -> SimpleNamespace:
+        if (settings.user, settings.db) in world.errors:
+            raise psycopg2.OperationalError(world.errors[settings.user, settings.db])
+        return SimpleNamespace(close=lambda: None)
+
+    def dial(address: tuple[str, int], timeout: float) -> SimpleNamespace:
+        if address[0] not in world.hosts:
+            message = "no such host"
+            raise OSError(message)
+        return SimpleNamespace(close=lambda: None)
+
+    def local_storage(route: str, catalog: str) -> storage.Storage:
+        found = storage.storage(route, catalog)
+        path = built_run.root / f"{route}_gold" if catalog == "gold" else tmp_path / route / catalog
+        return found._replace(data_path=path)
+
+    monkeypatch.setattr(analyst, "connect", connect)
+    monkeypatch.setattr(analyst, "list_databases", lambda _settings: names)
+    monkeypatch.setattr(analyst, "storage", local_storage)
+    monkeypatch.setattr(analyst.socket, "create_connection", dial)
+    monkeypatch.setattr(analyst, "NUMBERS", range(100_000, 100_300))
+    return world
+
+
+def lose_one_connection(world: AnalystWorld) -> None:
+    """One role gets no answer on a database, and the other role is refused."""
+    world.errors["batch_gold_reader", "postgres"] = "could not translate host name"
+
+
+def open_another_database(world: AnalystWorld) -> None:
+    del world.errors["cdc_gold_reader", "batch_identity"]
+
+
+def weaken_a_key(world: AnalystWorld) -> None:
+    """Return the MD5 of the control number as a key of gold, so that only the first count shows it."""
+    weak = f"persnr_{hashlib.md5(b'100042').hexdigest()}"  # noqa: S324 - the weak hash is the subject
+    rows = pl.DataFrame({"person_key": [weak]})
+    replace_gold(world, rows)
+
+
+def change_the_key_format(world: AnalystWorld) -> None:
+    replace_gold(world, pl.DataFrame({"person_key": ["A" * 32]}))
+
+
+def empty_the_gold(world: AnalystWorld) -> None:
+    replace_gold(world, pl.DataFrame({"person_key": []}, schema={"person_key": pl.String}))
+
+
+def replace_gold(world: AnalystWorld, rows: pl.DataFrame) -> None:
+    catalogs = LocalCatalogs(world.tmp_path)
+    for route in ("batch", "cdc"):
+        with closing(catalogs.catalog(route, "gold", writer=True).connect()) as lake:
+            write_tables(lake, "gold", {"hr_employee": rows})
+            write_tables(lake, "platinum", {"fte_per_ou": pl.DataFrame({"org_unit_id": ["X"]})})
+    world.settings.gold = lambda route: catalogs.catalog(route, "gold")
+
+
+@pytest.mark.parametrize(
+    ("sabotage", "failures"),
+    [
+        (lambda _world: None, set()),
+        (open_another_database, {"analyst-databases"}),
+        (lose_one_connection, {"analyst-databases"}),
+        (lambda world: (world.tmp_path / "cdc" / "werk").mkdir(parents=True), {"analyst-files"}),
+        (lambda world: world.hosts.add("kluis"), {"analyst-network"}),
+        (lambda world: world.hosts.clear(), {"analyst-network"}),
+        (weaken_a_key, {"analyst-guess"}),
+        (change_the_key_format, {"analyst-guess"}),
+        (empty_the_gold, {"analyst-gold", "analyst-guess"}),
+    ],
+    ids=["nothing", "open-database", "no-connection", "other-files", "vault", "no-network", "weak-key", "key-format",
+         "empty-gold"],
+)  # fmt: skip
+def test_analyst_finds_each_fault(
+    analyst_world: AnalystWorld,
+    caplog: pytest.LogCaptureFixture,
+    sabotage: Callable[[AnalystWorld], None],
+    failures: set[str],
+) -> None:
+    sabotage(analyst_world)
+    with caplog.at_level(logging.INFO):
+        assert analyst.run_analyst(analyst_world.settings) is not bool(failures)
+    assert set(result_lines(caplog)) == {
+        "analyst-databases", "analyst-gold", "analyst-files", "analyst-network", "analyst-guess"
+    }  # fmt: skip
+    assert failed(caplog) == failures
+    assert split_checks.find_kinds(caplog.text, SECRETS) == {}
+
+
+def test_analyst_loads_without_other_secrets() -> None:
+    """The module imports in a process that has only the password of the analyst."""
+    paths = [REPO_ROOT / "src", REPO_ROOT / "projects" / "hr" / "src", RUNNER]
+    env = {"PYTHONPATH": ":".join(map(str, paths)), "SPLIT_SPIKE_ANALYST_PASSWORD": "x", "HOME": "/nonexistent"}
+    code = "import ps_split_analyst as a; print(a.AnalystSettings().analyst_password.get_secret_value())"
+    found = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=False)  # noqa: S603 - our own code
+    assert (found.returncode, found.stdout) == (0, "x\n"), found.stderr
