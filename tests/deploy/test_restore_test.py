@@ -2019,7 +2019,7 @@ BUCKET_OUTPUTS = {
     "access_key_id": "backup-id-1",
     "secret_access_key": "backup-secret-1",
     "writer_access_key_id": "nightly-id-1",
-    "writer_secret_access_key": "nightly-secret-1",
+    "writer_secret_access_key": "backup-secret-2",
 }
 NEW_PLATFORM_OUTPUTS = PLATFORM_OUTPUTS | {
     "ducklake_bucket": "rt-lake-2",
@@ -2824,7 +2824,7 @@ def test_up_keeps_secrets_out_of_argv(ctx: "rt_cluster.Context", world: World) -
     """No secret and no project ID is an argument of a program."""
     rt_phases.up(ctx, "0.1.0-rc.8", "")
     text = "\n".join(shlex.join(call.argv) for call in world.calls)
-    keys = ("writer-secret-1", "reader-secret-1", "backup-secret-1", "nightly-id-1", "nightly-secret-1")
+    keys = ("writer-secret-1", "reader-secret-1", "backup-secret-1", "nightly-id-1", "backup-secret-2")
     hidden = (*VALUES_IN_FILES, "rt-secret-1", *keys, "admin-pat-1")
     assert not [value for value in hidden if value in text]
     files = [path for path in ctx.settings.config_dir.rglob("*") if path.is_file()]
@@ -4801,7 +4801,7 @@ def test_restore_uses_new_s3_keys(lost: "rt_cluster.Context", world: World) -> N
 def test_nightly_key_comes_from_tofu(ctx: "rt_cluster.Context", world: World) -> None:
     """`up` and a restore put the key of the backup bucket in the Secret of the CronJob, and no backup saves it."""
     rt_phases.up(ctx, "0.1.0-rc.8", "network")
-    expected = {"key-id": b"nightly-id-1", "secret": b"nightly-secret-1"}
+    expected = {"key-id": b"nightly-id-1", "secret": b"backup-secret-2"}
     applied = [
         item
         for call in world.calls
@@ -4819,7 +4819,7 @@ def test_restore_gives_back_the_nightly_key(lost: "rt_cluster.Context", world: W
     data = world.secrets["srdp-backup-s3-writer"]
     assert {key: base64.b64decode(value) for key, value in data.items()} == {
         "key-id": b"nightly-id-1",
-        "secret": b"nightly-secret-1",
+        "secret": b"backup-secret-2",
     }
     assert in_order(world, "secret srdp-backup-s3-writer", "values-platform.yaml")
 
