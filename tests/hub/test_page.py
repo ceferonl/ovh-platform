@@ -174,7 +174,7 @@ def test_every_link_has_title_and_description():
             "Haal een tijdelijke code op waarmee een programma gegevens kan opvragen.",
             "API",
         ],
-        "portal": ["Koppelingen zoeken", "Zoek een koppeling en vraag toegang aan.", "Gravitee"],
+        "portal": ["Koppelingen zoeken", "Zoek een koppeling en lees de documentatie.", "Gravitee"],
         "zitadel": ["Gebruikers beheren", "Beheer accounts, rollen en rechten.", "Zitadel"],
         "grafana": ["Platform bewaken", "Bekijk of de onderdelen goed werken.", "Grafana"],
     }
