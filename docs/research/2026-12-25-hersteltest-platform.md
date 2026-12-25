@@ -5,7 +5,7 @@ Het herstel zelf duurde 15 min 36 s, en na de controle was het platform 18 min 1
 Alle 25 tabellen met 2189 rijen waren daarna gelijk aan de stand op het moment van de back-up.
 Inloggen met het oude wachtwoord, een nieuwe run van de HR-keten en de OEAPI werkten.
 Zonder de bewaarde geheimen start de loginpagina niet, dus de geheimen horen bij de back-up.
-De nachtelijke back-up van de chart blijft nog in het cluster, en [#422](https://github.com/ceferonl/polder/issues/422) verandert dat.
+Een [tweede run](#tweede-run-met-de-back-up-van-de-nachtelijke-job) voor [#422](https://github.com/ceferonl/polder/issues/422) herstelde het platform vanaf de back-up die de nachtelijke Job van de chart zelf maakte.
 
 Deze notitie hoort bij [#383](https://github.com/ceferonl/polder/issues/383), en het ontwerp staat in [de spec](../specs/2026-12-24-issue-383-hersteltest-platform-design.md).
 Het [runbook](../06-deployment.md#backup-and-recovery) beschrijft hoe een beheerder de test herhaalt.
@@ -46,13 +46,9 @@ De geheimen stonden op de host in `~/.config/platform/restore-test/` met mode 60
 - Herstel naar een willekeurig tijdstip.
 - Kubernetes van een andere aanbieder dan OVHcloud.
 - Herstel na het verlies van het hele OVHcloud-project, want de back-upbucket stond in hetzelfde project als het cluster.
-- Herstel met een dump die de nachtelijke CronJob op zijn eigen moment maakte.
-  De test startte dezelfde Job met de hand.
-- De recepten na het samenvoegen met `main` op een echt cluster.
-  De live run gebruikte de code van de branch van voor die samenvoeging.
-  Daarna verhuisden modules van `projects/hr` naar `src/srdp` (#467), en de probes van de test volgen sindsdien de nieuwe modules.
-  Dat is alleen getest in de lokale repetitie met containers.
-  Chart 0.1.0-rc.7 bevat de oude modules, dus een nieuwe run vraagt een latere chartversie.
+
+De eerste run startte de dump met de hand en gebruikte de recepten van voor #467.
+De [tweede run](#tweede-run-met-de-back-up-van-de-nachtelijke-job) testte de nachtelijke Job en de recepten van `main`.
 
 ## Verloop en tijden
 
@@ -235,3 +231,45 @@ Voor #422:
 - Neem de volgorde van deze test over, met de dump, dan de databestanden, en één paar per nacht.
 - Laat de CronJob geen twee Jobs naast elkaar draaien.
 - Neem de drie Secrets van Zitadel mee in de beschrijving van wat een instelling zelf moet bewaren.
+
+## Tweede run, met de back-up van de nachtelijke Job
+
+Op 25 december 2026 van 09:30 tot 10:33 UTC draaide de test opnieuw, voor [#422](https://github.com/ceferonl/polder/issues/422).
+De back-up kwam nu van de CronJob `srdp-offsite-backup` van de chart, die zijn Job zelf startte.
+Op het testcluster staat die CronJob op elk kwartier in plaats van elke nacht.
+
+| Onderdeel | Versie of waarde |
+|---|---|
+| Chart | `srdp-chart` 0.1.0-rc.10, als verse installatie |
+| Kubernetes | v1.36.6, op MKS in GRA11 met 2 nodes `b3-8` |
+| PostgreSQL, Zitadel | 18.6 en v4.11.1 |
+| Dagster, DuckDB, dlt (image `hr`) | 1.13.20, 2.0.0 en 1.33.0 |
+| Back-up | 10 databestanden van samen 0,1 MB en een dump van 2,1 MB, gemaakt in 12 s |
+| Herstel, van start tot eind | 14 min 31 s |
+| Van start tot een bruikbaar platform | 17 min 48 s |
+| Tijd tussen de dump en het verlies | 5 min 58 s |
+
+Alle 25 tabellen met 2189 rijen waren na het herstel gelijk aan de back-up.
+Inloggen met het oude wachtwoord, een nieuwe run van de HR-keten en de OEAPI werkten.
+De 5 rijen van na de back-up waren weg, net als in de eerste run.
+De video `hersteltest-platform.webm` van 99,0 seconden toont het platform vóór het verlies en na het herstel.
+
+### Wat de run over de back-upbucket bewees
+
+- OVHcloud weigerde lezen en wissen met de schrijfsleutel van het cluster, ook voor een oude versie.
+- De schrijfsleutel kan een object opnieuw schrijven.
+  De eigenaar las daarna de oude versie nog.
+- OVHcloud gaf de bewaarregels terug, met 14 dagen voor een back-up en 14 dagen voor een oude versie.
+  Het wissen zelf is niet gezien, want dat duurt minstens 14 dagen.
+
+### Wat een omweg vroeg in de tweede run
+
+1. OVHcloud weigerde de policy van de eigenaar van de bucket, want het kent `s3:GetObjectVersion` en `s3:DeleteObjectVersion` niet.
+   De tests met een nagebootste provider zagen dat niet.
+   Zonder deze twee acties kan de eigenaar oude versies gewoon lezen en wissen, dus ze zijn uit de policy gehaald.
+2. De state-bucket van het demoproject bestond niet meer.
+   De tijdelijke client van de test maakte een nieuwe, en na de run zijn de bucket en de client verwijderd.
+3. Een nieuwe S3-sleutel gaf eerst `InvalidAccessKeyId` en daarna `SignatureDoesNotMatch`.
+   Na ongeveer twee minuten werkte hij.
+
+Na de run had het project dezelfde clusters, netwerken, gebruikers en buckets als ervoor.

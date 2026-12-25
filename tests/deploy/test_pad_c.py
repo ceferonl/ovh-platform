@@ -209,6 +209,13 @@ def test_env_lake_prefix_matches_leaf(env: str) -> None:
 
 
 @pytest.mark.parametrize("env", ENVS)
+def test_chart_reads_lake_bucket(env: str) -> None:
+    """The chart gets the bucket with one S3 key per service."""
+    block = hcl_block(env, "main.tf", 'module "secrets"')
+    assert re.search(r"ducklake_bucket\s*=\s*module\.storage_per_service\.bucket\b", block)
+
+
+@pytest.mark.parametrize("env", ENVS)
 def test_env_service_secrets_need_only_storage(env: str) -> None:
     """The service secrets come from the storage module alone and are sensitive."""
     block = hcl_block(env, "outputs.tf", 'output "lake_service_secrets"')

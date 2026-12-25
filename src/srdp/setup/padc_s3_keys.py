@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 ROUND_SECONDS = 30
 GOOD_SECONDS = 300
+# Total attempts of each request. botocore does not retry a 403.
+ATTEMPTS = 5
 LIMIT_SECONDS = 1200
 OLD_KEY_LIMIT_SECONDS = 1800
 CHECK_FOLDER = "_s3_key_check"
@@ -581,13 +583,17 @@ def run_old_key(environ: Mapping[str, str], connect: Connect, clock: Clock, path
     logger.info("S3 refuses the old key, first seen %.0f s after the start of this check", seconds)
 
 
-def connect_once(settings: LakeSettings) -> KeyClient:
-    """Return a boto3 client that sends each request one time."""
+def connect_with_retries(settings: LakeSettings) -> KeyClient:
+    """Return a boto3 client that makes at most ``ATTEMPTS`` attempts of each request.
+
+    botocore retries a request without an answer, a server error such as 500 or 503, and a throttling answer.
+    It does not retry a 403.
+    """
     # make_client declares only the methods that padc_lake uses, and boto3 has them all.
-    return cast("KeyClient", make_client(settings, attempts=1))
+    return cast("KeyClient", make_client(settings, attempts=ATTEMPTS))
 
 
-def main(argv: list[str], connect: Connect = connect_once, clock: Clock | None = None) -> None:
+def main(argv: list[str], connect: Connect = connect_with_retries, clock: Clock | None = None) -> None:
     """Run ``check`` or ``old-key <file>`` with the ``PADC_LAKE_*`` variables."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     clock = clock or SystemClock()

@@ -7,10 +7,13 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -26,9 +29,11 @@ from srdp.setup.padc_s3_keys import (
     Service,
     check,
     classify,
+    connect_with_retries,
     expected_outcomes,
     main,
     old_key_refused,
+    outcome_of,
 )
 
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -781,3 +786,70 @@ def test_signal_cleans_up(running: subprocess.Popen[str], tmp_path: Path, signum
     assert list((tmp_path / "store").iterdir()) == []
     assert "Traceback" not in stderr
     assert "-value" not in stdout + stderr
+
+
+LISTING = (
+    b'<?xml version="1.0" encoding="UTF-8"?>'
+    b'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>lake</Name></ListBucketResult>'
+)
+
+
+@dataclass
+class FlakyS3:
+    """An S3 endpoint on localhost that closes the first ``drops`` connections without an answer."""
+
+    drops: int = 0
+    status: HTTPStatus = HTTPStatus.OK
+    requests: int = 0
+    endpoint: str = ""
+
+
+@pytest.fixture
+def flaky_s3(monkeypatch: pytest.MonkeyPatch) -> Iterator[FlakyS3]:
+    """Serve a ``FlakyS3``, and skip the waits of botocore between two attempts."""
+    server_state = FlakyS3()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            server_state.requests += 1
+            if server_state.requests <= server_state.drops:
+                self.close_connection = True
+                return
+            self.send_response(server_state.status)
+            self.send_header("Content-Length", str(len(LISTING)))
+            self.end_headers()
+            self.wfile.write(LISTING)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            pass
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr("botocore.endpoint.time.sleep", lambda _seconds: None)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        server_state.endpoint = f"http://127.0.0.1:{server.server_port}"
+        yield server_state
+        server.shutdown()
+        thread.join()
+
+
+@pytest.mark.parametrize(
+    ("drops", "status", "outcome", "requests"),
+    [
+        (1, HTTPStatus.OK, Outcome.ALLOWED, 2),
+        (4, HTTPStatus.OK, Outcome.ALLOWED, 5),
+        (5, HTTPStatus.OK, Outcome.ERROR, 5),
+        (0, HTTPStatus.FORBIDDEN, Outcome.ERROR, 1),
+    ],
+)
+def test_retries_dropped_connection(
+    flaky_s3: FlakyS3, drops: int, status: HTTPStatus, outcome: Outcome, requests: int
+) -> None:
+    """A dropped connection gets 5 attempts in total, and a 403 gets one."""
+    flaky_s3.drops = drops
+    flaky_s3.status = status
+    client = connect_with_retries(LakeSettings("lake", flaky_s3.endpoint, "gra", "id", "secret"))
+
+    assert outcome_of(lambda: client.list_objects_v2(Bucket="lake", Prefix="dev/"), "list") is outcome
+    assert flaky_s3.requests == requests
