@@ -429,7 +429,7 @@ If you stop after step 1, [remove `probe` from the mesh](#remove-probe-from-the-
 
 1. Add `probe` to `TF_VAR_operators`, if it is not there.
 2. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
-3. Check that the plan changes only `terraform_data.headscale_files`, or nothing.
+3. Check that the plan changes only the [expected addresses](#expected-addresses-in-the-hub-plan), or nothing.
    Stop at any other address.
    After such a stop, run `rm ~/.config/platform/ovhcloud-padc-hub.tfplan`.
 4. If the plan has a change, run `just padc-hub-apply`.
@@ -452,7 +452,7 @@ If you stop after step 1, [remove `probe` from the mesh](#remove-probe-from-the-
     If you stop after step 8 and before the apply, restore the old value.
 11. Run `just padc-mesh-probe <env>` again.
     It must show steps 1 to 4 and no error.
-12. If step 11 fails, restore the old value and [open break-glass](#open-break-glass).
+12. If step 11 fails, [open break-glass](#open-break-glass) with the old value.
     This uses the OVHcloud API, which the restriction does not cover.
     This recovery was not tested live.
 13. [Remove `probe` from the mesh](#remove-probe-from-the-mesh).
@@ -478,14 +478,18 @@ Use the shell that saved the plan, because it holds `f`.
 
 1. Remove `probe` from `TF_VAR_operators`.
 2. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
-3. Check that the plan changes only the expected addresses.
-   These are `terraform_data.headscale_files` and, in dev, `terraform_data.atlantis_env["nonprod/dev"]`.
+3. Check that the plan changes only the [expected addresses](#expected-addresses-in-the-hub-plan).
 4. If the plan is good, run `just padc-hub-apply`.
 5. If you stop, run `rm ~/.config/platform/ovhcloud-padc-hub.tfplan`.
    A later `just padc-hub-apply` then cannot apply the rejected plan.
 
-Atlantis keeps a copy of the secrets file of the environment.
-The plan replaces `terraform_data.atlantis_env["nonprod/dev"]` when that file changed, such as after closing.
+### Expected addresses in the hub plan
+
+- `terraform_data.headscale_files` changes when you add or remove `probe`.
+- `terraform_data.atlantis_env["<server>/<env>"]` changes when `ovhcloud-<env>.secrets` changed after the last hub apply.
+  The server is `nonprod` for dev and stage, and `prod` for prod.
+  Atlantis keeps a copy of that file, so opening and closing break-glass both cause this change.
+
 See [Pad C: build and remove an environment](06-deployment.md#pad-c-build-and-remove-an-environment).
 
 ### Plan with break-glass closed
