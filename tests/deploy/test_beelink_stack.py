@@ -721,6 +721,11 @@ def test_platform_recipes_depend_on_the_guard(recipe):
     assert dependencies[0]["recipe"] == "_refuse-stack-owner"
 
 
+def test_full_recording_is_allowed(stack):
+    """The recording of the whole chain runs on the shared stack through beelink-run."""
+    assert "demo-record-full" in stack.ALLOWED_RECIPES
+
+
 @needs_just
 def test_allowed_recipes_exist_in_justfile(stack):
     """Every recipe that beelink-run accepts is a recipe of the Justfile."""
