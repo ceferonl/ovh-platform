@@ -18,7 +18,7 @@ from tests.deploy.test_compose_monitoring import ALLOY_CONFIG, redact_expression
 
 from srdp.setup.bootstrap import DATABASE_WAIT_SECONDS, DatabaseTarget
 from srdp.setup.garage import GARAGE_WAIT_SECONDS
-from srdp.setup.local_secrets import compose_gated_hosts, load_secrets
+from srdp.setup.local_secrets import compose_gated_hosts, load_secrets, without_scope
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_DIR = REPO_ROOT / "deploy" / "kubernetes" / "srdp-chart"
@@ -168,7 +168,7 @@ def test_ducklake_readers_and_writers_share_one_data_volume(local: list[Manifest
     assert env["DUCKLAKE_DATA_PATH"] in mount_paths
 
 
-GENERATED = {(s.secret, s.key) for s in load_secrets()}
+GENERATED = {(s.secret, s.key) for s in without_scope(load_secrets())}
 
 
 @pytest.mark.parametrize(

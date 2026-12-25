@@ -12,6 +12,8 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKIPPED_DIRS = {".venv", "node_modules", ".git", ".claude", "site", "charts"}
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}")
+CHART_VERSION = re.compile(r"\d+\.\d+\.\d+")
+GITOPS_OPENMETADATA = REPO_ROOT / "deploy/gitops/openmetadata"
 # The images SRDP builds are tagged with the release version or dev, never by digest.
 OWN_IMAGE = re.compile(r"\$\{SRDP_(PLATFORM_)?REGISTRY|^local-|^ghcr\.io/srdp-hub/|^srdp-(camel|flink|registry)-spike/")
 
@@ -185,6 +187,32 @@ def test_every_gitops_release_image_has_a_digest() -> None:
     values = [(path, release.get("spec", {}).get("values")) for path, release in releases]
     assert [image for _, tree in values for image in chart_images(tree)], "no image found, so nothing was checked"
     unpinned = [f"{path.relative_to(REPO_ROOT)} {image}" for path, tree in values for image in unpinned_images(tree)]
+    assert not unpinned, unpinned
+
+
+def helm_releases(folder: Path) -> list[dict]:
+    """Return the HelmRelease documents in the yaml files below a folder."""
+    documents = [
+        document
+        for path in sorted([*folder.rglob("*.yaml"), *folder.rglob("*.yml")])
+        for document in yaml.safe_load_all(path.read_text())
+    ]
+    return [document for document in documents if isinstance(document, dict) and document.get("kind") == "HelmRelease"]
+
+
+def test_every_gitops_openmetadata_image_has_a_digest() -> None:
+    """Each HelmRelease in the OpenMetadata folder has an image tag with a digest and a chart version, and there is one."""
+    releases = helm_releases(GITOPS_OPENMETADATA)
+    assert releases, "no HelmRelease found in deploy/gitops/openmetadata"
+    unpinned = []
+    for release in releases:
+        name = release["metadata"]["name"]
+        tag = release["spec"].get("values", {}).get("image", {}).get("tag", "")
+        if not DIGEST.search(tag):
+            unpinned.append(f"{name} image.tag: {tag!r}")
+        version = str(release["spec"]["chart"]["spec"]["version"])
+        if not CHART_VERSION.fullmatch(version):
+            unpinned.append(f"{name} chart version: {version!r}")
     assert not unpinned, unpinned
 
 

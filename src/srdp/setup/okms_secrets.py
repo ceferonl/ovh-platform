@@ -22,7 +22,7 @@ from http.client import HTTPResponse
 from pathlib import Path
 from typing import Protocol
 
-from srdp.setup.local_secrets import LocalSecret, env_value, load_secrets
+from srdp.setup.local_secrets import LocalSecret, env_value, load_secrets, make_values
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +106,7 @@ def _platform_paths(specs: tuple[LocalSecret, ...]) -> dict[str, tuple[LocalSecr
 def sync_platform_secrets(store: SecretStore, specs: tuple[LocalSecret, ...]) -> list[str]:
     """Create each missing platform secret and add each missing key, and keep every existing value.
 
-    Every path is read before the first write.
+    Every path is read and every new value is made before the first write.
 
     Args:
         store: The secret store.
@@ -114,13 +114,17 @@ def sync_platform_secrets(store: SecretStore, specs: tuple[LocalSecret, ...]) ->
 
     Returns:
         The paths that were created or updated.
+
+    Raises:
+        ValueError: When a path holds only one half of an RSA key pair. Nothing is written then.
+        RuntimeError: When openssl is missing or fails. Nothing is written then.
     """
     wanted = _platform_paths(specs)
     existing = {path: store.read(path) for path in wanted}
+    new = {path: make_values([s for s in keys if s.key not in (existing[path] or {})]) for path, keys in wanted.items()}
     written: list[str] = []
-    for path, keys in wanted.items():
+    for path, missing in new.items():
         current = existing[path]
-        missing = {s.key: s.make() for s in keys if current is None or s.key not in current}
         if current is None:
             store.create(path, missing)
         elif missing:
