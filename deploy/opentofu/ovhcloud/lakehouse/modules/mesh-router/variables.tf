@@ -44,7 +44,7 @@ variable "routes" {
 }
 
 variable "login_server" {
-  description = "URL of the Headscale server, for example https://mesh.hhs.example.org."
+  description = "URL of the Headscale server, for example https://mesh.example.org."
   type        = string
 }
 

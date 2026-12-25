@@ -17,7 +17,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts/padc-mesh-session.sh"
-DOMAIN = "dev.hhs.example.test"
+DOMAIN = "dev.example.test"
 OPS_ADDRESS = "10.0.0.9"
 HUB_ADDRESS = "192.0.2.10"
 AUTH_KEY = "stub-auth-key"
@@ -69,7 +69,7 @@ FAKE_TOFU = r"""#!/bin/sh
 case "$*" in
   init*) [ ! -e @HUB@/init_fails ] || exit 9 ;;
   "output -raw mesh_public_ip") printf '%s' @ADDRESS@ ;;
-  "output -raw mesh_login_server") printf 'https://mesh.hhs.example.test' ;;
+  "output -raw mesh_login_server") printf 'https://mesh.example.test' ;;
   *) exit 64 ;;
 esac
 """
@@ -257,7 +257,7 @@ def test_session_uses_private_daemon(session: Session) -> None:
     assert "--socks5-server=localhost:1055" in daemon
     socket = next(arg for arg in daemon if arg.startswith("--socket="))
     assert all(line.startswith(f"{socket} ") for line in client.splitlines())
-    assert "--login-server=https://mesh.hhs.example.test" in client
+    assert "--login-server=https://mesh.example.test" in client
     assert "--hostname=probe-dev" in client
     assert AUTH_KEY not in client
 
@@ -474,7 +474,9 @@ def test_probe_recipe_uses_session(session: Session) -> None:
     session.env.pop("SRDP_DOMAIN")
     # The zone of the recipe is not the zone of the stub, so the client gets no record.
     (session.hub.parent / "bin/tailscale").write_text(
-        (session.hub.parent / "bin/tailscale").read_text().replace(f"dagster.ops.{DOMAIN} A", "dagster.ops.dev.hhs.* A")
+        (session.hub.parent / "bin/tailscale")
+        .read_text()
+        .replace(f"dagster.ops.{DOMAIN} A", "dagster.ops.dev.platform.* A")
     )
     # Fixed argv, no shell string: all values are test constants.
     result = subprocess.run(  # noqa: S603

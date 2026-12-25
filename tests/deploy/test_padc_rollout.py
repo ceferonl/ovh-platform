@@ -169,7 +169,7 @@ def test_down_uses_the_env_cluster_and_zone(rollout: Rollout) -> None:
     (line,) = [line for line in (rollout.root / "log").read_text().splitlines() if "srdp.setup.padc_env" in line]
     cfg = rollout.root / ".config" / "platform"
     assert f"kubeconfig={cfg}/kubeconfig-padc-stage.yaml" in line
-    assert f"srdp.setup.padc_env drain stage stage.hhs.demo-platform.eu {cfg}/ovhcloud-padc-dns.secrets" in line
+    assert f"srdp.setup.padc_env drain stage stage.platform.cefero.nl {cfg}/ovhcloud-padc-dns.secrets" in line
 
 
 def tofu_output(env: str, name: str) -> str:
@@ -403,7 +403,7 @@ def test_oidc_restarts_proxy_after_new_client(rollout: Rollout) -> None:
     read = "kubectl -n srdp get secret srdp-oauth2-proxy -o jsonpath={.data.client-id}"
     log = re.sub(r"force-sync=\d+", "force-sync=<now>", (rollout.root / "log").read_text()).splitlines()
     assert log == [
-        "uv run --no-project python -m srdp.setup.padc_oidc srdp stage.hhs.demo-platform.eu stage",
+        "uv run --no-project python -m srdp.setup.padc_oidc srdp stage.platform.cefero.nl stage",
         "kubectl -n srdp annotate externalsecret srdp-oauth2-proxy force-sync=<now> --overwrite",
         read,
         "sleep 5",

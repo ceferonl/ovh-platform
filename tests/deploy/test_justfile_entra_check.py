@@ -107,12 +107,12 @@ def test_default_env_is_beelink(stubs: tuple[dict[str, str], Path]) -> None:
 
 @pytest.mark.parametrize("env_name", ["dev", "stage", "prod"])
 def test_padc_env_sets_no_ca(stubs: tuple[dict[str, str], Path], env_name: str) -> None:
-    """A pad C env uses <env>.hhs.<zone>, an empty CA and no mkcert."""
+    """A pad C env uses <env>.<zone>, an empty CA and no mkcert."""
     env, log = stubs
     result = run_recipe(env, env_name)
     assert result.returncode == 0, result.stderr
     lines = read_log(log)
-    assert f"SRDP_DOMAIN={env_name}.hhs.{evaluate('padc_zone')}" in lines
+    assert f"SRDP_DOMAIN={env_name}.{evaluate('padc_zone')}" in lines
     assert "ENTRA_CHECK_CA_FILE=" in lines
     assert not any(line.startswith("mkcert") for line in lines)
     assert "PY_SSL_CERT_FILE=unset" in lines

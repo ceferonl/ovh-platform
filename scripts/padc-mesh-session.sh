@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 # Run a command inside a temporary session on the operator mesh of pad C.
-# Usage: SRDP_DOMAIN=<env>.hhs.<zone> scripts/padc-mesh-session.sh <env> <command> [args...]
+# Usage: SRDP_DOMAIN=<env>.<zone> scripts/padc-mesh-session.sh <env> <command> [args...]
 #
 # The session has its own Headscale user `probe` with a key of 10 minutes, and its own userspace
 # tailscaled, so the tailnet of this host stays untouched. The command gets these variables:
@@ -33,7 +33,7 @@ env="$1"
 shift
 case "$env" in dev | stage | prod) ;; *) fail "env must be dev, stage or prod" 2 ;; esac
 domain="${SRDP_DOMAIN:-}"
-case "$domain" in "$env".?*) ;; *) fail "SRDP_DOMAIN must be the domain of $env, such as $env.hhs.<zone>" 2 ;; esac
+case "$domain" in "$env".?*) ;; *) fail "SRDP_DOMAIN must be the domain of $env, such as $env.<zone>" 2 ;; esac
 
 cfg="$HOME/.config/platform"
 hub="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)/deploy/opentofu/ovhcloud/lakehouse/hub"

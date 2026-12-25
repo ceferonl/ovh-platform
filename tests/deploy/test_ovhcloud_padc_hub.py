@@ -24,10 +24,15 @@ ZONE_VARIABLE = "{{ padc_zone }}"
 
 
 def test_hub_zones_derive_from_parent() -> None:
-    """Every environment zone is <env>.hhs under the parent zone from the variable."""
+    """Every environment zone is <env> under the parent zone from the variable."""
     dns = (HUB_DIR / "dns.tf").read_text()
     assert re.search(r'variable "parent_zone" \{', dns)
-    assert 'for env in ["dev", "stage", "prod"] : env => "${env}.hhs.${var.parent_zone}"' in dns
+    assert 'for env in ["dev", "stage", "prod"] : env => "${env}.${var.parent_zone}"' in dns
+
+
+def test_zone_is_the_delegated_domain() -> None:
+    """The pad C zone is the domain that the other DNS provider delegates."""
+    assert run_just("--evaluate", "padc_zone").strip() == "platform.cefero.nl"
 
 
 def test_domain_is_set_once() -> None:
@@ -54,7 +59,7 @@ def test_parent_delegates_each_environment() -> None:
     assert len(records) == 1
     assert re.search(r"zone\s*=\s*data\.ovh_domain_zone\.parent\.name", records[0])
     assert "setproduct(keys(local.env_zones), local.ns_indexes)" in records[0]
-    assert re.search(r'subdomain\s*=\s*"\$\{each\.value\.env\}\.hhs"', records[0])
+    assert re.search(r"subdomain\s*=\s*each\.value\.env\b", records[0])
 
 
 def test_delegation_keys_are_static() -> None:
@@ -275,14 +280,14 @@ def test_key_check_covers_every_other_zone() -> None:
     """The dev key must be refused in the stage, prod and parent zones."""
     shown = run_just("--show", "padc-dns-key-check")
     refused = re.findall(r"^\s*attempt (.+) \S+ 404$", shown, re.MULTILINE)
-    assert refused == [f"stage.hhs.{ZONE_VARIABLE}", f"prod.hhs.{ZONE_VARIABLE}", ZONE_VARIABLE]
+    assert refused == [f"stage.{ZONE_VARIABLE}", f"prod.{ZONE_VARIABLE}", ZONE_VARIABLE]
 
 
 def test_key_check_proves_that_refused_zones_exist() -> None:
     """A wrong zone name also gives 404, so stage and prod must answer to their own key."""
     shown = run_just("--show", "padc-dns-key-check")
     controls = dict(re.findall(r"^\s*control (STAGE|PROD) (.+)$", shown, re.MULTILINE))
-    assert controls == {"STAGE": f"stage.hhs.{ZONE_VARIABLE}", "PROD": f"prod.hhs.{ZONE_VARIABLE}"}
+    assert controls == {"STAGE": f"stage.{ZONE_VARIABLE}", "PROD": f"prod.{ZONE_VARIABLE}"}
 
 
 def test_key_check_keeps_secrets_out_of_argv() -> None:
@@ -317,7 +322,7 @@ def test_hub_mesh_tests_pass() -> None:
     """ACL, auto-approvers, tag owners, records, ports, cloud-init and config hold."""
     result = run_hub_tofu("test", "-filter=tests/mesh.tftest.hcl")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b15 passed\b", result.stdout)
+    assert re.search(r"\b16 passed\b", result.stdout)
 
 
 def test_hub_atlantis_tests_pass() -> None:
@@ -612,7 +617,7 @@ def test_atlantis_probe_names_host_per_server() -> None:
     assert shown.index("server={{ quote(server) }}") < shown.index('case "$server" in')
     assert "nonprod) zone_env=dev ;;" in shown
     assert "prod) zone_env=prod ;;" in shown
-    assert f'host="atlantis.$zone_env.hhs.{ZONE_VARIABLE}"' in shown
+    assert f'host="atlantis.$zone_env.{ZONE_VARIABLE}"' in shown
     servers = (HUB_DIR / "atlantis.tf").read_text()
     assert 'nonprod = { envs = ["dev", "stage"], command = "atlantis", zone_env = "dev" }' in servers
     assert 'prod    = { envs = ["prod"], command = "atlantis-prod", zone_env = "prod" }' in servers

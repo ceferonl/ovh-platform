@@ -140,15 +140,32 @@ run "extra_records_are_full_names" {
   assert {
     condition = alltrue([
       length(jsondecode(local.extra_records)) == length(local.ops_hostnames),
-      alltrue([for r in jsondecode(local.extra_records) : r.type == "A" && !strcontains(r.name, "*") && endswith(r.name, ".ops.dev.hhs.${var.parent_zone}")]),
+      alltrue([for r in jsondecode(local.extra_records) : r.type == "A" && !strcontains(r.name, "*") && endswith(r.name, ".ops.dev.${var.parent_zone}")]),
       alltrue([for r in jsondecode(local.extra_records) : r.value == "10.10.15.254"]),
     ])
-    error_message = "Every extra record must be a full A name under ops.dev.hhs that points to the ops load balancer."
+    error_message = "Every extra record must be a full A name under ops.dev that points to the ops load balancer."
   }
 
   assert {
-    condition     = toset([for r in jsondecode(local.extra_records) : r.name]) == toset(["dagster.ops.dev.hhs.${var.parent_zone}", "openmetadata.ops.dev.hhs.${var.parent_zone}"])
-    error_message = "The extra records must cover dagster and openmetadata under ops.dev.hhs."
+    condition     = toset([for r in jsondecode(local.extra_records) : r.name]) == toset(["dagster.ops.dev.${var.parent_zone}", "openmetadata.ops.dev.${var.parent_zone}"])
+    error_message = "The extra records must cover dagster and openmetadata under ops.dev."
+  }
+}
+
+run "delegation_has_no_label" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for key, record in ovh_domain_zone_record.env_delegation :
+      record.zone == var.parent_zone && record.subdomain == split("/", key)[0]
+    ]) && length(ovh_domain_zone_record.env_delegation) == 6
+    error_message = "Every delegation must be the name of its environment in the parent zone."
+  }
+
+  assert {
+    condition     = ovh_domain_zone_record.mesh.subdomain == "mesh" && local.mesh_hostname == "mesh.${var.parent_zone}"
+    error_message = "The mesh record and the Headscale hostname must be mesh in the parent zone."
   }
 }
 

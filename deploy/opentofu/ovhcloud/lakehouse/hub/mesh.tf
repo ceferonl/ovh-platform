@@ -62,7 +62,7 @@ locals {
   headscale_version = "0.29.9"
   headscale_sha256  = "cfda760efbbc2d619e02a4054a9eca5ac52797acb7120a0845d43535e816e0b5"
 
-  mesh_hostname = "mesh.hhs.${var.parent_zone}"
+  mesh_hostname = "mesh.${var.parent_zone}"
 
   headscale_nftables = templatefile("${path.module}/../templates/nftables.conf.tftpl", {
     rules = [
@@ -185,7 +185,7 @@ resource "ovh_cloud_instance" "headscale" {
 
 resource "ovh_domain_zone_record" "mesh" {
   zone      = data.ovh_domain_zone.parent.name
-  subdomain = "mesh.hhs"
+  subdomain = "mesh"
   fieldtype = "A"
   target    = local.mesh_public_ip
   ttl       = 300

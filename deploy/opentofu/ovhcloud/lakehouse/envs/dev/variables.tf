@@ -37,7 +37,7 @@ variable "okms_id" {
 }
 
 variable "mesh_login_server" {
-  description = "URL of the Headscale server, for example https://mesh.hhs.example.org. Set TF_VAR_mesh_login_server."
+  description = "URL of the Headscale server, for example https://mesh.example.org. Set TF_VAR_mesh_login_server."
   type        = string
   default     = null
 }

@@ -300,9 +300,9 @@ run "atlantis_records_in_env_zones" {
 
   assert {
     condition = alltrue([
-      ovh_domain_zone_record.atlantis["nonprod"].zone == "dev.hhs.example.test",
+      ovh_domain_zone_record.atlantis["nonprod"].zone == "dev.example.test",
       ovh_domain_zone_record.atlantis["nonprod"].subdomain == "atlantis",
-      ovh_domain_zone_record.atlantis["prod"].zone == "prod.hhs.example.test",
+      ovh_domain_zone_record.atlantis["prod"].zone == "prod.example.test",
       ovh_domain_zone_record.atlantis["prod"].subdomain == "atlantis",
     ])
     error_message = "Each Atlantis record must live in the zone of its environment."
@@ -406,7 +406,7 @@ run "atlantis_dns_key_scoped" {
     target = data.ovh_domain_zone.env["dev"]
     values = {
       name_servers = ["dns1.example.test", "ns1.example.test"]
-      urn          = "urn:v1:eu:resource:dnsZone:dev.hhs.example.test"
+      urn          = "urn:v1:eu:resource:dnsZone:dev.example.test"
     }
   }
 
@@ -414,7 +414,7 @@ run "atlantis_dns_key_scoped" {
     target = data.ovh_domain_zone.env["stage"]
     values = {
       name_servers = ["dns1.example.test", "ns1.example.test"]
-      urn          = "urn:v1:eu:resource:dnsZone:stage.hhs.example.test"
+      urn          = "urn:v1:eu:resource:dnsZone:stage.example.test"
     }
   }
 
@@ -422,7 +422,7 @@ run "atlantis_dns_key_scoped" {
     target = data.ovh_domain_zone.env["prod"]
     values = {
       name_servers = ["dns1.example.test", "ns1.example.test"]
-      urn          = "urn:v1:eu:resource:dnsZone:prod.hhs.example.test"
+      urn          = "urn:v1:eu:resource:dnsZone:prod.example.test"
     }
   }
 
@@ -440,8 +440,8 @@ run "atlantis_dns_key_scoped" {
     condition = alltrue([
       ovh_iam_policy.atlantis_dns["prod"].allow == toset(local.dns_record_actions),
       ovh_iam_policy.atlantis_dns["nonprod"].allow == toset(local.dns_record_actions),
-      ovh_iam_policy.atlantis_dns["prod"].resources == toset(["urn:v1:eu:resource:dnsZone:prod.hhs.example.test"]),
-      ovh_iam_policy.atlantis_dns["nonprod"].resources == toset(["urn:v1:eu:resource:dnsZone:dev.hhs.example.test"]),
+      ovh_iam_policy.atlantis_dns["prod"].resources == toset(["urn:v1:eu:resource:dnsZone:prod.example.test"]),
+      ovh_iam_policy.atlantis_dns["nonprod"].resources == toset(["urn:v1:eu:resource:dnsZone:dev.example.test"]),
       ovh_iam_policy.atlantis_dns["prod"].identities == toset(["urn:v1:eu:identity:credential:atlantis-prod"]),
       ovh_iam_policy.atlantis_dns["nonprod"].identities == toset(["urn:v1:eu:identity:credential:atlantis-nonprod"]),
     ])
@@ -1498,7 +1498,7 @@ run "atlantis_mesh_join" {
     condition = alltrue(flatten([
       for k, cmds in local.atlantis_mesh_commands : [
         for flag in [
-          "--login-server=https://mesh.hhs.example.test",
+          "--login-server=https://mesh.example.test",
           "--auth-key=file:/run/ts-authkey",
           "--hostname=atlantis-${k}",
           "--accept-dns=false",

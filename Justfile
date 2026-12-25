@@ -492,7 +492,7 @@ demo-record-full:
 	SRDP_DOMAIN='{{domain}}' PYTHONPATH=projects/hr/src:e2e uv run --group recording --extra api --extra ducklake --extra platform --extra openlineage sh -c 'playwright install chromium && export SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" && exec python e2e/record_full.py'
 
 # Log in as hr-demo through the Microsoft button, check hr-reader in the token and GET /catalog/tables. Run it through beelink-run, see docs/reference/zitadel-entra.md.
-# The env is beelink (default, mkcert CA), dev, stage or prod. A pad C env uses <env>.hhs.<padc_zone> and sets no CA, so Python trusts the system store.
+# The env is beelink (default, mkcert CA), dev, stage or prod. A pad C env uses <env>.<padc_zone> and sets no CA, so Python trusts the system store.
 # Only Python gets the stack CA, so that uv and the Chromium download keep the system trust store.
 entra-check env="beelink":
 	#!/usr/bin/env bash
@@ -500,7 +500,7 @@ entra-check env="beelink":
 	env={{quote(env)}}
 	case "$env" in
 	  beelink) domain={{quote(domain)}}; ca="$(mkcert -CAROOT)/rootCA.pem" ;;
-	  dev|stage|prod) domain="$env.hhs.{{padc_zone}}"; ca="" ;;
+	  dev|stage|prod) domain="$env.{{padc_zone}}"; ca="" ;;
 	  *) echo "unknown env '$env', use beelink, dev, stage or prod" >&2; exit 1 ;;
 	esac
 	unset SSL_CERT_FILE
@@ -514,7 +514,7 @@ demo-record-platform env="dev":
 	env={{quote(env)}}
 	[ "$env" = dev ] || { echo "cannot film env '$env', use dev" >&2; exit 2; }
 	unset SSL_CERT_FILE
-	export SRDP_DOMAIN="$env.hhs.{{padc_zone}}" SRDP_RECORD_ENV="$env" PYTHONPATH=projects/hr/src:e2e
+	export SRDP_DOMAIN="$env.{{padc_zone}}" SRDP_RECORD_ENV="$env" PYTHONPATH=projects/hr/src:e2e
 	extras=(--group recording --extra api --extra ducklake --extra platform --extra openlineage)
 	uv run "${extras[@]}" playwright install chromium
 	exec scripts/padc-mesh-session.sh "$env" uv run --no-sync "${extras[@]}" python e2e/record_platform.py
@@ -2313,7 +2313,7 @@ padc-oidc env:
 	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token
 	export KUBECONFIG="$cfg/kubeconfig-padc-$env.yaml"
-	domain="$env.hhs.{{padc_zone}}"
+	domain="$env.{{padc_zone}}"
 	# Zitadel fails on a TLS error at once, so wait until auth.<domain> has a valid certificate.
 	cert_wait=900
 	deadline=$((SECONDS + cert_wait))
@@ -2402,7 +2402,7 @@ padd-netcheck env:
 			|| { echo "cannot read the nodes of the data cluster with $padc: use the mesh or the break-glass /32" >&2; exit 1; }
 	fi
 	[ -n "$data_node_ip" ] || { echo "no InternalIP found for the data cluster node" >&2; exit 1; }
-	targets="$(jq -cn --arg api "https://api.$env.hhs.{{padc_zone}}/persons" --arg node "$data_node_ip" --arg lb "$ops_lb_ip" --arg server "$data_api_url" --arg port "$nodeport" \
+	targets="$(jq -cn --arg api "https://api.$env.{{padc_zone}}/persons" --arg node "$data_node_ip" --arg lb "$ops_lb_ip" --arg server "$data_api_url" --arg port "$nodeport" \
 		'{api_url: $api, data_node_ip: $node, ops_lb_ip: $lb, data_api_url: $server, traefik_nodeport: (if $port == "" then null else ($port | tonumber) end), kafka_bootstrap: null}')"
 	pod=padd-netcheck
 	k() { kubectl --kubeconfig "$padd" -n integration "$@"; }
@@ -4429,8 +4429,8 @@ delta-spike-clean:
 delta-spike-down:
 	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/platform/iceberg-spike.secrets" --profile local --profile run down -v
 
-# Pad C DNS zone (#123): a test domain for now, platform.cefero.nl later. The environments are <env>.hhs.<padc_zone>.
-padc_zone := "demo-platform.eu"
+# Pad C DNS zone (#358), delegated from another DNS provider. The environments are <env>.<padc_zone>.
+padc_zone := "platform.cefero.nl"
 
 # Pad C hub (#123): plan the DNS zones and keys, and save the plan for review before padc-hub-apply
 padc-hub-plan *args:
@@ -4491,7 +4491,7 @@ padc-mesh-probe env:
 	set -euo pipefail
 	env={{quote(env)}}
 	case "$env" in dev|stage|prod) ;; *) echo "env must be dev, stage or prod" >&2; exit 2;; esac
-	export SRDP_DOMAIN="$env.hhs.{{padc_zone}}"
+	export SRDP_DOMAIN="$env.{{padc_zone}}"
 	exec scripts/padc-mesh-session.sh "$env" just _padc-mesh-probe-checks "$env"
 
 # The checks of padc-mesh-probe. They run inside scripts/padc-mesh-session.sh, which sets the MESH_ variables and cleans up.
@@ -4605,7 +4605,7 @@ padc-atlantis-probe server:
 		prod) zone_env=prod ;;
 		*) echo "server must be nonprod or prod" >&2; exit 2 ;;
 	esac
-	host="atlantis.$zone_env.hhs.{{padc_zone}}"
+	host="atlantis.$zone_env.{{padc_zone}}"
 	cfg="$HOME/.config/platform"
 	hub=deploy/opentofu/ovhcloud/lakehouse/hub
 	tmp="$(mktemp -d)"
@@ -4787,8 +4787,8 @@ padc-dns-key-check:
 		echo "$2 with its own key: HTTP $code (expected 200)"
 		if [ "$code" != 200 ]; then status=1; fi
 	}
-	control STAGE stage.hhs.{{padc_zone}}
-	control PROD prod.hhs.{{padc_zone}}
+	control STAGE stage.{{padc_zone}}
+	control PROD prod.{{padc_zone}}
 	token=$(get_token DEV)
 	attempt() {
 		zone="$1"; sub="$2"; expected="$3"
@@ -4798,15 +4798,15 @@ padc-dns-key-check:
 		if [ "$code" = 200 ]; then record_id=$(jq -r .id "$tmp"); fi
 		if [ "$code" != "$expected" ]; then status=1; fi
 	}
-	attempt dev.hhs.{{padc_zone}} _srdp-key-check 200
+	attempt dev.{{padc_zone}} _srdp-key-check 200
 	if [ -n "$record_id" ]; then
-		curl -sS -o /dev/null --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") -X DELETE "https://eu.api.ovh.com/v1/domain/zone/dev.hhs.{{padc_zone}}/record/$record_id"
+		curl -sS -o /dev/null --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") -X DELETE "https://eu.api.ovh.com/v1/domain/zone/dev.{{padc_zone}}/record/$record_id"
 		record_id=""
-		curl -sS -o /dev/null --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") -X POST "https://eu.api.ovh.com/v1/domain/zone/dev.hhs.{{padc_zone}}/refresh"
+		curl -sS -o /dev/null --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") -X POST "https://eu.api.ovh.com/v1/domain/zone/dev.{{padc_zone}}/refresh"
 	fi
-	attempt stage.hhs.{{padc_zone}} _srdp-key-check 404
-	attempt prod.hhs.{{padc_zone}} _srdp-key-check 404
-	attempt {{padc_zone}} _srdp-key-check.dev.hhs 404
+	attempt stage.{{padc_zone}} _srdp-key-check 404
+	attempt prod.{{padc_zone}} _srdp-key-check 404
+	attempt {{padc_zone}} _srdp-key-check.dev 404
 	exit "$status"
 
 # Pad C: build one environment, or finish a build that stopped. With a mesh router it stops on a hub change, for review. See docs/06-deployment.md.
@@ -4859,7 +4859,7 @@ padc-down env:
 	fi
 	just padc-use-kubeconfig "$env"
 	export KUBECONFIG="$cfg/kubeconfig-padc-$env.yaml"
-	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_env drain "$env" "$env.hhs.{{padc_zone}}" "$cfg/ovhcloud-padc-dns.secrets"
+	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_env drain "$env" "$env.{{padc_zone}}" "$cfg/ovhcloud-padc-dns.secrets"
 	just _padc-destroy "$env"
 
 # Owner recipe of padc-down: open the destroy PR of lakehouse/envs/<env> for Atlantis (#337).

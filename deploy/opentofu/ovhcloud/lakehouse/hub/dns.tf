@@ -6,7 +6,7 @@ variable "parent_zone" {
 }
 
 locals {
-  env_zones = { for env in ["dev", "stage", "prod"] : env => "${env}.hhs.${var.parent_zone}" }
+  env_zones = { for env in ["dev", "stage", "prod"] : env => "${env}.${var.parent_zone}" }
 
   # A zone has exactly two name servers. Fixed keys let a name server change
   # update the NS records in place.
@@ -44,7 +44,7 @@ resource "ovh_domain_zone_record" "env_delegation" {
   }
 
   zone      = data.ovh_domain_zone.parent.name
-  subdomain = "${each.value.env}.hhs"
+  subdomain = each.value.env
   fieldtype = "NS"
   target    = "${local.env_name_servers[each.value.env][each.value.index]}."
   ttl       = 3600

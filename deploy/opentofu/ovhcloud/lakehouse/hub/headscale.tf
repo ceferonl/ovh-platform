@@ -59,7 +59,7 @@ locals {
   extra_records = jsonencode(flatten([
     for env, routes in local.mesh_routes : [
       for host in local.ops_hostnames : {
-        name  = "${host}.ops.${env}.hhs.${var.parent_zone}"
+        name  = "${host}.ops.${env}.${var.parent_zone}"
         type  = "A"
         value = routes.ops_lb_ip
       }

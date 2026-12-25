@@ -59,7 +59,7 @@ def test_recorder_runs_in_mesh_session(tmp_path: Path, args: tuple[str, ...]) ->
     assert result.returncode == 3, result.stderr
     install, session, recorder = calls
     assert install.endswith("playwright install chromium")
-    assert session == "session dev dev.hhs.example.test dev unset"
+    assert session == "session dev dev.example.test dev unset"
     assert recorder.startswith("uv run --no-sync ")
     assert recorder.endswith("python e2e/record_platform.py")
 
