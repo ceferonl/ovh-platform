@@ -372,6 +372,9 @@ Write these keys in `~/.config/platform/ovhcloud-<env>.secrets` before the first
 - `TF_VAR_service_name=<project>` is the service name of the Public Cloud project.
 - `TF_VAR_vrack_id=pn-<number>` is the service name of the vRack of the project.
 - `TF_VAR_break_glass_cidr=<cidr>` is the address that may reach the Kubernetes API.
+  An empty value adds no address.
+  Keep the key in the file, also with an empty value.
+  See [Break-glass](11-operator-mesh.md#break-glass).
 - `TF_VAR_atlantis_cidr=<cidr>` is optional.
   It comes from the output `atlantis_public_ips` (`tofu output -json atlantis_public_ips` in `hub/`).
   Set it again after each replacement of the Atlantis VM.
