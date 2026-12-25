@@ -22,11 +22,20 @@ DOCKER = shutil.which("docker")
 JUSTFILE = REPO_ROOT / "Justfile"
 JUST = shutil.which("just")
 BIND_PREFIX = "${SRDP_BIND_ADDRESS:-127.0.0.1}:"
-RECIPES = ("_beelink-up", "_beelink-oidc", "_beelink-zitadel", "_beelink-down", "_beelink-fail-orphaned-runs")
+RECIPES = (
+    "_beelink-up",
+    "_beelink-oidc",
+    "_beelink-lakekeeper",
+    "_beelink-zitadel",
+    "_beelink-down",
+    "_beelink-fail-orphaned-runs",
+)
 # The overlays between the development override and the Beelink override, in load order.
 LAKEHOUSE_OVERLAYS = ("platform", "hr")
 OVERLAYS = (*LAKEHOUSE_OVERLAYS, "integration", "hr-integration", "beelink-integration")
 PROFILE_OVERLAYS = {"integratie": OVERLAYS, "lakehouse": LAKEHOUSE_OVERLAYS}
+# The stack on DuckLake, and the one on Iceberg, as values of COMPOSE_PROFILES.
+PROFILES = ("", "iceberg,s3")
 # Services that read the 0600 mkcert key or the Zitadel admin token of the host user.
 HOST_FILE_USERS = ("traefik", "zitadel", "zitadel-trusted-domain")
 # The platform, HR and integration overlays require these variables; synthetic test values.
@@ -67,9 +76,10 @@ def beelink_files(profile: str = "integratie") -> list[Path]:
 
 
 def run_just(*args: str, profile: str | None = None) -> subprocess.CompletedProcess[str]:
-    """Run just on the repo Justfile with fixed arguments, with or without SRDP_STACK_PROFILE."""
+    """Run just on the repo Justfile with fixed arguments, with or without SRDP_STACK_PROFILE, and without an extra file."""
     assert JUST is not None
-    env = {name: value for name, value in os.environ.items() if name != "SRDP_STACK_PROFILE"}
+    ignored = ("SRDP_STACK_PROFILE", "SRDP_EXTRA_COMPOSE_FILE")
+    env = {name: value for name, value in os.environ.items() if name not in ignored}
     if profile is not None:
         env["SRDP_STACK_PROFILE"] = profile
     # Fixed argv, no shell: every argument comes from this test module.
@@ -198,11 +208,13 @@ def test_recipe_sets_login_public_host(recipe: str) -> None:
 
 
 @pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
-def test_beelink_tmpfs_has_no_uid_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("profiles", PROFILES)
+def test_beelink_tmpfs_has_no_uid_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profiles: str) -> None:
     """No tmpfs of the Beelink stack sets uid= or gid=, which rootless Podman rejects."""
     for name in PLATFORM_REQUIRED_ENV:
         monkeypatch.delenv(name, raising=False)
-    services = render_project(tmp_path, PLATFORM_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
+    env = {**PLATFORM_REQUIRED_ENV, "COMPOSE_PROFILES": profiles}
+    services = render_project(tmp_path, env, files=tuple(beelink_files()))["services"]
     rejected = sorted(
         f"{name}: {mount}"
         for name, service in services.items()
@@ -213,11 +225,13 @@ def test_beelink_tmpfs_has_no_uid_options(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 @pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
-def test_beelink_bind_mounts_have_selinux_z(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("profiles", PROFILES)
+def test_beelink_bind_mounts_have_selinux_z(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profiles: str) -> None:
     """Every bind mount of the Beelink stack carries the shared SELinux label z, except a host path of a service with label=disable."""
     for name in PLATFORM_REQUIRED_ENV:
         monkeypatch.delenv(name, raising=False)
-    services = render_project(tmp_path, PLATFORM_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
+    env = {**PLATFORM_REQUIRED_ENV, "COMPOSE_PROFILES": profiles}
+    services = render_project(tmp_path, env, files=tuple(beelink_files()))["services"]
     unlabelled = unlabelled_mounts(services)
     assert not unlabelled, unlabelled
 
@@ -293,8 +307,8 @@ def test_hr_code_gets_retention(
 
 @pytest.mark.skipif(JUST is None, reason="needs just")
 def test_beelink_run_sets_compose_file() -> None:
-    """The beelink-run dry run sets COMPOSE_FILE to beelink_compose_files before the run command."""
-    value = run_just("--evaluate", "beelink_compose_files").stdout.strip()
+    """The beelink-run dry run sets COMPOSE_FILE to beelink_default_files before the run command."""
+    value = run_just("--evaluate", "beelink_default_files").stdout.strip()
     line = run_just("--dry-run", "beelink-run", "uc3-files").stderr
     assert f"COMPOSE_FILE='{value}' " in line
     assert line.index("COMPOSE_FILE=") < line.index(" run ")

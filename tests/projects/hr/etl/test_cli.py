@@ -116,7 +116,7 @@ def test_check_needs_no_source_dsn(monkeypatch: pytest.MonkeyPatch, capsys: pyte
     monkeypatch.setenv("OPENMETADATA_ADMIN_PASSWORD", "pw")
     monkeypatch.setitem(sys.modules, "etl.definitions", SimpleNamespace(defs=dg.Definitions()))
     monkeypatch.setattr("srdp.openmetadata.check.login", lambda *_: "t")
-    monkeypatch.setattr("srdp.openmetadata.check.ducklake_columns", lambda _catalog: [])
+    monkeypatch.setattr("srdp.openmetadata.check.lake_columns", lambda _catalog: [])
     monkeypatch.setattr(
         "srdp.openmetadata.check.fetch_state",
         lambda _client, expected, _table: CatalogState(version="2.1.2", tables=expected, platinum_upstream_edges=1),

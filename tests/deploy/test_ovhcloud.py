@@ -112,9 +112,9 @@ def test_ducklake_reader_policy_is_read_only() -> None:
         OVHCLOUD_DIR / "bootstrap",
         OVHCLOUD_DIR / "iceberg-spike",
         OVHCLOUD_DIR / "storage-access-spike",
-        OVHCLOUD_DIR / "pad-c" / "hub",
-        *(OVHCLOUD_DIR / "pad-c" / "envs" / env for env in ("dev", "stage", "prod")),
-        OVHCLOUD_DIR / "pad-c" / "access",
+        OVHCLOUD_DIR / "lakehouse" / "hub",
+        *(OVHCLOUD_DIR / "lakehouse" / "envs" / env for env in ("dev", "stage", "prod")),
+        OVHCLOUD_DIR / "lakehouse" / "access",
     ],
     ids=[
         "main",
@@ -122,10 +122,10 @@ def test_ducklake_reader_policy_is_read_only() -> None:
         "iceberg-spike",
         "storage-access-spike",
         "padc-hub",
-        "pad-c-dev",
-        "pad-c-stage",
-        "pad-c-prod",
-        "pad-c-access",
+        "lakehouse-dev",
+        "lakehouse-stage",
+        "lakehouse-prod",
+        "lakehouse-access",
     ],
 )
 def test_secret_outputs_are_sensitive(stack: Path) -> None:

@@ -23,7 +23,8 @@ COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /opt/duckdb/extensions /opt/duckdb/extensions
 
 ENV PATH="/app/.venv/bin:${PATH}" \
-    DUCKLAKE_EXTENSION_DIRECTORY=/opt/duckdb/extensions
+    DUCKLAKE_EXTENSION_DIRECTORY=/opt/duckdb/extensions \
+    ICEBERG_EXTENSION_DIRECTORY=/opt/duckdb/extensions
 
 COPY projects/cbs-example/streamlit/app.py app.py
 

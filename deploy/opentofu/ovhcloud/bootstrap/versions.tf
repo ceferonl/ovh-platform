@@ -13,7 +13,7 @@ terraform {
   }
 
   # The path comes from just prod-bootstrap and lies outside the checkout,
-  # in ~/.config/srdp-hhs/ovhcloud-bootstrap.tfstate.
+  # in ~/.config/platform/ovhcloud-bootstrap.tfstate.
   backend "local" {}
 }
 

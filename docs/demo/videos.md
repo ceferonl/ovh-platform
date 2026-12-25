@@ -18,7 +18,7 @@ Video 3 heeft nog geen recept.
 
 ## Waar de bestanden staan
 
-Elke opname krijgt een eigen map `~/.local/share/srdp-hhs/opname/<YYYYMMDD-HHMMSS>/` met mode 700, op de machine die opneemt.
+Elke opname krijgt een eigen map `~/.local/share/platform/opname/<YYYYMMDD-HHMMSS>/` met mode 700, op de machine die opneemt.
 
 | Bestand | Inhoud |
 |---|---|
@@ -183,7 +183,7 @@ De video knipt het invullen van het e-mailadres en het wachtwoord weg.
 
 ### Voorwaarden
 
-- Dev draait, en de job `hhs_hr_chain_job` had in de laatste 30 minuten een geslaagde run.
+- Dev draait, en de job `hr_chain_job` had in de laatste 30 minuten een geslaagde run.
 - De opname werkt alleen op `dev`, en het recept weigert elke andere omgeving.
   De ondertitels noemen `dev`, en stage en prod hebben nog geen beheeradres in de mesh.
 - `~/.config/platform/entra-user.secrets` bestaat met mode 600, zoals voor [`entra-check`](../reference/zitadel-entra.md).
@@ -194,7 +194,7 @@ De video knipt het invullen van het e-mailadres en het wachtwoord weg.
 - De variabelen `DEBUG` en `PWDEBUG` zijn leeg.
 - Een apply van de hub vraagt toegang tot de API van OVHcloud.
   Maak daarvoor een tijdelijk service-account met een IAM-policy met einddatum en alleen de nodige acties.
-  [`secrets.sh.example` van de hub](https://github.com/ceferonl/polder/blob/main/deploy/opentofu/ovhcloud/pad-c/hub/secrets.sh.example) noemt die acties.
+  [`secrets.sh.example` van de hub](https://github.com/ceferonl/polder/blob/main/deploy/opentofu/ovhcloud/lakehouse/hub/secrets.sh.example) noemt die acties.
 
 ### Opnemen
 

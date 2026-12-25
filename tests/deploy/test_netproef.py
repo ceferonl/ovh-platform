@@ -173,8 +173,8 @@ def test_dev_plan_works_on_a_copy_only() -> None:
     recipe = run_just("--show", "netproef-dev-plan").stdout
     assert not re.search(r"\bapply\b", recipe)
     assert "work=$(mktemp -d)" in recipe
-    assert 'cp -r deploy/opentofu/ovhcloud/pad-c "$work/pad-c"' in recipe
-    assert 'root="$work/pad-c/envs/dev"' in recipe
+    assert 'cp -r deploy/opentofu/ovhcloud/lakehouse "$work/lakehouse"' in recipe
+    assert 'root="$work/lakehouse/envs/dev"' in recipe
     calls = re.findall(r"\btofu (\S+) (\S+)", recipe)
     assert {target for target, _ in calls} == {'-chdir="$root"'}
     assert {command for _, command in calls} == {"init", "plan", "show"}
@@ -245,16 +245,16 @@ def test_netproef_empty_passes(tmp_path: Path, busy: str, body: str) -> None:
     """A project without trial resources is empty, also with a user of someone else."""
     result = run_netproef_empty(tmp_path, busy, body)
     assert result.returncode == 0, result.stderr
-    assert result.stdout == "srdp-hhs-demo is empty\n"
+    assert result.stdout == "platform-demo is empty\n"
 
 
 @pytest.mark.parametrize(
     ("busy", "body", "left"),
     [
-        ("/user", '[{"description":"srdp-hhs-netproef console reader"}]', "user srdp-hhs-netproef console reader"),
-        ("/instance", '[{"name":"srdp-hhs-netproef-probe"}]', "instance srdp-hhs-netproef-probe"),
-        ("/network/private", '[{"name":"srdp-hhs-netproef"}]', "network/private srdp-hhs-netproef"),
-        ("/gateway", '[{"name":"srdp-hhs-netproef"}]', "region/RBX-A/gateway srdp-hhs-netproef"),
+        ("/user", '[{"description":"platform-netproef console reader"}]', "user platform-netproef console reader"),
+        ("/instance", '[{"name":"platform-netproef-probe"}]', "instance platform-netproef-probe"),
+        ("/network/private", '[{"name":"platform-netproef"}]', "network/private platform-netproef"),
+        ("/gateway", '[{"name":"platform-netproef"}]', "region/RBX-A/gateway platform-netproef"),
         ("/loadbalancer", '[{"name":"other"}]', "region/RBX-A/loadbalancing/loadbalancer other"),
     ],
 )
@@ -262,7 +262,7 @@ def test_netproef_empty_names_leftover(tmp_path: Path, busy: str, body: str, lef
     """A resource that is left gives exit code 1 and its name."""
     result = run_netproef_empty(tmp_path, busy, body)
     assert result.returncode == 1
-    assert f"left in srdp-hhs-demo:\n{left}\n" in result.stderr
+    assert f"left in platform-demo:\n{left}\n" in result.stderr
     assert "is empty" not in result.stdout
 
 

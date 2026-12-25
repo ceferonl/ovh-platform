@@ -8,7 +8,7 @@ import dagster as dg
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from srdp.io.lake import LakeCatalog
+from srdp.io.lake import LakeCatalog, no_maintenance_message
 from srdp.orchestration.chain import ACTIVE_RUN_STATUSES, BACKGROUND_PRIORITY, TIMEZONE
 
 MAINTENANCE_JOB_NAME = "lake_maintenance_job"
@@ -91,14 +91,16 @@ def make_lake_maintenance_job(
     return lake_maintenance
 
 
-def make_lake_maintenance_schedule(job: dg.JobDefinition) -> dg.ScheduleDefinition:
+def make_lake_maintenance_schedule(job: dg.JobDefinition, catalog: LakeCatalog) -> dg.ScheduleDefinition:
     """Build the daily schedule of the maintenance job, at 04:30 in Europe/Amsterdam.
 
     Args:
         job: The maintenance job.
+        catalog: Catalog of the lake, which tells whether its format has maintenance.
 
     Returns:
         A running schedule. It requests a background-priority run, or skips while a run of ``job`` is active.
+        On a format without maintenance it always skips.
     """
 
     @dg.schedule(
@@ -109,6 +111,8 @@ def make_lake_maintenance_schedule(job: dg.JobDefinition) -> dg.ScheduleDefiniti
         default_status=dg.DefaultScheduleStatus.RUNNING,
     )
     def lake_maintenance_schedule(context: dg.ScheduleEvaluationContext) -> dg.RunRequest | dg.SkipReason:
+        if not catalog.has_maintenance:
+            return dg.SkipReason(no_maintenance_message(catalog.format))
         active_runs = dg.RunsFilter(job_name=job.name, statuses=ACTIVE_RUN_STATUSES)
         active = context.instance.get_run_records(active_runs, limit=1)
         if active:

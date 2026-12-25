@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-PAD_C = Path(__file__).resolve().parents[2] / "deploy/opentofu/ovhcloud/pad-c"
-ENVS_DIR = "deploy/opentofu/ovhcloud/pad-c/envs"
+PAD_C = Path(__file__).resolve().parents[2] / "deploy/opentofu/ovhcloud/lakehouse"
+ENVS_DIR = "deploy/opentofu/ovhcloud/lakehouse/envs"
 REPO_FILES = ("atlantis-nonprod.yaml", "atlantis-prod.yaml")
 
 
@@ -47,8 +47,8 @@ def test_repo_configs_skip_hub(name: str) -> None:
     for project in load_projects(name):
         assert not str(project["dir"]).startswith(
             (
-                "deploy/opentofu/ovhcloud/pad-c/hub",
-                "deploy/opentofu/ovhcloud/pad-c/access",
+                "deploy/opentofu/ovhcloud/lakehouse/hub",
+                "deploy/opentofu/ovhcloud/lakehouse/access",
             )
         )
 
@@ -85,7 +85,7 @@ def run_authz(script: str, user: str, command: str = "plan") -> subprocess.Compl
     """Run the rendered script with sh for one user name and Atlantis command."""
     # Fixed argv, no shell string: the script text and user name are test constants.
     return subprocess.run(  # noqa: S603
-        ["/bin/sh", "-c", script, "atlantis-authz", command, "ceferonl/srdp-hhs-demo"],
+        ["/bin/sh", "-c", script, "atlantis-authz", command, "ceferonl/polder"],
         env={"USER_NAME": user, "PATH": "/usr/bin:/bin"},
         capture_output=True,
         text=True,

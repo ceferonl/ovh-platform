@@ -183,7 +183,7 @@ class RecordSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="SRDP_", hide_input_in_errors=True)
 
     record_environment: str = "Compose"
-    output_root: Path = Field(default_factory=lambda: Path.home() / ".local/share/srdp-hhs/opname")
+    output_root: Path = Field(default_factory=lambda: Path.home() / ".local/share/platform/opname")
     viewer_file: Path = Field(default_factory=lambda: Path.home() / ".config/platform/demo-viewer.secrets")
     ca_file: Path = Field(validation_alias="SSL_CERT_FILE")
 

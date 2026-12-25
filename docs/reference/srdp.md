@@ -58,6 +58,7 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
 - **dlt-destination.**
   Brons gebruikt de `ducklake`-destination van dlt met de catalogusinstellingen van SRDP (B9, spec:27).
   De functie `dlt_destination` (`src/srdp/io/lake_dlt.py`) bouwt die destination uit een `LakeCatalog`.
+  Op Iceberg geeft dezelfde functie een eigen destination, die op `filesystem` van dlt voortbouwt (#382).
 - **Tabelformaat.**
   Projecten en apps vragen de catalogus aan `get_lake_catalog` (`src/srdp/io/lake.py`).
   De demo voegde deze interface toe (#382).
@@ -149,7 +150,7 @@ Daarop zijn de tests onder `tests/io`, `tests/setup`, `tests/api` en `tests/proj
 Sinds #427 lost de demo dit zelf op in `src/srdp/io/ducklake.py`.
 De connectiestring bevat geen wachtwoord meer.
 Een tijdelijk DuckDB-secret `ducklake_catalog` levert het wachtwoord, en de `ATTACH` verwijst ernaar met `META_SECRET`.
-De load van dlt naar brons opent een eigen verbinding en gebruikt sinds #434 hetzelfde secret, via `attach_statements` in `DltLakeTarget`.
+De load van dlt naar brons opent een eigen verbinding en gebruikt sinds #434 hetzelfde secret, via `attach_statements` in `DltDuckLakeTarget`.
 Issue #34 houdt de status en de mogelijke feedback bij.
 
 ### Databestanden weg na een verloren antwoord op `COMMIT`

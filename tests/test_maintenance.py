@@ -23,7 +23,7 @@ OP_ORDER = ["merge_small_files", "expire_snapshots", "delete_old_files", "delete
 
 @pytest.fixture
 def catalog() -> MagicMock:
-    mock = MagicMock(spec=LakeCatalog)
+    mock = MagicMock(spec=LakeCatalog, format="ducklake", has_maintenance=True)
     for name in OP_ORDER:
         getattr(mock, name).return_value = 0
     mock.table_versions.return_value = []
@@ -85,7 +85,7 @@ def test_locked_files_fail_the_run(catalog):
 def test_schedule_skips_active_run(catalog):
     """The schedule requests a background run, and skips only while a maintenance run is active."""
     job = make_lake_maintenance_job(catalog, LakeMaintenanceSettings(), [])
-    schedule = make_lake_maintenance_schedule(job)
+    schedule = make_lake_maintenance_schedule(job, catalog)
     assert schedule.name == MAINTENANCE_SCHEDULE_NAME
     assert schedule.cron_schedule == "30 4 * * *"
     assert schedule.execution_timezone == "Europe/Amsterdam"
@@ -109,6 +109,18 @@ def test_schedule_skips_active_run(catalog):
     assert idle.tags["dagster/priority"] == "-1"
     assert isinstance(busy, dg.SkipReason)
     assert run.run_id in busy.skip_message
+
+
+def test_schedule_skips_format_without_care(catalog):
+    """On a format without maintenance the schedule skips, and says which format and where to read more."""
+    catalog.format, catalog.has_maintenance = "iceberg", False
+    job = make_lake_maintenance_job(catalog, LakeMaintenanceSettings(), [])
+    with dg.instance_for_test() as instance:
+        result = make_lake_maintenance_schedule(job, catalog)(dg.build_schedule_context(instance=instance))
+
+    assert isinstance(result, dg.SkipReason)
+    assert "iceberg" in result.skip_message
+    assert "docs/04-architecture.md" in result.skip_message
 
 
 @pytest.mark.parametrize(("value", "days"), [(None, 7), ("", 7), ("30", 30)])

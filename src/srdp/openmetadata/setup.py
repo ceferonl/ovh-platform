@@ -9,10 +9,12 @@ import sys
 import urllib.parse
 from collections.abc import Iterable, Sequence
 
+import duckdb
 import psycopg2
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, Secret
 
 from srdp.io.lake import LAKE_ALIAS, TECHNICAL_SCHEMA, LakeCatalog
+from srdp.io.storage import sql_identifier
 from srdp.openmetadata.client import (
     ADMIN_EMAIL,
     OpenMetadataClient,
@@ -33,12 +35,15 @@ SERVICE_TYPE = "CustomDatabase"
 DLT_TABLE_PREFIX = "_dlt_"
 UNKNOWN_TYPE = "UNKNOWN"
 UNAUTHORIZED = 401
-COLUMNS_QUERY = (
-    "SELECT table_schema, table_name, column_name, data_type FROM information_schema.columns"
-    " WHERE {where} ORDER BY table_schema, table_name, ordinal_position"
+LAKE_TABLES_QUERY = (
+    "SELECT table_schema, table_name, table_type FROM information_schema.tables"
+    " WHERE table_catalog = ? AND table_schema <> ? ORDER BY table_schema, table_name"
 )
-DUCKLAKE_WHERE = "table_catalog = ? AND table_schema <> ?"
-SOURCE_WHERE = "table_schema = %s AND table_name = ANY(%s)"
+SOURCE_COLUMNS_QUERY = (
+    "SELECT table_schema, table_name, column_name, data_type FROM information_schema.columns"
+    " WHERE table_schema = %s AND table_name = ANY(%s) ORDER BY table_schema, table_name, ordinal_position"
+)
+VIEW = "VIEW"
 
 COLUMN_TYPES = {
     "VARCHAR": "STRING",
@@ -81,7 +86,7 @@ class SourceCatalog(BaseModel):
 
 
 class SourceColumn(BaseModel):
-    """One row of ``information_schema.columns``."""
+    """A column of a table, with its type as DuckDB or Postgres names it."""
 
     schema_name: str
     table_name: str
@@ -118,7 +123,7 @@ def column_type(raw: str) -> str:
     """Map a DuckDB or Postgres column type to an OpenMetadata ``dataType``.
 
     Args:
-        raw: The type from ``information_schema.columns``, such as ``DECIMAL(9,2)``.
+        raw: The type as DuckDB or Postgres names it, such as ``DECIMAL(9,2)``.
 
     Returns:
         The OpenMetadata type, or ``UNKNOWN`` for a type without a mapping.
@@ -243,25 +248,45 @@ def _register_tables(client: OpenMetadataClient, service: str, database: str, re
         client.call("PUT", "/api/v1/tables", request.model_dump(by_alias=True))
 
 
-def ducklake_columns(catalog: LakeCatalog) -> list[SourceColumn]:
-    """Read the column of every table that exists in DuckLake.
+def lake_columns(catalog: LakeCatalog) -> list[SourceColumn]:
+    """Read the columns of every table and view in the lake.
 
     Args:
         catalog: The lake catalog.
 
     Returns:
-        One entry per column, from ``information_schema.columns`` of the DuckLake catalog.
+        One entry per column, ordered by schema, table and position. A view that no longer works has none.
+
+    Raises:
+        duckdb.Error: If the catalog or a table cannot be read.
     """
+    columns = []
     with catalog.connect() as conn:
-        rows = conn.execute(COLUMNS_QUERY.format(where=DUCKLAKE_WHERE), [LAKE_ALIAS, TECHNICAL_SCHEMA]).fetchall()
-    return [SourceColumn(schema_name=r[0], table_name=r[1], column_name=r[2], data_type=r[3]) for r in rows]
+        # On Iceberg, information_schema.columns has no real columns until a statement reads the table.
+        for schema, table, table_type in conn.execute(LAKE_TABLES_QUERY, [LAKE_ALIAS, TECHNICAL_SCHEMA]).fetchall():
+            try:
+                rows = conn.execute(
+                    f"DESCRIBE {LAKE_ALIAS}.{sql_identifier(schema)}.{sql_identifier(table)}"
+                ).fetchall()
+            except (duckdb.CatalogException, duckdb.BinderException):
+                if table_type != VIEW:
+                    raise
+                logger.warning(
+                    "View %s.%s reads a table or column that does not exist, so it is skipped", schema, table
+                )
+                continue
+            columns += [
+                SourceColumn(schema_name=schema, table_name=table, column_name=name, data_type=data_type)
+                for name, data_type, *_ in rows
+            ]
+    return columns
 
 
 def _source_columns(source: SourceCatalog, dsn: Secret[str]) -> list[SourceColumn]:
     conn = psycopg2.connect(dsn.get_secret_value())
     try:
         with conn.cursor() as cur:
-            cur.execute(COLUMNS_QUERY.format(where=SOURCE_WHERE), (source.schema_name, list(source.bronze_tables)))
+            cur.execute(SOURCE_COLUMNS_QUERY, (source.schema_name, list(source.bronze_tables)))
             rows = cur.fetchall()
     finally:
         conn.close()
@@ -293,7 +318,7 @@ def _run(settings: OpenMetadataSettings, catalog: LakeCatalog, source: SourceCat
     client = OpenMetadataClient(base_url, ensure_admin_password(base_url, password))
     _register_services(client, source.service)
     client.call("PUT", "/api/v1/system/settings", open_lineage_settings(catalog.lineage_namespace))
-    ducklake = table_requests(DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, ducklake_columns(catalog))
+    ducklake = table_requests(DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, lake_columns(catalog))
     _register_tables(client, DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, ducklake)
     source_requests = table_requests(source.service, source.database, _source_columns(source, dsn))
     _register_tables(client, source.service, source.database, source_requests)

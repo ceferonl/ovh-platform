@@ -1337,6 +1337,164 @@ def test_gated_hosts_raises_on_selector_error(monkeypatch: pytest.MonkeyPatch) -
         local_secrets.gated_hosts("srdp")
 
 
+LAKEKEEPER_KEYS = {
+    "LAKEKEEPER_PROJECT_ID",
+    "LAKEKEEPER_ADMIN_CLIENT_ID",
+    "LAKEKEEPER_ADMIN_CLIENT_SECRET",
+    "LAKEKEEPER_WRITER_CLIENT_ID",
+    "LAKEKEEPER_WRITER_CLIENT_SECRET",
+    "LAKEKEEPER_WRITER_USER_ID",
+    "LAKEKEEPER_READER_CLIENT_ID",
+    "LAKEKEEPER_READER_CLIENT_SECRET",
+    "LAKEKEEPER_READER_USER_ID",
+}
+
+
+class FakeLakekeeperZitadel(FakeDemoZitadel):
+    """A Zitadel with only the project srdp, that can make other projects."""
+
+    def __init__(self) -> None:  # noqa: D107
+        super().__init__()
+        self.projects = {"srdp": "p1"}
+
+    def management(self, method: str, path: str, body: dict | None) -> dict:
+        """Answer the calls on projects here, and the others as the platform setup gets them."""
+        if (method, path) == ("POST", "projects/_search"):
+            name = (body or {})["queries"][0]["nameQuery"]["name"]
+            return {"result": [{"id": self.projects[name]}] if name in self.projects else []}
+        if (method, path) == ("POST", "projects"):
+            self.writes.append((method, path))
+            self.projects[(body or {})["name"]] = f"p{len(self.projects) + 1}"
+            return {"id": self.projects[(body or {})["name"]]}
+        return super().management(method, path, body)
+
+
+@pytest.fixture
+def lakekeeper_zitadel(monkeypatch: pytest.MonkeyPatch) -> FakeLakekeeperZitadel:
+    """A Zitadel without the accounts of Lakekeeper."""
+    zitadel = FakeLakekeeperZitadel()
+    monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_args: zitadel.management)
+    return zitadel
+
+
+@pytest.fixture
+def compose_env(tmp_path: Path) -> Path:
+    """A complete .env of a new install."""
+    env = tmp_path / "docker" / ".env"
+    env.parent.mkdir()
+    write_env(env, EXAMPLE, SECRETS)
+    return env
+
+
+def test_lakekeeper_accounts_replace_placeholders(
+    compose_env: Path, lakekeeper_zitadel: FakeLakekeeperZitadel, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The three clients, two user IDs and the project ID land in .env, and no other line changes."""
+    caplog.set_level("INFO")
+    before = _env(compose_env.read_text())
+    assert before["LAKEKEEPER_ADMIN_CLIENT_ID"] == "CHANGE_ME_LAKEKEEPER_ADMIN_CLIENT_ID"
+
+    local_secrets.ensure_compose_lakekeeper(compose_env, "example.test")
+
+    after = _env(compose_env.read_text())
+    assert {name for name in after if after[name] != before.get(name)} == LAKEKEEPER_KEYS
+    assert after["LAKEKEEPER_PROJECT_ID"] == lakekeeper_zitadel.projects["lakekeeper"] != "p1"
+    users = {user["userName"]: uid for uid, user in lakekeeper_zitadel.users.items()}
+    assert set(users) == {"lakekeeper-admin", "lakekeeper-writer", "lakekeeper-reader"}
+    assert {user["accessTokenType"] for user in lakekeeper_zitadel.users.values()} == {"ACCESS_TOKEN_TYPE_JWT"}
+    for name in ("writer", "reader"):
+        assert after[f"LAKEKEEPER_{name.upper()}_CLIENT_ID"] == f"lakekeeper-{name}"
+        assert after[f"LAKEKEEPER_{name.upper()}_USER_ID"] == users[f"lakekeeper-{name}"]
+    assert stat.S_IMODE(compose_env.stat().st_mode) == 0o600
+    for name in LAKEKEEPER_KEYS:
+        if name.endswith("_SECRET"):
+            assert after[name] not in caplog.text
+
+
+def test_lakekeeper_accounts_rerun_changes_nothing(
+    compose_env: Path, lakekeeper_zitadel: FakeLakekeeperZitadel
+) -> None:
+    """A second run keeps the secrets, because a new one invalidates the old one."""
+    local_secrets.ensure_compose_lakekeeper(compose_env, "example.test")
+    before = compose_env.read_text()
+    lakekeeper_zitadel.writes.clear()
+
+    local_secrets.ensure_compose_lakekeeper(compose_env, "example.test")
+
+    assert compose_env.read_text() == before
+    assert lakekeeper_zitadel.writes == []
+
+
+def test_lakekeeper_lost_secret_is_replaced(compose_env: Path, lakekeeper_zitadel: FakeLakekeeperZitadel) -> None:
+    """Only the account whose secret is gone gets a new one."""
+    local_secrets.ensure_compose_lakekeeper(compose_env, "example.test")
+    before = _env(compose_env.read_text())
+    compose_env.write_text(
+        local_secrets.set_env(compose_env.read_text(), {"LAKEKEEPER_WRITER_CLIENT_SECRET": "CHANGE_ME_X"})
+    )
+    lakekeeper_zitadel.writes.clear()
+
+    local_secrets.ensure_compose_lakekeeper(compose_env, "example.test")
+
+    after = _env(compose_env.read_text())
+    assert {name for name in after if after[name] != before[name]} == {"LAKEKEEPER_WRITER_CLIENT_SECRET"}
+    assert len(lakekeeper_zitadel.writes) == 1
+
+
+def test_lakekeeper_new_zitadel_replaces_accounts(
+    compose_env: Path, monkeypatch: pytest.MonkeyPatch, lakekeeper_zitadel: FakeLakekeeperZitadel
+) -> None:
+    """After a new Zitadel, .env gets the new clients and IDs."""
+    local_secrets.ensure_compose_lakekeeper(compose_env, "example.test")
+    fresh = FakeLakekeeperZitadel()
+    fresh.secrets = 10
+    fresh.projects["other"] = "p2"
+    monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_args: fresh.management)
+
+    local_secrets.ensure_compose_lakekeeper(compose_env, "example.test")
+
+    after = _env(compose_env.read_text())
+    assert after["LAKEKEEPER_PROJECT_ID"] == "p3"
+    assert after["LAKEKEEPER_READER_CLIENT_SECRET"] == "secret13"  # noqa: S105  # synthetic
+    assert len(lakekeeper_zitadel.users) == 3
+
+
+def test_lakekeeper_works_on_older_env(tmp_path: Path, lakekeeper_zitadel: FakeLakekeeperZitadel) -> None:
+    """An .env from before Lakekeeper gets the lines at the end."""
+    env = tmp_path / ".env"
+    env.write_text("POSTGRES_PASSWORD=mine\n")
+
+    local_secrets.ensure_compose_lakekeeper(env, "example.test")
+
+    assert set(_env(env.read_text())) == {"POSTGRES_PASSWORD", *LAKEKEEPER_KEYS}
+    assert len(lakekeeper_zitadel.users) == 3
+
+
+def test_older_env_gets_iceberg_credentials() -> None:
+    """docker-secrets adds the passwords and keys of Lakekeeper in the formats that the services need."""
+    env = _env(fill_env("POSTGRES_PASSWORD=mine\n", SECRETS)[0])
+
+    assert env["POSTGRES_PASSWORD"] == "mine"  # noqa: S105  # throwaway test value
+    for name in ("LAKEKEEPER_DB_PASSWORD", "OPENFGA_DB_PASSWORD"):
+        assert re.fullmatch(r"[A-Za-z0-9]{24}", env[name])
+    for name in ("LAKEKEEPER_ENCRYPTION_KEY", "OPENFGA_PRESHARED_KEY"):
+        assert re.fullmatch(r"[0-9a-f]{64}", env[name])
+    for name in ("ICEBERG_S3_WRITER", "ICEBERG_S3_READER", "LAKEKEEPER_S3"):
+        assert re.fullmatch(r"GK[0-9a-f]{24}", env[f"{name}_KEY_ID"])
+        assert re.fullmatch(r"[0-9a-f]{64}", env[f"{name}_SECRET"])
+    assert env["LAKEKEEPER_READER_USER_ID"] == "CHANGE_ME_LAKEKEEPER_READER_USER_ID"
+
+
+def test_lakekeeper_cli_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recipe docker-lakekeeper calls this step with the .env and the domain."""
+    calls: list[tuple[Path, str]] = []
+    monkeypatch.setattr(local_secrets, "ensure_compose_lakekeeper", lambda env, domain: calls.append((env, domain)))
+
+    local_secrets.main(["lakekeeper-compose", "deploy/docker/.env", "example.test"])
+
+    assert calls == [(Path("deploy/docker/.env"), "example.test")]
+
+
 def test_padc_rows_stay_out_of_local_stacks() -> None:
     """Compose and kind get no Secret with scope padc."""
     scoped = {s.secret for s in load_secrets() if s.scope == "padc"}
