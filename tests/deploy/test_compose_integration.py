@@ -83,11 +83,14 @@ def test_every_pad_d_image_is_pinned() -> None:
     assert {name: image for name, image in images.items() if not DIGEST.search(image)} == {}
 
 
-def test_gravitee_routers_run_no_middleware() -> None:
+def test_gravitee_routers_run_no_forward_auth() -> None:
     """The gateway validates the JWT itself and the portal is public."""
     routers = gateway_routing()["routers"]
     assert set(routers) == {"gravitee-gateway", "gravitee-portal", "gravitee-portal-api"}
-    assert [name for name, router in routers.items() if "middlewares" in router or "entryPoints" in router] == []
+    assert {name: router["middlewares"] for name, router in routers.items()} == {
+        name: ["no-encoded-slash"] for name in routers
+    }
+    assert [name for name, router in routers.items() if "entryPoints" in router] == []
 
 
 def test_gravitee_hosts_are_gateway_and_portal() -> None:

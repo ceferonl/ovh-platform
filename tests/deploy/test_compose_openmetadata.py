@@ -157,9 +157,9 @@ def test_om_routers_and_middlewares() -> None:
     """The API paths skip the login rewrite, and the callback router reaches oauth2-proxy."""
     routers = routing(ROUTING_FILE)["routers"]
     assert routers["oauth2-proxy-openmetadata"]["service"] == "oauth2-proxy"
-    assert "middlewares" not in routers["oauth2-proxy-openmetadata"]
-    assert routers["openmetadata"]["middlewares"] == ["zitadel-errors", "zitadel-auth"]
-    assert routers["openmetadata-api"]["middlewares"] == ["zitadel-auth"]
+    assert routers["oauth2-proxy-openmetadata"]["middlewares"] == ["no-encoded-slash"]
+    assert routers["openmetadata"]["middlewares"] == ["no-encoded-slash", "zitadel-errors", "zitadel-auth"]
+    assert routers["openmetadata-api"]["middlewares"] == ["no-encoded-slash", "zitadel-auth"]
     assert all(f"Host(`openmetadata.{DOMAIN}`)" in router["rule"] for router in routers.values())
     assert len(routers["openmetadata-api"]["rule"]) > len(routers["openmetadata"]["rule"])
     assert len(routers["oauth2-proxy-openmetadata"]["rule"]) > len(routers["openmetadata"]["rule"])

@@ -92,10 +92,17 @@ services:
   # The HTTPS issuer, as Traefik is in the SRDP stack.
   tls-proxy:
     <<: *hardened
-    image: traefik:v3.6.2@sha256:aaf0f6185419a50c74651448c1a5bf4606bd2d2ddb7b8749eed505d55bf8b8ea
+    image: traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
     user: "0:0"
     command:
       - --entrypoints.https.address=:18443
+      - --entrypoints.https.http.encodedCharacters.allowEncodedSlash=false
+      - --entrypoints.https.http.encodedCharacters.allowEncodedBackSlash=false
+      - --entrypoints.https.http.encodedCharacters.allowEncodedNullCharacter=false
+      - --entrypoints.https.http.encodedCharacters.allowEncodedSemicolon=false
+      - --entrypoints.https.http.encodedCharacters.allowEncodedPercent=false
+      - --entrypoints.https.http.encodedCharacters.allowEncodedQuestionMark=false
+      - --entrypoints.https.http.encodedCharacters.allowEncodedHash=false
       - --providers.file.filename=/etc/traefik/dynamic.yml
       - --ping=true
     configs:
