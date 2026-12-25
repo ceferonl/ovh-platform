@@ -385,6 +385,7 @@ def test_stack_sees_only_own_eso_token(padd_sandbox: Sandbox, recipe: str, stack
 
 STUB_KUBECTL = """echo "kubectl $*" >> "$LOG"
 case "$*" in
+  *"apply -f -"*) cat > /dev/null;;
   *"exec padd-kafka-slot"*) [ -n "$SLOT_FAIL" ] && exit 1;;
   *"get helmreleases"*) printf 'flux-system helm-controller\\nexternal-secrets eso\\nintegration demo\\n';;
   *"get namespace"*) [ -n "$NS_FAIL" ] && exit 1;;

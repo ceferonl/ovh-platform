@@ -115,12 +115,12 @@ def _poll_until_token_page(page: Page, api_host: str) -> TokenPage:
     raise StepFailedError(_stuck(page))
 
 
-def login_with_entra(context: BrowserContext, settings: EntraCheckSettings, user: EntraUser) -> TokenPage:
+def login_with_entra(context: BrowserContext, domain: str, user: EntraUser) -> TokenPage:
     """Sign out, log in through the Microsoft button and read the `/token` page.
 
     Args:
         context: The browser context.
-        settings: The check settings.
+        domain: Base domain of the stack.
         user: The Entra account.
 
     Returns:
@@ -129,13 +129,13 @@ def login_with_entra(context: BrowserContext, settings: EntraCheckSettings, user
     Raises:
         StepFailedError: A page did not show or the first login is not done. The reason names host and title only.
     """
-    api_host = f"api.{settings.domain}"
+    api_host = f"api.{domain}"
     page = None
     try:
         page = context.new_page()
         page.set_default_timeout(PAGE_TIMEOUT_MS)
-        page.goto(f"{settings.api_url}/oauth2/sign_out")
-        page.goto(f"{settings.api_url}{TOKEN_PATH}")
+        page.goto(f"https://{api_host}/oauth2/sign_out")
+        page.goto(f"https://{api_host}{TOKEN_PATH}")
         page.get_by_role("button", name=MICROSOFT_BUTTON_NAME).click()
         page.fill(MS_USER_FIELD, user.user)
         page.click(MS_PRIMARY_BUTTON)
@@ -209,7 +209,7 @@ def main() -> int:
                 Check(STEP_ROLE, lambda token: check_role(token, settings.project_id)),
                 Check(STEP_CATALOG, catalog_check(http, settings.api_url)),
             ]
-            results = run_steps(lambda: login_with_entra(context, settings, user), user.user, checks)
+            results = run_steps(lambda: login_with_entra(context, settings.domain, user), user.user, checks)
         finally:
             browser.close()
     code = exit_code(results)
