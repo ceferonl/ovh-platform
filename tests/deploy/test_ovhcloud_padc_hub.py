@@ -773,13 +773,16 @@ def test_atlantis_mesh_needs_key_message() -> None:
 
 
 def test_probe_closes_direct_path_first() -> None:
-    """A direct curl without the proxy must fail before the control dial, so break-glass is proven closed."""
+    """The probe runs the direct check, without the proxy, before the control dial."""
     shown = run_just("--show", "_padc-mesh-probe-checks")
     direct = [line for line in shown.splitlines() if "--noproxy" in line and "/version" in line]
     assert len(direct) == 1
     assert "--socks5" not in direct[0]
     assert shown.index(direct[0]) < shown.index('dial "$api_host" 443')
     assert "API reachable without the mesh: break-glass still open" in shown
+    lines = [line.strip() for line in shown.splitlines()]
+    assert lines.count("check_direct") == 1
+    assert lines.index("status=0") < lines.index("check_direct") < lines.index("check_control")
 
 
 def test_probe_checks_router_routes_in_status() -> None:
