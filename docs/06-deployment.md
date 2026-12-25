@@ -2028,8 +2028,11 @@ Dev pins chart `0.1.0-rc.9`, whose image reads `OPENMETADATA_SENSOR_AUTOSTART` a
 The image of chart `0.1.0-rc.7` ignores that setting, so its sensor can cause this block before the setup.
 
 The upgrade from chart `0.1.0-rc.5` renames the code location and therefore the sensor.
+Run `just padc-openmetadata-setup dev` again after that upgrade.
+
 The upgrade from chart `0.1.0-rc.7` to `0.1.0-rc.9` renames the sensor to `openmetadata_sensor`.
-Run `just padc-openmetadata-setup dev` again after each of these upgrades, because the new sensor starts stopped.
+The new sensor starts stopped, so run `just padc-openmetadata-setup dev` again after that upgrade.
+First follow [Upgrade to the new Dagster names](#upgrade-to-the-new-dagster-names).
 
 ### Log in
 
