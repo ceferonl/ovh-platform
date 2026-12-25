@@ -19,6 +19,8 @@ spec:
         - name: gravitee-setup
           image: {{ include "integration.image" (list . "gravitee-setup") }}
           {{- include "integration.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.graviteeSetup.resources | nindent 12 }}
           env:
             - name: GRAVITEE_MANAGEMENT_URL
               value: {{ required "set graviteeSetup.managementUrl" .Values.graviteeSetup.managementUrl | quote }}

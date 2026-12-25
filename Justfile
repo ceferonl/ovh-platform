@@ -2002,6 +2002,9 @@ padd-netcheck env:
 	  containers:
 	    - name: netcheck
 	      image: {{padd_netcheck_image}}
+	      resources:
+	        requests: {cpu: 10m, memory: 32Mi}
+	        limits: {cpu: 200m, memory: 128Mi}
 	      command: ["sleep", "900"]
 	      envFrom:
 	        - secretRef:
@@ -2246,6 +2249,9 @@ padd-kafka-down env:
 	  containers:
 	    - name: slot
 	      image: {{padd_netcheck_image}}
+	      resources:
+	        requests: {cpu: 10m, memory: 32Mi}
+	        limits: {cpu: 200m, memory: 128Mi}
 	      command: ["sleep", "600"]
 	      env:
 	        - {name: PGHOST, valueFrom: {secretKeyRef: {name: integration-db, key: PGHOST}}}
@@ -3760,6 +3766,77 @@ kafka-profile-spike-access-check:
 			python access_check_mtls.py
 	}
 	check 2>&1 | mask | tee "$log"
+
+# Recovery test (#383): build the platform on a temporary cluster in GRA11 of srdp-hhs-demo, fill it and check it. It costs money until restore-test-down. With stop_after=network it stops after the check of the cluster network. A second call goes on where the first stopped.
+restore-test-up version stop_after="":
+	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py up {{quote(version)}} {{quote(stop_after)}}
+
+# Recovery test (#383): stop the schedules and sensors of Dagster, make a backup in the backup bucket and in ~/.config/platform/restore-test, and start them again. After a failure, a second call makes the whole backup again.
+restore-test-backup:
+	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py backup
+
+# Recovery test (#383): change data after the backup, then DESTROY the test cluster and its data bucket. It refuses without a usable backup. After a restore it only destroys, and keeps the data and the time of the first loss.
+restore-test-lose:
+	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py lose
+
+# Recovery test (#383): build a new cluster and restore the platform from the backup. It costs money until restore-test-lose or restore-test-down. With mode=omit-zitadel-secrets it leaves out the Secrets that Zitadel makes, and records what fails. After a failure, run restore-test-lose first.
+restore-test-restore mode="full":
+	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py restore {{quote(mode)}}
+
+# Recovery test (#383): compare the restored platform with the backup, start the schedules, run the HR chain, check the OEAPI and the login, and write the report to ~/.config/platform/restore-test-logs/<run ID>/. After a failure, a second call goes on after the comparison.
+restore-test-check:
+	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py check
+
+# Recovery test (#383): remove everything of the run, from every phase, and check with the API that nothing is left. The client and the state directory stay when a step failed, so that a second call can finish.
+restore-test-down:
+	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py down
+
+# Recovery test (#383): start a restore-test recipe in its own user unit, outside the session. Each run keeps its own log, end time and exit code.
+[positional-arguments]
+_restore-test-bg recipe *args:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	recipe=$1; shift
+	case "$recipe" in restore-test-up|restore-test-backup|restore-test-lose|restore-test-restore|restore-test-check|restore-test-down) ;; *) echo "_restore-test-bg: '$recipe' is not a restore-test recipe" >&2; exit 1;; esac
+	logs="$HOME/.config/platform/restore-test-logs"
+	mkdir -p "$logs" && chmod 700 "$logs"
+	# A unit that died without an exit code does not block a new start.
+	if [ -f "$logs/$recipe.current" ] && systemctl --user --quiet is-active "$(cat "$logs/$recipe.current").service"; then echo "$recipe is still running" >&2; exit 1; fi
+	run="$recipe-$(date +%s)"
+	# The unit does not inherit the environment of this shell.
+	systemd-run --user --collect --unit="$run" --setenv=PATH="$PATH" --setenv=HOME="$HOME" -p WorkingDirectory="$PWD" \
+		bash -c 'umask 077; base=$1; shift; rc=0; just "$@" > "$base.log" 2>&1 || rc=$?; date +%s > "$base.end"; echo "$rc" > "$base.rc.tmp"; mv "$base.rc.tmp" "$base.rc"' bash "$logs/$run" "$recipe" "$@"
+	echo "$run" > "$logs/$recipe.current"
+	echo "started $run, wait with: just _restore-test-wait $recipe"
+
+# Recovery test (#383): wait for a recipe started by _restore-test-bg. Exit 75 while it runs, else its exit code.
+[positional-arguments]
+_restore-test-wait recipe timeout="540":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	recipe=$1; timeout=$2
+	[[ "$recipe" =~ ^restore-test-(up|backup|lose|restore|check|down)$ ]] || { echo "bad recipe '$recipe'" >&2; exit 1; }
+	[[ "$timeout" =~ ^[0-9]+$ ]] || { echo "bad timeout '$timeout'" >&2; exit 1; }
+	logs="$HOME/.config/platform/restore-test-logs"
+	[ -f "$logs/$recipe.current" ] || { echo "not started" >&2; exit 1; }
+	run=$(cat "$logs/$recipe.current")
+	waited=0
+	while [ ! -f "$logs/$run.rc" ] && [ "$waited" -lt "$timeout" ]; do
+		if ! systemctl --user --quiet is-active "$run.service"; then
+			# The exit code comes just before the unit ends.
+			sleep 1
+			[ ! -f "$logs/$run.rc" ] || break
+			tail -n 40 "$logs/$run.log" 2>/dev/null || true
+			echo "$run stopped without an exit code" >&2
+			exit 1
+		fi
+		sleep 1; waited=$((waited + 1))
+	done
+	if [ ! -f "$logs/$run.rc" ]; then echo "still running after $timeout s"; exit 75; fi
+	tail -n 40 "$logs/$run.log" 2>/dev/null || true
+	echo "duration: $(( $(cat "$logs/$run.end") - ${run##*-} )) s"
+	exit "$(cat "$logs/$run.rc")"
 
 # Netwerkproef (#274): compare dev with the baseline; exit 1 when a line differs or more srdp pods fail
 netproef-watch:
