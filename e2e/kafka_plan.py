@@ -2,12 +2,13 @@
 
 import re
 from collections.abc import Mapping, Sequence
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from install_plan import READY, Condition, parse_answer, text_table
 from platform_plan import PlatformCheckError, PlatformScene
-from pydantic import BaseModel, ConfigDict, Field, RootModel
-from recipe_log import RecipeRun, TargetRun, plain_text
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
+from recipe_log import RecipeRun, plain_text
 from recording_plan import local_page
 
 MANAGED_STAGES = ("cluster", "change", "flow", "upgrade", "count")
@@ -36,12 +37,15 @@ KAFKA_BLOCK = re.compile(
     r'^  ~ resource "ovh_cloud_project_database" "kafka" \{$(.*?)^    \}$', re.MULTILINE | re.DOTALL
 )
 VERSION_LINE = re.compile(r'^ +~ version += "([\d.]+)" -> "([\d.]+)"$', re.MULTILINE)
-STAMP = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ "
+# The recipes write their moments in whole seconds, rounded down.
+LOG_RESOLUTION = timedelta(seconds=1)
+MOMENT = r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)"
+PRODUCER_STOP = re.compile(rf"^producer stops at {MOMENT}$", re.MULTILINE)
 FAULT_STARTS = {
-    "broker": re.compile(rf"{STAMP}delete pod (\S+)$", re.MULTILINE),
-    "node": re.compile(rf"{STAMP}hard reboot of node .+ with broker pod (\S+)$", re.MULTILINE),
+    "broker": re.compile(rf"^{MOMENT} delete pod (\S+)$", re.MULTILINE),
+    "node": re.compile(rf"^{MOMENT} hard reboot of node .+ with broker pod (\S+)$", re.MULTILINE),
 }
-FAULT_END = re.compile(rf"{STAMP}pod (\S+) Ready after (\d+) s$", re.MULTILINE)
+FAULT_END = re.compile(rf"^{MOMENT} pod (\S+) Ready after (\d+) s$", re.MULTILINE)
 
 KAFKA_TEXT = "Kafka is een doorgeefluik voor berichten tussen programma's."
 SYNTHETIC_TEXT = "Alle gegevens in deze video zijn verzonnen."
@@ -156,11 +160,21 @@ class ProbeResult(BaseModel, frozen=True):
 
 
 class Fault(BaseModel, frozen=True):
-    """The broker that a fault hit, and the seconds until it was ready again."""
+    """The broker that a fault hit, and the seconds until it was ready again. Both moments are rounded down."""
 
     pod: str
     broker: str
     seconds: int
+    started_at: AwareDatetime
+    ready_at: AwareDatetime
+
+
+class Outage(BaseModel, frozen=True):
+    """Which brokers were ready, and the moments just before the question and just after the answer."""
+
+    states: dict[str, bool]
+    asked_at: AwareDatetime
+    answered_at: AwareDatetime
 
 
 class _Employee(BaseModel):
@@ -401,10 +415,32 @@ def parse_fault(log: str, kind: str) -> Fault:
     """
     text = plain_text(log)
     start, end = FAULT_STARTS[kind].search(text), FAULT_END.search(text)
-    if start is None or end is None or start[1] != end[1] or start[1] not in BROKER_PODS:
+    if start is None or end is None or start[2] != end[2] or start[2] not in BROKER_PODS:
         msg = f"the log of kafka-profile-spike-fault has no complete {kind} fault"
         raise PlatformCheckError(msg)
-    return Fault(pod=start[1], broker=BROKER_PODS[start[1]], seconds=int(end[2]))
+    return Fault(
+        pod=start[2],
+        broker=BROKER_PODS[start[2]],
+        seconds=int(end[3]),
+        started_at=datetime.fromisoformat(start[1]),
+        ready_at=datetime.fromisoformat(end[1]),
+    )
+
+
+def check_outage(outage: Outage, fault: Fault) -> None:
+    """Check that the broker of a fault was seen as not ready during that fault.
+
+    Args:
+        outage: The first answer in which a broker was not ready.
+        fault: The fault.
+
+    Raises:
+        PlatformCheckError: The broker was ready, or the question or the answer can lie outside the fault.
+    """
+    during = fault.started_at + LOG_RESOLUTION <= outage.asked_at and outage.answered_at <= fault.ready_at
+    if outage.states[fault.broker] or not during:
+        msg = f"broker {fault.broker} was not seen as down during the fault"
+        raise PlatformCheckError(msg)
 
 
 def parse_probe(log: str) -> ProbeResult:
@@ -459,17 +495,37 @@ def probe_table(result: ProbeResult) -> str:
     )
 
 
-def check_probe_covers(probe: TargetRun, change: RecipeRun) -> None:
-    """Check that a probe started before a change and stopped after it.
+def producer_stop(log: str) -> datetime:
+    """Read the moment just before the producer of the probe got its stop signal.
 
     Args:
-        probe: Log of `just kafka-spike-run probe-stop`. It has the run ID of its `probe-start`.
-        change: Result of the upgrade or the fault.
+        log: Log of `just kafka-spike-run probe-stop`.
+
+    Returns:
+        The moment, rounded down to a whole second.
+
+    Raises:
+        PlatformCheckError: The log has no such moment.
+    """
+    found = PRODUCER_STOP.search(plain_text(log))
+    if found is None:
+        msg = "the log of probe-stop does not say when the producer stopped"
+        raise PlatformCheckError(msg)
+    return datetime.fromisoformat(found[1])
+
+
+def check_probe_covers(running_at: datetime, stopped_at: datetime, change: RecipeRun) -> None:
+    """Check that the probe ran before a change started and after it ended.
+
+    Args:
+        running_at: Moment at which `probe-start` was done.
+        stopped_at: Moment of `producer_stop`.
+        change: Result of the upgrade or the fault, with moments rounded down to a whole second.
 
     Raises:
         PlatformCheckError: The probe started later or stopped earlier.
     """
-    if probe.started_at > change.started_at or probe.written_at <= change.ended_at:
+    if running_at > change.started_at or stopped_at < change.ended_at + LOG_RESOLUTION:
         msg = "the newest probe did not run during the whole change: start it before the change and stop it after"
         raise PlatformCheckError(msg)
 

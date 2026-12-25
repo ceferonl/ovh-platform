@@ -3235,6 +3235,8 @@ kafka-spike-run target:
 	run_probe_stop() {
 		local row_seq
 		echo "run $run, target $target"
+		# demo-record-kafka compares this moment with the end of the upgrade or the fault.
+		echo "producer stops at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 		# produce flushes for up to 30 s after SIGTERM, so send SIGTERM and wait; the 10 s grace of a stop would cut it.
 		step "stop producer" bash -c 'docker kill --signal TERM kafka-spike-probe-produce && timeout 60 docker wait kafka-spike-probe-produce'
 		step "probe_stop" dc exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -c "INSERT INTO probe_stop (run_id) VALUES ('$run')"

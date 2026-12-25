@@ -11,11 +11,13 @@ from kafka_plan import (
     MANAGED_SCENES,
     STRIMZI_SCENES,
     Fault,
+    Outage,
     ProbeResult,
     broker_table,
     change_event,
     check_counter,
     check_no_loss,
+    check_outage,
     check_probe_covers,
     check_ready,
     counter_lines,
@@ -26,6 +28,7 @@ from kafka_plan import (
     parse_probe,
     pod_states,
     probe_table,
+    producer_stop,
     service_version,
     step_block,
     strimzi_version,
@@ -33,7 +36,7 @@ from kafka_plan import (
     version_change,
 )
 from platform_plan import PlatformCheckError, PlatformScene
-from recipe_log import RecipeRun, TargetRun
+from recipe_log import RecipeRun
 from recording_plan import SEGMENT_TAIL_SECONDS
 from subtitles import MAX_CUE_SECONDS, MAX_LINE_CHARS, MAX_LINES, cue_seconds, hold_seconds, wrap_cue
 
@@ -133,26 +136,42 @@ def test_probe_table_has_dutch_labels() -> None:
     ]
 
 
-def _change(minutes_long: int = 24) -> RecipeRun:
-    return RecipeRun(log="", started_at=START, ended_at=START + timedelta(minutes=minutes_long))
+def test_producer_stop_is_read() -> None:
+    log = f"run {RUN_ID}, target probe-stop\nproducer stops at 2027-01-15T08:00:00Z\nOK stop producer\n"
+
+    assert producer_stop(log) == START
 
 
-def _probe_run(started: int, written: int) -> TargetRun:
-    moments = {"started_at": START + timedelta(minutes=started), "written_at": START + timedelta(minutes=written)}
-    return TargetRun(run_id=RUN_ID, log="", **moments)
+def test_log_without_producer_stop_is_refused() -> None:
+    """The end of the log says nothing: the recipe sleeps after it stopped the producer."""
+    with pytest.raises(PlatformCheckError, match="when the producer stopped"):
+        producer_stop(f"OK stop producer\nprobe: {PROBE}\n")
 
 
-def test_probe_around_the_change_passes() -> None:
-    check_probe_covers(_probe_run(-3, 26), _change())
+FAULT_SECONDS = 40
 
 
 @pytest.mark.parametrize(
-    ("started", "written"), [(-60, -30), (-3, 20), (1, 26)], ids=["old", "stopped-early", "started-late"]
+    ("running", "stopped", "covers"),
+    [
+        (-180, FAULT_SECONDS + 1, True),
+        (0, FAULT_SECONDS + 1, True),
+        (0.5, FAULT_SECONDS + 1, False),
+        (-180, FAULT_SECONDS, False),
+        (-180, 0, False),
+    ],
+    ids=["around", "just-in-time", "started-late", "same-second", "stopped-at-the-start"],
 )
-def test_probe_must_cover_the_change(started: int, written: int) -> None:
-    """A probe that did not run during the whole change says nothing about it."""
-    with pytest.raises(PlatformCheckError, match="did not run during the whole change"):
-        check_probe_covers(_probe_run(started, written), _change())
+def test_probe_must_cover_the_change(running: float, stopped: float, covers: bool) -> None:  # noqa: FBT001
+    """The producer runs before the change starts, and stops in a later second than the change ends."""
+    change = RecipeRun(log="", started_at=START, ended_at=START + timedelta(seconds=FAULT_SECONDS))
+    moments = START + timedelta(seconds=running), START + timedelta(seconds=stopped)
+
+    if covers:
+        check_probe_covers(*moments, change)
+    else:
+        with pytest.raises(PlatformCheckError, match="did not run during the whole change"):
+            check_probe_covers(*moments, change)
 
 
 LOCAL_LOG = (
@@ -278,6 +297,13 @@ BROKER_LOG = (
     "2027-01-15T08:00:37Z pod srdp-kafka-brokers-0 Ready after 36 s\n"
     "2027-01-15T08:00:37Z Kafka srdp-kafka Ready\n"
 )
+BROKER_FAULT = Fault(
+    pod="srdp-kafka-brokers-0",
+    broker="0",
+    seconds=36,
+    started_at=START + timedelta(seconds=1),
+    ready_at=START + timedelta(seconds=37),
+)
 NODE_LOG = (
     f"2027-01-15T08:10:01Z hard reboot of node pool-{ADDRESS} with broker pod srdp-kafka-brokers-1\n"
     "2027-01-15T08:10:44Z pod srdp-kafka-brokers-1 not Ready\n"
@@ -289,8 +315,18 @@ NODE_LOG = (
 @pytest.mark.parametrize(
     ("log", "kind", "fault"),
     [
-        (BROKER_LOG, "broker", Fault(pod="srdp-kafka-brokers-0", broker="0", seconds=36)),
-        (NODE_LOG, "node", Fault(pod="srdp-kafka-brokers-1", broker="1", seconds=75)),
+        (BROKER_LOG, "broker", BROKER_FAULT),
+        (
+            NODE_LOG,
+            "node",
+            Fault(
+                pod="srdp-kafka-brokers-1",
+                broker="1",
+                seconds=75,
+                started_at=START + timedelta(minutes=10, seconds=1),
+                ready_at=START + timedelta(minutes=11, seconds=16),
+            ),
+        ),
     ],
     ids=["broker", "node"],
 )
@@ -314,6 +350,29 @@ def test_other_fault_is_refused(log: str, kind: str) -> None:
         parse_fault(log, kind)
 
     assert ADDRESS not in str(caught.value)
+
+
+def _outage(asked: float, answered: float, broker: str = "0") -> Outage:
+    states = {number: number != broker for number in ("0", "1", "2")}
+    return Outage(
+        states=states, asked_at=START + timedelta(seconds=asked), answered_at=START + timedelta(seconds=answered)
+    )
+
+
+@pytest.mark.parametrize("moments", [(2, 3), (10, 11), (35, 37)], ids=["first", "middle", "last"])
+def test_outage_during_the_fault_passes(moments: tuple[float, float]) -> None:
+    check_outage(_outage(*moments), BROKER_FAULT)
+
+
+@pytest.mark.parametrize(
+    "outage",
+    [_outage(-5, -4), _outage(-1, 5), _outage(1.9, 2.5), _outage(36, 37.5), _outage(60, 61), _outage(10, 11, "1")],
+    ids=["before", "asked-before", "same-second", "answered-after", "after", "other-broker"],
+)
+def test_other_outage_is_refused(outage: Outage) -> None:
+    """The log has whole seconds, so a moment in the first second can be from before the fault."""
+    with pytest.raises(PlatformCheckError, match="broker 0"):
+        check_outage(outage, BROKER_FAULT)
 
 
 def _pod(number: int, ready: str | None = "True") -> dict[str, object]:

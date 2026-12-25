@@ -10,7 +10,7 @@ import tempfile
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import quote
@@ -198,6 +198,10 @@ class SystemClock:
     def monotonic(self) -> float:
         """Return a monotonic time in seconds."""
         return time.monotonic()
+
+    def now(self) -> datetime:
+        """Return the current moment in UTC."""
+        return datetime.now(tz=UTC)
 
 
 class Segment(BaseModel):

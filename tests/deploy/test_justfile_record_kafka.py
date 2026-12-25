@@ -4,9 +4,11 @@
 import os
 import shutil
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from kafka_plan import producer_stop
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 JUST = shutil.which("just")
@@ -29,13 +31,19 @@ def home(tmp_path: Path) -> Path:
     return tmp_path / "home"
 
 
+def write_stub(home: Path, tool: str, body: str) -> Path:
+    """Write a shell script that stands in for a tool."""
+    path = home.parent / "bin" / tool
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+    return path
+
+
 def run_recipe(home: Path, tool: str, stub: str, *args: str) -> subprocess.CompletedProcess[str]:
     """Run a recipe in the repo root with one stub tool and the fake home."""
     assert JUST is not None
-    path = home.parent / "bin" / tool
-    path.parent.mkdir()
-    path.write_text(f"#!/bin/sh\n{stub}\n")
-    path.chmod(0o755)
+    path = write_stub(home, tool, stub)
     env = {
         **os.environ,
         "HOME": str(home),
@@ -91,3 +99,27 @@ def test_recorder_gets_variant_and_stage(home: Path, args: str) -> None:
         f"{prefix} playwright install chromium",
         f"{prefix} python e2e/record_kafka.py {args}",
     ]
+
+
+PROBE_STOP_DOCKER = """case "$*" in
+  "kill --signal TERM kafka-spike-probe-produce") /bin/sleep 1.1; date -u +%Y-%m-%dT%H:%M:%SZ > "$HOME/killed" ;;
+esac
+"""
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
+def test_probe_stop_logs_the_producer_stop(home: Path) -> None:
+    """The log has the moment just before the producer gets its signal, in the form that the recorder reads."""
+    folder = home / ".config/platform"
+    (folder / "kafka-spike/spike.env").touch()
+    logs = folder / "kafka-spike-logs"
+    logs.mkdir()
+    (logs / "probe.run").write_text("20270115080000\n")
+    write_stub(home, "sleep", "exit 0")
+
+    before = datetime.now(tz=UTC).replace(microsecond=0)
+    run_recipe(home, "docker", PROBE_STOP_DOCKER, "kafka-spike-run", "probe-stop")
+
+    log = (logs / "run-probe-stop-20270115080000.log").read_text()
+    assert log.index("producer stops at ") < log.index("OK stop producer")
+    assert before <= producer_stop(log) < datetime.fromisoformat((home / "killed").read_text().strip())

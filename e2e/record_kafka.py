@@ -7,8 +7,10 @@ import argparse
 import logging
 import sys
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from functools import partial
 from pathlib import Path
+from typing import Protocol
 
 from film import FilmSegment
 from install_plan import cut_scene
@@ -20,10 +22,12 @@ from kafka_plan import (
     STRIMZI_HEADING,
     STRIMZI_SCENES,
     Fault,
+    Outage,
     broker_table,
     change_event,
     check_counter,
     check_no_loss,
+    check_outage,
     check_probe_covers,
     check_ready,
     counter_lines,
@@ -36,6 +40,7 @@ from kafka_plan import (
     parse_probe,
     pod_states,
     probe_table,
+    producer_stop,
     service_version,
     strimzi_closing_page,
     strimzi_version,
@@ -45,7 +50,7 @@ from kafka_plan import (
 )
 from platform_plan import PlatformCheckError, PlatformScene
 from pydantic import Field
-from recipe_log import RecipeRun, check_fresh, has_result, read_newest_run, read_recipe_run
+from recipe_log import RecipeRun, check_fresh, has_result, read_newest_run, read_recipe_run, read_target_run
 from record import SystemClock
 from record_platform import Stage, browser_context
 from recording_plan import RECORDING_LIMIT_SECONDS, title_page
@@ -111,6 +116,14 @@ class KafkaSettings(StageSettings):
         return self.platform_dir / "kafka-profile-spike"
 
 
+class WallClock(Clock, Protocol):
+    """A clock that also knows the current moment."""
+
+    def now(self) -> datetime:
+        """Return the current moment, timezone-aware."""
+        ...
+
+
 def _guest(studio: Studio) -> Stage:
     return open_stage(studio, browser_context(studio.browser))
 
@@ -142,7 +155,8 @@ class Spike:
     def count(self, stage: Stage, scene: PlatformScene, change: RecipeRun) -> list[FilmSegment]:
         """Film the counts of the probe that ran during a change."""
         probe = read_newest_run(self.logs, "probe-stop")
-        check_probe_covers(probe, change)
+        running_at = read_target_run(self.logs, "probe-start", probe.run_id).written_at
+        check_probe_covers(running_at, producer_stop(probe.log), change)
         result = parse_probe(probe.log)
         check = check_no_loss(result)
         return film_terminal(stage, scene, (PROBE_COMMAND, probe_table(result)), f"{scene.key}: {check}")
@@ -231,7 +245,7 @@ class ManagedFilm:
 class StrimziFilm:
     """Films each stage of the Kafka with Strimzi."""
 
-    def __init__(self, spike: Spike, command: Command, clock: Clock, kubeconfig: Path) -> None:
+    def __init__(self, spike: Spike, command: Command, clock: WallClock, kubeconfig: Path) -> None:
         """Store the shared part, the function that runs a program, the clock and the kubeconfig."""
         self._spike = spike
         self._command = command
@@ -259,20 +273,19 @@ class StrimziFilm:
             The function that films the outage and the time until the broker was back.
 
         Raises:
-            PlatformCheckError: The recipe ended before an outage was seen, takes too long, or hit another broker.
+            PlatformCheckError: The recipe ended before an outage was seen or takes too long, or the outage has
+                another cause.
             RecipeRunError: The recipe failed.
         """
         deadline = self._clock.monotonic() + FAULT_LIMIT_MINUTES * SECONDS_PER_MINUTE
-        states = self._outage(deadline)
+        outage = self._outage(deadline)
         logger.info("A broker is not ready. The stage now waits for the end of %s.", FAULT_RECIPE)
         while not has_result(self._spike.logs, FAULT_RECIPE):
             self._check_deadline(deadline)
             self._clock.sleep(END_POLL_SECONDS)
         fault = parse_fault(read_recipe_run(self._spike.logs, FAULT_RECIPE).log, kind)
-        if states[fault.broker]:
-            msg = f"the fault hit broker {fault.broker}, and another broker was not ready"
-            raise PlatformCheckError(msg)
-        return partial(self._film_fault, kind, fault, broker_table(states, self._version()))
+        check_outage(outage, fault)
+        return partial(self._film_fault, kind, fault, broker_table(outage.states, self._version()))
 
     def count(self, kind: str, studio: Studio) -> list[FilmSegment]:
         """Film the counts of the probe during a fault, and the closing page after the last fault."""
@@ -295,23 +308,23 @@ class StrimziFilm:
             *film_terminal(stage, back, result, f"{kind}: broker {fault.broker} was back after {fault.seconds} s"),
         ]
 
-    def _outage(self, deadline: float) -> dict[str, bool]:
-        """Poll the brokers until one is not ready. A call that fails is repeated."""
-        while True:
-            ended = has_result(self._spike.logs, FAULT_RECIPE)
-            failure: RuntimeError | None = None
+    def _outage(self, deadline: float) -> Outage:
+        """Poll the brokers until one is not ready, as long as the recipe runs. A call that fails is repeated."""
+        failure: RuntimeError | None = None
+        while not has_result(self._spike.logs, FAULT_RECIPE):
+            self._check_deadline(deadline)
+            asked_at = self._clock.now()
             try:
                 states = self._brokers()
             except RuntimeError as err:
                 failure = err
             else:
+                failure = None
                 if not all(states.values()):
-                    return states
-            if ended:
-                msg = f"{FAULT_RECIPE} ended before a broker was seen as not ready"
-                raise PlatformCheckError(msg) from failure
-            self._check_deadline(deadline)
+                    return Outage(states=states, asked_at=asked_at, answered_at=self._clock.now())
             self._clock.sleep(OUTAGE_POLL_SECONDS)
+        msg = f"{FAULT_RECIPE} ended before a broker was seen as not ready"
+        raise PlatformCheckError(msg) from failure
 
     def _check_deadline(self, deadline: float) -> None:
         if self._clock.monotonic() >= deadline:

@@ -95,15 +95,38 @@ def read_recipe_run(folder: Path, recipe: str) -> RecipeRun:
     return RecipeRun(log=_read(folder, f"{recipe}.log"), started_at=started_at, ended_at=ended_at)
 
 
+def read_target_run(folder: Path, target: str, run_id: str) -> TargetRun:
+    """Read the log of one run of `just kafka-spike-run`.
+
+    Args:
+        folder: Folder with the files `run-<target>-<run ID>.log`.
+        target: Name of the target, such as `local`.
+        run_id: ID of the run.
+
+    Returns:
+        The log and its moments.
+
+    Raises:
+        RecipeRunError: The run has no log.
+    """
+    name = f"run-{target}-{run_id}.log"
+    return TargetRun(
+        run_id=run_id,
+        log=_read(folder, name),
+        started_at=datetime.strptime(run_id, RUN_ID_FORMAT).replace(tzinfo=UTC),
+        written_at=datetime.fromtimestamp((folder / name).stat().st_mtime, tz=UTC),
+    )
+
+
 def read_newest_run(folder: Path, target: str) -> TargetRun:
-    """Read the newest log of a target of `just kafka-spike-run`.
+    """Read the log with the highest run ID of a target of `just kafka-spike-run`.
 
     Args:
         folder: Folder with the files `run-<target>-<run ID>.log`.
         target: Name of the target, such as `local`.
 
     Returns:
-        The log with the highest run ID.
+        The log and its moments.
 
     Raises:
         RecipeRunError: The target has no log.
@@ -113,14 +136,7 @@ def read_newest_run(folder: Path, target: str) -> TargetRun:
     if not paths:
         msg = f"{folder} has no log {prefix}<run ID>.log"
         raise RecipeRunError(msg)
-    path = paths[-1]
-    run_id = path.stem.removeprefix(prefix)
-    return TargetRun(
-        run_id=run_id,
-        log=path.read_text(encoding="utf-8"),
-        started_at=datetime.strptime(run_id, RUN_ID_FORMAT).replace(tzinfo=UTC),
-        written_at=datetime.fromtimestamp(path.stat().st_mtime, tz=UTC),
-    )
+    return read_target_run(folder, target, paths[-1].stem.removeprefix(prefix))
 
 
 def check_fresh(name: str, started_at: datetime, recording_start: datetime) -> None:

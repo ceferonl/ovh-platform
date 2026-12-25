@@ -493,7 +493,7 @@ Na de afbraak zijn `cluster`, `flow` en `upgrade` niet meer te filmen.
 | Teller | De tweede meting ligt hoger dan de eerste, met minstens vier seconden ertussen. |
 | Upgrade | Het recept startte na het begin van de opname en eindigde met exitcode 0. Beide versies komen uit het plan van OpenTofu, en de duur uit `.start` en `.end`. |
 | Na de upgrade | De API geeft de nieuwe versie uit het plan, en drie nodes hebben de status `READY`. |
-| Telling | Er is minstens één bericht verstuurd, en geen bericht is verloren, dubbel of mislukt. De testprogramma's startten vóór de upgrade, en de log van `probe-stop` is van na de upgrade. |
+| Telling | Er is minstens één bericht verstuurd, en geen bericht is verloren, dubbel of mislukt. `probe-start` was klaar vóór de upgrade, en `probe-stop` stopte het testprogramma pas erna. |
 
 De API geeft de versie per dienst en niet per node, dus de tabel herhaalt die versie op elke regel.
 
@@ -547,6 +547,9 @@ Installeer daarnaast `kubectl` en `helm`.
    just demo-record-kafka strimzi flow
    ```
 
+   Wacht na elke `probe-start` een halve minuut voordat je een storing start.
+   Het testprogramma installeert namelijk eerst zijn pakketten.
+
 4. Start de eerste storing en meteen daarna de opname.
 
    ```bash
@@ -588,9 +591,60 @@ Installeer daarnaast `kubectl` en `helm`.
 
 Doe stap 8 ook als de opname is mislukt, want het cluster kost geld zolang het bestaat.
 
-Een nieuwe poging of een `retake` van `broker` of `node` vraagt een nieuwe storing.
-Draai dan `probe-start`, de storing met de opname, `probe-stop` en de telling opnieuw.
-Film `broker_count` voordat de tweede storing begint, want die overschrijft de log van de eerste.
+Film elke telling voordat de volgende storing begint, want die overschrijft de log van de vorige.
+
+### Een storing opnieuw filmen
+
+Een nieuwe poging van `broker` of `node` vraagt altijd een nieuwe storing.
+Kijk eerst of de testprogramma's nog lopen.
+Gebruik `retake` alleen bij een stap die al gefilmd is, want de opname weigert het bij een andere stap.
+De voorbeelden gaan over `broker`, en voor `node` zijn de stappen gelijk.
+
+De testprogramma's lopen nog als de stap mislukte en `probe-stop` nog niet is gedraaid.
+Sla `probe-start` dan over, want dat recept weigert een tweede start.
+
+1. Wacht tot de vorige storing voorbij is.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg-wait kafka-profile-spike-fault
+   ```
+
+2. Herhaal alleen de storing met de opname.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-profile-spike-fault broker && just demo-record-kafka strimzi broker
+   ```
+
+3. Stop daarna de testprogramma's en film de telling.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-stop
+   just demo-record-kafka strimzi broker_count
+   ```
+
+De testprogramma's zijn gestopt als `probe-stop` al is gedraaid, bijvoorbeeld omdat de telling al gefilmd is.
+Een nieuwe storing vraagt dan ook een nieuwe telling.
+
+1. Start de testprogramma's en wacht een halve minuut.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-start
+   ```
+
+2. Film de storing opnieuw.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-profile-spike-fault broker && just demo-record-kafka strimzi broker retake
+   ```
+
+3. Stop de testprogramma's en film de telling opnieuw.
+
+   ```bash
+   KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-run probe-stop
+   just demo-record-kafka strimzi broker_count retake
+   ```
+
+   Laat `retake` weg als de telling nog niet gefilmd is.
 
 ### Controles per scène
 
@@ -598,9 +652,9 @@ Film `broker_count` voordat de tweede storing begint, want die overschrijft de l
 |---|---|
 | Brokers | Er zijn precies drie brokers, en elke broker is `Ready`. |
 | Teller | De tweede meting ligt hoger dan de eerste, met minstens vier seconden ertussen. |
-| Storing | Kubernetes meldde tijdens het recept dat de getroffen broker niet gereed was, of dat zijn pod even weg was. |
+| Storing | Kubernetes meldde dat de getroffen broker niet gereed was, of dat zijn pod even weg was. Dat moment ligt in de log tussen de start van de storing en de regel `Ready after`. |
 | Herstel | Het recept startte na het begin van de opname en eindigde met exitcode 0. De log is van de soort storing van deze stap, en noemt dezelfde broker als gereed. |
-| Telling | Er is minstens één bericht verstuurd, en geen bericht is verloren, dubbel of mislukt. De testprogramma's startten vóór de storing, en de log van `probe-stop` is van na het herstel. |
+| Telling | Er is minstens één bericht verstuurd, en geen bericht is verloren, dubbel of mislukt. `probe-start` was klaar vóór de storing, en `probe-stop` stopte het testprogramma pas na het einde van het recept. |
 
 Geen controle toetst de volgende uitspraken uit het beeld en de ondertitels.
 

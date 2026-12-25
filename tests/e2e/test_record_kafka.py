@@ -15,6 +15,7 @@ from kafka_plan import MANAGED_STAGES, STRIMZI_STAGES
 from platform_plan import PlatformCheckError, PlatformScene
 from playwright.sync_api import Browser
 from recipe_log import RecipeRunError
+from record import SystemClock
 from record_kafka import KafkaSettings, ManagedFilm, Spike, StrimziFilm, main, managed_video, strimzi_video
 from record_platform import Stage
 from recording_plan import RecordingMeta
@@ -57,20 +58,25 @@ class Filmed(NamedTuple):
 class FakeClock:
     """Moves on only when something sleeps, and then does the actions that are due."""
 
-    def __init__(self) -> None:
-        """Start at zero without actions."""
-        self.now = 0.0
+    def __init__(self, start: datetime = CHANGE) -> None:
+        """Start at this moment without actions."""
+        self._start = start
+        self.elapsed = 0.0
         self.actions: dict[float, Callable[[], None]] = {}
 
     def sleep(self, seconds: float) -> None:
         """Move the time and do the actions that are due."""
-        self.now += seconds
-        for moment in [moment for moment in self.actions if moment <= self.now]:
+        self.elapsed += seconds
+        for moment in [moment for moment in self.actions if moment <= self.elapsed]:
             self.actions.pop(moment)()
 
     def monotonic(self) -> float:
-        """Return the time."""
-        return self.now
+        """Return the seconds since the start."""
+        return self.elapsed
+
+    def now(self) -> datetime:
+        """Return the moment."""
+        return self._start + timedelta(seconds=self.elapsed)
 
 
 class FakePrograms:
@@ -227,10 +233,10 @@ def test_flow_reads_the_counter_twice(tmp_path: Path, filmed: list[Filmed], stud
     Spike(tmp_path, programs, clock).flow(studio)
 
     assert programs.calls == [["just", "_kafka-spike-probe-seq"]] * 2
-    assert clock.now >= 3
+    assert clock.elapsed >= 3
     [scene] = filmed
     assert scene.key == "flow"
-    assert scene.shown.endswith(f"eerste meting   118\ntweede meting   122   {clock.now:.0f} seconden later")
+    assert scene.shown.endswith(f"eerste meting   118\ntweede meting   122   {clock.elapsed:.0f} seconden later")
 
 
 @pytest.mark.parametrize("answers", [["118", "118"], ["", "1"]], ids=["flat", "empty"])
@@ -278,13 +284,21 @@ def test_other_upgrade_is_not_filmed(
     assert filmed == []
 
 
-AROUND = (CHANGE - timedelta(minutes=3), CHANGE + timedelta(minutes=26))
+def _write_probe(logs: Path, stopped: datetime) -> None:
+    """Write both logs of a probe that ran since a minute before the change. The stop log ends 70 s after the stop."""
+    started = CHANGE - timedelta(minutes=3)
+    _write_run(logs, "probe-start", "started\n", (started, CHANGE - timedelta(minutes=1)))
+    log = f"producer stops at {stopped:%Y-%m-%dT%H:%M:%SZ}\nOK stop producer\n{PROBE_LOG}"
+    _write_run(logs, "probe-stop", log, (started, stopped + timedelta(seconds=70)))
+
+
+AFTER_CHANGE = CHANGE + timedelta(minutes=25)
 
 
 def test_count_ends_the_managed_video(tmp_path: Path, filmed: list[Filmed], studio: Studio) -> None:
     """The counts show with Dutch labels, and the closing page names both versions."""
     _write_recipe(tmp_path, APPLY, APPLY_LOG)
-    _write_run(tmp_path, "probe-stop", PROBE_LOG, AROUND)
+    _write_probe(tmp_path, AFTER_CHANGE)
 
     _managed(tmp_path, FakePrograms({})).count(studio)
 
@@ -293,12 +307,36 @@ def test_count_ends_the_managed_video(tmp_path: Path, filmed: list[Filmed], stud
     assert closing == ("closing", closing.texts, "Van versie 4.2 naar 4.3, zonder verloren testberichten")
 
 
-def test_probe_of_another_change_is_refused(tmp_path: Path, filmed: list[Filmed], studio: Studio) -> None:
-    """A probe that stopped before the end of the upgrade gives no counts."""
+def test_probe_that_stopped_early_is_refused(tmp_path: Path, filmed: list[Filmed], studio: Studio) -> None:
+    """The producer stopped before the end of the upgrade, and the log was complete only after it."""
     _write_recipe(tmp_path, APPLY, APPLY_LOG)
-    _write_run(tmp_path, "probe-stop", PROBE_LOG, (AROUND[0], CHANGE))
+    _write_probe(tmp_path, CHANGE + timedelta(minutes=23, seconds=30))
 
     with pytest.raises(PlatformCheckError, match="whole change"):
+        _managed(tmp_path, FakePrograms({})).count(studio)
+
+    assert filmed == []
+
+
+def test_probe_that_started_late_is_refused(tmp_path: Path, filmed: list[Filmed], studio: Studio) -> None:
+    """The run ID is from before the upgrade, and the probe ran only after its start."""
+    _write_recipe(tmp_path, APPLY, APPLY_LOG)
+    _write_probe(tmp_path, AFTER_CHANGE)
+    late = CHANGE + timedelta(seconds=30)
+    _write_run(tmp_path, "probe-start", "started\n", (CHANGE - timedelta(minutes=3), late))
+
+    with pytest.raises(PlatformCheckError, match="whole change"):
+        _managed(tmp_path, FakePrograms({})).count(studio)
+
+    assert filmed == []
+
+
+def test_probe_without_start_log_is_refused(tmp_path: Path, filmed: list[Filmed], studio: Studio) -> None:
+    _write_recipe(tmp_path, APPLY, APPLY_LOG)
+    _write_probe(tmp_path, AFTER_CHANGE)
+    next(tmp_path.glob("run-probe-start-*.log")).unlink()
+
+    with pytest.raises(RecipeRunError, match="run-probe-start"):
         _managed(tmp_path, FakePrograms({})).count(studio)
 
     assert filmed == []
@@ -341,7 +379,7 @@ def test_fault_keeps_the_table_of_the_outage(
     film = _strimzi(studio.folder, programs, clock).fault(kind)
 
     assert "pods" in programs.calls[0]
-    assert clock.now >= 60
+    assert clock.elapsed >= 60
     assert filmed == []
     film(studio)
     outage, back = filmed
@@ -355,14 +393,31 @@ def test_fault_keeps_the_table_of_the_outage(
 
 
 @pytest.mark.parametrize("answer", [_pods(), "error"], ids=["ready", "no-answer"])
-def test_fault_without_outage_is_refused(tmp_path: Path, answer: str) -> None:
-    """The recipe ended before a broker was seen as not ready. A failing kubectl is the cause of the error."""
-    _write_recipe(tmp_path, FAULT, FAULT_LOGS["broker"])
+def test_fault_without_outage_is_refused(tmp_path: Path, clock: FakeClock, answer: str) -> None:
+    """The recipe ends before a broker was seen as not ready. A failing kubectl is the cause of the error."""
+    clock.actions[40.0] = lambda: _write_recipe(tmp_path, FAULT, FAULT_LOGS["broker"])
 
     with pytest.raises(PlatformCheckError, match="before a broker was seen as not ready") as caught:
-        _strimzi(tmp_path, FakePrograms({"pods": answer, "kafka": KAFKA})).fault("broker")
+        _strimzi(tmp_path, FakePrograms({"pods": answer, "kafka": KAFKA}), clock).fault("broker")
 
     assert isinstance(caught.value.__cause__, RuntimeError) == (answer == "error")
+
+
+def test_outage_after_the_recipe_is_refused(tmp_path: Path) -> None:
+    """A broker that is not ready after the end of the recipe has another cause."""
+    _write_recipe(tmp_path, FAULT, FAULT_LOGS["broker"])
+
+    with pytest.raises(PlatformCheckError, match="before a broker was seen as not ready"):
+        _strimzi(tmp_path, FakePrograms({"pods": _pods(0), "kafka": KAFKA})).fault("broker")
+
+
+def test_outage_before_the_fault_is_refused(tmp_path: Path) -> None:
+    """A broker that was down before the first line of the log has another cause."""
+    clock = FakeClock(CHANGE - timedelta(seconds=5))
+    clock.actions[60.0] = lambda: _write_recipe(tmp_path, FAULT, FAULT_LOGS["broker"])
+
+    with pytest.raises(PlatformCheckError, match="not seen as down during the fault"):
+        _strimzi(tmp_path, FakePrograms({"pods": _pods(0), "kafka": KAFKA}), clock).fault("broker")
 
 
 @pytest.mark.parametrize("pods", [_pods(), _pods(0)], ids=["no-outage", "no-end"])
@@ -371,26 +426,30 @@ def test_fault_waits_twenty_minutes(tmp_path: Path, clock: FakeClock, pods: str)
     with pytest.raises(PlatformCheckError, match="20 minutes"):
         _strimzi(tmp_path, FakePrograms({"pods": pods, "kafka": KAFKA}), clock).fault("broker")
 
-    assert 20 * 60 <= clock.now < 21 * 60
+    assert 20 * 60 <= clock.elapsed < 21 * 60
 
 
 @pytest.mark.parametrize(
-    ("kind", "pods"), [("node", _pods(0)), ("broker", _pods(1))], ids=["other-kind", "other-broker"]
+    ("kind", "pods", "match"),
+    [("node", _pods(0), "no complete node fault"), ("broker", _pods(1), "not seen as down")],
+    ids=["other-kind", "other-broker"],
 )
-def test_fault_must_match_the_outage(tmp_path: Path, kind: str, pods: str) -> None:
+def test_fault_must_match_the_outage(tmp_path: Path, clock: FakeClock, kind: str, pods: str, match: str) -> None:
     """The log is of the kind of the stage and of the broker in the table."""
-    _write_recipe(tmp_path, FAULT, FAULT_LOGS["broker"])
+    clock.actions[60.0] = lambda: _write_recipe(tmp_path, FAULT, FAULT_LOGS["broker"])
 
-    with pytest.raises(PlatformCheckError):
-        _strimzi(tmp_path, FakePrograms({"pods": pods, "kafka": KAFKA})).fault(kind)
+    with pytest.raises(PlatformCheckError, match=match):
+        _strimzi(tmp_path, FakePrograms({"pods": [_pods(), _pods(), pods], "kafka": KAFKA}), clock).fault(kind)
 
 
-def test_old_fault_is_not_filmed(tmp_path: Path, filmed: list[Filmed], studio: Studio) -> None:
-    _write_recipe(tmp_path, FAULT, FAULT_LOGS["broker"], RECORDING - timedelta(hours=1))
-    film = _strimzi(tmp_path, FakePrograms({"pods": _pods(0), "kafka": KAFKA})).fault("broker")
+def test_old_fault_is_not_filmed(filmed: list[Filmed], studio: Studio, clock: FakeClock) -> None:
+    """The recipe started before the recording."""
+    clock.actions[60.0] = lambda: _write_recipe(studio.folder, FAULT, FAULT_LOGS["broker"])
+    programs = FakePrograms({"pods": [_pods(), _pods(), _pods(0)], "kafka": KAFKA})
+    film = _strimzi(studio.folder, programs, clock).fault("broker")
 
     with pytest.raises(RecipeRunError, match="before this recording"):
-        film(studio)
+        film(studio._replace(started_at=CHANGE + timedelta(seconds=1)))
 
     assert filmed == []
 
@@ -401,7 +460,7 @@ def test_fault_count_closes_after_the_node(
 ) -> None:
     """Each fault has its own counts, and only the last one films the closing page."""
     _write_recipe(tmp_path, FAULT, FAULT_LOGS[kind])
-    _write_run(tmp_path, "probe-stop", PROBE_LOG, AROUND)
+    _write_probe(tmp_path, AFTER_CHANGE)
 
     _strimzi(tmp_path, FakePrograms({})).count(kind, studio)
 
@@ -412,12 +471,19 @@ def test_fault_count_closes_after_the_node(
 def test_count_needs_its_own_fault(tmp_path: Path, filmed: list[Filmed], studio: Studio) -> None:
     """The counts of the broker fault do not pass for the counts of the node fault."""
     _write_recipe(tmp_path, FAULT, FAULT_LOGS["broker"])
-    _write_run(tmp_path, "probe-stop", PROBE_LOG, AROUND)
+    _write_probe(tmp_path, AFTER_CHANGE)
 
     with pytest.raises(PlatformCheckError, match="no complete node fault"):
         _strimzi(tmp_path, FakePrograms({})).count("node", studio)
 
     assert filmed == []
+
+
+def test_real_clock_gives_the_moment_in_utc() -> None:
+    """The moments of the recipes are in UTC too."""
+    before = datetime.now(tz=UTC)
+
+    assert before <= SystemClock().now() <= datetime.now(tz=UTC)
 
 
 @pytest.fixture

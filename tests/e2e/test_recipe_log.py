@@ -5,7 +5,16 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from recipe_log import RecipeRun, RecipeRunError, check_fresh, has_result, plain_text, read_newest_run, read_recipe_run
+from recipe_log import (
+    RecipeRun,
+    RecipeRunError,
+    check_fresh,
+    has_result,
+    plain_text,
+    read_newest_run,
+    read_recipe_run,
+    read_target_run,
+)
 
 RECIPE = "prod-apply"
 START = datetime(2027, 1, 15, 8, 0, tzinfo=UTC)
@@ -97,3 +106,15 @@ def test_missing_target_run_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(RecipeRunError, match=r"no log run-probe-stop-<run ID>\.log"):
         read_newest_run(tmp_path, "probe-stop")
+
+
+def test_run_of_an_id_is_read(tmp_path: Path) -> None:
+    """The start of a probe belongs to its run ID, also when a newer one exists."""
+    for run_id in ("20270115080000", "20270116080000"):
+        (tmp_path / f"run-probe-start-{run_id}.log").write_text(run_id, encoding="utf-8")
+
+    run = read_target_run(tmp_path, "probe-start", "20270115080000")
+
+    assert (run.run_id, run.log, run.started_at) == ("20270115080000", "20270115080000", START)
+    with pytest.raises(RecipeRunError, match=r"run-probe-start-20270114080000\.log is missing"):
+        read_target_run(tmp_path, "probe-start", "20270114080000")
