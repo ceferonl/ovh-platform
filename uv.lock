@@ -3058,6 +3058,7 @@ openlineage = [
 ]
 platform = [
     { name = "confluent-kafka" },
+    { name = "cryptography" },
     { name = "dlt", extra = ["ducklake", "pyiceberg", "s3"] },
     { name = "faker" },
     { name = "pyiceberg" },
@@ -3124,6 +3125,7 @@ requires-dist = [
     { name = "azure-storage-blob", marker = "extra == 'azure'", specifier = ">=12.28.0" },
     { name = "boto3", marker = "extra == 'backup'", specifier = ">=1.43" },
     { name = "confluent-kafka", marker = "extra == 'platform'", specifier = ">=2.16.2" },
+    { name = "cryptography", marker = "extra == 'platform'", specifier = ">=50.0.2" },
     { name = "dagster", specifier = ">=1.12.17" },
     { name = "dagster-dbt", marker = "extra == 'dbt'", specifier = ">=0.29.20" },
     { name = "dagster-graphql", marker = "extra == 'infra'", specifier = ">=1.12.17" },

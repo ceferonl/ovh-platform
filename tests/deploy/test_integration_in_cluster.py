@@ -19,7 +19,7 @@ BOOTSTRAP = "srdp-kafka-kafka-bootstrap.kafka-profile.svc:9093"
 CLUSTER_CA = "srdp-kafka-cluster-ca-cert"
 KAFKA_KEYS = {"bootstrap", "ca.crt", "client.crt", "client.key"}
 KAFKA_TARGETS = {
-    "srdp": {"kafka-cdc-reader", "kafka-publisher", "kafka-lineage"},
+    "srdp": {"kafka-cdc-reader", "kafka-publisher", "kafka-lineage", "kafka-subscriber"},
     "integration": {"kafka-cdc-connect", "kafka-uc3", "kafka-camel-soap", "kafka-verify"},
 }
 # The script cluster_integration_secrets.py makes these two.
