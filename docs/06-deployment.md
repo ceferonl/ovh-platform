@@ -1740,7 +1740,8 @@ The nodes of `integration-dev` have their addresses in `integration_range`, and 
 Therefore these nodes can connect to every host on the private Traefik, such as `dagster.ops.<domain>` and `openmetadata.ops.<domain>`.
 Each host keeps its own login or basic auth.
 The NetworkPolicies of the namespace `integration` still block this address for the pods there, so `padd-netcheck` expects a time-out.
-The range is in the code since #378, and the load balancer gets it at the next `just ops-lb-apply dev`.
+The range is in the code since #378, and the listener of dev already allows it.
+A plan on 2026-12-25 showed no changes.
 The pool uses TCP with ROUND_ROBIN, and its members are the nodes of dev.
 The Service uses `externalTrafficPolicy: Local`.
 Therefore only the node with the Traefik pod is `ONLINE`.
@@ -2226,8 +2227,10 @@ The recipe `just padd-secrets dev` copies the login, the write password and the 
 
 The registry `dhi.io` refuses a pull without a login, so each monitoring pod needs `dhi-pull`.
 Dev sets this Secret in `global.imagePullSecrets`.
-Therefore the component restarts six existing Deployments once.
-They are `oauth2-proxy`, `api`, `duckdb-ui`, `hub`, `marimo` and `streamlit`.
+Therefore the component restarts seven existing Deployments once.
+They are `srdp-traefik`, `oauth2-proxy`, `api`, `duckdb-ui`, `hub`, `marimo` and `streamlit`.
+`srdp-traefik` is the public Traefik, with one replica, `maxSurge: 0` and `maxUnavailable: 1`.
+All public routes of dev, the login included, are therefore down until the new pod is ready.
 
 ### Check before the rollout
 
@@ -2239,8 +2242,8 @@ Start only when all Flux Kustomizations of both clusters are `Ready`.
 2. Run `kubectl top nodes` and `kubectl describe nodes` on dev.
    Do this when [OpenMetadata](#pad-c-openmetadata) runs, because its two pods request 3Gi of memory.
    Continue only when one node has 1000Mi of memory free, with at most 3 nodes.
-   The monitoring requests 848Mi on two nodes.
-   That is 704Mi in `srdp`, 96Mi for the agent and 24Mi for `node-exporter` on each node.
+   The monitoring requests 816Mi on two nodes.
+   That is 672Mi in `srdp`, 96Mi for the agent and 24Mi for `node-exporter` on each node.
 3. Keep `monitoring.postgresExporter.enabled` on `false`.
    `avnadmin` cannot give the role `pg_monitor` to another role, so `srdp-setup` would fail ([#564](https://github.com/ceferonl/polder/issues/564)).
 4. Expect no certificate check on the kubelet.
@@ -2291,8 +2294,8 @@ Start only when all Flux Kustomizations of both clusters are `Ready`.
    - a new version of `integration/network`, with the key `ops-lb-ip`
    - the new Flux Kustomization `monitoring`
 6. Run `just ops-lb-apply dev`.
-   Expect a change of the listener only.
-   Stop when a plan destroys or replaces another resource.
+   Expect no changes, because the listener of dev already allows `integration_range`.
+   Stop when a plan destroys or replaces a resource.
 7. Wait until Flux applied the component on dev.
    Do not run `helm install`.
 8. Wait until the Secret `integration-network` in `flux-system` of `integration-dev` has the key `OPS_LB_IP`.
@@ -2319,7 +2322,8 @@ Each series in a result must have the value 1.
 
 Then check the pods, the logs and the access.
 
-1. Check that all pods in `srdp` are `Running` and that the six restarted Deployments have `dhi-pull` in `imagePullSecrets`.
+1. Check that all pods in `srdp` are `Running` and that the seven restarted Deployments have `dhi-pull` in `imagePullSecrets`.
+   Check that the pod of `srdp-traefik` is `Running`, because all public routes depend on it.
 2. Open the dashboard "SRDP logs per pod" and check that it lists each running pod of `srdp`.
 3. Open `https://dev.hhs.demo-platform.eu/grafana/` without a cookie.
    It must send you to the login.
