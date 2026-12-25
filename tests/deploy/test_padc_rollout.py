@@ -1,4 +1,4 @@
-"""Tests for the recipes padc-up and padc-down, with a stub for just, uv and kubectl."""
+"""Tests for the recipes padc-up, padc-down and padc-s3-key-check, with a stub for just, uv and kubectl."""
 
 import os
 import re
@@ -12,10 +12,12 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STUBS = {
     "just": 'echo "just $*" >> "$LOG"\n[ "$1" = "$FAIL_RECIPE" ] && exit 1\n'
+    '[ -n "$FAIL_OUTPUT" ] && [ "$6" = "$FAIL_OUTPUT" ] && exit 1\n'
     '[ "$1" = padc-hub-plan ] && echo "$HUB_PLAN"\n'
     '[ "$1" = _padc-tofu ] && [ "$4" = output ] && echo "value-of-$6"\n'
     "exit 0\n",
     "uv": 'echo "uv $* kubeconfig=$KUBECONFIG lake_secret=${PADC_LAKE_SECRET_ACCESS_KEY:+set}" >> "$LOG"\n'
+    'case "$*" in *srdp.setup.padc_s3_keys*) env | grep ^PADC_LAKE_ > "$LOG.lake";; esac\n'
     'case "$*" in *"padc_destroy_pr open"*) echo https://github.com/example/demo/pull/7;; esac\n'
     '[ -n "$FAIL_MODULE" ] && [ "${FAIL_BUCKET:-$PADC_LAKE_BUCKET}" = "$PADC_LAKE_BUCKET" ] && '
     'case "$*" in *"$FAIL_MODULE"*) exit 1;; esac\n'
@@ -36,11 +38,11 @@ class Rollout:
     root: Path
     just: str
 
-    def run(self, recipe: str, env: str = "stage", **extra: str) -> subprocess.CompletedProcess[str]:
+    def run(self, recipe: str, env: str = "stage", *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
         """Run a recipe with the real just and the stubs on PATH."""
         # Fixed argv, no shell: every argument comes from this test module.
         return subprocess.run(  # noqa: S603
-            [self.just, recipe, env],
+            [self.just, recipe, env, *args],
             cwd=self.root,
             env={
                 **os.environ,
@@ -60,10 +62,16 @@ class Rollout:
         path = self.root / "log"
         lines = path.read_text().splitlines() if path.exists() else []
         # just itself runs uv to read srdp.toml, before any recipe.
-        modules = ("srdp.setup.padc_env", "srdp.setup.padc_lake", "srdp.setup.padc_destroy_pr")
+        modules = (
+            "srdp.setup.padc_env",
+            "srdp.setup.padc_lake",
+            "srdp.setup.padc_destroy_pr",
+            "srdp.setup.padc_s3_keys",
+        )
         lines = [line for line in lines if not line.startswith(("git ", "uv ")) or any(m in line for m in modules)]
         lines = [
-            re.sub(r"^uv .*srdp\.setup\.(padc_lake|padc_destroy_pr) (\w+) .*$", r"module \1 \2", line) for line in lines
+            re.sub(r"^uv .*srdp\.setup\.(padc_lake|padc_destroy_pr|padc_s3_keys) ([\w-]+) .*$", r"module \1 \2", line)
+            for line in lines
         ]
         return [re.sub(r"^uv .*srdp\.setup\.padc_env (\w+) .*$", r"module \1", line) for line in lines]
 
@@ -249,6 +257,64 @@ def test_destroy_hides_lake_key(rollout: Rollout) -> None:
     assert "lake_secret=set" in log
 
 
+KEY_CHECK_OUTPUTS = [
+    tofu_output("stage", "s3_host"),
+    tofu_output("stage", "s3_region"),
+    tofu_output("stage", "lake_bucket"),
+    tofu_output("stage", "lake_prefix"),
+    "just _padc-tofu stage PLAN output -json lake_services",
+    "just _padc-tofu stage PLAN output -json lake_service_secrets",
+    tofu_output("stage", "lake_owner_access_key_id"),
+    tofu_output("stage", "lake_owner_secret_access_key"),
+]
+
+
+def test_key_check_gives_outputs_as_env(rollout: Rollout) -> None:
+    """The module gets the eight outputs in its environment."""
+    result = rollout.run("padc-s3-key-check")
+    assert result.returncode == 0, result.stderr
+    assert rollout.calls == [*KEY_CHECK_OUTPUTS, "module padc_s3_keys check"]
+    assert set((rollout.root / "log.lake").read_text().splitlines()) == {
+        "PADC_LAKE_ENDPOINT=https://value-of-s3_host",
+        "PADC_LAKE_REGION=value-of-s3_region",
+        "PADC_LAKE_BUCKET=value-of-lake_bucket",
+        "PADC_LAKE_PREFIX=value-of-lake_prefix",
+        "PADC_LAKE_SERVICES=value-of-lake_services",
+        "PADC_LAKE_SERVICE_SECRETS=value-of-lake_service_secrets",
+        "PADC_LAKE_ACCESS_KEY_ID=value-of-lake_owner_access_key_id",
+        "PADC_LAKE_SECRET_ACCESS_KEY=value-of-lake_owner_secret_access_key",
+    }
+
+
+def test_key_check_hides_keys(rollout: Rollout) -> None:
+    """No value of a sensitive output shows in argv or in the output of the recipe."""
+    key_file = rollout.root / "old key.json"
+    key_file.write_text("old-key-content")
+    results = [rollout.run("padc-s3-key-check"), rollout.run("padc-s3-key-check", "stage", str(key_file))]
+    assert [result.returncode for result in results] == [0, 0]
+    seen = (rollout.root / "log").read_text() + "".join(result.stdout + result.stderr for result in results)
+    assert "srdp.setup.padc_s3_keys check" in seen
+    assert f"srdp.setup.padc_s3_keys old-key {key_file} " in seen
+    for name in ("lake_service_secrets", "lake_owner_access_key_id", "lake_owner_secret_access_key"):
+        assert f"value-of-{name}" not in seen
+    assert "old-key-content" not in seen
+
+
+def test_key_check_needs_the_old_key_file(rollout: Rollout) -> None:
+    """A path without a file stops before the first output, and names the path."""
+    result = rollout.run("padc-s3-key-check", "stage", "/no/such/key.json")
+    assert result.returncode != 0
+    assert "/no/such/key.json" in result.stderr
+    assert rollout.calls == []
+
+
+def test_key_check_stops_without_output(rollout: Rollout) -> None:
+    """A failed read of an output runs no check."""
+    result = rollout.run("padc-s3-key-check", FAIL_OUTPUT="lake_service_secrets")
+    assert result.returncode != 0
+    assert rollout.calls == KEY_CHECK_OUTPUTS[:6]
+
+
 def test_destroy_stops_on_marker_on_main(rollout: Rollout) -> None:
     """A DESTROY on origin/main stops before any step."""
     result = rollout.run("_padc-destroy", DESTROY_ON_MAIN="1")
@@ -365,7 +431,7 @@ def test_oidc_restarts_proxy_after_new_client(rollout: Rollout) -> None:
     ]
 
 
-@pytest.mark.parametrize("recipe", ["padc-up", "padc-down", "_padc-destroy"])
+@pytest.mark.parametrize("recipe", ["padc-up", "padc-down", "_padc-destroy", "padc-s3-key-check"])
 def test_unknown_env_runs_nothing(rollout: Rollout, recipe: str) -> None:
     """An env outside dev, stage and prod stops before the first step."""
     result = rollout.run(recipe, "test")

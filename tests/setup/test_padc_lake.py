@@ -202,6 +202,30 @@ def test_s3_bucket_pages_and_batches() -> None:
     assert client.keys == []
 
 
+def test_make_client_limits_attempts() -> None:
+    """A value for attempts is the total number of attempts of each request."""
+    configs: list[dict[str, object]] = []
+
+    def fake_config(**kwargs: object) -> None:
+        configs.append(kwargs)
+
+    module = SimpleNamespace(Config=fake_config, client=lambda _service, **_settings: None)
+
+    def fake_import(_name: str) -> ModuleType:
+        # The fake module is a SimpleNamespace object, not a ModuleType.
+        return module  # ty: ignore[invalid-return-type]
+
+    make_client(LakeSettings("lake", "https://s3.example.test", "gra", "id", "secret"), fake_import, attempts=1)
+
+    assert configs == [
+        {
+            "request_checksum_calculation": "when_required",
+            "response_checksum_validation": "when_required",
+            "retries": {"total_max_attempts": 1},
+        }
+    ]
+
+
 def test_make_client_sets_checksum_when_required() -> None:
     """The client gets the endpoint, the keys and a Config with both checksum options on when_required."""
     calls: dict[str, dict[str, object]] = {}

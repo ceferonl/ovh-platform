@@ -1959,6 +1959,30 @@ padc-secret-paths env:
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token
 	PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_paths
 
+# Pad C (#388): measure live which lake layers the S3 key of each service opens (plan account for the outputs). It takes 5 to 20 minutes and removes its test objects at the end. With old_key_file, a JSON file with key-id and secret, it waits up to 30 minutes until S3 refuses that key.
+padc-s3-key-check env old_key_file="":
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	old_key_file={{quote(old_key_file)}}
+	umask 077
+	{{_padc_prelude}}
+	command=(check)
+	if [ -n "$old_key_file" ]; then
+	  [ -f "$old_key_file" ] || { echo "$old_key_file not found" >&2; exit 1; }
+	  command=(old-key "$old_key_file")
+	fi
+	s3_host=$(just _padc-tofu "$env" PLAN output -raw s3_host)
+	region=$(just _padc-tofu "$env" PLAN output -raw s3_region)
+	bucket=$(just _padc-tofu "$env" PLAN output -raw lake_bucket)
+	prefix=$(just _padc-tofu "$env" PLAN output -raw lake_prefix)
+	services=$(just _padc-tofu "$env" PLAN output -json lake_services)
+	service_secrets=$(just _padc-tofu "$env" PLAN output -json lake_service_secrets)
+	key_id=$(just _padc-tofu "$env" PLAN output -raw lake_owner_access_key_id)
+	secret_key=$(just _padc-tofu "$env" PLAN output -raw lake_owner_secret_access_key)
+	export PADC_LAKE_BUCKET="$bucket" PADC_LAKE_ENDPOINT="https://$s3_host" PADC_LAKE_REGION="$region" PADC_LAKE_PREFIX="$prefix"
+	export PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key" PADC_LAKE_SERVICES="$services" PADC_LAKE_SERVICE_SECRETS="$service_secrets"
+	PYTHONPATH=src exec uv run --no-project --with 'boto3==1.44.21' python -m srdp.setup.padc_s3_keys "${command[@]}"
+
 # Pad C (#131, #287): create the oauth2-proxy OIDC client in Zitadel, put it in Secret Manager and restart oauth2-proxy. It also sets the Entra IdP and gives hr-demo the role hr-reader. Needs the mesh or the break-glass address.
 padc-oidc env:
 	#!/usr/bin/env bash
