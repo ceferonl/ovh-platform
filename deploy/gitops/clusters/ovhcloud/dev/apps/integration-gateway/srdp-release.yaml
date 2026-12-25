@@ -41,8 +41,10 @@
                 port: 443
                 scheme: https
                 serversTransport: integration-gateway
+        # Traefik reports the expiry only of certificates that a route loads. Traefik serves this one only for the server name srdp-traefik, which no public host uses.
         tls:
           certResolver: le
+          secretName: integration-gateway-client
     - apiVersion: traefik.io/v1alpha1
       kind: ServersTransport
       metadata:

@@ -5,6 +5,10 @@
 global:
   scrape_interval: 15s
 
+# The counterpart of monitoring.prometheus.alertGroups of the chart. Compose ships no rules.
+rule_files:
+  - /etc/prometheus/alerts.d/*.yml
+
 scrape_config_files:
   - /etc/prometheus/scrape.d/*.yml
 

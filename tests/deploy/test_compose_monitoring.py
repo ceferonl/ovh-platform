@@ -83,6 +83,11 @@ def bind_mounts(service: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {mount["target"]: mount for mount in service.get("volumes", []) if mount["type"] == "bind"}
 
 
+def test_prometheus_reads_alert_files() -> None:
+    """Prometheus reads every rule file of alerts.d, and a pattern without a file is valid."""
+    assert yaml.safe_load(PROMETHEUS_CONFIG.read_text())["rule_files"] == ["/etc/prometheus/alerts.d/*.yml"]
+
+
 @needs_docker
 def test_profile_holds_monitoring_services(services: dict[str, Any]) -> None:
     """Every monitoring service renders with the monitoring profile only."""
@@ -427,6 +432,16 @@ def test_platform_rates_use_rate_interval() -> None:
     for title, expr in dashboard_panels("platform.json").items():
         if "rate(" in expr:
             assert "$__rate_interval" in expr, title
+
+
+def test_platform_dashboard_shows_firing_alerts() -> None:
+    """The platform dashboard shows the firing alerts as a table, and shows None when there are none."""
+    dashboard = json.loads((DASHBOARD_DIR / "platform.json").read_text())
+    (panel,) = [p for p in dashboard["panels"] if p["title"] == "Firing alerts"]
+    (target,) = panel["targets"]
+    assert (panel["type"], target["expr"], target["instant"]) == ("table", 'ALERTS{alertstate="firing"}', True)
+    assert target["format"] == "table"
+    assert panel["fieldConfig"]["defaults"]["noValue"] == "None"
 
 
 def test_logs_dashboard_per_container() -> None:

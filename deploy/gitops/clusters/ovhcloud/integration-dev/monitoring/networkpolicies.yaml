@@ -59,6 +59,14 @@ spec:
               protocol: TCP
             - port: "9876"
               protocol: TCP
+    # The edge proxy of the public gateway, for its certificate metrics.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: gateway-edge
+      toPorts:
+        - ports:
+            - port: "9100"
+              protocol: TCP
     # The ops load balancer, for remote write.
     - toCIDR:
         - ${OPS_LB_IP}/32
