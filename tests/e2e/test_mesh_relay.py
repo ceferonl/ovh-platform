@@ -1,5 +1,7 @@
 """Offline tests for the relay to the operator address in `e2e/mesh_relay.py`."""
 
+import errno
+import select
 import socket
 import threading
 from collections.abc import Iterator
@@ -58,6 +60,26 @@ def _exchange(port: int) -> bytes:
         return client.makefile("rb").read()
 
 
+def _wait_for_reset(client: socket.socket) -> None:
+    poll = select.poll()
+    poll.register(client, select.POLLHUP)
+    assert poll.poll(5000), "the relay kept the connection open"
+
+
+def _exchange_refused(port: int, *, relay_closes_first: bool) -> bytes:
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+        client.sendall(b"ping")
+        if relay_closes_first:
+            _wait_for_reset(client)
+        try:
+            client.shutdown(socket.SHUT_WR)
+        except OSError as err:
+            # The relay can close the connection before the client gets here.
+            if err.errno != errno.ENOTCONN:
+                raise
+        return client.makefile("rb").read()
+
+
 @pytest.mark.parametrize(
     "proxy", [CONNECT_OK, CONNECT_OK_IPV6, CONNECT_OK_NAME], ids=["ipv4", "ipv6", "name"], indirect=True
 )
@@ -69,12 +91,14 @@ def test_relay_asks_for_the_mesh_address(proxy: StubProxy) -> None:
     assert proxy.request == b"\x05\x01\x00\x01\xc0\x00\x02\x07\x01\xbb"
 
 
-@pytest.mark.parametrize("proxy", [CONNECT_REFUSED], indirect=True)
-def test_refused_connection_gives_no_data(proxy: StubProxy, caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("relay_closes_first", [False, True], ids=["any-order", "relay-first"])
+@pytest.mark.parametrize("proxy", [CONNECT_REFUSED], ids=["refused"], indirect=True)
+def test_refused_connection_gives_no_data(
+    proxy: StubProxy, caplog: pytest.LogCaptureFixture, *, relay_closes_first: bool
+) -> None:
     """A proxy that refuses closes the browser connection and leaves a log line without the address."""
-    with mesh_relay(proxy.address, TARGET) as port, socket.create_connection(("127.0.0.1", port), timeout=5) as client:
-        # Unread client data turns the close into a reset, so the client only reads.
-        assert client.makefile("rb").read() == b""
+    with mesh_relay(proxy.address, TARGET) as port:
+        assert _exchange_refused(port, relay_closes_first=relay_closes_first) == b""
 
     assert "SOCKS5 reply 5" in caplog.text
     assert str(TARGET) not in caplog.text
