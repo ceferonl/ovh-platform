@@ -187,6 +187,16 @@ Haal het slot daarom weg voordat je een commit zonder `wal_level=logical` uitrol
 4. Rol de oude commit uit met `just beelink-up`.
 5. Geef de lease vrij met `just beelink-release`.
 
+### Terug naar de oude namen
+
+Een uitrol van een commit van vóór de namen zonder `hr_` brengt `hr_chain_schedule` terug.
+Die schedule staat nog uit als je hem vóór de uitrol van de nieuwe namen uitzette.
+Dagster bewaart die stand.
+
+1. Zet je worktree op de oude commit.
+2. Rol de commit uit met `just beelink-up`.
+3. Zet de schedule weer aan met `just beelink-run uc3-schedule on`.
+
 ## Monitoring van het platform
 
 `docker-compose.beelink.yml` zet het profiel `monitoring` aan met `profiles: !reset []`.
@@ -574,16 +584,6 @@ Gebruik op de Beelink altijd de `beelink-*`-recepten.
 Een maintainer of een agent kan een vastgelopen lease wissen.
 Controleer eerst dat de sessie van de houder niet meer draait.
 Verwijder daarna `$XDG_RUNTIME_DIR/srdp-stack/lease.json`.
-
-### Terug naar de oude namen
-
-Een uitrol van een commit van vóór de namen zonder `hr_` brengt `hr_chain_schedule` terug.
-Die schedule staat nog uit als je hem vóór de uitrol van de nieuwe namen uitzette.
-Dagster bewaart die stand.
-
-1. Zet je worktree op de oude commit.
-2. Rol de commit uit met `just beelink-up`.
-3. Zet de schedule weer aan met `just beelink-run uc3-schedule on`.
 
 ### Het demoscript
 
