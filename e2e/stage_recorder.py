@@ -158,6 +158,21 @@ def film_page(stage: Stage, scene: PlatformScene, document: str) -> list[FilmSeg
     return film_scene(stage, scene, [lambda: show_local(stage.page, document)], f"{scene.key}: local page")
 
 
+def film_terminal(stage: Stage, scene: PlatformScene, shown: tuple[str, str], check: str) -> list[FilmSegment]:
+    """Film a scene that shows a command and its output.
+
+    Args:
+        stage: The page and its camera.
+        scene: The scene.
+        shown: The command and its output. Run the command before this call.
+        check: What the scene shows, for the report.
+
+    Returns:
+        The segments in video order.
+    """
+    return film_scene(stage, scene, [lambda: stage.camera.show_terminal(*shown)], check)
+
+
 @contextmanager
 def film_browser() -> Generator[Browser]:
     """Start a browser with a temporary home folder."""

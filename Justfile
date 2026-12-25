@@ -478,6 +478,24 @@ demo-record-platform env="dev":
 	uv run "${extras[@]}" playwright install chromium
 	exec scripts/padc-mesh-session.sh "$env" uv run --no-sync "${extras[@]}" python e2e/record_platform.py
 
+# Film one stage of a fresh installation on OVHcloud as video 4: empty, cluster, platform, login, chain or answers, and then finish.
+# Give retake as second argument to film a stage again. The recorder only reads, so run each prod recipe yourself before its stage.
+demo-record-install stage retake="":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	stage={{quote(stage)}}
+	retake={{quote(retake)}}
+	unset SSL_CERT_FILE SRDP_DOMAIN
+	case "$stage" in
+	  platform|login|chain|answers)
+	    SRDP_DOMAIN="$(KUBECONFIG="{{kubeconfig}}" helm get values srdp --namespace {{namespace}} -o json | jq -er .global.domain)" || { echo "the release srdp has no domain" >&2; exit 1; }
+	    export SRDP_DOMAIN ;;
+	esac
+	export SRDP_KUBECONFIG="{{kubeconfig}}" PYTHONPATH=projects/hr/src:e2e
+	extras=(--group recording --extra api --extra ducklake --extra platform --extra openlineage)
+	uv run "${extras[@]}" playwright install chromium
+	exec uv run --no-sync "${extras[@]}" python e2e/record_install.py "$stage" ${retake:+"$retake"}
+
 # Pack demo/presentatie with a recording into presentatie.zip next to the video. Pass the demo date as YYYY-MM-DD, or nothing.
 demo-presentation video date="":
 	PYTHONPATH=projects/hr/src:e2e uv run python e2e/presentation_package.py {{quote(video)}} {{quote(stack_owner / "deploy/docker/.env")}} {{quote(date)}}

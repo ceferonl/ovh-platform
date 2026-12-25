@@ -133,3 +133,51 @@ def test_viewer_recipe_needs_the_token(workdir: Path, kubectl: str) -> None:
     assert "iam-admin-pat" in result.stderr
     assert not (workdir / "home/seen").exists()
     assert list((workdir / "tmp").iterdir()) == []
+
+
+RECORDER_STUB = """all="$*"
+case "$all" in *"--group recording"*) ;; *) exit 0 ;; esac
+echo "${SRDP_DOMAIN-unset} ${SSL_CERT_FILE-unset} $SRDP_KUBECONFIG ${all##*openlineage }" >> "$HOME/seen"
+"""
+
+
+@pytest.mark.parametrize(
+    ("args", "domain"),
+    [
+        (("empty",), "unset"),
+        (("cluster",), "unset"),
+        (("platform",), DOMAIN),
+        (("login",), DOMAIN),
+        (("chain", "retake"), DOMAIN),
+        (("answers",), DOMAIN),
+        (("finish",), "unset"),
+    ],
+    ids=lambda value: " ".join(value) if isinstance(value, tuple) else None,
+)
+def test_recorder_gets_domain_when_needed(workdir: Path, args: tuple[str, ...], domain: str) -> None:
+    """The domain comes from the release, and only for the stages after the installation."""
+    write_stub(workdir, "uv", RECORDER_STUB)
+    if domain == "unset":
+        write_stub(workdir, "helm", "exit 1")
+
+    result = run_recipe(workdir, "demo-record-install", *args)
+
+    prefix = f"{domain} unset {workdir / 'kubeconfig.yaml'}"
+    assert result.returncode == 0, result.stderr
+    assert (workdir / "home/seen").read_text().splitlines() == [
+        f"{prefix} playwright install chromium",
+        f"{prefix} python e2e/record_install.py {' '.join(args)}",
+    ]
+
+
+@pytest.mark.parametrize("helm", ["exit 1", "echo '{}'"], ids=["no-release", "no-domain"])
+def test_missing_domain_stops_the_recorder(workdir: Path, helm: str) -> None:
+    """Without a domain nothing is filmed."""
+    write_stub(workdir, "uv", RECORDER_STUB)
+    write_stub(workdir, "helm", helm)
+
+    result = run_recipe(workdir, "demo-record-install", "login")
+
+    assert result.returncode != 0
+    assert "the release srdp has no domain" in result.stderr
+    assert not (workdir / "home/seen").exists()
