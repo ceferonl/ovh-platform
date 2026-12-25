@@ -3,24 +3,24 @@
   path: /spec/values/installation
   value:
     api:
-      url: https://portal.dev.hhs.demo-platform.eu
+      url: https://portal.dev.platform.cefero.nl
     standalone:
       portal:
         urls:
           - envId: DEFAULT
-            url: https://portal.dev.hhs.demo-platform.eu
+            url: https://portal.dev.platform.cefero.nl
 - op: add
   path: /spec/values/api/portalURL
-  value: https://portal.dev.hhs.demo-platform.eu
+  value: https://portal.dev.platform.cefero.nl
 - op: add
   path: /spec/values/portal/baseURL
-  value: https://portal.dev.hhs.demo-platform.eu/portal
+  value: https://portal.dev.platform.cefero.nl/portal
 # The console and its Ingress stay off. The chart still copies this host into its configuration.
 - op: add
   path: /spec/values/ui/ingress
   value:
     hosts:
-      - portal.dev.hhs.demo-platform.eu
+      - portal.dev.platform.cefero.nl
 # The chart has no value for PORTAL_API_URL. A second postRenderer keeps the image digests of the base.
 - op: add
   path: /spec/postRenderers/-
@@ -42,4 +42,4 @@
                     - name: gravitee-apim-portal
                       env:
                         - name: PORTAL_API_URL
-                          value: https://portal.dev.hhs.demo-platform.eu/portal/
+                          value: https://portal.dev.platform.cefero.nl/portal/

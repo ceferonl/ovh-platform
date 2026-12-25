@@ -5,7 +5,7 @@
   value:
     - ip: ${OPS_LB_IP}
       hostnames:
-        - metrics.ops.dev.hhs.demo-platform.eu
+        - metrics.ops.dev.platform.cefero.nl
 # The password for remote write, as /etc/prometheus/write/password.
 - op: add
   path: /spec/template/spec/volumes/0/projected/sources/-

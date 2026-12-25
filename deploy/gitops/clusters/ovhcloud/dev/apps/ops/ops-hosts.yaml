@@ -1,9 +1,9 @@
 - op: replace
   path: /spec/rules/0/host
-  value: dagster.ops.dev.hhs.demo-platform.eu
+  value: dagster.ops.dev.platform.cefero.nl
 - op: replace
   path: /spec/tls/0/hosts/0
-  value: dagster.ops.dev.hhs.demo-platform.eu
+  value: dagster.ops.dev.platform.cefero.nl
 - op: replace
   path: /metadata/annotations/traefik.ingress.kubernetes.io~1router.tls.domains.0.main
-  value: "*.ops.dev.hhs.demo-platform.eu"
+  value: "*.ops.dev.platform.cefero.nl"

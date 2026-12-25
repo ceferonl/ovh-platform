@@ -28,6 +28,7 @@ from tests.deploy.test_gitops import (
 )
 from tests.deploy.test_gitops_openmetadata import post_render
 
+DEV_DOMAIN = "dev.platform.cefero.nl"
 MONITORING_BASE = GITOPS / "monitoring/base"
 WORKLOADS = [("Deployment", "monitoring-agent"), ("DaemonSet", "node-exporter")]
 DEV_APPS = GITOPS / "clusters/ovhcloud/dev/apps"
@@ -301,7 +302,7 @@ def test_dev_component_turns_monitoring_on() -> None:
     }
     assert [group["name"] for group in values["monitoring"]["prometheus"]["alertGroups"]] == ["gateway-certificates"]
     assert values["global"]["imagePullSecrets"] == [{"name": "dhi-pull"}]
-    assert values["global"]["domain"] == "dev.hhs.demo-platform.eu"
+    assert values["global"]["domain"] == DEV_DOMAIN
 
 
 def test_gateway_certificate_alerts(tmp_path: Path) -> None:
@@ -384,7 +385,7 @@ def test_dev_write_route_is_exact_and_private() -> None:
     assert ingress["metadata"]["namespace"] == "srdp"
     assert ingress["spec"]["ingressClassName"] == PRIVATE_CLASS
     [rule] = ingress["spec"]["rules"]
-    assert rule["host"] == "metrics.ops.dev.hhs.demo-platform.eu"
+    assert rule["host"] == f"metrics.ops.{DEV_DOMAIN}"
     assert ingress["spec"]["tls"] == [{"hosts": [rule["host"]]}]
     [path] = rule["http"]["paths"]
     assert (path["path"], path["pathType"]) == ("/api/v1/write", "Exact")
@@ -393,7 +394,7 @@ def test_dev_write_route_is_exact_and_private() -> None:
         "traefik.ingress.kubernetes.io/router.middlewares": "srdp-monitoring-write-auth@kubernetescrd",
         "traefik.ingress.kubernetes.io/router.entrypoints": "websecure",
         "traefik.ingress.kubernetes.io/router.tls.certresolver": "le-dns",
-        "traefik.ingress.kubernetes.io/router.tls.domains.0.main": "*.ops.dev.hhs.demo-platform.eu",
+        "traefik.ingress.kubernetes.io/router.tls.domains.0.main": f"*.ops.{DEV_DOMAIN}",
     }
     assert not [d for d in docs if d["apiVersion"].startswith("traefik.io/")]
 
@@ -514,11 +515,11 @@ def test_integration_agent_writes_through_ops_lb() -> None:
     assert config["global"]["external_labels"] == {"cluster": "integration-dev"}
     assert config["scrape_config_files"] == ["/etc/prometheus/scrape.d/*.yml"]
     [write] = config["remote_write"]
-    assert write["url"] == "https://metrics.ops.dev.hhs.demo-platform.eu/api/v1/write"
+    assert write["url"] == f"https://metrics.ops.{DEV_DOMAIN}/api/v1/write"
     assert write["basic_auth"] == {"username": "integration", "password_file": "/etc/prometheus/write/password"}
     assert "tls_config" not in write
     spec = find(docs, "Deployment", "monitoring-agent")["spec"]["template"]["spec"]
-    assert spec["hostAliases"] == [{"ip": "${OPS_LB_IP}", "hostnames": ["metrics.ops.dev.hhs.demo-platform.eu"]}]
+    assert spec["hostAliases"] == [{"ip": "${OPS_LB_IP}", "hostnames": [f"metrics.ops.{DEV_DOMAIN}"]}]
 
 
 def test_integration_agent_mounts_password() -> None:

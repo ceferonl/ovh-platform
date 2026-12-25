@@ -19,6 +19,8 @@ from tests.deploy.test_gitops import (
 
 from srdp.hub.catalog import Component
 
+DEV_DOMAIN = "dev.platform.cefero.nl"
+
 
 def edge_release() -> dict:
     """Return the HelmRelease gateway-edge of integration-dev."""
@@ -194,12 +196,12 @@ def test_edge_metrics_service_selects_pods(tmp_path: Path) -> None:
 def test_gravitee_shows_public_urls() -> None:
     """Every URL that the chart fills with apim.example.com points at the portal host of dev."""
     release = find(built_documents(ovhcloud("integration-dev/apps")), "HelmRelease", "gravitee")
-    values, portal = release["spec"]["values"], "https://portal.dev.hhs.demo-platform.eu"
+    values, portal = release["spec"]["values"], f"https://portal.{DEV_DOMAIN}"
     assert values["installation"]["api"]["url"] == portal
     assert values["installation"]["standalone"]["portal"]["urls"] == [{"envId": "DEFAULT", "url": portal}]
     assert values["api"]["portalURL"] == portal
     assert values["portal"]["baseURL"] == f"{portal}/portal"
-    assert values["ui"]["ingress"]["hosts"] == ["portal.dev.hhs.demo-platform.eu"]
+    assert values["ui"]["ingress"]["hosts"] == [f"portal.{DEV_DOMAIN}"]
     patches = [p for r in release["spec"]["postRenderers"] for p in r["kustomize"].get("patches", [])]
     (patch,) = [p for p in patches if p["target"] == {"kind": "Deployment", "name": "gravitee-apim-portal"}]
     env = yaml.safe_load(patch["patch"])["spec"]["template"]["spec"]["containers"][0]
@@ -216,7 +218,7 @@ def test_edge_mounts_certificate_and_domain() -> None:
     """The pods get the certificate Secret as files and the domain of dev."""
     values = edge_values()
     assert values["volumes"] == [{"name": "gateway-edge-tls", "mountPath": "/etc/edge-tls", "type": "secret"}]
-    assert values["env"] == [{"name": "SRDP_DOMAIN", "value": "dev.hhs.demo-platform.eu"}]
+    assert values["env"] == [{"name": "SRDP_DOMAIN", "value": DEV_DOMAIN}]
 
 
 def test_edge_secret() -> None:
@@ -264,19 +266,19 @@ def test_gateway_entry_routes(tmp_path: Path) -> None:
     route = find(docs, "IngressRoute", "integration-gateway")
     assert route["metadata"]["annotations"] == {
         "kubernetes.io/ingress.class": "srdp-traefik",
-        "external-dns.kubernetes.io/target": "api.dev.hhs.demo-platform.eu",
+        "external-dns.kubernetes.io/target": f"api.{DEV_DOMAIN}",
     }
     assert route["spec"]["entryPoints"] == ["websecure"]
     assert route["spec"]["tls"] == {"certResolver": "le", "secretName": "integration-gateway-client"}
     backend = {"name": "integration-gateway", "port": 443, "scheme": "https", "serversTransport": "integration-gateway"}
     assert [(r["match"], r["middlewares"], r["services"]) for r in route["spec"]["routes"]] == [
         (
-            "Host(`gateway.dev.hhs.demo-platform.eu`)",
+            f"Host(`gateway.{DEV_DOMAIN}`)",
             [{"name": "no-encoded-slash"}, {"name": "gateway-rate-limit"}],
             [backend],
         ),
         (
-            "Host(`portal.dev.hhs.demo-platform.eu`)",
+            f"Host(`portal.{DEV_DOMAIN}`)",
             [{"name": "no-encoded-slash"}, {"name": "portal-rate-limit"}],
             [backend],
         ),

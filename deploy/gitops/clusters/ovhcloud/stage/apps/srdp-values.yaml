@@ -14,7 +14,7 @@ metadata:
 spec:
   values:
     global:
-      domain: stage.hhs.demo-platform.eu
+      domain: stage.platform.cefero.nl
     ducklakeStorage:
       s3:
         prefix: stage
@@ -22,27 +22,27 @@ spec:
     zitadel:
       zitadel:
         configmapConfig:
-          ExternalDomain: auth.stage.hhs.demo-platform.eu
+          ExternalDomain: auth.stage.platform.cefero.nl
           FirstInstance:
             Org:
               Human:
                 Email:
-                  Address: zitadel-admin@auth.stage.hhs.demo-platform.eu
+                  Address: zitadel-admin@auth.stage.platform.cefero.nl
       login:
         customConfigmapConfig: |
           ZITADEL_SERVICE_USER_TOKEN_FILE="/login-client/pat"
           ZITADEL_API_URL="http://srdp-zitadel:8080"
-          CUSTOM_REQUEST_HEADERS="Host:auth.stage.hhs.demo-platform.eu,X-Zitadel-Public-Host:auth.stage.hhs.demo-platform.eu"
+          CUSTOM_REQUEST_HEADERS="Host:auth.stage.platform.cefero.nl,X-Zitadel-Public-Host:auth.stage.platform.cefero.nl"
     oauth2-proxy:
       extraArgs:
-        cookie-domain: ".stage.hhs.demo-platform.eu"
-        whitelist-domain: ".stage.hhs.demo-platform.eu"
-        oidc-issuer-url: "https://auth.stage.hhs.demo-platform.eu"
-        extra-jwt-issuers: "https://auth.stage.hhs.demo-platform.eu=$(OAUTH2_PROXY_CLIENT_ID)"
+        cookie-domain: ".stage.platform.cefero.nl"
+        whitelist-domain: ".stage.platform.cefero.nl"
+        oidc-issuer-url: "https://auth.stage.platform.cefero.nl"
+        extra-jwt-issuers: "https://auth.stage.platform.cefero.nl=$(OAUTH2_PROXY_CLIENT_ID)"
       customRequestHeaders:
-        - "Host:auth.stage.hhs.demo-platform.eu"
+        - "Host:auth.stage.platform.cefero.nl"
     zitadelIngressRoute:
       annotations:
         # The traefik-proxy source of external-dns makes a CNAME auth.D to api.D.
         # The ingress source publishes api.D with the IP from the Ingress status.
-        external-dns.kubernetes.io/target: api.stage.hhs.demo-platform.eu
+        external-dns.kubernetes.io/target: api.stage.platform.cefero.nl

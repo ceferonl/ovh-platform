@@ -32,7 +32,7 @@ scrape_configs:
         type: A
         port: 9100
 remote_write:
-  - url: https://metrics.ops.dev.hhs.demo-platform.eu/api/v1/write
+  - url: https://metrics.ops.dev.platform.cefero.nl/api/v1/write
     basic_auth:
       username: integration
       password_file: /etc/prometheus/write/password

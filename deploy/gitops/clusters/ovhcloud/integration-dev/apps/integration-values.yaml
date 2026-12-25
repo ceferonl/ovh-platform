@@ -14,13 +14,13 @@ metadata:
 spec:
   values:
     global:
-      domain: dev.hhs.demo-platform.eu
+      domain: dev.platform.cefero.nl
     # The Services of the release gravitee.
     uc3:
       oeapiBaseUrl: http://gravitee-apim-gateway:82/v2/oeapi
     graviteeSetup:
       managementUrl: http://gravitee-apim-api:83
-      upstream: https://api.dev.hhs.demo-platform.eu
+      upstream: https://api.dev.platform.cefero.nl
     soapStub:
       enabled: true
     uc3SftpReceiver:

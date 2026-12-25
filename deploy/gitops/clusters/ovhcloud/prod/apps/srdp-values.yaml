@@ -15,7 +15,7 @@ metadata:
 spec:
   values:
     global:
-      domain: prod.hhs.demo-platform.eu
+      domain: prod.platform.cefero.nl
     ducklakeStorage:
       s3:
         prefix: prod
@@ -23,27 +23,27 @@ spec:
     zitadel:
       zitadel:
         configmapConfig:
-          ExternalDomain: auth.prod.hhs.demo-platform.eu
+          ExternalDomain: auth.prod.platform.cefero.nl
           FirstInstance:
             Org:
               Human:
                 Email:
-                  Address: zitadel-admin@auth.prod.hhs.demo-platform.eu
+                  Address: zitadel-admin@auth.prod.platform.cefero.nl
       login:
         customConfigmapConfig: |
           ZITADEL_SERVICE_USER_TOKEN_FILE="/login-client/pat"
           ZITADEL_API_URL="http://srdp-zitadel:8080"
-          CUSTOM_REQUEST_HEADERS="Host:auth.prod.hhs.demo-platform.eu,X-Zitadel-Public-Host:auth.prod.hhs.demo-platform.eu"
+          CUSTOM_REQUEST_HEADERS="Host:auth.prod.platform.cefero.nl,X-Zitadel-Public-Host:auth.prod.platform.cefero.nl"
     oauth2-proxy:
       extraArgs:
-        cookie-domain: ".prod.hhs.demo-platform.eu"
-        whitelist-domain: ".prod.hhs.demo-platform.eu"
-        oidc-issuer-url: "https://auth.prod.hhs.demo-platform.eu"
-        extra-jwt-issuers: "https://auth.prod.hhs.demo-platform.eu=$(OAUTH2_PROXY_CLIENT_ID)"
+        cookie-domain: ".prod.platform.cefero.nl"
+        whitelist-domain: ".prod.platform.cefero.nl"
+        oidc-issuer-url: "https://auth.prod.platform.cefero.nl"
+        extra-jwt-issuers: "https://auth.prod.platform.cefero.nl=$(OAUTH2_PROXY_CLIENT_ID)"
       customRequestHeaders:
-        - "Host:auth.prod.hhs.demo-platform.eu"
+        - "Host:auth.prod.platform.cefero.nl"
     zitadelIngressRoute:
       annotations:
         # The traefik-proxy source of external-dns makes a CNAME auth.D to api.D.
         # The ingress source publishes api.D with the IP from the Ingress status.
-        external-dns.kubernetes.io/target: api.prod.hhs.demo-platform.eu
+        external-dns.kubernetes.io/target: api.prod.platform.cefero.nl

@@ -7,4 +7,4 @@ spec:
   values:
     env:
       - name: SRDP_DOMAIN
-        value: dev.hhs.demo-platform.eu
+        value: dev.platform.cefero.nl

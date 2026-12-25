@@ -296,7 +296,7 @@ KAFKA_SECRETS = {
     "kafka-lineage": "lineage",
     "kafka-subscriber": "subscriber",
 }
-DOMAIN_ROOT = "hhs.demo-platform.eu"
+DOMAIN_ROOT = "platform.cefero.nl"
 
 
 def externalsecrets() -> list[dict]:
@@ -374,6 +374,13 @@ def test_kafka_secrets_keep_retain() -> None:
     kafka = [d for d in externalsecrets() if d["spec"]["target"]["name"].startswith("kafka-")]
     assert len(kafka) == len(KAFKA_SECRETS)
     assert not [d for d in kafka if "deletionPolicy" in d["spec"]["target"]]
+
+
+def test_gitops_domain_matches_justfile() -> None:
+    """The recipes and the Flux leaves use the same parent zone."""
+    zone = re.search(r'^padc_zone := "([^"]+)"$', (REPO_ROOT / "Justfile").read_text(), re.MULTILINE)
+    assert zone is not None
+    assert zone.group(1) == DOMAIN_ROOT
 
 
 @pytest.mark.parametrize("env", PADC_ENVS)
