@@ -1,5 +1,6 @@
 """Render the Helm chart with `helm template` and check its contract with the Compose stack."""
 
+import hashlib
 import importlib.util
 import json
 import re
@@ -14,6 +15,14 @@ from typing import Any
 
 import pytest
 import yaml
+from tests.deploy.chart_schemas import (
+    SCHEMA_COPIES,
+    SCHEMA_COPIES_DIR,
+    external_schemas,
+    offline_chart,
+    offline_env,
+    unpack_chart,
+)
 from tests.deploy.test_compose_monitoring import ALLOY_CONFIG, redact_expressions
 
 from srdp.resources.k8s import BASE_RUN_K8S_CONFIG
@@ -63,7 +72,7 @@ def render(
 ) -> list[Manifest]:
     """Render a chart with the given values files (relative to the chart), --set and --set-json overrides and raw helm args.
 
-    The Dagster schema loads definitions from the internet, so only test_values_pass_the_chart_schemas checks schemas.
+    The Dagster schema refers to definitions on the internet, so only schema_error checks schemas, on a chart that uses the copy in the repo.
     """
     args = ["helm", "template", "srdp", str(chart), "--namespace", "srdp", "--skip-schema-validation"]
     for values_file in values_files:
@@ -1297,40 +1306,66 @@ SCHEMA_LAYERS = {
         "values-local-hr.yaml",
     ),
 }
-SCHEMA_LOAD_ERROR = "failing loading"
-SCHEMA_ATTEMPTS = 5
 
 
-def schema_error(*values_files: str, set_values: tuple[str, ...] = ()) -> str:
-    """Render the chart with schema validation and return Helm's error, empty when the values pass.
+@pytest.fixture(scope="module")
+def schema_chart(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Return a copy of the chart that reads the external schemas from the repo."""
+    return offline_chart(CHART_DIR, tmp_path_factory.mktemp("schemas") / "srdp-chart")
 
-    A schema that does not load is tried again, up to SCHEMA_ATTEMPTS times.
-    """
-    args = ["helm", "template", "srdp", str(CHART_DIR), "--namespace", "srdp"]
+
+def schema_error(chart: Path, *values_files: str, set_values: tuple[str, ...] = ()) -> str:
+    """Render the chart with schema validation and without network, and return Helm's error, empty when the values pass."""
+    args = ["helm", "template", "srdp", str(chart), "--namespace", "srdp"]
     for values_file in values_files:
-        args += ["-f", str(CHART_DIR / values_file)]
+        args += ["-f", str(chart / values_file)]
     for set_value in set_values:
         args += ["--set", set_value]
-    error = ""
-    for _ in range(SCHEMA_ATTEMPTS):
-        # Fixed argv, no shell: every argument comes from this test module.
-        result = subprocess.run(args, capture_output=True, text=True, check=False)  # noqa: S603
-        error = result.stderr if result.returncode else ""
-        if SCHEMA_LOAD_ERROR not in error:
-            break
-    return error
+    # Fixed argv, no shell: every argument comes from this test module.
+    result = subprocess.run(args, capture_output=True, text=True, check=False, env=offline_env())  # noqa: S603
+    return result.stderr if result.returncode else ""
 
 
 @pytest.mark.parametrize("case", SCHEMA_LAYERS)
-def test_values_pass_the_chart_schemas(case: str) -> None:
+def test_values_pass_the_chart_schemas(schema_chart: Path, case: str) -> None:
     """Every values layer passes the JSON schemas of the subcharts."""
-    assert schema_error(*SCHEMA_LAYERS[case]) == ""
+    assert schema_error(schema_chart, *SCHEMA_LAYERS[case]) == ""
 
 
-def test_schema_check_finds_a_wrong_type() -> None:
-    """A value of the wrong type fails the Dagster schema, so the check above is not empty."""
-    error = schema_error("values.yaml", set_values=("dagster.dagsterWebserver.replicaCount=many",))
-    assert "replicaCount" in error
+@pytest.mark.parametrize(
+    ("set_value", "error"),
+    [
+        ("dagster.dagsterWebserver.replicaCount=many", "'/dagsterWebserver/replicaCount': got string, want integer"),
+        ("dagster.dagsterWebserver.resources=many", "'/dagsterWebserver/resources': got string, want object"),
+    ],
+    ids=["dagster-schema", "kubernetes-copy"],
+)
+def test_schema_check_finds_a_wrong_type(schema_chart: Path, set_value: str, error: str) -> None:
+    """A value of the wrong type fails, both in the Dagster schema and in the copy of the Kubernetes schema."""
+    assert error in schema_error(schema_chart, "values.yaml", set_values=(set_value,))
+
+
+def test_external_schemas_have_a_copy(tmp_path: Path) -> None:
+    """The repo holds a copy of exactly the external schemas that the subcharts refer to."""
+    for archive in (CHART_DIR / "charts").glob("*.tgz"):
+        unpack_chart(archive, tmp_path)
+    assert external_schemas(tmp_path) == set(SCHEMA_COPIES)
+
+
+def test_external_schemas_finds_a_nested_ref(tmp_path: Path) -> None:
+    """A reference to another host is found in a subchart and in a list, and a local reference is not."""
+    subchart = tmp_path / "chart" / "charts" / "sub"
+    subchart.mkdir(parents=True)
+    schema = {"properties": {"a": {"anyOf": [{"$ref": "https://example.org/a.json#/b"}]}, "c": {"$ref": "#/d"}}}
+    (subchart / "values.schema.json").write_text(json.dumps(schema))
+    assert external_schemas(tmp_path) == {"https://example.org/a.json"}
+
+
+def test_schema_copies_match_their_checksum() -> None:
+    """The README next to each schema copy names the sha256 of that copy, so the copy stays unmodified."""
+    for copy in SCHEMA_COPIES.values():
+        source = SCHEMA_COPIES_DIR / copy.relative_to(SCHEMA_COPIES_DIR).parts[0]
+        assert hashlib.sha256(copy.read_bytes()).hexdigest() in (source / "README.md").read_text(), copy
 
 
 @pytest.mark.parametrize("case", RENDERS)
@@ -2071,6 +2106,37 @@ def test_demo_hr_env_contract(files: tuple[str, ...]) -> None:
     assert "/var/lib/dlt" in {m["mountPath"] for m in container["volumeMounts"]}
     args = container["args"]
     assert args[args.index("-m") + 1] == "etl.definitions"
+
+
+@pytest.mark.parametrize("files", [PLATFORM, LOCAL_PLATFORM, OVHCLOUD_PLATFORM])
+@pytest.mark.parametrize(
+    ("set_values", "days"), [((), "7"), (("ducklakeMaintenance.retentionDays=30",), "30")], ids=["default", "set"]
+)
+def test_hr_code_gets_retention(files: tuple[str, ...], set_values: tuple[str, ...], days: str) -> None:
+    """The HR code location reads the retention from the DuckLake ConfigMap, 7 days unless the values set it."""
+    manifests = render(*files, set_values=set_values)
+    container = find(manifests, "Deployment", HR_LOCATION)["spec"]["template"]["spec"]["containers"][0]
+    assert {"configMapRef": {"name": "srdp-ducklake-storage"}} in container["envFrom"]
+    storage = find(manifests, "ConfigMap", "srdp-ducklake-storage")["data"]
+    assert storage["LAKE_MAINTENANCE_RETENTION_DAYS"] == days
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "week", "null"])
+def test_bad_retention_fails_the_render(tmp_path: Path, value: str) -> None:
+    """A retention below 1 or not a whole number fails, with --set and in a values file."""
+    leaf = tmp_path / "leaf.yaml"
+    leaf.write_text(f"ducklakeMaintenance: {{retentionDays: {value}}}\n")
+    message = "ducklakeMaintenance.retentionDays must be a whole number of at least 1"
+    assert message in render_error("values.yaml", str(leaf))
+    assert message in render_error("values.yaml", set_values=(f"ducklakeMaintenance.retentionDays={value}",))
+
+
+def test_retention_from_a_values_file(tmp_path: Path) -> None:
+    """A whole number in a values file, which Helm reads as a float, renders without a fraction."""
+    leaf = tmp_path / "leaf.yaml"
+    leaf.write_text("ducklakeMaintenance: {retentionDays: 30}\n")
+    storage = find(render("values.yaml", str(leaf)), "ConfigMap", "srdp-ducklake-storage")["data"]
+    assert storage["LAKE_MAINTENANCE_RETENTION_DAYS"] == "30"
 
 
 @pytest.mark.parametrize("files", [PLATFORM, LOCAL_PLATFORM, OVHCLOUD_PLATFORM, PADC_FILES])

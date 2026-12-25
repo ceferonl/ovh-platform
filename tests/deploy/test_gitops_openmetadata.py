@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from tests.deploy.chart_schemas import external_schemas, unpack_chart
 from tests.deploy.test_gitops import (
     DEV_MONITORING_SECRETS,
     DOMAIN_ROOT,
@@ -156,6 +157,13 @@ def chart_secret_env(docs: list[dict]) -> dict[str, str]:
 
 def test_charts_are_pinned() -> None:
     assert chart_pins() == {"openmetadata": "2.1.2", "openmetadata-search": "3.4.0"}
+
+
+def test_charts_use_no_external_schema(tmp_path: Path) -> None:
+    """The renders check the schemas, so a schema on another host would make them depend on that host."""
+    for chart, version in pinned_charts():
+        unpack_chart(CHARTS / f"{chart}-{version}.tgz", tmp_path)
+    assert external_schemas(tmp_path) == set()
 
 
 def test_justfile_pulls_the_pinned_charts() -> None:
