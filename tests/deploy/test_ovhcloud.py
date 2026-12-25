@@ -167,7 +167,7 @@ def test_iceberg_spike_keys_go_to_secrets_file() -> None:
     assert "chmod 600" in recipe
 
 
-PROD_STACK_RECIPES = ["prod-bootstrap", "prod-apply", "prod-destroy", "prod-use-kubeconfig"]
+PROD_STACK_RECIPES = ["prod-bootstrap", "prod-apply", "prod-destroy", "prod-use-kubeconfig", "prod-backup-bucket"]
 OVH_S3_HOST = re.compile(r"s3\.([a-z0-9-]+)\.io\.cloud\.ovh\.net")
 
 
@@ -180,6 +180,12 @@ def run_just(*args: str) -> str:
     return subprocess.run(  # noqa: S603
         [just, *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True
     ).stdout
+
+
+def test_backup_bucket_has_own_state() -> None:
+    """The backup root keeps its state apart from the cluster, so `prod-destroy` leaves the bucket."""
+    state = (OVHCLOUD_DIR / "backup" / "versions.tf").read_text()
+    assert re.findall(r'^\s*key\s*=\s*"([^"]+)"', state, re.MULTILINE) == ["srdp-hhs/backup.tfstate"]
 
 
 def test_kubeconfig_is_in_the_ovhcloud_stack() -> None:

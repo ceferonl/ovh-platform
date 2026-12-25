@@ -14,6 +14,7 @@ locals {
     "user/s3Credentials/secret/display",
     "user/policy/create", "user/policy/get",
     "bucket/create", "bucket/get", "bucket/edit", "bucket/delete",
+    "storage/object/bucket/lifecycle/get", "storage/object/bucket/lifecycle/edit",
     "quota/get", "instance/get", "volume/get", "volume/delete",
     "network/private/get", "network/private/delete",
     "network/private/subnet/get", "network/private/subnet/delete",

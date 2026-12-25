@@ -72,12 +72,24 @@ run_cli = importlib.util.module_from_spec(RUN_SPEC)
 RUN_SPEC.loader.exec_module(run_cli)
 
 
+OVHCLOUD_DIR = RESTORE_DIR.parent
+
+
 # `tofu init` writes .terraform into a directory of the repo, so the tofu tests share one
 # pytest-xdist worker (`--dist loadgroup` in CI).
 @pytest.mark.xdist_group("tofu")
-@pytest.mark.parametrize(("root", "runs"), [(RESTORE_DIR / "access", 1), (RESTORE_DIR, 3)], ids=["access", "bucket"])
+@pytest.mark.parametrize(
+    ("root", "runs"),
+    [
+        (RESTORE_DIR / "access", 1),
+        (RESTORE_DIR, 3),
+        (OVHCLOUD_DIR / "backup", 3),
+        (OVHCLOUD_DIR / "modules" / "backup-bucket", 3),
+    ],
+    ids=["access", "bucket", "backup", "module"],
+)
 def test_tofu_roots_pass(root: Path, runs: int) -> None:
-    """Tofu test passes for both restore test roots with mock providers."""
+    """Tofu test passes for the restore test roots, the backup root and its module with mock providers."""
     init = run_tofu(root, "init", "-backend=false", "-input=false")
     assert init.returncode == 0, init.stderr
     result = run_tofu(root, "test", "-no-color")
@@ -1972,6 +1984,7 @@ class World:
         self.calls: list[object] = []
         self.failures: dict[str, int] = {}
         self.tofu: dict[str, tuple[list[object], dict[str, str]]] = {}
+        self.tofu_shown = ""
         self.clusters = {"dev": dict(DEV_CLUSTER)}
         self.networks = [dict(DEV_NETWORK)]
         self.dev_networks: list[dict[str, object]] = [{"id": "pn-d", "name": "dev", "vlanId": 30}]
@@ -2368,11 +2381,15 @@ class FakeShell(rt_shell.Shell):
 
     def _tofu_show(self, root: str) -> str:
         """Return the state of a root like `tofu show -json`."""
+        if self._world.tofu_shown:
+            return self._world.tofu_shown
         resources, outputs = self._world.tofu.get(root, ([], {}))
         if not resources:
             return '{"format_version":"1.0"}'
         shown = {key: {"sensitive": "key" in key or "secret" in key, "value": value} for key, value in outputs.items()}
-        return json.dumps({"values": {"outputs": shown, "root_module": {"resources": resources}}})
+        module = {"resources": resources}
+        root_module = {"child_modules": [{"address": "module.backup_bucket", **module}]} if root == "bucket" else module
+        return json.dumps({"values": {"outputs": shown, "root_module": root_module}})
 
     def _init_args(self, root: str) -> tuple[str, ...]:
         """Return the arguments of the last init of a root."""
@@ -3144,6 +3161,22 @@ def test_platform_state_is_separate(ctx: "rt_cluster.Context", world: World) -> 
     assert {call.env["TF_VAR_kube_region"] for call in calls} == {"GRA11"}
     data_dirs = {call.env["TF_DATA_DIR"] for call in world.calls if call.argv[0] == "tofu"}
     assert len(data_dirs) == 3
+
+
+def test_read_tofu_sees_module_resources(ctx: "rt_cluster.Context", world: World) -> None:
+    """`read_tofu` returns the resources of the root and of nested child modules."""
+    inner = {"resources": [tofu_resource("ovh_cloud_storage_object_bucket.x", id="b")]}
+    root_module = {"resources": [tofu_resource("random_id.x", id="r")], "child_modules": [{"child_modules": [inner]}]}
+    world.tofu_shown = json.dumps({"values": {"root_module": root_module}})
+    state = rt_cluster.read_tofu(ctx, rt_cluster.BACKUP)
+    assert [item.address for item in state.resources] == ["random_id.x", "ovh_cloud_storage_object_bucket.x"]
+
+
+def test_destroy_empties_module_bucket(built: "rt_cluster.Context", world: World) -> None:
+    """A bucket in a module is emptied before `tofu destroy`."""
+    rt_cluster.destroy_root(built, rt_cluster.BACKUP)
+    assert world.emptied == ["rt-backup"]
+    assert world.index("empty rt-backup") < world.index("tofu bucket destroy")
 
 
 def test_access_uses_admin_only(ctx: "rt_cluster.Context", world: World) -> None:

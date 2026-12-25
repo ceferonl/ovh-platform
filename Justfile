@@ -4445,6 +4445,10 @@ _padc-destroy env:
 prod-apply:
 	cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -backend-config=backend.hcl && tofu apply -auto-approve
 
+# Create or update the off-site backup bucket; its state stays when the cluster goes
+prod-backup-bucket:
+	cd deploy/opentofu/ovhcloud/backup && source ../secrets.sh && tofu init -backend-config=../backend.hcl && tofu apply -auto-approve
+
 # Tear down the OVHcloud cluster
 prod-destroy:
 	just prod-uninstall || echo "Helm uninstall skipped (cluster may already be down)"

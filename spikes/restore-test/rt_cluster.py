@@ -233,6 +233,11 @@ class Resource(_Shown):
 
 class _Module(_Shown):
     resources: tuple[Resource, ...] = ()
+    child_modules: tuple["_Module", ...] = ()
+
+    def all_resources(self) -> tuple[Resource, ...]:
+        """Return the resources of this module and of its child modules."""
+        return self.resources + tuple(item for child in self.child_modules for item in child.all_resources())
 
 
 class _Output(_Shown):
@@ -332,7 +337,7 @@ def read_tofu(ctx: Context, root: Root) -> TofuState:
     texts = {name: item for name, item in values.outputs.items() if isinstance(item.value, str)}
     ctx.shell.hide(*(str(item.value) for item in texts.values() if item.sensitive))
     outputs = {name: SecretStr(str(item.value)) for name, item in texts.items()}
-    return TofuState(resources=values.root_module.resources, outputs=outputs)
+    return TofuState(resources=values.root_module.all_resources(), outputs=outputs)
 
 
 def apply_root(ctx: Context, root: Root) -> None:
