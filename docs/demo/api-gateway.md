@@ -34,6 +34,7 @@ Het commando `just --evaluate domain` toont het domein.
 `just docker-secrets` maakt `GRAVITEE_DB_PASSWORD`, `GRAVITEE_ADMIN_PASSWORD`, `GRAVITEE_JWT_SECRET`, `GRAVITEE_NODE_PASSWORD` en `GRAVITEE_PROPERTIES_ENCRYPTION_SECRET` in `deploy/docker/.env`.
 De beheer-API en de gateway gebruiken `GRAVITEE_PROPERTIES_ENCRYPTION_SECRET` voor versleutelde API-eigenschappen.
 Verander die waarde niet, want Gravitee kan bestaande versleutelde eigenschappen dan niet meer lezen.
+Voer elke API-eigenschap die vóór #508 versleuteld is opnieuw in.
 
 ## Een aanroep via de gateway
 
