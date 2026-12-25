@@ -305,7 +305,7 @@ uc3-schedule state:
 	esac
 	cd deploy/docker
 	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.uc3_stack schedule "$state"
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.cli schedule "$state"
 
 # Run the UC3 chain once in Dagster.
 uc3-chain:
@@ -313,7 +313,7 @@ uc3-chain:
 	set -euo pipefail
 	cd deploy/docker
 	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.uc3_stack chain
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.cli chain
 
 # Dump the headers of the UC3 dead-letter topic as admin, one line per message.
 # The client config is built in the kafka container from its own JAAS setting, so the password stays there.
@@ -363,7 +363,7 @@ check-uc3 *args:
 	if [ -n "$args" ]; then read -r -a parts <<< "$args"; fi
 	cd deploy/docker
 	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.uc3_check ${parts[@]+"${parts[@]}"}
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.cli check-uc3 ${parts[@]+"${parts[@]}"}
 
 # Drop the replication slot of Debezium, if it exists. Run it before a rollout without wal_level=logical, see docs/demo/beelink-runbook.md.
 hr-cdc-drop-slot:
@@ -375,11 +375,11 @@ hr-seed command:
 
 # Check that the daemon started a scheduled chain run and that the run-status sensor fired.
 check-orchestration:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.orchestration_check
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.cli check-orchestration
 
 # Check that every hr asset is a job and a dataset in Marquez.
 check-lineage:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.lineage_check
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.cli check-lineage
 
 # Follow the log of the gold event listener.
 events:
@@ -399,7 +399,7 @@ kafka action service:
 
 # Check that the subscriber cannot publish, that another consumer group is refused and that a wrong password is refused.
 check-kafka-access:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec -T gold-event-listener python -m etl.event_access_check
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec -T gold-event-listener python -m srdp.events.access_check
 
 # Run the demo script twice against the pad A or pad D stack: steps 0 to 5 on both, step 6 (CDC) on pad D only. It wipes the demo data, see docs/demo/beelink-runbook.md.
 platform-demo:
@@ -483,11 +483,11 @@ openmetadata-env mode="on":
 
 # Replace the OpenMetadata admin password and register the hr tables and source lines.
 openmetadata-setup:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.openmetadata_setup
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.cli openmetadata-setup
 
 # Check that every hr table and its lineage is in OpenMetadata.
 check-openmetadata:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.openmetadata_check
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.cli check-openmetadata
 
 # Stop only the OpenMetadata server, so the chain runs without it.
 openmetadata-stop:
@@ -3729,7 +3729,7 @@ kafka-profile-spike-usage:
 	}
 	usage 2>&1 | mask
 
-# Kafka profile spike (#394): run the three checks of etl.event_access_check with mTLS against the spike cluster, with a stranger certificate of a CA of its own for the third. Output goes through mask into the logs directory.
+# Kafka profile spike (#394): run the three checks of srdp.events.access_check with mTLS against the spike cluster, with a stranger certificate of a CA of its own for the third. Output goes through mask into the logs directory.
 kafka-profile-spike-access-check:
 	#!/usr/bin/env bash
 	umask 077
@@ -4379,7 +4379,7 @@ prod-hr-chain:
 	set -euo pipefail
 	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
 	export KUBECONFIG="{{kubeconfig}}"
-	kubectl -n {{namespace}} exec deploy/srdp-dagster-user-deployments-hr -c dagster-user-deployments -- python -c "import os; os.environ['CHECK_GRAPHQL_URL'] = 'http://srdp-dagster-webserver.{{namespace}}.svc.cluster.local:80/graphql'; import logging; logging.basicConfig(level=logging.INFO); from etl.uc3_stack import main; main(['chain'])"
+	kubectl -n {{namespace}} exec deploy/srdp-dagster-user-deployments-hr -c dagster-user-deployments -- python -c "import os; os.environ['CHECK_GRAPHQL_URL'] = 'http://srdp-dagster-webserver.{{namespace}}.svc.cluster.local:80/graphql'; import logging; logging.basicConfig(level=logging.INFO); from etl.cli import main; main(['chain'])"
 
 # Check the OEAPI without token, without role and with role, and print the status codes only
 prod-oeapi-check secrets_dir="~/.config/platform/ovhcloud":

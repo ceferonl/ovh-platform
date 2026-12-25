@@ -8,9 +8,12 @@ import polars as pl
 from confluent_kafka import Consumer, TopicPartition
 from source import COST_CENTRE, MANAGER_ID, UNIT_ID
 
-from etl.cdc import CDC_KEYS, OFFSET_COLUMN, parse_change
+from etl.cdc import CDC_KEYS
 from etl.cdc_silver import SOURCE_SCHEMAS, cdc_employments, cdc_organisations, cdc_persons, link_employments
-from etl.silver import DELETED_AT_COLUMN, FTE_DTYPE, RULE_COLUMN, SUPERSEDED_COLUMN, add_validity
+from etl.silver import FTE_DTYPE, RULE_COLUMN, add_validity
+from srdp.cdc import OFFSET_COLUMN, parse_change
+from srdp.layers import DELETED_AT_COLUMN
+from srdp.quarantine import SUPERSEDED_COLUMN
 
 TIMEOUT_SECONDS = 10.0
 LOAD_ID = "1"

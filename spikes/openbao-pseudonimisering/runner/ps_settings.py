@@ -8,8 +8,8 @@ from psycopg2.extensions import make_dsn
 from pydantic import Secret
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from etl.ods import OdsSettings
 from srdp.io.ducklake import DuckLakeCatalog, DuckLakeSettings, storage_backend_from_env
+from srdp.ods.tables import OdsSettings
 
 ENV_PREFIX = "OPENBAO_SPIKE_"
 RUNS = ("bron", "pseudo", "storing")

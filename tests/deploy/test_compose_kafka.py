@@ -74,7 +74,7 @@ def test_listener_is_hardened() -> None:
     assert "/tmp" in listener["tmpfs"]  # noqa: S108
     assert listener["restart"] == "unless-stopped"
     assert listener["networks"] == ["db"]
-    assert listener["command"] == ["python", "-m", "etl.event_listener"]
+    assert listener["command"] == ["python", "-m", "srdp.events.listener"]
     assert listener["container_name"] == "srdp-gold-event-listener"
     assert listener["image"] == code["image"]
     assert listener["build"] == code["build"]

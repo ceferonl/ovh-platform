@@ -158,11 +158,12 @@ def seed_ods() -> dict[str, str]:
     from pydantic import SecretStr  # noqa: PLC0415
     from tests.projects.hr.conftest import _as_bronze  # noqa: PLC0415
 
-    from etl.gold import build_contracts, build_employees, build_organisations, current_rows  # noqa: PLC0415
+    from etl.gold import build_contracts, build_employees, build_organisations  # noqa: PLC0415
     from etl.gold_ods import ODS_TABLES  # noqa: PLC0415
-    from etl.ods import OdsSettings, connect, project  # noqa: PLC0415
     from etl.silver import clean_employments, clean_organisations, clean_persons  # noqa: PLC0415
     from seed.generate import REFERENCE_DATE, generate  # noqa: PLC0415
+    from srdp.layers import current_rows  # noqa: PLC0415
+    from srdp.ods.tables import OdsSettings, connect, project  # noqa: PLC0415
     from srdp.setup.bootstrap import DatabaseTarget, SetupSettings, bootstrap_databases  # noqa: PLC0415
     from srdp.setup.catalog import setup_catalogs  # noqa: PLC0415
 
