@@ -4,7 +4,8 @@ import polars as pl
 import pytest
 import yaml
 
-from etl.gold import CONTRACT_COLUMNS, EMPLOYEE_COLUMNS, GOLD_SCHEMA, ORGANISATION_COLUMNS
+from etl.gold import CONTRACT_COLUMNS, EMPLOYEE_COLUMNS, ORGANISATION_COLUMNS
+from srdp.layers import GOLD_SCHEMA
 
 CONTRACTS_DIR = Path(__file__).parents[4] / "projects" / "hr" / "contracts"
 TABLES = [

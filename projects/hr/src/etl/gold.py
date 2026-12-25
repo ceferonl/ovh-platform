@@ -7,20 +7,12 @@ from datetime import UTC, date, datetime
 import dagster as dg
 import polars as pl
 
-from etl.events import MAX_MODIFIED_AT_KEY, format_utc_micros
-from etl.lineage import passthrough_lineage
 from etl.rules import COST_CENTRE_CODE_TYPE, is_active
-from etl.silver import (
-    DELETED_AT_COLUMN,
-    LOAD_COLUMNS,
-    ORGANISATION_TYPES,
-    SILVER_SCHEMA,
-    VALID_VERSION_ORDER,
-    add_validity,
-    latest_versions,
-)
+from etl.silver import LOAD_COLUMNS, ORGANISATION_TYPES, VALID_VERSION_ORDER, add_validity
+from srdp.events.watermark import watermark_metadata
+from srdp.layers import DELETED_AT_COLUMN, GOLD_SCHEMA, SILVER_SCHEMA, current_rows, latest_versions
+from srdp.lineage.columns import passthrough_lineage
 
-GOLD_SCHEMA = "gold"
 VALIDITY_COLUMNS = ("modified_at", "valid_from", "valid_to", "is_current")
 HIERARCHY_LEVELS = {unit_type: level for level, unit_type in enumerate(ORGANISATION_TYPES)}
 PATH_SEPARATOR = "/"
@@ -94,11 +86,6 @@ CYCLE_SEPARATOR = ", "
 def _deletion_columns(frame: pl.DataFrame) -> list[str]:
     """Return `[DELETED_AT_COLUMN]` when the frame has that column, otherwise an empty list."""
     return [DELETED_AT_COLUMN] if DELETED_AT_COLUMN in frame.columns else []
-
-
-def current_rows(gold: pl.DataFrame) -> pl.DataFrame:
-    """Keep the rows with `is_current`."""
-    return gold.filter(pl.col("is_current"))
 
 
 def _unit_paths(versions: pl.DataFrame) -> pl.DataFrame:
@@ -411,22 +398,6 @@ def tree_check(organisations: pl.DataFrame) -> dg.AssetCheckResult:
         severity=dg.AssetCheckSeverity.ERROR,
         metadata={ROOT_COUNT_KEY: root_count, CYCLE_UNITS_KEY: CYCLE_SEPARATOR.join(cycles)},
     )
-
-
-def watermark_metadata(frame: pl.DataFrame) -> dict[str, dg.MetadataValue]:
-    """Build the watermark metadata of a gold frame.
-
-    Args:
-        frame: A gold table with a `modified_at` column.
-
-    Returns:
-        The highest `modified_at` as UTC text under `max_modified_at`, or a null value
-        when the frame has no `modified_at` value.
-    """
-    latest = frame.get_column("modified_at").max()
-    if latest is None:
-        return {MAX_MODIFIED_AT_KEY: dg.MetadataValue.null()}
-    return {MAX_MODIFIED_AT_KEY: dg.MetadataValue.text(format_utc_micros(latest))}
 
 
 def _silver_in(entity: str) -> dg.AssetIn:

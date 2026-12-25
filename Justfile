@@ -305,7 +305,7 @@ uc3-schedule state:
 	esac
 	cd deploy/docker
 	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.uc3_stack schedule "$state"
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.cli schedule "$state"
 
 # Run the UC3 chain once in Dagster.
 uc3-chain:
@@ -313,7 +313,7 @@ uc3-chain:
 	set -euo pipefail
 	cd deploy/docker
 	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.uc3_stack chain
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.cli chain
 
 # Dump the headers of the UC3 dead-letter topic as admin, one line per message.
 # The client config is built in the kafka container from its own JAAS setting, so the password stays there.
@@ -363,7 +363,7 @@ check-uc3 *args:
 	if [ -n "$args" ]; then read -r -a parts <<< "$args"; fi
 	cd deploy/docker
 	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}}"; fi
-	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.uc3_check ${parts[@]+"${parts[@]}"}
+	SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' $compose exec -T dagster-code-hr python -m etl.cli check-uc3 ${parts[@]+"${parts[@]}"}
 
 # Drop the replication slot of Debezium, if it exists. Run it before a rollout without wal_level=logical, see docs/demo/beelink-runbook.md.
 hr-cdc-drop-slot:
@@ -375,11 +375,11 @@ hr-seed command:
 
 # Check that the daemon started a scheduled chain run and that the run-status sensor fired.
 check-orchestration:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.orchestration_check
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.cli check-orchestration
 
 # Check that every hr asset is a job and a dataset in Marquez.
 check-lineage:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.lineage_check
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.cli check-lineage
 
 # Follow the log of the gold event listener.
 events:
@@ -399,7 +399,7 @@ kafka action service:
 
 # Check that the subscriber cannot publish, that another consumer group is refused and that a wrong password is refused.
 check-kafka-access:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec -T gold-event-listener python -m etl.event_access_check
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec -T gold-event-listener python -m srdp.events.access_check
 
 # Run the demo script twice against the pad A or pad D stack: steps 0 to 5 on both, step 6 (CDC) on pad D only. It wipes the demo data, see docs/demo/beelink-runbook.md.
 platform-demo:
@@ -483,11 +483,11 @@ openmetadata-env mode="on":
 
 # Replace the OpenMetadata admin password and register the hr tables and source lines.
 openmetadata-setup:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.openmetadata_setup
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.cli openmetadata-setup
 
 # Check that every hr table and its lineage is in OpenMetadata.
 check-openmetadata:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.openmetadata_check
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec dagster-code-hr python -m etl.cli check-openmetadata
 
 # Stop only the OpenMetadata server, so the chain runs without it.
 openmetadata-stop:
@@ -1840,7 +1840,7 @@ padd-down env:
 	just _padd-tofu "$env" APPLY destroy -input=false -auto-approve
 	echo "integration cluster of $env destroyed. integration/api-address is gone: set TF_VAR_integration_api=false in the secrets file or remove the line, then run just padc-apply $env"
 
-# Pad C: write the generated secrets, the okms_secrets output (read with the plan account), the DNS key and the Entra values of one environment to its Secret Manager (apply account). An existing generated value stays. An OpenTofu path, the DNS key or the Entra values with other data gets a new version.
+# Pad C: write the generated secrets, the okms_secrets output (read with the plan account), the DNS key, the Entra values and the dhi.io pull token of one environment to its Secret Manager (apply account). An existing generated value stays. An OpenTofu path, the DNS key, the Entra values or the pull token with other data gets a new version.
 padc-secrets env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1851,7 +1851,7 @@ padc-secrets env:
 	: "${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}" "${OKMS_REST_ENDPOINT:?OKMS_REST_ENDPOINT missing in $secrets, run padc-access}"
 	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token
-	printf '%s' "$okms_secrets" | PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets" "$cfg/entra.secrets" "$cfg/entra-user.secrets"
+	printf '%s' "$okms_secrets" | PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets" "$cfg/entra.secrets" "$cfg/entra-user.secrets" "$cfg/dhi.secrets"
 
 # Pad C: print each known Secret Manager path of one environment with its current version, without data (apply account).
 padc-secret-paths env:
@@ -1916,7 +1916,7 @@ padc-check-openmetadata env:
 	export KUBECONFIG="$kubeconfig"
 	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_openmetadata check
 
-# Pad D: fill the integration OKMS domain from the data-platform OKMS domain: the passwords of ods_reader, uc3 and hr_cdc, and the secrets of Gravitee, SFTP and SOAP. Makes the public SFTP keys and, one time, the SOAP keystores. Needs ssh-keygen and OpenSSL 3.2 or newer.
+# Pad D: fill the integration OKMS domain from the data-platform OKMS domain: the passwords of ods_reader, uc3 and hr_cdc, the secrets of Gravitee, SFTP and SOAP, the dhi.io pull login and the metrics write password. Makes the public SFTP keys and, one time, the SOAP keystores. Needs ssh-keygen and OpenSSL 3.2 or newer.
 padd-secrets env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -3735,7 +3735,7 @@ kafka-profile-spike-usage:
 	}
 	usage 2>&1 | mask
 
-# Kafka profile spike (#394): run the three checks of etl.event_access_check with mTLS against the spike cluster, with a stranger certificate of a CA of its own for the third. Output goes through mask into the logs directory.
+# Kafka profile spike (#394): run the three checks of srdp.events.access_check with mTLS against the spike cluster, with a stranger certificate of a CA of its own for the third. Output goes through mask into the logs directory.
 kafka-profile-spike-access-check:
 	#!/usr/bin/env bash
 	umask 077
@@ -4385,7 +4385,7 @@ prod-hr-chain:
 	set -euo pipefail
 	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
 	export KUBECONFIG="{{kubeconfig}}"
-	kubectl -n {{namespace}} exec deploy/srdp-dagster-user-deployments-hr -c dagster-user-deployments -- python -c "import os; os.environ['CHECK_GRAPHQL_URL'] = 'http://srdp-dagster-webserver.{{namespace}}.svc.cluster.local:80/graphql'; import logging; logging.basicConfig(level=logging.INFO); from etl.uc3_stack import main; main(['chain'])"
+	kubectl -n {{namespace}} exec deploy/srdp-dagster-user-deployments-hr -c dagster-user-deployments -- python -c "import os; os.environ['CHECK_GRAPHQL_URL'] = 'http://srdp-dagster-webserver.{{namespace}}.svc.cluster.local:80/graphql'; import logging; logging.basicConfig(level=logging.INFO); from etl.cli import main; main(['chain'])"
 
 # Check the OEAPI without token, without role and with role, and print the status codes only
 prod-oeapi-check secrets_dir="~/.config/platform/ovhcloud":
@@ -4920,7 +4920,8 @@ azure-up: chart-deps
 	# Package a copy of the chart like platform-release.yml does, because only the release version has published project images.
 	chart_dir="$(mktemp -d)"
 	trap 'rm -rf "${cookie_dir:-}" "$chart_dir"' EXIT
-	cp -R deploy/kubernetes/srdp-chart "$chart_dir/srdp-chart"
+	# -L copies the files behind the symlink files/dashboards, which points outside the chart.
+	cp -RL deploy/kubernetes/srdp-chart "$chart_dir/srdp-chart"
 	for values in values-hr.yaml values-padc.yaml; do
 		uv run --no-project python scripts/platform_release.py pin-chart "$chart_dir/srdp-chart/$values" "{{azure_platform_version}}"
 	done
@@ -4938,7 +4939,8 @@ azure-up: chart-deps
 		if [ "$attempt" -eq "$attempts" ]; then echo "https://auth.$domain does not answer with a trusted certificate" >&2; exit 1; fi
 		sleep 15
 	done
-	uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind {{namespace}} "$domain"
+	# With entra.secrets in $cfg, oidc-kind also adds the IdP Microsoft. Add the redirect URI of the domain in Entra first.
+	uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind {{namespace}} "$domain" "$cfg"
 	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-demo-accounts "$cfg/azure"
 
 # Tear down the Azure testrun, also after a failed azure-up, and fail when a resource is left.

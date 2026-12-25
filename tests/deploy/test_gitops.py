@@ -244,8 +244,9 @@ def test_srdp_base_builds() -> None:
 
 SECRETS_TOML = REPO_ROOT / "deploy/secrets.toml"
 SRDP_OVHCLOUD = GITOPS / "srdp/ovhcloud"
-# srdp-postgres-monitoring: Compose only, the chart has no postgres-exporter.
-NO_PADC_SECRETS = {"srdp-garage", "srdp-postgres-monitoring"}
+NO_PADC_SECRETS = {"srdp-garage"}
+# The dev component of the monitoring holds the ExternalSecrets of these, not srdp/ovhcloud.
+DEV_MONITORING_SECRETS = {"srdp-postgres-monitoring", "srdp-monitoring-write"}
 EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"}
 KAFKA_SECRETS = {"kafka-cdc-reader": "cdc-reader", "kafka-publisher": "publisher", "kafka-lineage": "lineage"}
 DOMAIN_ROOT = "hhs.demo-platform.eu"
@@ -275,7 +276,8 @@ def test_externalsecrets_cover_secrets_toml() -> None:
     """One ExternalSecret exists for each Secret that pad C uses."""
     entries = tomllib.loads(SECRETS_TOML.read_text())["secret"]
     declared = {s["secret"] for s in entries if not s.get("scope")}
-    expected = declared - NO_PADC_SECRETS | EXTRA_PADC_SECRETS | set(KAFKA_SECRETS)
+    assert {s["secret"] for s in entries} >= DEV_MONITORING_SECRETS
+    expected = declared - NO_PADC_SECRETS - DEV_MONITORING_SECRETS | EXTRA_PADC_SECRETS | set(KAFKA_SECRETS)
     assert {d["metadata"]["name"] for d in externalsecrets()} == expected
 
 
@@ -333,12 +335,17 @@ def test_leaf_pins_one_version() -> None:
     assert len(set(versions.values())) == 1
 
 
-def render_leaf(env: str, tmp_path: Path) -> list[dict]:
-    """Render the chart with the four layers, the valuesFrom scalars and the values of a leaf."""
+def render_release(release: dict, tmp_path: Path) -> list[dict]:
+    """Render the chart with the four layers, the valuesFrom scalars and the values of a SRDP HelmRelease."""
     values_file = tmp_path / "leaf-values.yaml"
-    values_file.write_text(json.dumps(built_release(env)["spec"]["values"]))
+    values_file.write_text(json.dumps(release["spec"]["values"]))
     scalars = tuple(s for s in PADC_SCALARS if not s.startswith("global.domain="))
     return render(*PADC_FILES, set_values=scalars, extra_args=("-f", str(values_file)))
+
+
+def render_leaf(env: str, tmp_path: Path) -> list[dict]:
+    """Render the chart with the values of a leaf."""
+    return render_release(built_release(env), tmp_path)
 
 
 @pytest.mark.parametrize("env", PADC_ENVS)
@@ -1238,7 +1245,9 @@ def test_integration_secrets_map_okms_fields() -> None:
 def test_integration_secrets_read_copied_keys() -> None:
     """Each property on a path that padd-secrets copies is one of the copied keys."""
     copied = {item.target: set(item.keys) for item in COPIES}
-    read = [(path, prop) for pairs in INTEGRATION_SECRETS.values() for _, path, prop in pairs if path in copied]
+    monitoring = [d for d in built_documents(ovhcloud("integration-dev/monitoring")) if d["kind"] == "ExternalSecret"]
+    pairs = set().union(*INTEGRATION_SECRETS.values(), *map(remote_pairs, monitoring))
+    read = [(path, prop) for _, path, prop in pairs if path in copied]
     assert {path for path, _ in read} == set(copied)
     assert not [(path, prop) for path, prop in read if prop not in copied[path]]
 

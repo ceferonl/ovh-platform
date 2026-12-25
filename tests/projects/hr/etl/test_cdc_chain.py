@@ -10,12 +10,12 @@ from tests.projects.hr.etl.cdc_events import SNAPSHOT_TS_MS, at
 
 from etl.cdc import CDC_KEYS
 from etl.gold_ods import ODS_TABLES
-from etl.ods import OdsSettings, connect, read_table
 from seed.generate import generate
 from seed.lakehouse import drop_cdc_generation
 from seed.source import TABLES
 from srdp.io.ducklake import DuckLakeSettings
 from srdp.io.lake import LakeSettings, get_lake_catalog
+from srdp.ods.tables import OdsSettings, connect, read_table
 
 CHANGE_MS = SNAPSHOT_TS_MS + 1000
 LATER_CHANGE_MS = SNAPSHOT_TS_MS + 2000

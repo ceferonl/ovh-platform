@@ -188,6 +188,13 @@ fi
   | `srdp-ducklake-s3-writer` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
   | `srdp-ducklake-s3-reader` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
   | `srdp-grafana` | `admin-password` (only with `monitoring.enabled`, the admin user of a new Grafana volume) |
+  | `srdp-postgres-monitoring` | `password` (only with `monitoring.postgresExporter.enabled`, the `monitoring` role of postgres-exporter) |
+  | `srdp-monitoring-write` | `username` (`integration`), `password` (only on dev of pad C, type `kubernetes.io/basic-auth`, the login for the metrics from the integration cluster) |
+  | `dhi-pull` | `.dockerconfigjson` (only with `monitoring.enabled`, the login for `dhi.io`) |
+
+- `dhi-pull` is not in `deploy/secrets.toml`, because Docker issues its token.
+  You can choose another name for this Secret.
+  Set the name in `global.imagePullSecrets`.
 
 - The DuckLake catalog has two Postgres roles.
   Dagster writes the catalog as `ducklake_writer`, which owns the `ducklake` database.
@@ -353,6 +360,8 @@ Run the recipes in this order.
 5. Run `just padc-apply <env>`.
 6. Run `just padc-secrets <env>`.
    Before it, create `~/.config/platform/entra.secrets` and `~/.config/platform/entra-user.secrets`, as [the Entra reference](reference/zitadel-entra.md) describes.
+   Create also `~/.config/platform/dhi.secrets` with mode 600 and the keys `DHI_USERNAME` and `DHI_TOKEN`.
+   They are the login for the images on `dhi.io`, and every environment needs them.
    The recipe stops when a file or a key is missing.
    Run it again after every apply that changes one of the values of the output `okms_secrets`.
 7. Run `just padc-use-kubeconfig <env>`.
@@ -364,8 +373,9 @@ Pad C installs Flux and External Secrets on each cluster.
 Flux syncs the leaf `deploy/gitops/clusters/ovhcloud/<env>` with the Kustomizations `infra` and `apps`.
 The leaf holds a ClusterSecretStore that reads OVHcloud Secret Manager.
 The recipe `just padc-access <env>` creates the Secret Manager domain and the token for External Secrets.
-The recipe `just padc-secrets <env>` puts the generated platform secrets, the `okms_secrets` output of OpenTofu, the DNS key and the Entra values of `srdp-entra` in Secret Manager.
-It keeps a generated value that already exists, and it replaces the DNS key.
+The recipe `just padc-secrets <env>` puts the generated platform secrets, the `okms_secrets` output of OpenTofu, the DNS key, the Entra values of `srdp-entra` and the `dhi.io` login of `srdp-dhi-pull` in Secret Manager.
+It keeps a generated value that already exists.
+It replaces the DNS key, the Entra values and the `dhi.io` login when the local files hold other data.
 The recipe `just padc-apply <env>` installs Flux and puts the token in the cluster.
 The section [Build and remove an environment](#pad-c-build-and-remove-an-environment) gives the recipes that run these steps in order.
 
@@ -694,6 +704,8 @@ Each stack sees only its own External Secrets token.
 The recipe `padd-apply` makes the subnet, the gateway, the cluster and Flux.
 For dev it also makes the network.
 It writes the secrets `integration/network`, `integration/postgres` and `integration/api-address` in Secret Manager.
+For dev, `integration/network` also has the key `ops-lb-ip`, which [the monitoring of dev](#pad-c-monitoring-on-dev) needs.
+No Kustomization reads that key yet.
 The Postgres CA has the key `ca-crt`, because the OVHcloud provider of External Secrets reads a dot in a key name as a path.
 Flux then syncs the leaf `deploy/gitops/clusters/ovhcloud/integration-<env>`.
 The ClusterSecretStore in the leaves for stage and prod has the ID `CHANGE_ME_OKMS_ID` until you set the ID of the integration domain in it.
@@ -713,11 +725,16 @@ It writes these paths outside OpenTofu.
 | `integration/srdp-uc3-sftp-public` | The files `known_hosts` and `authorized_keys`, made from the private SFTP keys |
 | `integration/srdp-soap` | The passwords of the SOAP keystores |
 | `integration/srdp-soap-keys` | The SOAP keystores. The recipe makes them one time and never replaces them |
+| `integration/dhi-pull` | The login for `dhi.io`, a copy of `srdp/srdp-dhi-pull` |
+| `integration/monitoring-write` | The password for the metrics of the integration cluster, a copy of `srdp/srdp-monitoring-write` |
 
 The recipe needs `ssh-keygen` from [OpenSSH](https://www.openssh.com/portable.html) for the public SFTP keys.
 It needs [OpenSSL](https://openssl-library.org/source/) 3.2 or newer for the SOAP keystores.
 It keeps a value that is the same, and it never prints a value.
 Run it after `just padc-secrets <env>` and after `srdp-setup` has created the roles.
+It writes nothing and stops when a required source path is missing.
+An environment from before #378 has no `srdp/srdp-dhi-pull` and no `srdp/srdp-monitoring-write`.
+Run `just padc-secrets <env>` again there first.
 
 The recipe `padc-oidc` writes the Zitadel client of UC3 to `integration/uc3-client`.
 
@@ -727,7 +744,9 @@ It must not reach the database `ducklake`, the Dagster UI, a node of the data cl
 While Kafka is on, the recipe also checks Kafka, as [Kafka on dev](#kafka-on-dev) describes.
 In dev, all measured results matched the expected results and the recipe exited with 0.
 The NodePort check was skipped, because the ops load balancer had no private Traefik Service (#132).
-Cilium in MKS enforces the Kubernetes NetworkPolicy, so no `CiliumNetworkPolicy` is needed.
+Cilium in MKS enforces the Kubernetes NetworkPolicy, so the namespace `integration` needs no `CiliumNetworkPolicy`.
+The monitoring agent of `integration-dev` does need one, because it must reach the kubelet of each node.
+Cilium does not match the address of a node with the `ipBlock` of a NetworkPolicy.
 A comparison pod in the namespace `default` reached the kubelet port 10250 of the node.
 The same pod in the namespace `integration` did not reach it.
 The recipe exits with a non-zero code on any difference.
@@ -1108,7 +1127,7 @@ Restart `hr` by hand when the Kafka Secrets appear in another way, for example a
 
    The command prints a status that starts with 2, such as `HTTP 204`.
    You can also delete the secret in the OVHcloud Control Panel, in the secret list of the integration domain.
-3. Run `just padd-secrets dev`.
+3. Run `just padc-secrets dev`, which keeps the changed password, and then `just padd-secrets dev`.
 4. Wait until External Secrets has synced `integration-soap`, which takes at most one hour.
 5. If Kafka is on, restart the Deployment `camel-soap`.
 
@@ -1300,7 +1319,13 @@ The route is this.
 4. The private Traefik on that node serves the request, and `oauth2-proxy` asks for a login.
 
 The load balancer has size `SMALL`, no Floating IP and one TCP listener on port 443.
-The listener allows only the `/32` of the mesh router (`allowed_cidrs`).
+The listener allows the `/32` of the mesh router and `integration_range` (`allowed_cidrs`).
+The mesh router brings the operators.
+The nodes of `integration-dev` have their addresses in `integration_range`, and the monitoring agent there writes its metrics to dev.
+Therefore these nodes can connect to every host on the private Traefik, such as `dagster.ops.<domain>` and `openmetadata.ops.<domain>`.
+Each host keeps its own login or basic auth.
+The NetworkPolicies of the namespace `integration` still block this address for the pods there, so `padd-netcheck` expects a time-out.
+The range is in the code since #378, and the load balancer gets it at the next `just ops-lb-apply dev`.
 The pool uses TCP with ROUND_ROBIN, and its members are the nodes of dev.
 The Service uses `externalTrafficPolicy: Local`.
 Therefore only the node with the Traefik pod is `ONLINE`.
@@ -1415,7 +1440,7 @@ The listener allows the old address until `ops-lb-apply` reads the new one.
    [The mesh page](11-operator-mesh.md#recover-a-router-that-did-not-join) describes how.
 3. After that error, run `just _padc-tofu dev APPLY apply -refresh-only -input=false -auto-approve`.
 4. Run `just ops-lb-apply dev`.
-5. Check that the plan shows the new `/32` in `allowed_cidrs`.
+5. Check that the plan shows the new `/32` in `allowed_cidrs`, next to `integration_range`.
 
 Do not skip step 3.
 After the error, the pad C state keeps the old `mesh_router_private_ip`.
@@ -1427,6 +1452,218 @@ The output `node_addresses` can be stale in the same way.
 1. Remove `ops` from the dev leaf.
 2. Run `just ops-lb-down dev`.
 3. Set `TF_VAR_ops_lb_access` to `false` and run `just padc-access dev`.
+
+## Pad C: monitoring on dev
+
+The code for monitoring on dev is ready ([#378](https://github.com/ceferonl/polder/issues/378)).
+No cluster runs it yet.
+No leaf lists the component, and no Flux Kustomization applies the folder of `integration-dev`.
+The rollout waits for [#356](https://github.com/ceferonl/polder/issues/356) and [#105](https://github.com/ceferonl/polder/issues/105).
+Dev has chart `0.1.0-rc.5`, which has no monitoring, and #356 changes that pin.
+Part 1 of #105 is merged, with the code of the integration layer.
+The live rollout of that layer on `integration-dev` is still open.
+Only offline tests cover this section.
+
+### Parts
+
+The chart runs the monitoring of the platform in the namespace `srdp`, without a ClusterRole.
+The operator part runs in the namespace `monitoring` and reads the nodes.
+[ADR 0017](adr/0017-core-platform-and-reference-deployments.md) gives this boundary.
+
+| Part | Source | Cluster |
+|:---|:---|:---|
+| Prometheus, Loki, Alloy and Grafana | the chart, with `monitoring.enabled` | dev |
+| `monitoring-postgres-exporter` | the chart, with `monitoring.postgresExporter.enabled` | dev |
+| `monitoring-agent`, a Prometheus in agent mode | `deploy/gitops/monitoring/base` | dev and `integration-dev` |
+| `node-exporter`, one pod on each node | `deploy/gitops/monitoring/base` | dev and `integration-dev` |
+
+The Kustomize component `deploy/gitops/clusters/ovhcloud/dev/apps/monitoring` sets the chart values of dev.
+It also adds the secrets, the write route, the NetworkPolicies and the agent of dev.
+The folder `deploy/gitops/clusters/ovhcloud/integration-dev/monitoring` holds the agent of the integration cluster.
+
+The chart has these values for monitoring.
+
+| Value | Default | Effect |
+|:---|:---|:---|
+| `monitoring.<part>.resources` | requests and limits for CPU and memory | Sets the resources of `prometheus`, `loki`, `alloy`, `grafana` or `postgresExporter`. |
+| `monitoring.prometheus.remoteWriteReceiver` | `false` | Lets Prometheus accept metrics on `/api/v1/write`. |
+| `monitoring.postgresExporter.enabled` | `false` | Runs postgres-exporter for an external Postgres. |
+
+The chart refuses `monitoring.postgresExporter.enabled` together with `zitadel-db.enabled`.
+For the bundled Postgres, set `zitadel-db.metrics.enabled` instead.
+With the exporter on, `srdp-setup` creates the role `monitoring` and makes it a member of `pg_monitor`.
+Restart the Deployment `monitoring-prometheus` after you turn on the exporter in a running installation.
+Prometheus does not reload its configuration by itself.
+
+Grafana has the three dashboards of Compose and the dashboard "SRDP logs per pod".
+It runs on `/grafana` of the platform domain, behind the login of the platform.
+
+### Storage and retention
+
+Prometheus and Loki each have a volume of 4Gi.
+The chart sets no storage class, so the volumes get the default class `csi-cinder-high-speed-gen2` of MKS.
+The retention is 7 days, which Loki gets as `168h`.
+Prometheus also removes its oldest data above 2 GB.
+Grafana and the agents keep no data after a restart of the pod.
+
+### Scrape targets
+
+| Job | Scraped by | Target |
+|:---|:---|:---|
+| `prometheus` | Prometheus | itself |
+| `traefik` | Prometheus | `srdp-traefik-metrics:9100` |
+| `zitadel` | Prometheus | `srdp-zitadel:8080`, path `/debug/metrics` |
+| `postgres` | Prometheus | `monitoring-postgres-exporter:9187` |
+| `monitoring-agent` | each agent | itself |
+| `node` | each agent | `node-exporter` on each node, port 9100 |
+| `kubelet` | each agent | the kubelet of each node, port 10250 |
+| `cadvisor` | each agent | the kubelet of each node, path `/metrics/cadvisor` |
+
+Each agent adds the label `cluster`, with the value `dev` or `integration-dev`.
+The agents keep only the kubelet and cAdvisor metrics that `scrape-config.yaml` names.
+The jobs for the API gateway and UC3 on `integration-dev` do not exist yet, because the live rollout of #105 is still open.
+UC3 has 0 replicas while [Kafka](#kafka-on-dev) is off, so its job then finds no target.
+
+`node-exporter` runs in the pod network.
+The metrics `node_network_*` therefore show the interface of the pod.
+They do not show the traffic of the node.
+
+### Route of remote write
+
+The agent of dev writes to `http://monitoring-prometheus.srdp.svc:9090/api/v1/write` in the cluster.
+The agent of `integration-dev` writes to dev through this route.
+
+1. The agent connects to `metrics.ops.dev.hhs.demo-platform.eu` on port 443.
+   A host alias in the pod gives this name the address of the ops load balancer.
+2. The load balancer sends the connection to the private Traefik of dev.
+3. Traefik serves only the exact path `/api/v1/write` on this host, and it asks for basic auth.
+4. Traefik sends the request to Prometheus.
+
+The write uses the user `integration`.
+Prometheus and Loki have no login, so NetworkPolicies limit their clients on dev.
+Prometheus accepts only Grafana, the agent of dev and the private Traefik.
+Loki accepts only Grafana and Alloy.
+
+On `integration-dev`, all pods in the namespace `monitoring` start without egress.
+A `CiliumNetworkPolicy` gives the agent its egress to the nodes, the API server, the workloads and the load balancer.
+The variable `OPS_LB_IP` holds the address of the load balancer.
+Without a value, the API server rejects the policy and the Deployment.
+
+### Secrets
+
+The recipe `just padc-secrets dev` writes the first three paths.
+The recipe `just padd-secrets dev` copies the login and the write password to the integration domain.
+
+| Path in Secret Manager | Keys | Kubernetes Secret |
+|:---|:---|:---|
+| `srdp/srdp-postgres-monitoring` | `password` | `srdp-postgres-monitoring` in `srdp` |
+| `srdp/srdp-monitoring-write` | `password` | `srdp-monitoring-write` in `srdp` |
+| `srdp/srdp-dhi-pull` | `username`, `token` | `dhi-pull` in `srdp` and `monitoring` of dev |
+| `integration/monitoring-write` | `password` | `monitoring-write` in `monitoring` of `integration-dev` |
+| `integration/dhi-pull` | `username`, `token` | `dhi-pull` in `monitoring` of `integration-dev` |
+
+The registry `dhi.io` refuses a pull without a login, so each monitoring pod needs `dhi-pull`.
+Dev sets this Secret in `global.imagePullSecrets`.
+Therefore the component restarts six existing Deployments once.
+They are `oauth2-proxy`, `api`, `duckdb-ui`, `hub`, `marimo` and `streamlit`.
+
+### Check before the rollout
+
+Start only after #356 and #105 are closed and all Flux Kustomizations of both clusters are `Ready`.
+
+1. Check that the chart of dev has the new values.
+   Run `helm show values oci://ghcr.io/ceferonl/charts/srdp-chart --version <pin>` and find `postgresExporter`.
+   If it is missing, [make a release](#make-a-release) and raise the pin in each leaf.
+2. Run `kubectl top nodes` and `kubectl describe nodes` on dev.
+   Do this when [OpenMetadata](#pad-c-openmetadata) runs, because its two pods request 3Gi of memory.
+   Continue only when one node has 1000Mi of memory free, with at most 3 nodes.
+   The monitoring requests 848Mi on two nodes.
+   That is 704Mi in `srdp`, 96Mi for the agent and 24Mi for `node-exporter` on each node.
+3. Check that `avnadmin` can give the role `pg_monitor` to another role.
+   Run `SELECT admin_option FROM pg_auth_members WHERE roleid = 'pg_monitor'::regrole AND member = 'avnadmin'::regrole`.
+   If the result is not true, set `monitoring.postgresExporter.enabled` to `false`, because `srdp-setup` fails without this right.
+4. Check the certificate of the kubelet from a temporary pod.
+   Request `https://<node>:10250/metrics` with the CA of the ServiceAccount.
+   HTTP 401 shows that TLS is correct.
+   Delete the pod after the check.
+
+### Roll out
+
+1. Create `~/.config/platform/dhi.secrets`, as [the account section](#pad-c-accounts-per-environment) describes.
+2. Run `just padc-secrets dev`.
+3. Run `just padc-secret-paths dev`.
+   Check the three `srdp/` paths of the table above.
+4. Run `just padd-secrets dev`.
+   Check that its log has these two lines.
+
+   ```text
+   wrote integration/dhi-pull with keys username, token
+   wrote integration/monitoring-write with keys password
+   ```
+
+   The recipe prints no line for a path that already holds the same values.
+   A run without an error and without a line then also shows that the path is correct.
+5. Run `just padd-apply dev`.
+   Expect at most a new version of `integration/network`, with the key `ops-lb-ip`.
+6. Run `just ops-lb-apply dev`.
+   Expect a change of the listener only.
+   Stop when a plan destroys or replaces another resource.
+7. Merge one pull request with these changes.
+   - Add `monitoring` under `components` in `dev/apps/kustomization.yaml`.
+   - Add the key `OPS_LB_IP` to `integration-dev/config/externalsecret-network.yaml`.
+   - Add the Flux Kustomization `monitoring` to `pad-d/envs/dev/main.tf`, with `substitute_from` and a dependency on `config`.
+   - Add `monitoring` to the suspend step of `padd-down`.
+8. Wait until Flux applied the component on dev.
+   Do not run `helm install`.
+9. Wait until the Secret `integration-network` in `flux-system` of `integration-dev` has the key `OPS_LB_IP`.
+10. Run `just padd-apply dev` on `main`.
+    Expect only the new Flux Kustomization.
+    Check that it becomes `Ready`.
+11. Add the scrape jobs of the API gateway and UC3 in a second pull request.
+
+### Check each target
+
+Connect to Prometheus with `kubectl -n srdp port-forward svc/monitoring-prometheus 9090`.
+Run each query on `http://localhost:9090`.
+Each result must have the value 1.
+
+| Query | Expected series |
+|:---|:---|
+| `up{job="prometheus"}` | one |
+| `up{job="traefik"}` | one |
+| `up{job="zitadel"}` | one |
+| `up{job="postgres"}` | one, and `pg_up` must also be 1 |
+| `up{job="monitoring-agent"}` | one for each cluster |
+| `up{job="node"}` | one for each node of both clusters |
+| `up{job="kubelet"}` | one for each node of both clusters |
+| `up{job="cadvisor"}` | one for each node of both clusters |
+
+Then check the pods, the logs and the access.
+
+1. Check that all pods in `srdp` are `Running` and that the six restarted Deployments have `dhi-pull` in `imagePullSecrets`.
+2. Open the dashboard "SRDP logs per pod" and check that it lists each running pod of `srdp`.
+3. Open `https://dev.hhs.demo-platform.eu/grafana/` without a cookie.
+   It must send you to the login.
+4. Connect to the mesh and get the address of the ops load balancer.
+   It is the output `ops_lb_ip` of OpenTofu, which the recipe `padd-netcheck` reads in the same way.
+
+   ```bash
+   ops_lb_ip="$(just _padc-tofu dev PLAN output -raw ops_lb_ip)"
+   ```
+
+5. Send a request without a password over the mesh.
+   The host name does not resolve on your machine, so `--resolve` gives `curl` the address.
+
+   ```bash
+   curl -i --resolve "metrics.ops.dev.hhs.demo-platform.eu:443:$ops_lb_ip" \
+     https://metrics.ops.dev.hhs.demo-platform.eu/api/v1/write
+   ```
+
+   It must answer HTTP 401.
+6. Run the same command with the path `/api/v1/query`.
+   It must answer HTTP 404.
+7. Connect to Prometheus and Loki from a pod in the namespace `default`.
+   Both connections must time out.
 
 ## Pad C: OpenMetadata
 

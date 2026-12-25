@@ -51,6 +51,8 @@ COPIES: tuple[Copy, ...] = (
     ),
     Copy(source=SFTP_PATH, keys=SFTP_KEYS, target="integration/srdp-uc3-sftp"),
     Copy(source=SOAP_PATH, keys=SOAP_PASSWORDS, target="integration/srdp-soap"),
+    Copy(source="srdp/srdp-dhi-pull", keys=("username", "token"), target="integration/dhi-pull"),
+    Copy(source="srdp/srdp-monitoring-write", keys=("password",), target="integration/monitoring-write"),
 )
 
 

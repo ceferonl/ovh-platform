@@ -127,7 +127,7 @@ services:
       context: ../../
       dockerfile: projects/hr/Dockerfile
     container_name: srdp-gold-event-listener
-    command: ["python", "-m", "etl.event_listener"]
+    command: ["python", "-m", "srdp.events.listener"]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
