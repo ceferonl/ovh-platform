@@ -929,6 +929,7 @@ It also stops when the `flux` CLI is missing and the state has `module.cluster.*
 Then use `kubectl` with the kubeconfig of the integration cluster.
 
 1. Suspend the Kustomizations `infra`, `config`, `network` and `apps`.
+   Suspend `monitoring` too when it exists.
    Use `kubectl patch kustomization <name> -n flux-system --type merge -p '{"spec":{"suspend":true}}'`.
 2. Delete each HelmRelease outside the namespaces `flux-system` and `external-secrets`.
 3. Wait until no Service of type LoadBalancer is left.
@@ -1916,7 +1917,7 @@ Grafana and the agents keep no data after a restart of the pod.
 Each agent adds the label `cluster`, with the value `dev` or `integration-dev`.
 The agents keep only the kubelet and cAdvisor metrics that `scrape-config.yaml` names.
 The metrics of the gateway are still off on `integration-dev`.
-A later pull request turns them on.
+Turn them on before the [rollout](#check-before-the-rollout).
 UC3 has 0 replicas while [Kafka](#kafka-on-dev) is off, so the job `uc3-camel` then has no target.
 
 `node-exporter` runs in the pod network.
@@ -1990,6 +1991,9 @@ All Flux Kustomizations of both clusters must also be `Ready`.
    Request `https://<node>:10250/metrics` with the CA of the ServiceAccount.
    HTTP 401 shows that TLS is correct.
    Delete the pod after the check.
+5. Check that the metrics of the gateway are on in `deploy/gitops/integration/base/helmrelease-gravitee.yaml`.
+   A pull request before the rollout turns them on.
+   Check that the gateway answers on port 18082, path `/_node/metrics/prometheus`.
 
 ### Roll out
 
@@ -2022,7 +2026,6 @@ All Flux Kustomizations of both clusters must also be `Ready`.
 10. Run `just padd-apply dev` on `main`.
     Expect only the new Flux Kustomization.
     Check that it becomes `Ready`.
-11. Turn on the metrics of the gateway on `integration-dev` in a later pull request.
 
 ### Check each target
 
@@ -2040,7 +2043,7 @@ Each series in a result must have the value 1.
 | `up{job="node"}` | one for each node of both clusters |
 | `up{job="kubelet"}` | one for each node of both clusters |
 | `up{job="cadvisor"}` | one for each node of both clusters |
-| `up{job="gravitee-gateway"}` | one, after the metrics of the gateway are on |
+| `up{job="gravitee-gateway"}` | one |
 | `up{job="uc3-camel"}` | one while [Kafka](#kafka-on-dev) is on, none while UC3 has 0 replicas |
 
 Then check the pods, the logs and the access.
