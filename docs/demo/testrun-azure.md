@@ -222,7 +222,7 @@ De waarden komen uit deze bestanden.
 
 - **Compose:** `deploy/docker/docker-compose.hr.yml`, `docker-compose.integration.yml` en `docker-compose.hr-integration.yml`, en `config/prometheus/scrape.d/integration.yml`.
 - **OVHcloud:** `deploy/gitops/clusters/ovhcloud/integration-dev/`, `deploy/gitops/srdp/ovhcloud/externalsecrets.yaml`, `deploy/opentofu/ovhcloud/integration/envs/dev-kafka/` en `deploy/opentofu/ovhcloud/lakehouse/envs/dev/main.tf`.
-- **Azure:** `deploy/kubernetes/integration-in-cluster/`, `deploy/kubernetes/kafka-profile/overlays/azure/`, `deploy/kubernetes/azure/` en `deploy/opentofu/azure/`.
+- **Azure:** `deploy/kubernetes/integration-in-cluster/` met de Job `hr-cdc-role-job.yaml`, `deploy/kubernetes/kafka-profile/overlays/azure/`, `deploy/kubernetes/azure/` en `deploy/opentofu/azure/`.
 - **OVHcloud en Azure samen:** `deploy/kubernetes/srdp-chart/values-padc.yaml`, `deploy/kubernetes/integration-chart/` en `deploy/gitops/integration/base/helmrelease-gravitee.yaml`.
 
 De meting van `wal_level` op dev staat in [Cloud Deployment](../06-deployment.md#measured-results).

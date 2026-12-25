@@ -470,6 +470,9 @@ De uitvoering staat in `deploy/kubernetes/kafka-profile/overlays/azure/` en in [
 
 #### Overlay voor Scaleway (#350)
 
+De uitvoering staat in `deploy/kubernetes/kafka-profile/overlays/scaleway/` en in [het draaiboek voor Scaleway](../demo/testrun-scaleway.md).
+Zij is alleen offline getest en gebruikt mTLS, `sbs-default` met 20Gi per broker en standaard vijf nodes `DEV1-L`.
+
 | Onderwerp | Waarde | Reden |
 |:---|:---|:---|
 | StorageClass | `sbs-default` | De [CSI-driver van Scaleway](https://github.com/scaleway/scaleway-csi/blob/master/examples/kubernetes/README.md) noemt deze klasse als basis, en Kapsule [levert de driver mee](https://github.com/scaleway/docs-content/blob/main/pages/kubernetes/storage/managing-storage.mdx). Een volume krijgt [standaard 5000 IOPS](https://github.com/scaleway/scaleway-csi). `sbs-15k` bestaat voor een zwaardere belasting |

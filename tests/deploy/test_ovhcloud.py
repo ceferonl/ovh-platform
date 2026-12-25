@@ -497,12 +497,15 @@ SCALEWAY_ALLOWED_FILES = {
     "docs/adr/0019-scaleway-reference-deployment.md",
     "docs/adr/0020-ovhcloud-reference-deployment.md",
     "docs/demo/testrun-scaleway.md",
+    "docs/demo/testset-cloudrun.md",
+    "docs/reference/keuzes-nu-en-later.md",
     "src/srdp/io/storage.py",
     "tests/deploy/test_integration_in_cluster.py",
     "tests/deploy/test_justfile_scaleway_integration.py",
     "tests/deploy/test_kafka_profile_clouds.py",
     "tests/deploy/test_ovhcloud.py",
     "tests/deploy/test_scaleway.py",
+    "tests/docs/test_testrun_scaleway.py",
     "tests/setup/test_bootstrap.py",
 }
 SCALEWAY_ALLOWED_DIRS = (
