@@ -28,8 +28,10 @@ local_domain_args := domain_args + " --set-json 'zitadel.login.customConfigmapCo
 # also covers a client project's own hostnames under the domain.
 domain_hosts := '"' + domain + '" "*.' + domain + '" "auth.' + domain + '" "marimo.' + domain + '" "dagster.' + domain + '" "streamlit.' + domain + '" "marquez.' + domain + '" "api.' + domain + '" "duckdb.' + domain + '"'
 # Compose files of the Beelink stack, in load order and relative to deploy/docker,
-# where the docker-* recipes run. The Beelink override loads after the platform, HR and integration overlays.
-beelink_default_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.platform.yml") == "true" { ":docker-compose.platform.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr.yml") == "true" { ":docker-compose.hr.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.integration.yml") == "true" { ":docker-compose.integration.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr-integration.yml") == "true" { ":docker-compose.hr-integration.yml" } else { "" }) + ":docker-compose.beelink.yml"
+# where the docker-* recipes run. The Beelink override loads last, after the platform, HR and integration overlays.
+# SRDP_STACK_PROFILE=lakehouse leaves out the integration layer, the default integratie keeps it.
+beelink_profile := env("SRDP_STACK_PROFILE", "integratie")
+beelink_default_files := if beelink_profile == "integratie" { "docker-compose.yml:docker-compose.override.yml:docker-compose.platform.yml:docker-compose.hr.yml:docker-compose.integration.yml:docker-compose.hr-integration.yml:docker-compose.beelink-integration.yml:docker-compose.beelink.yml" } else if beelink_profile == "lakehouse" { "docker-compose.yml:docker-compose.override.yml:docker-compose.platform.yml:docker-compose.hr.yml:docker-compose.beelink.yml" } else { error("unknown SRDP_STACK_PROFILE '" + beelink_profile + "', use integratie or lakehouse") }
 # The files for the owner recipes, with the extra file that scripts/beelink_stack.py passes from the lease.
 # Only the private _beelink-* recipes use this list. In a public recipe, the variable would come from the shell of the caller.
 beelink_compose_files := beelink_default_files + (if env("SRDP_EXTRA_COMPOSE_FILE", "") == "" { "" } else { ":" + env("SRDP_EXTRA_COMPOSE_FILE") })
@@ -429,11 +431,11 @@ kafka action service:
 		"stop kafka"|"start kafka"|"stop gold-event-listener"|"start gold-event-listener") ;;
 		*) echo "kafka: use stop or start on kafka or gold-event-listener" >&2; exit 2 ;;
 	esac
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} "$action" "$service"
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{integration_compose}} "$action" "$service"
 
 # Check that the subscriber cannot publish, that another consumer group is refused and that a wrong password is refused.
 check-kafka-access:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec -T gold-event-listener python -m srdp.events.access_check
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{integration_compose}} exec -T gold-event-listener python -m srdp.events.access_check
 
 # Run the demo script twice against the pad A or pad D stack: steps 0 to 5 on both, step 6 (CDC) on pad D only. It wipes the demo data, see docs/demo/beelink-runbook.md.
 platform-demo:
@@ -632,8 +634,9 @@ check-lake-access expected:
 stack_owner := env("SRDP_STACK_OWNER", home_directory() / "repositories" / "polder-stack")
 beelink_stack := "uv run --no-project python scripts/beelink_stack.py --owner " + quote(stack_owner)
 
-# Take the lease and start the shared Beelink stack from this worktree. Pass minutes to wait for a busy stack.
+# Pass minutes to wait for a busy stack.
 # After the minutes, `--env KEY=VALUE` and `--compose-file <name>` change this stack until the next beelink-up.
+# Take the lease and start the shared Beelink stack from this worktree, SRDP_STACK_PROFILE=lakehouse without the integration layer.
 [positional-arguments]
 beelink-up wait='0' *args:
 	{{beelink_stack}} up --wait {{quote(wait)}} "${@:2}"

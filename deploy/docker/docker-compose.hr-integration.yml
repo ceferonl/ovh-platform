@@ -2,6 +2,7 @@
 # HR part of the integration layer: Debezium reads the write-ahead log of hr-source, and the
 # code location hr loads the CDC topics into bronze and records the UC3 deliveries. See
 # docs/specs/2026-12-22-issue-102-debezium-cdc-design.md.
+# The code location hr also publishes its gold events to the broker of this layer.
 # These services need both docker-compose.hr.yml and docker-compose.integration.yml, so load
 # this file after them. `just integration-up` and `just beelink-up` do that.
 services:
@@ -42,6 +43,9 @@ services:
 
   dagster-code-hr:
     environment:
+      GOLD_EVENTS_BOOTSTRAP_SERVERS: kafka:9092
+      GOLD_EVENTS_USERNAME: publisher
+      GOLD_EVENTS_PASSWORD: "${KAFKA_PUBLISHER_PASSWORD:?set it in deploy/docker/.env}"
       HR_CDC_BOOTSTRAP_SERVERS: kafka:9092
       HR_CDC_USERNAME: cdc-reader
       HR_CDC_PASSWORD: "${KAFKA_CDC_READER_PASSWORD:?set it in deploy/docker/.env}"
