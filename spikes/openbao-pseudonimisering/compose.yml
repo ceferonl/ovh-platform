@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: MPL-2.0
+# Spike #380: pseudonymise HR data with an HMAC key in OpenBao, unsealed by a second OpenBao of the customer.
+# A separate Compose project: it never touches the shared SRDP stack or the Beelink stack.
+# Start it through `just spike-openbao-run`, which passes ~/.config/platform/openbao-spike.secrets.
+name: srdp-openbao-spike
+
+x-hardened: &hardened
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+# A sealed OpenBao is a valid state here, so there is no healthcheck. The runner waits for the state that it needs.
+x-openbao: &openbao
+  <<: *hardened
+  image: dhi.io/openbao:2.7.4@sha256:f2dc643f7f80a7583f5ccf48680c4b70e5d6b79c483ac6ec91f1282939e421d5
+
+x-runner: &runner
+  <<: *hardened
+  image: ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+  profiles: [run]
+  # The user of the OpenBao image. Podman gives an empty volume to the user of each container that mounts it,
+  # so with another user here `kluis` cannot write its audit log.
+  user: "1000:1000"
+  # The repo is mounted read-only without a new SELinux label.
+  security_opt: ["no-new-privileges:true", "label=disable"]
+  working_dir: /repo
+
+services:
+  hr-source:
+    image: docker.io/library/postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      POSTGRES_USER: hr
+      POSTGRES_DB: hr
+      POSTGRES_PASSWORD: ${OPENBAO_SPIKE_PG_PASSWORD:?}
+    healthcheck: &pg-health
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -h 127.0.0.1"]
+      interval: 2s
+      retries: 30
+
+  # Holds the DuckLake catalog and the ODS of each run.
+  lake-db:
+    image: docker.io/library/postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      POSTGRES_USER: spike
+      POSTGRES_DB: spike
+      POSTGRES_PASSWORD: ${OPENBAO_SPIKE_PG_PASSWORD:?}
+    healthcheck: *pg-health
+    networks: [default, analist]
+
+  # The vault of the customer. It holds the key that unseals `kluis`.
+  klantkluis:
+    <<: *openbao
+    volumes:
+      - klantkluis-data:/openbao/data
+      - ./klantkluis:/openbao/config:ro,z
+
+  # The vault with the HMAC key.
+  kluis:
+    <<: *openbao
+    environment:
+      BAO_TOKEN: ${OPENBAO_SPIKE_SEAL_TOKEN:-}
+    volumes:
+      - kluis-data:/openbao/data
+      - audit:/openbao/audit
+      - ./kluis:/openbao/config:ro,z
+
+  runner:
+    <<: *runner
+    environment:
+      UV_PROJECT_ENVIRONMENT: /cache/venv
+      UV_CACHE_DIR: /cache/uv
+      UV_LINK_MODE: copy
+      HOME: /cache
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONPATH: /repo/src:/repo/projects/hr/src:/repo/spikes/openbao-pseudonimisering/runner
+      RUNTIME__DLTHUB_TELEMETRY: "false"
+      OPENBAO_SPIKE_PG_PASSWORD: ${OPENBAO_SPIKE_PG_PASSWORD:?}
+      # Empty until the init phases write them to the secret file.
+      OPENBAO_SPIKE_KLANT_TOKEN: ${OPENBAO_SPIKE_KLANT_TOKEN:-}
+      OPENBAO_SPIKE_KLANT_UNSEAL_KEY: ${OPENBAO_SPIKE_KLANT_UNSEAL_KEY:-}
+      OPENBAO_SPIKE_SEAL_TOKEN: ${OPENBAO_SPIKE_SEAL_TOKEN:-}
+      OPENBAO_SPIKE_SEAL_ACCESSOR: ${OPENBAO_SPIKE_SEAL_ACCESSOR:-}
+      OPENBAO_SPIKE_KLUIS_TOKEN: ${OPENBAO_SPIKE_KLUIS_TOKEN:-}
+      OPENBAO_SPIKE_PIPELINE_TOKEN: ${OPENBAO_SPIKE_PIPELINE_TOKEN:-}
+      # Only the split Gold of #421 needs these.
+      SPLIT_SPIKE_WRITER_PASSWORD: ${OPENBAO_SPIKE_SPLIT_WRITER_PASSWORD:-}
+      SPLIT_SPIKE_READER_PASSWORD: ${OPENBAO_SPIKE_SPLIT_READER_PASSWORD:-}
+      SPLIT_SPIKE_ANALYST_PASSWORD: ${OPENBAO_SPIKE_SPLIT_ANALYST_PASSWORD:-}
+    volumes:
+      - ../../src:/repo/src:ro
+      - ../../projects:/repo/projects:ro
+      - ../../pyproject.toml:/repo/pyproject.toml:ro
+      - ../../uv.lock:/repo/uv.lock:ro
+      - ../../README.md:/repo/README.md:ro
+      - .:/repo/spikes/openbao-pseudonimisering:ro
+      - ../../.data/openbao-spike:/logs:ro
+      - runner-cache:/cache
+      - lake:/lake
+      - gold:/gold
+      - work:/work
+      - audit:/audit:ro
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        uv sync -q --frozen --no-install-project --no-default-groups
+        --extra ducklake --extra platform --extra openlineage --extra api
+        && exec /cache/venv/bin/python spikes/openbao-pseudonimisering/runner/$${SPIKE_SCRIPT:-spike.py} "$$@"
+      - spike
+
+  # An analyst who may read only `gold`. The runner fills `runner-cache` first.
+  analist:
+    <<: *runner
+    networks: [analist]
+    environment:
+      PYTHONPATH: /repo/src:/repo/projects/hr/src:/repo/spikes/openbao-pseudonimisering/runner
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+      SPLIT_SPIKE_ANALYST_PASSWORD: ${OPENBAO_SPIKE_SPLIT_ANALYST_PASSWORD:-}
+    volumes:
+      - ../../src:/repo/src:ro
+      - ../../projects:/repo/projects:ro
+      - .:/repo/spikes/openbao-pseudonimisering:ro
+      - runner-cache:/cache:ro
+      - gold:/gold:ro
+    entrypoint: ["/cache/venv/bin/python", "spikes/openbao-pseudonimisering/runner/split.py"]
+
+networks:
+  # Only the analyst and `lake-db`, without a way out.
+  analist:
+    internal: true
+
+volumes:
+  klantkluis-data:
+  kluis-data:
+  audit:
+  runner-cache:
+  lake:
+  gold:
+  work:

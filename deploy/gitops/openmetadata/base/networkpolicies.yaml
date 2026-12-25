@@ -1,0 +1,51 @@
+# The security plugin of the search index is off, so this policy is its only border.
+# The migration, the server and the reindex job all have the label of the server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openmetadata-search
+  namespace: srdp
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: opensearch
+      app.kubernetes.io/instance: openmetadata-search
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: openmetadata
+      ports:
+        - protocol: TCP
+          port: 9200
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openmetadata
+  namespace: srdp
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: openmetadata
+      app.kubernetes.io/instance: openmetadata
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik-private
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+        - podSelector:
+            matchLabels:
+              component: user-deployments
+            matchExpressions:
+              - {key: deployment, operator: In, values: [hr]}
+      ports:
+        - protocol: TCP
+          port: 8585

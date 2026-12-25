@@ -4,9 +4,10 @@ from contextlib import closing
 import dagster as dg
 import psycopg2
 import pytest
+from tests.delivery.fakes import FakeConsumer
 from tests.lake_connection import connect_lake
 
-from etl.uc3 import API_ASSET_KEY, DELIVERY_ASSET_KEY
+from etl.uc3 import UC3_ROUTE
 
 BRONZE_KEYS = {
     dg.AssetKey(["bronze", "hr_organisation_unit"]),
@@ -84,7 +85,7 @@ def test_assets_opt_out_of_default_io_manager(minimal_env):
 
 def test_chain_job_selects_gold_ods(minimal_env):
     """The chain job runs gold_ods and its check ods_matches_gold."""
-    job = _load_defs().resolve_job_def("hr_chain_job")
+    job = _load_defs().resolve_job_def("chain_job")
 
     assert dg.AssetKey("gold_ods") in job.asset_layer.executable_asset_keys
     check_key = dg.AssetCheckKey(dg.AssetKey("gold_ods"), "ods_matches_gold")
@@ -116,7 +117,7 @@ def test_uc3_off_without_event_servers(minimal_env):
     defs = _load_defs()
 
     keys = set(defs.resolve_asset_graph().get_all_asset_keys())
-    assert not {API_ASSET_KEY, DELIVERY_ASSET_KEY} & keys
+    assert not {UC3_ROUTE.api_asset_key, UC3_ROUTE.delivery_asset_key} & keys
     assert not {"uc3_delivery_sensor", "uc3_lineage_sensor"} & _sensor_names(defs)
 
 
@@ -127,11 +128,83 @@ def test_uc3_on_with_integration_env(uc3_env):
 
     dg.Definitions.validate_loadable(defs)
     keys = set(defs.resolve_asset_graph().get_all_asset_keys())
-    chain_job_keys = defs.resolve_job_def("hr_chain_job").asset_layer.executable_asset_keys
-    assert {API_ASSET_KEY, DELIVERY_ASSET_KEY} <= keys
+    chain_job_keys = defs.resolve_job_def("chain_job").asset_layer.executable_asset_keys
+    assert {UC3_ROUTE.api_asset_key, UC3_ROUTE.delivery_asset_key} <= keys
     assert {"uc3_delivery_sensor", "uc3_lineage_sensor"} <= _sensor_names(defs)
-    assert DELIVERY_ASSET_KEY not in chain_job_keys
-    assert API_ASSET_KEY not in chain_job_keys
+    assert UC3_ROUTE.delivery_asset_key not in chain_job_keys
+    assert UC3_ROUTE.api_asset_key not in chain_job_keys
+
+
+@pytest.mark.filterwarnings("ignore:Initializing OpenLineageClient with url:DeprecationWarning")
+def test_sensors_get_lake_namespace(uc3_env, monkeypatch):
+    """Each sensor that emits lineage receives the namespace of the lake format."""
+    received: dict[str, str] = {}
+
+    def record(path: str) -> None:
+        module_name, name = path.rsplit(".", 1)
+        real = getattr(importlib.import_module(module_name), name)
+
+        def spy(*args):
+            received[name] = args[-1]
+            return real(*args)
+
+        monkeypatch.setattr(path, spy)
+
+    record("srdp.lineage.sensor.make_lineage_sensor")
+    record("srdp.openmetadata.sensor.make_openmetadata_sensor")
+    record("srdp.delivery.lineage_sensor.make_delivery_lineage_sensor")
+    monkeypatch.setattr("srdp.io.lake.lineage_namespace", lambda _format: "sentinel")
+    monkeypatch.setenv("OPENMETADATA_ENABLED", "true")
+    monkeypatch.setenv("OPENMETADATA_URL", "http://om.invalid:8585")
+    monkeypatch.setenv("OPENMETADATA_ADMIN_PASSWORD", "synthetic")
+
+    _load_defs()
+
+    assert received == {
+        "make_lineage_sensor": "sentinel",
+        "make_openmetadata_sensor": "sentinel",
+        "make_delivery_lineage_sensor": "sentinel",
+    }
+
+
+@pytest.mark.filterwarnings("ignore:Initializing OpenLineageClient with url:DeprecationWarning")
+def test_uc3_sensor_consumer_group(uc3_env, monkeypatch, dagster_instance):
+    """The delivery sensor of the definitions joins the Kafka group uc3-delivery-sensor."""
+    groups: list[str] = []
+
+    def open_consumer(config: dict[str, str]) -> FakeConsumer:
+        groups.append(config["group.id"])
+        return FakeConsumer()
+
+    monkeypatch.setattr("confluent_kafka.Consumer", open_consumer)
+    sensor = _load_defs().resolve_sensor_def("uc3_delivery_sensor")
+
+    sensor(dg.build_sensor_context(instance=dagster_instance))
+
+    assert groups == ["uc3-delivery-sensor"]
+
+
+def _definition_names(env: str, request: pytest.FixtureRequest) -> list[str]:
+    """Names of the jobs, schedules and sensors of the location, with every opt-in sensor on."""
+    request.getfixturevalue(env)
+    monkeypatch: pytest.MonkeyPatch = request.getfixturevalue("monkeypatch")
+    monkeypatch.setenv("OPENMETADATA_ENABLED", "true")
+    monkeypatch.setenv("OPENMETADATA_URL", "http://openmetadata.invalid:8585")
+    monkeypatch.setenv("OPENMETADATA_ADMIN_PASSWORD", "synthetic")
+    defs = _load_defs()
+    return [
+        definition.name for definitions in (defs.jobs, defs.schedules, defs.sensors) for definition in definitions or []
+    ]
+
+
+@pytest.mark.filterwarnings("ignore:Initializing OpenLineageClient with url:DeprecationWarning")
+@pytest.mark.parametrize("env", ["minimal_env", "cdc_env", "uc3_env"])
+def test_no_name_starts_with_hr(env: str, request: pytest.FixtureRequest) -> None:
+    """No job, schedule or sensor of the location starts with hr_."""
+    names = _definition_names(env, request)
+
+    assert {"openmetadata_sensor", "gold_event_sensor"} <= set(names)
+    assert [name for name in names if name.startswith("hr_")] == []
 
 
 def test_pad_d_gold_reads_linked(cdc_env):

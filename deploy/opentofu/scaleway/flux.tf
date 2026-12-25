@@ -1,4 +1,4 @@
-# Flux from the community Helm charts, in the shape of pad-c/modules/flux.
+# Flux from the community Helm charts, in the shape of lakehouse/modules/flux.
 #   - flux2               : the controllers
 #   - flux2-sync          : the GitRepository flux2-sync, without a Kustomization
 #   - flux-kustomizations : the local chart of pad C, one named Kustomization per folder of the leaf
@@ -62,7 +62,7 @@ resource "helm_release" "sync" {
 resource "helm_release" "kustomizations" {
   name      = "flux-kustomizations"
   namespace = "flux-system"
-  chart     = "${path.module}/../ovhcloud/pad-c/modules/flux/chart"
+  chart     = "${path.module}/../ovhcloud/lakehouse/modules/flux/chart"
 
   # apps substitutes from cluster-vars, and External Secrets reads scaleway-eso-key.
   depends_on = [helm_release.sync, kubernetes_config_map_v1.cluster_vars, kubernetes_secret_v1.scaleway_eso_key]

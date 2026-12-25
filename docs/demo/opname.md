@@ -7,6 +7,8 @@ Draai `just demo-record` nooit rechtstreeks op de Beelink, want dat omzeilt de l
 Draai het altijd met `just beelink-run demo-record`.
 De presentatie in `demo/presentatie/` gebruikt de opname als terugval en als slide 17.
 [Het draaiboek](draaiboek.md) verwijst naar deze pagina bij TL-1, TL-2 en regel 4 van de terugval.
+[Demovideo's](videos.md) beschrijft de video's met ondertitels en AI-label.
+Video 1 op die pagina toont de hele keten, met een mislukte levering en het herstel.
 
 ## Voorwaarden
 
@@ -24,7 +26,7 @@ Het script stopt als `DEBUG` of `PWDEBUG` een waarde heeft.
 
 ## Eenmalig na elke verse stack
 
-Een verse stack heeft de kijkgebruiker `hhs-demo-viewer` niet.
+Een verse stack heeft de kijkgebruiker `demo-viewer` niet.
 Neem eerst de lease met `just beelink-up`, zoals bij Opnemen.
 Maak de gebruiker dan aan met dit commando.
 
@@ -35,9 +37,11 @@ just beelink-run demo-record-viewer
 Het recept maakt de gebruiker zonder rol en zonder beheerrechten.
 Het schrijft login en wachtwoord naar `~/.config/platform/demo-viewer.secrets` met mode 600.
 De keys heten `VIEWER_LOGIN_NAME` en `VIEWER_PASSWORD`.
-Een bestaande gebruiker blijft bestaan.
+Een bestaande gebruiker `demo-viewer` blijft bestaan.
+Noemt het bestand nog een oude naam met een voorvoegsel, dan vervangt het recept die kijkgebruiker en schrijft het bestand opnieuw.
 Het recept schrijft het bestand opnieuw als het ontbreekt, als een key leeg is of als de mode niet 600 is.
 Het zet dan ook een nieuw wachtwoord.
+Wijst het recept het bestand zo af, dan blijft een oude kijkgebruiker in Zitadel staan en verwijder je die in de console onder *Users*.
 
 Zet zo een nieuw wachtwoord voor de kijkgebruiker.
 
@@ -63,7 +67,7 @@ Het recept `demo-record` wist de demodata.
    Een uitrol tijdens een ketenrun kan daarom een run op `Started` achterlaten zonder proces.
    `beelink-up` zet zo'n run op `Failure` ([#215](https://github.com/ceferonl/polder/issues/215)).
    Controleer het toch, want zonder deze controle wacht `demo-record` 600 seconden en stopt het daarna.
-   De melding is dan `run <id> of job hr_chain_job is still active`.
+   De melding is dan `run <id> of job chain_job is still active`.
    1. Open `https://dagster.<domein>` en open de lijst met runs.
    2. Filter op de status `Started`.
    3. Zoek een run die vóór de uitrol is gestart.
@@ -95,7 +99,7 @@ Stop het script met Ctrl-C als het blijft hangen.
 Het script geeft de lease niet vrij.
 Alleen `just beelink-release` of het verlopen van de lease geeft haar vrij.
 
-Het script schrijft naar `~/.local/share/srdp-hhs/opname/<YYYYMMDD-HHMMSS>/`.
+Het script schrijft naar `~/.local/share/platform/opname/<YYYYMMDD-HHMMSS>/`.
 Die map bevat vier bestanden.
 
 | Bestand | Inhoud |
@@ -136,7 +140,7 @@ De eigenaar-clone is `~/repositories/polder-stack`, of het pad in `SRDP_STACK_OW
 Ontbreekt dat bestand, dan stopt het recept met exitcode 1 en noemt het het pad.
 
 ```bash
-just demo-presentation ~/.local/share/srdp-hhs/opname/<YYYYMMDD-HHMMSS>/demo-keten.webm 2026-12-23
+just demo-presentation ~/.local/share/platform/opname/<YYYYMMDD-HHMMSS>/demo-keten.webm 2026-12-23
 ```
 
 De datum is de demodatum in de vorm `YYYY-MM-DD`.

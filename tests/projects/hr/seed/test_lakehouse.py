@@ -4,7 +4,10 @@ import dlt
 import pytest
 
 from seed import lakehouse
+from seed.source import TABLES
 from srdp.io.lake import LakeSettings, get_lake_catalog
+from srdp.io.lake_dlt import dlt_destination
+from srdp.layers import BRONZE_SCHEMA
 
 
 @pytest.fixture
@@ -66,3 +69,49 @@ def test_drop_pipeline_state_clears_cdc_state(monkeypatch, tmp_path):
     lakehouse.drop_pipeline_state()
 
     assert dlt.pipeline(pipeline_name=lakehouse.CDC_PIPELINE_NAME).first_run
+
+
+def _load(catalog, pipeline_name, table_names):
+    pipeline = dlt.pipeline(
+        pipeline_name=pipeline_name,
+        destination=dlt_destination(catalog).destination,
+        dataset_name=BRONZE_SCHEMA,
+    )
+    pipeline.run([dlt.resource([{"a": 1}], name=name) for name in table_names]).raise_on_failed_jobs()
+
+
+def _bronze(catalog):
+    """Return the bronze tables, and the pipeline and schema names in the dlt state tables."""
+    with catalog.connect() as conn:
+        tables = conn.execute(
+            "SELECT table_name FROM duckdb_tables() WHERE database_name = 'ducklake' AND schema_name = 'bronze'"
+        ).fetchall()
+        states = conn.execute("SELECT DISTINCT pipeline_name FROM ducklake.bronze._dlt_pipeline_state").fetchall()
+        versions = conn.execute("SELECT DISTINCT schema_name FROM ducklake.bronze._dlt_version").fetchall()
+    return {row[0] for row in tables}, {row[0] for row in states}, {row[0] for row in versions}
+
+
+def test_drop_cdc_generation_keeps_ingest(catalog):
+    """The reset removes the hr_cdc tables and the CDC state rows and keeps the hr_ingest rows."""
+    cdc_tables = {f"hr_cdc_{table}" for table in TABLES}
+    ingest_tables = {f"hr_{table}" for table in TABLES}
+    _load(catalog, lakehouse.HR_PIPELINE_NAME, ingest_tables)
+    _load(catalog, lakehouse.CDC_PIPELINE_NAME, cdc_tables)
+    tables, states, versions = _bronze(catalog)
+    assert cdc_tables | ingest_tables <= tables
+    assert states == versions == {"hr_ingest", "hr_cdc"}
+
+    lakehouse.drop_cdc_generation(catalog)
+
+    tables, states, versions = _bronze(catalog)
+    assert not cdc_tables & tables
+    assert ingest_tables <= tables
+    assert states == versions == {"hr_ingest"}
+    assert dlt.pipeline(pipeline_name=lakehouse.CDC_PIPELINE_NAME).first_run
+    assert not dlt.pipeline(pipeline_name=lakehouse.HR_PIPELINE_NAME).first_run
+
+
+def test_drop_cdc_generation_on_empty_lake(catalog):
+    """A reset before the first CDC load finds nothing to remove and succeeds."""
+    lakehouse.drop_cdc_generation(catalog)
+    assert _schemas(catalog) == {"main"}

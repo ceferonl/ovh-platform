@@ -124,3 +124,6 @@ Example: `S3StorageSettings` in `src/srdp/io/storage.py`.
 - Keep a test name below 50 characters. Put the conditions in a one-line docstring.
 - Use offline, synthetic data only.
 - Give each acceptance criterion of an issue at least one test.
+- Run one pytest run at a time in a worktree. This rule also applies to subagents.
+- Do not split the suite into groups that run at the same time. Use `-n auto` for a large run.
+- A second run with workers waits for the first one and reports that in one line. Do not stop it.

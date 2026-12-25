@@ -49,6 +49,8 @@ The image is Compose's postgres image, tests/deploy checks every copy.
         sleep 2
       done
       exit 1
+  resources:
+    {{- toYaml .root.Values.waitContainers.resources | nindent 4 }}
   securityContext:
     runAsNonRoot: true
     runAsUser: 70
@@ -96,13 +98,15 @@ pod's own S3 key, the S3 counterpart of wait-for-ducklake-db. The bucket may
 only appear once the srdp-setup hook Job's Garage step has run. Checking with
 the pod's own key needs no extra rights, and a wrong key shows up as a pod
 stuck in Init instead of a failing query. With local storage it exits at once.
-Usage: {{ include "srdp.waitForDucklakeBucket" "srdp-ducklake-s3-reader" }}
+Usage: {{ include "srdp.waitForDucklakeBucket" (dict "root" . "secret" "srdp-ducklake-s3-reader") }}
 The Dagster code location has the same container in values.yaml, with the
 writer Secret; keep the two in step.
 */}}
 {{- define "srdp.waitForDucklakeBucket" -}}
 - name: wait-for-ducklake-bucket
   image: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+  resources:
+    {{- toYaml .root.Values.waitContainers.resources | nindent 4 }}
   securityContext:
     runAsNonRoot: true
     runAsUser: 100
@@ -111,9 +115,9 @@ writer Secret; keep the two in step.
     capabilities:
       drop: [ALL]
   envFrom:
-    {{- include "srdp.ducklakeEnvFrom" . | nindent 4 }}
+    {{- include "srdp.ducklakeEnvFrom" .root | nindent 4 }}
   env:
-    {{- include "srdp.ducklakeS3Key" . | nindent 4 }}
+    {{- include "srdp.ducklakeS3Key" .secret | nindent 4 }}
   command:
     - sh
     - -c
@@ -146,10 +150,15 @@ writer Secret; keep the two in step.
 {{- end -}}
 
 {{/*
-DuckLake connection env for the apps that read the catalog, the Kubernetes
-equivalent of the DUCKLAKE_* block on each app in docker-compose.yml.
+Lake connection env for the apps that read the catalog, the Kubernetes
+equivalent of the block on each app in docker-compose.yml. lake.format picks
+DUCKLAKE_* or ICEBERG_*. The TLS env stays on both, because the API also reads
+the ODS in Postgres.
 */}}
 {{- define "srdp.ducklakeEnv" -}}
+{{- if eq .Values.lake.format "iceberg" }}
+{{- include "srdp.icebergReaderEnv" . }}
+{{- else -}}
 - name: DUCKLAKE_PG_HOST
   value: {{ .Values.global.postgresqlHost | quote }}
 {{- with .Values.global.postgresqlPort }}
@@ -170,6 +179,7 @@ equivalent of the DUCKLAKE_* block on each app in docker-compose.yml.
 - name: DUCKLAKE_DATA_PATH
   value: {{ .Values.ducklakeData.mountPath | quote }}
 {{ include "srdp.ducklakeS3Key" "srdp-ducklake-s3-reader" }}
+{{- end }}
 {{- if .Values.global.postgresqlSslMode }}
 {{- include "srdp.postgresTlsEnv" . | nindent 0 }}
 {{- end }}
@@ -197,11 +207,25 @@ local storage needs no such Secret.
 {{- end -}}
 
 {{/*
+A value as text: a number as its digits, and null as nothing. `default` would also turn 0 into nothing.
+Usage: {{ include "srdp.text" .Values.ducklakeStorage.s3.prefix }}
+*/}}
+{{- define "srdp.text" -}}
+{{- join "" (list .) -}}
+{{- end -}}
+
+{{/*
 DUCKLAKE_STORAGE_BACKEND and the S3 settings, one source for every consumer.
+With Lakekeeper also LAKE_FORMAT and the ICEBERG_* settings without a secret.
 */}}
 {{- define "srdp.ducklakeEnvFrom" -}}
 - configMapRef:
     name: srdp-ducklake-storage
+{{- end -}}
+
+{{/* "true" when the apps read the Parquet files from the ducklake-data volume. */}}
+{{- define "srdp.usesDucklakeVolume" -}}
+{{- and (eq .Values.lake.format "ducklake") (eq .Values.ducklakeStorage.backend "local") -}}
 {{- end -}}
 
 {{/*
@@ -217,13 +241,16 @@ volumeMounts:
     mountPath: /tmp
   - name: home
     mountPath: /home/nonroot
-{{- if eq .Values.ducklakeStorage.backend "local" }}
+{{- if eq (include "srdp.usesDucklakeVolume" .) "true" }}
   - name: ducklake-data
     mountPath: {{ .Values.ducklakeData.mountPath | quote }}
     readOnly: true
 {{- end }}
 {{- if .Values.global.postgresqlSslMode }}
 {{- include "srdp.postgresCaVolumeMount" . | nindent 2 }}
+{{- end }}
+{{- if eq .Values.lake.format "iceberg" }}
+{{- include "srdp.icebergCaVolumeMount" . | nindent 2 }}
 {{- end }}
 {{- end -}}
 
@@ -233,13 +260,16 @@ volumes:
     emptyDir: {}
   - name: home
     emptyDir: {}
-{{- if eq .Values.ducklakeStorage.backend "local" }}
+{{- if eq (include "srdp.usesDucklakeVolume" .) "true" }}
   - name: ducklake-data
     persistentVolumeClaim:
       claimName: ducklake-data
 {{- end }}
 {{- if .Values.global.postgresqlSslMode }}
 {{- include "srdp.postgresCaVolume" . | nindent 2 }}
+{{- end }}
+{{- if eq .Values.lake.format "iceberg" }}
+{{- include "srdp.icebergCaVolume" . | nindent 2 }}
 {{- end }}
 {{- end -}}
 
@@ -303,4 +333,129 @@ Keep the port in step with that Service's admin port, a test checks.
 */}}
 {{- define "srdp.garageAdminUrl" -}}
 http://garage:3903
+{{- end -}}
+
+{{/*
+What an app waits for before it starts: the DuckLake catalog and bucket, or
+lakekeeper-init on Iceberg, where the catalog tables of DuckLake never exist.
+*/}}
+{{- define "srdp.waitForLake" -}}
+{{- if eq .Values.lake.format "iceberg" }}
+{{- include "srdp.waitForLakekeeperInit" . }}
+{{- else }}
+{{- include "srdp.waitForDucklakeDb" . }}
+{{ include "srdp.waitForDucklakeBucket" (dict "root" . "secret" "srdp-ducklake-s3-reader") }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Blocks pod start until the Job lakekeeper-init is done for this client. It logs
+in with the pod's own account and asks for the warehouse, which Lakekeeper hides
+(404) until the Job gave the account its privileges. The Dagster code locations
+have the same container in values-iceberg.yaml, a test keeps the two in step.
+curl sends every name under .localhost to loopback, so it cannot reach an
+issuer on *.srdp.localhost.
+*/}}
+{{- define "srdp.waitForLakekeeperInit" -}}
+- name: wait-for-lakekeeper-init
+  image: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+  resources:
+    {{- toYaml .Values.waitContainers.resources | nindent 4 }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 100
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  envFrom:
+    {{- include "srdp.ducklakeEnvFrom" . | nindent 4 }}
+  env:
+    {{- include "srdp.icebergReaderEnv" . | nindent 4 }}
+  command:
+    - sh
+    - -c
+    - |
+      if [ -n "$ICEBERG_CA_CERT_FILE" ]; then set -- --cacert "$ICEBERG_CA_CERT_FILE"; fi
+      for i in $(seq 1 60); do
+        # The secret and the token go in through stdin, so they never show in the process list.
+        token=$(printf 'data-urlencode = "client_id=%s"\ndata-urlencode = "client_secret=%s"\n' "$ICEBERG_CLIENT_ID" "$ICEBERG_CLIENT_SECRET" |
+          curl -s "$@" --connect-timeout 3 --max-time 10 -K - -d grant_type=client_credentials \
+              --data-urlencode "scope=$ICEBERG_OAUTH2_SCOPE" "$ICEBERG_OAUTH2_TOKEN_URL" |
+          sed -n 's/.*"access_token" *: *"\([^"]*\)".*/\1/p')
+        if [ -z "$token" ]; then
+          echo "waiting for a token of $ICEBERG_OAUTH2_TOKEN_URL ($i/60)..."
+        else
+          code=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+            curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 10 -K - -G \
+                --data-urlencode "warehouse=$ICEBERG_WAREHOUSE" "$ICEBERG_CATALOG_URL/v1/config")
+          if [ "$code" = "200" ]; then exit 0; fi
+          echo "waiting for warehouse $ICEBERG_WAREHOUSE at $ICEBERG_CATALOG_URL, HTTP $code ($i/60)..."
+        fi
+        sleep 2
+      done
+      echo "no access to warehouse $ICEBERG_WAREHOUSE after 60 attempts, see the Job lakekeeper-init." >&2
+      exit 1
+  {{- if .Values.lakekeeper.caConfigMap }}
+  volumeMounts:
+    {{- include "srdp.icebergCaVolumeMount" . | nindent 4 }}
+  {{- end }}
+{{- end -}}
+
+{{/*
+The Lakekeeper account and S3 key of the apps, which can only read. Only the
+Dagster code locations get the writer Secrets (values-iceberg.yaml).
+*/}}
+{{- define "srdp.icebergReaderEnv" -}}
+- name: ICEBERG_CLIENT_ID
+  valueFrom:
+    secretKeyRef:
+      name: srdp-lakekeeper-reader
+      key: client-id
+- name: ICEBERG_CLIENT_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: srdp-lakekeeper-reader
+      key: client-secret
+- name: ICEBERG_S3_KEY_ID
+  valueFrom:
+    secretKeyRef:
+      name: srdp-iceberg-s3-reader
+      key: key-id
+- name: ICEBERG_S3_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: srdp-iceberg-s3-reader
+      key: secret
+{{- end -}}
+
+{{/* Address of Lakekeeper, the Service in lakekeeper.yaml. */}}
+{{- define "srdp.lakekeeperUrl" -}}
+http://lakekeeper:8181
+{{- end -}}
+
+{{/*
+The authorization backend of Lakekeeper. srdp-setup compares it with
+authorization in [setup.lakekeeper], which comes from the same value.
+*/}}
+{{- define "srdp.lakekeeperAuthzBackend" -}}
+{{- ternary "openfga" "allowall" .Values.lakekeeper.authorization -}}
+{{- end -}}
+
+{{/* Read-only mount of the CA of the issuer, or nothing without lakekeeper.caConfigMap. */}}
+{{- define "srdp.icebergCaVolumeMount" -}}
+{{- if .Values.lakekeeper.caConfigMap }}
+- name: iceberg-ca
+  mountPath: /etc/srdp/iceberg-ca
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{/* Pod volume with the CA of the issuer, or nothing without lakekeeper.caConfigMap. */}}
+{{- define "srdp.icebergCaVolume" -}}
+{{- with .Values.lakekeeper.caConfigMap }}
+- name: iceberg-ca
+  configMap:
+    name: {{ . | quote }}
+{{- end }}
 {{- end -}}

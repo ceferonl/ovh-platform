@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 # Platform overlay: a larger Postgres connection limit, the login and the routes, the
-# OEAPI API image, the Kafka broker with its gold event listener, and OpenMetadata.
+# OEAPI API image and OpenMetadata.
 # docker-compose.hr.yml adds the HR domain. The two load together, because the workspace
-# lists the code location hr and the listener runs the image of that code location.
+# lists the code location hr.
 # Start them with `just platform-up`; it also loads docker-compose.override.yml.
 # The openmetadata profile adds OpenMetadata as an opt-in catalog, see
 # docs/reference/srdp.md. just openmetadata-env sets the profile and the
@@ -38,108 +38,6 @@ services:
     healthcheck:
       timeout: 10s
       start_period: 120s
-
-  # One KRaft node with SASL/PLAIN and ACLs, see
-  # docs/specs/2026-12-22-issue-30-kafka-eventing-design.md §6 and §8. The cdc
-  # principals, camel-soap, uc3 and lineage belong to pad D (docker-compose.integration.yml). No service
-  # depends on kafka, so a Kafka failure does not stop the rest of the demo.
-  kafka:
-    image: dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57
-    container_name: srdp-kafka
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    tmpfs:
-      - /tmp
-    networks:
-      - db
-    environment:
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_NODE_ID: "1"
-      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,CONTROLLER://127.0.0.1:9093
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:SASL_PLAINTEXT,CONTROLLER:SASL_PLAINTEXT
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
-      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
-      KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL: PLAIN
-      KAFKA_SASL_MECHANISM_CONTROLLER_PROTOCOL: PLAIN
-      KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG: >-
-        org.apache.kafka.common.security.plain.PlainLoginModule required
-        username="admin" password="${KAFKA_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
-        user_admin="${KAFKA_ADMIN_PASSWORD}"
-        user_cdc-connect="${KAFKA_CDC_CONNECT_PASSWORD:?set it in deploy/docker/.env}"
-        user_cdc-reader="${KAFKA_CDC_READER_PASSWORD:?set it in deploy/docker/.env}"
-        user_publisher="${KAFKA_PUBLISHER_PASSWORD:?set it in deploy/docker/.env}"
-        user_subscriber="${KAFKA_SUBSCRIBER_PASSWORD:?set it in deploy/docker/.env}"
-        user_camel-soap="${KAFKA_CAMEL_SOAP_PASSWORD:?set it in deploy/docker/.env}"
-        user_uc3="${KAFKA_UC3_PASSWORD:?set it in deploy/docker/.env}"
-        user_lineage="${KAFKA_LINEAGE_PASSWORD:?set it in deploy/docker/.env}";
-      KAFKA_LISTENER_NAME_CONTROLLER_PLAIN_SASL_JAAS_CONFIG: >-
-        org.apache.kafka.common.security.plain.PlainLoginModule required
-        username="admin" password="${KAFKA_ADMIN_PASSWORD}" user_admin="${KAFKA_ADMIN_PASSWORD}";
-      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
-      KAFKA_SUPER_USERS: User:admin
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
-      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: "1"
-      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: "1"
-      KAFKA_LOG_DIRS: /opt/kafka/logs
-      KAFKA_HEAP_OPTS: -Xmx256m -Xms256m
-      KAFKA_LOG4J_OPTS: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
-      KAFKA_GC_LOG_OPTS: -Xlog:disable -Xlog:all=warning:stderr
-    volumes:
-      - kafka-data:/opt/kafka/logs
-    healthcheck:
-      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/9092"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 120s
-
-  # Creates the topics, then the ACLs, as admin. It retries until the broker answers.
-  kafka-init:
-    image: dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57
-    container_name: srdp-kafka-init
-    entrypoint: ["bash", "/usr/local/bin/kafka-init.sh"]
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    tmpfs:
-      - /tmp
-    networks:
-      - db
-    environment:
-      KAFKA_ADMIN_PASSWORD: "${KAFKA_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
-      KAFKA_LOG4J_OPTS: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
-    volumes:
-      - ./kafka-init.sh:/usr/local/bin/kafka-init.sh:ro
-    restart: on-failure
-
-  # Logs every gold event as the subscriber principal. It uses the hr image
-  # without extends, because it needs no database, no DuckLake and no volume.
-  # No service depends on it, and the listener keeps polling while the broker is not ready, and it restarts after an uncaught error.
-  gold-event-listener:
-    image: ${SRDP_REGISTRY:-ghcr.io/srdp-hub}/hr:${SRDP_VERSION:-dev}
-    build:
-      context: ../../
-      dockerfile: projects/hr/Dockerfile
-    container_name: srdp-gold-event-listener
-    command: ["python", "-m", "etl.event_listener"]
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    tmpfs:
-      - /tmp
-    networks:
-      - db
-    environment:
-      GOLD_EVENTS_BOOTSTRAP_SERVERS: kafka:9092
-      GOLD_EVENTS_USERNAME: subscriber
-      GOLD_EVENTS_PASSWORD: "${KAFKA_SUBSCRIBER_PASSWORD:?set it in deploy/docker/.env}"
-    restart: unless-stopped
 
   dagster-webserver:
     command: ["dagster-webserver", "-h", "0.0.0.0", "-p", "3000", "-w", "/app/config/dagster/workspace.platform.yaml"]
@@ -217,7 +115,7 @@ services:
     image: ${SRDP_REGISTRY:-ghcr.io/srdp-hub}/srdp-oeapi-api:${SRDP_VERSION:-dev}
     build:
       context: ../../
-      dockerfile: projects/hr/api/Dockerfile
+      dockerfile: projects/oeapi/Dockerfile
     # The API validates the JWT itself and fetches the keys over TLS, which it
     # verifies against the mkcert root CA that just docker-tls copies.
     environment:
@@ -321,8 +219,6 @@ networks:
     name: srdp-openmetadata
 
 volumes:
-  kafka-data:
-    name: srdp-kafka-data
   openmetadata-db-data:
     name: srdp-openmetadata-db-data
   openmetadata-search-data:

@@ -10,13 +10,19 @@ from typing import Protocol
 import polars as pl
 from pydantic import BaseModel, ConfigDict, Field
 
-from etl.freshness import FRESHNESS_SENSOR_NAME
-from etl.orchestration import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
-from etl.orchestration_check import CODE_LOCATION_NAME, REPOSITORY_NAME
+from etl.location import CODE_LOCATION_NAME
+from srdp.orchestration.chain import (
+    ACTIVE_RUN_STATUSES,
+    CHAIN_JOB_NAME,
+    CHAIN_SCHEDULE_NAME,
+    REPOSITORY_NAME,
+    REPOSITORY_TAG_KEY,
+    repository_tag_value,
+)
+from srdp.orchestration.freshness import FRESHNESS_SENSOR_NAME
 
 DAGSTER_CONTAINER = "srdp-dagster-code-hr"
 API_CONTAINER = "srdp-api"
-REPOSITORY_TAG = ".dagster/repository"
 SENSOR_TAG = "dagster/sensor_name"
 RUN_WINDOW = 100
 ERROR_PREFIX = b"ERROR "
@@ -66,12 +72,13 @@ runpy.run_module("seed", run_name="__main__")
 
 CDC_OFFSETS_SCRIPT = """
 from confluent_kafka import TopicPartition
-from etl.cdc import BROKER_TIMEOUT_SECONDS, TABLES, CdcSettings, kafka_consumer, topic_name
-consumer = kafka_consumer(CdcSettings())
+from etl.cdc import HR_CDC, cdc_settings
+from srdp.cdc import BROKER_TIMEOUT_SECONDS, kafka_consumer
+consumer = kafka_consumer(cdc_settings(), HR_CDC.consumer_group)
 try:
     total = 0
-    for table in TABLES:
-        topic = topic_name(table)
+    for table in HR_CDC.keys:
+        topic = HR_CDC.topic_name(table)
         metadata = consumer.list_topics(topic, BROKER_TIMEOUT_SECONDS)
         for partition in metadata.topics[topic].partitions:
             _, high = consumer.get_watermark_offsets(
@@ -465,7 +472,7 @@ class Chain:
 
     @staticmethod
     def _location_filter() -> dict[str, object]:
-        return {"tags": [{"key": REPOSITORY_TAG, "value": f"{REPOSITORY_NAME}@{CODE_LOCATION_NAME}"}]}
+        return {"tags": [{"key": REPOSITORY_TAG_KEY, "value": repository_tag_value(CODE_LOCATION_NAME)}]}
 
     @staticmethod
     def _schedule_selector(name: str) -> dict[str, str]:

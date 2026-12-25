@@ -1,12 +1,16 @@
 {{- if .Values.setup.enabled }}
 {{- /*
 The [setup] table of srdp.toml, rendered from setup.databases and, for the
-optional Garage step, from garage.enabled and the DuckLake bucket. The
+optional Garage step, from garage.enabled and the bucket of each format.
+With Lakekeeper, [setup.lakekeeper] turns on its two databases. The
 Garage step's secrets come in as SETUP_GARAGE__* env vars, see setup-job.yaml.
 */ -}}
 {{- $garage := dict "enabled" false }}
 {{- if .Values.garage.enabled }}
 {{- $garage = dict "enabled" true "admin_url" (include "srdp.garageAdminUrl" .) "bucket" (required "ducklakeStorage.s3.bucket" .Values.ducklakeStorage.s3.bucket) }}
+{{- if .Values.lakekeeper.enabled }}
+{{- $_ := set $garage "iceberg_bucket" .Values.lakekeeper.s3.bucket }}
+{{- end }}
 {{- end }}
 {{- $databases := .Values.setup.databases }}
 {{- $hasHr := false }}
@@ -14,11 +18,18 @@ Garage step's secrets come in as SETUP_GARAGE__* env vars, see setup-job.yaml.
 {{- if and .Values.hrSource.enabled (not $hasHr) }}
 {{- $databases = append (deepCopy $databases) (dict "name" "hr" "role" "hr" "ducklake_catalog" false) }}
 {{- end }}
+{{- $setup := dict "manage_databases" .Values.setup.manageDatabases "databases" $databases "garage" $garage }}
+{{- if .Values.lakekeeper.enabled }}
+{{- $_ := set $setup "lakekeeper" (dict "enabled" true "authorization" .Values.lakekeeper.authorization "url" (include "srdp.lakekeeperUrl" .) "warehouse" .Values.lakekeeper.warehouse) }}
+{{- end }}
+{{- if and .Values.monitoring.enabled .Values.monitoring.postgresExporter.enabled }}
+{{- $_ := set $setup "monitoring_role" "monitoring" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: srdp-setup-config
 data:
   srdp.toml: |
-{{ toToml (dict "setup" (dict "manage_databases" .Values.setup.manageDatabases "databases" $databases "garage" $garage)) | indent 4 }}
+{{ toToml (dict "setup" $setup) | indent 4 }}
 {{- end }}

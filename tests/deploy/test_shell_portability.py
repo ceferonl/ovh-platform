@@ -3,7 +3,9 @@
 
 import os
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -18,7 +20,9 @@ WORD = r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|[^\s|;&'"])+"""
 SED_IN_PLACE = re.compile(rf"(?<![\w.-])sed(?:\s+{WORD})*?\s+(?:-[A-Za-z]*i|--in-place)(?=\s|$)")
 STAT_FORMAT = re.compile(rf"(?<![\w.-])stat(?:\s+{WORD})*?\s+(?:-[A-Za-z]*c|--format|--printf)(?=[\s=%'\"]|$)")
 REALPATH_OPTION = re.compile(r"(?<![\w.-])realpath\s+-(?!q\s)")
-GNU_ONLY_FORMS = (SED_IN_PLACE, STAT_FORMAT, REALPATH_OPTION)
+# BSD sed reads \| of a basic expression as plain text and matches nothing, without an error.
+SED_ALTERNATION = re.compile(rf"(?<![\w.-])(?:sed|edit_secrets)(?!\s+-[A-Za-z]*[Er])(?:\s+{WORD})*?\s+'[^']*\\\|")
+GNU_ONLY_FORMS = (SED_IN_PLACE, SED_ALTERNATION, STAT_FORMAT, REALPATH_OPTION)
 
 # Both write the copy that sed makes for the suffix, and then stop before sed removes or replaces anything.
 FAILING_SED = '#!/bin/sh\nfor f in "$@"; do :; done\ncp "$f" "$f.bak"\nexit 4\n'
@@ -58,6 +62,8 @@ def tracked_scripts() -> list[Path]:
         "sed -e 's|a|b|' -i f",
         "sed --in-place 's/a/b/' f",
         "sed \\\n  -i 's/a/b/' f",
+        r"sed -n '/^\(A\|B\)=/p' f",
+        r"edit_secrets -e '/^A=/d' -e '/^\(B\|C\)=/d'",
         '[ "$(stat -c %u -- "$dir")" = 0 ]',
         "stat -Lc '%a' f",
         "stat -c%u f",
@@ -67,7 +73,7 @@ def tracked_scripts() -> list[Path]:
     ],
 )
 def test_gnu_only_form_is_found(line: str) -> None:
-    """A sed -i without a suffix, a stat -c and a realpath option are found, also behind other options."""
+    """A sed -i without a suffix, a sed alternation, a stat -c and a realpath option are found, also behind other options."""
     assert gnu_only_lines(line)
 
 
@@ -78,6 +84,9 @@ def test_gnu_only_form_is_found(line: str) -> None:
         "sed --in-place=.bak 's/a/b/' f",
         "sed -n 's/a/b/p' f | grep -i a",
         "sed 's/ -i /x/' f",
+        "sed -E 's/(a|b)/c/' f",
+        r"sed -E 's/a\|b/c/' f",
+        "edit_secrets -n -e '/^A=/p' -e '/^B=/p'",
         "tofu state -c x",
         '[ -O "$dir" ]',
         'realpath "$dir"',
@@ -93,9 +102,31 @@ def test_scripts_use_portable_forms() -> None:
     """The Justfile and the scripts of the repo hold no GNU-only sed, stat or realpath form."""
     scripts = tracked_scripts()
     names = {path.relative_to(REPO_ROOT).as_posix() for path in scripts}
-    assert {"Justfile", "scripts/release.sh", "deploy/opentofu/ovhcloud/pad-c/hub/scripts/padc-upload-dir.sh"} <= names
+    assert {
+        "Justfile",
+        "scripts/release.sh",
+        "deploy/opentofu/ovhcloud/lakehouse/hub/scripts/padc-upload-dir.sh",
+    } <= names
     found = {path.relative_to(REPO_ROOT).as_posix(): gnu_only_lines(path.read_text()) for path in scripts}
     assert {name: lines for name, lines in found.items() if lines} == {}
+
+
+def test_justfile_runs_without_timeout() -> None:
+    """The Justfile limits a command with _limit, because macOS has no timeout. A container or a VM does have it."""
+    assert re.findall(r"(?<![\w.-])timeout\s+\d.*", (REPO_ROOT / "Justfile").read_text()) == []
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"), [("exit 3", 3), ("exec sleep 5", -signal.SIGALRM)], ids=["done", "late"]
+)
+def test_limit_stops_a_late_command(command: str, expected: int) -> None:
+    """_limit keeps the exit code of a command, and stops a command that takes too long."""
+    # Fixed argv, no shell string: the prefix comes from the Justfile.
+    prefix = subprocess.run(  # noqa: S603
+        [require("just"), "--evaluate", "_limit"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+    ).stdout
+    result = subprocess.run([*shlex.split(prefix), "1", "sh", "-c", command], check=False)  # noqa: S603
+    assert result.returncode == expected
 
 
 def require(name: str) -> str:

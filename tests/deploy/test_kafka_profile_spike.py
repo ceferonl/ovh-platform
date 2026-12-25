@@ -512,7 +512,7 @@ def stub_kube(home: Path, listed_reads: int, get_cluster: str) -> dict[str, str]
     return env
 
 
-SPIKE_CLUSTER = 'echo \'{"id":"c1","name":"srdp-hhs-kafka-profile-spike-kube"}\''
+SPIKE_CLUSTER = 'echo \'{"id":"c1","name":"platform-kafka-profile-spike-kube"}\''
 NOT_FOUND = 'echo \'{"class":"Client::NotFound"}\'; exit 22'
 
 
@@ -760,7 +760,7 @@ def test_fault_node_fails_when_pod_stays_ready(tmp_path: Path) -> None:
         "curl",
         'case "$*" in\n'
         '*oauth2*) cat >/dev/null; echo \'{"access_token":"t"}\';;\n'
-        '*/nodepool) echo \'[{"id":"p1","name":"srdp-hhs-kafka-profile-spike-pool"}]\';;\n'
+        '*/nodepool) echo \'[{"id":"p1","name":"platform-kafka-profile-spike-pool"}]\';;\n'
         '*/nodes) echo \'[{"name":"node-0","instanceId":"i1"}]\';;\n'
         "esac",
     )
@@ -877,8 +877,8 @@ def stub_up_cluster(home: Path, *, tls_ok: bool) -> dict[str, str]:
         f"*user*key*) base64 < {data}/user.key;;\n"
         "esac",
     )
-    # openssl s_client runs under timeout, so a timeout stub decides the TLS check.
-    stub(home, "timeout", "exit 0" if tls_ok else "exit 1")
+    # openssl s_client runs under perl of _limit, so a perl stub decides the TLS check.
+    stub(home, "perl", "exit 0" if tls_ok else "exit 1")
     return env
 
 

@@ -11,7 +11,6 @@ from srdp.io.ducklake import (
     DuckLakeCatalog,
     DuckLakeSettings,
     _attach_with_retry,
-    _configure_extension_directory,
     catalog_data_path,
     storage_backend_from_env,
 )
@@ -172,25 +171,6 @@ def test_extension_only_loads_offline() -> None:
     assert "INSTALL ducklake" not in conn.statements
 
 
-def test_the_extension_directory_turns_downloads_off() -> None:
-    """DUCKLAKE_EXTENSION_DIRECTORY points DuckDB at the baked extensions and stops autoinstall."""
-    conn = duckdb.connect()
-
-    _configure_extension_directory(conn, _settings(extension_directory="/opt/duckdb/extensions"))
-
-    assert conn.execute("SELECT current_setting('extension_directory')").fetchall()[0][0] == "/opt/duckdb/extensions"
-    assert conn.execute("SELECT current_setting('autoinstall_known_extensions')").fetchall()[0][0] is False
-
-
-def test_no_extension_dir_keeps_downloads() -> None:
-    """Local development keeps the default behaviour."""
-    conn = duckdb.connect()
-
-    _configure_extension_directory(conn, _settings())
-
-    assert conn.execute("SELECT current_setting('autoinstall_known_extensions')").fetchall()[0][0] is True
-
-
 # Catalog initialization
 
 
@@ -304,3 +284,67 @@ def test_other_schema_conflict_is_raised(tmp_path: Path) -> None:
         DuckLakeCatalog(_settings(), LocalStorageBackend(str(tmp_path))).ensure_schema(
             cast("duckdb.DuckDBPyConnection", conn), "silver"
         )
+
+
+# Tuning options
+
+
+@pytest.mark.parametrize(
+    ("value", "stored"),
+    [("1", "1"), ("64000000", "64000000"), ("9007199254740992", "9007199254740992")],
+)
+@pytest.mark.usefixtures("ducklake_env")
+def test_a_writer_sets_the_target_file_size(monkeypatch, value, stored):
+    """The number of bytes in the environment ends up unchanged in the options of a real catalog."""
+    monkeypatch.setenv("DUCKLAKE_TARGET_FILE_SIZE", value)
+    settings = _settings()
+
+    with duckdb.connect() as conn:
+        DuckLakeCatalog(settings, storage_backend_from_env(settings)).attach(conn, writer=True)
+        rows = conn.execute("SELECT value FROM ducklake.options() WHERE option_name = 'target_file_size'").fetchall()
+
+    assert rows == [(stored,)]
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "1.5", "64MB", "lots", "9007199254740993"])
+def test_an_invalid_target_file_size_is_named(monkeypatch, value):
+    """The settings refuse the value before any connection, and the error repeats it."""
+    monkeypatch.setenv("DUCKLAKE_TARGET_FILE_SIZE", value)
+
+    with pytest.raises(ValidationError) as exc:
+        _settings()
+
+    assert [error["loc"] for error in exc.value.errors()] == [("target_file_size",)]
+    assert f"got '{value}'" in str(exc.value)
+
+
+# Tables of dlt
+
+
+def test_drop_dlt_tables_keeps_the_rest(ducklake_settings):
+    """The tables go with the state and version rows of the pipeline. Another table and pipeline keep theirs."""
+    catalog = DuckLakeCatalog(ducklake_settings, storage_backend_from_env(ducklake_settings))
+    with catalog.connect(writer=True) as conn:
+        conn.execute("CREATE SCHEMA ducklake.bronze")
+        for table in ("cdc_a", "cdc_ab"):
+            conn.execute(f"CREATE TABLE ducklake.bronze.{table} (id INT)")
+        for table, column in (("_dlt_pipeline_state", "pipeline_name"), ("_dlt_version", "schema_name")):
+            conn.execute(f"CREATE TABLE ducklake.bronze.{table} AS SELECT unnest(['cdc', 'ingest']) AS {column}")
+
+        catalog.drop_dlt_tables(conn, "bronze", ["cdc_a", "cdc_missing"], "cdc")
+
+        tables = conn.execute(
+            "SELECT table_name FROM duckdb_tables() WHERE database_name = 'ducklake' ORDER BY table_name"
+        ).fetchall()
+        assert tables == [("_dlt_pipeline_state",), ("_dlt_version",), ("cdc_ab",)]
+        assert conn.execute("SELECT * FROM ducklake.bronze._dlt_pipeline_state").fetchall() == [("ingest",)]
+        assert conn.execute("SELECT * FROM ducklake.bronze._dlt_version").fetchall() == [("ingest",)]
+
+
+def test_drop_dlt_tables_on_empty_lake(ducklake_settings):
+    """Without the schema there is nothing to drop, and that succeeds."""
+    catalog = DuckLakeCatalog(ducklake_settings, storage_backend_from_env(ducklake_settings))
+    with catalog.connect(writer=True) as conn:
+        catalog.drop_dlt_tables(conn, "bronze", ["cdc_a"], "cdc")
+
+        assert conn.execute("SELECT * FROM duckdb_tables() WHERE schema_name = 'bronze'").fetchall() == []

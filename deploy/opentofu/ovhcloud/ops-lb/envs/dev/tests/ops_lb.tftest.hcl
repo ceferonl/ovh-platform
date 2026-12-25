@@ -29,6 +29,7 @@ run "lb_in_demo_project" {
         region                 = "RBX-A"
         ops_lb_ip              = "10.10.15.253"
         mesh_router_private_ip = "10.10.0.5"
+        integration_range      = "10.10.12.0/22"
         node_addresses         = ["10.10.1.10", "10.10.1.11"]
       }
     }
@@ -62,7 +63,7 @@ run "lb_in_demo_project" {
   }
 }
 
-run "listener_only_for_router" {
+run "listener_for_router_and_integration" {
   command = plan
 
   override_data {
@@ -72,6 +73,7 @@ run "listener_only_for_router" {
         region                 = "RBX-A"
         ops_lb_ip              = "10.10.15.253"
         mesh_router_private_ip = "10.10.0.5"
+        integration_range      = "10.10.12.0/22"
         node_addresses         = ["10.10.1.10", "10.10.1.11"]
       }
     }
@@ -83,8 +85,8 @@ run "listener_only_for_router" {
   }
 
   assert {
-    condition     = ovh_cloud_loadbalancer_listener.this.allowed_cidrs == tolist(["10.10.0.5/32"])
-    error_message = "Only the mesh router may reach the listener."
+    condition     = ovh_cloud_loadbalancer_listener.this.allowed_cidrs == tolist(["10.10.0.5/32", "10.10.12.0/22"])
+    error_message = "Only the mesh router and the integration cluster may reach the listener."
   }
 
   assert {
@@ -103,6 +105,7 @@ run "pool_and_monitor" {
         region                 = "RBX-A"
         ops_lb_ip              = "10.10.15.253"
         mesh_router_private_ip = "10.10.0.5"
+        integration_range      = "10.10.12.0/22"
         node_addresses         = ["10.10.1.10", "10.10.1.11"]
       }
     }
@@ -129,6 +132,7 @@ run "one_member_per_node" {
         region                 = "RBX-A"
         ops_lb_ip              = "10.10.15.253"
         mesh_router_private_ip = "10.10.0.5"
+        integration_range      = "10.10.12.0/22"
         node_addresses         = ["10.10.1.10", "10.10.1.11"]
       }
     }
@@ -162,9 +166,10 @@ run "stops_without_router" {
     target = data.terraform_remote_state.padc
     values = {
       outputs = {
-        region         = "RBX-A"
-        ops_lb_ip      = "10.10.15.253"
-        node_addresses = ["10.10.1.10", "10.10.1.11"]
+        region            = "RBX-A"
+        integration_range = "10.10.12.0/22"
+        ops_lb_ip         = "10.10.15.253"
+        node_addresses    = ["10.10.1.10", "10.10.1.11"]
       }
     }
   }
@@ -185,15 +190,16 @@ run "destroy_without_router" {
     target = data.terraform_remote_state.padc
     values = {
       outputs = {
-        region         = "RBX-A"
-        ops_lb_ip      = "10.10.15.253"
-        node_addresses = ["10.10.1.10", "10.10.1.11"]
+        region            = "RBX-A"
+        integration_range = "10.10.12.0/22"
+        ops_lb_ip         = "10.10.15.253"
+        node_addresses    = ["10.10.1.10", "10.10.1.11"]
       }
     }
   }
 
   assert {
-    condition     = ovh_cloud_loadbalancer_listener.this.allowed_cidrs == tolist(["10.10.0.5/32"])
+    condition     = ovh_cloud_loadbalancer_listener.this.allowed_cidrs == tolist(["10.10.0.5/32", "10.10.12.0/22"])
     error_message = "The listener of one_member_per_node must stay in the state, so the cleanup destroy removes it without the mesh router."
   }
 }

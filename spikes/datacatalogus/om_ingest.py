@@ -17,24 +17,24 @@ import psycopg2
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from etl.openmetadata import OpenMetadataClient, OpenMetadataError
-from etl.openmetadata_setup import (
+from etl.catalog import HR_CATALOG
+from seed.settings import SourceSettings
+from srdp.io.lake import LakeSettings, get_lake_catalog, lineage_namespace
+from srdp.openmetadata.client import OpenMetadataClient, OpenMetadataError
+from srdp.openmetadata.setup import (
     DUCKLAKE_DATABASE,
     DUCKLAKE_SERVICE,
-    SOURCE_DATABASE,
-    SOURCE_SERVICE,
     SourceColumn,
     TableRequest,
     _add_lineage,
     _register_services,
     _source_columns,
-    ducklake_columns,
+    lake_columns,
     missing_tables,
     open_lineage_settings,
     source_edges,
     table_requests,
 )
-from srdp.io.lake import lineage_namespace
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +93,7 @@ def ingest(
     Raises:
         OpenMetadataError: If a call fails, except the settings PUT, which only logs a warning.
     """
-    _register_services(client)
+    _register_services(client, HR_CATALOG.service)
     try:
         client.call("PUT", SETTINGS_PATH, open_lineage_settings(lineage_namespace("ducklake")))
     except OpenMetadataError:
@@ -101,10 +101,10 @@ def ingest(
             "OpenMetadata refused the OpenLineage settings for the bot token, so the tables go on without them"
         )
     ducklake_requests = table_requests(DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, ducklake)
-    source_requests = table_requests(SOURCE_SERVICE, SOURCE_DATABASE, source)
+    source_requests = table_requests(HR_CATALOG.service, HR_CATALOG.database, source)
     _put_tables(client, DUCKLAKE_SERVICE, DUCKLAKE_DATABASE, ducklake_requests, run_id)
-    _put_tables(client, SOURCE_SERVICE, SOURCE_DATABASE, source_requests, run_id)
-    edges = source_edges()
+    _put_tables(client, HR_CATALOG.service, HR_CATALOG.database, source_requests, run_id)
+    edges = source_edges(HR_CATALOG)
     missing = missing_tables(source_requests, [s for s, _ in edges]) + missing_tables(
         ducklake_requests, [t for _, t in edges]
     )
@@ -125,7 +125,9 @@ def main() -> int:
     try:
         settings = IngestSettings()
         client = OpenMetadataClient(settings.openmetadata_url, settings.om_bot_token.get_secret_value())
-        missing = ingest(client, ducklake_columns(), _source_columns(), OUT_DIR, uuid.uuid4().hex)
+        ducklake = lake_columns(get_lake_catalog(LakeSettings()))
+        source = _source_columns(HR_CATALOG, SourceSettings().dsn)
+        missing = ingest(client, ducklake, source, OUT_DIR, uuid.uuid4().hex)
     except (OSError, OpenMetadataError, psycopg2.Error, duckdb.Error):
         logger.exception("OpenMetadata ingest failed")
         return 1

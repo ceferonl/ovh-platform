@@ -35,10 +35,37 @@ global:
     runAsGroup: 65532
     fsGroup: 65532
 
+# The wait containers of the subcharts and of the other values files repeat these values, a test checks.
+waitContainers:
+  resources: &wait-resources
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 64Mi
+
+# Both containers of the create-certs Job.
+certsJob:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 64Mi
+
 # Credentials come from the Secrets in deploy/secrets.toml, created outside the chart.
 # Traefik
 traefik:
   enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: "1"
+      memory: 256Mi
   service:
     spec: {}
   # clusterIP is intentionally not pinned here: it must fall inside the
@@ -102,16 +129,19 @@ zitadel-db:
       periodSeconds: 10
       timeoutSeconds: 5
       failureThreshold: 60
-  primary:
-    extendedConfiguration: *postgres-fips-tls-groups
     # Bitnami's default resourcesPreset ("nano", 192Mi limit) gets the
     # primary OOMKilled once four databases and their clients connect.
-    resources:
+    # The primary and the replica use these resources.
+    resources: &postgres-resources
       requests:
         cpu: 100m
-        memory: 256Mi
+        memory: 320Mi
       limits:
+        cpu: "2"
         memory: 1Gi
+  primary:
+    extendedConfiguration: *postgres-fips-tls-groups
+    resources: *postgres-resources
     persistence:
       enabled: true
       size: 4Gi
@@ -129,6 +159,29 @@ zitadel-db:
     enabled: true
     cronjob:
       schedule: "0 2 * * *"
+      concurrencyPolicy: Forbid
+      # Days that a dump stays on the PVC, at least 1. A run deletes older dumps after its own dump succeeds.
+      retentionDays: 14
+      command:
+        - /bin/bash
+        - -c
+        - |
+          set -euo pipefail
+          dump="${PGDUMP_DIR}/pg_dumpall-$(date '+%Y-%m-%d-%H-%M-%S')-${HOSTNAME}.pgdump"
+          # A failed run removes its partial file, so retries cannot fill the volume.
+          trap 'rm -f "${dump}.part"' EXIT
+          # With Forbid, a dump that hangs blocks every later one, and the Job has no deadline of its own.
+          PGPASSWORD="${PGPASSWORD:-$(< "$PGPASSWORD_FILE")}" timeout 3600 pg_dumpall --clean --if-exists --load-via-partition-root --quote-all-identifiers --no-password --file="${dump}.part"
+          mv "${dump}.part" "$dump"
+          # -mtime counts whole days, so +13 deletes from an age of 14 days.
+          find "$PGDUMP_DIR" -maxdepth 1 -type f \( -name 'pg_dumpall-*.pgdump' -o -name 'pg_dumpall-*.part' \) -mtime +{{ sub (int .Values.backup.cronjob.retentionDays) 1 }} -delete
+      resources:
+        requests:
+          cpu: 100m
+          memory: 128Mi
+        limits:
+          cpu: 150m
+          memory: 192Mi
       storage:
         size: 8Gi
         resourcePolicy: "keep"
@@ -136,6 +189,18 @@ zitadel-db:
 # Zitadel auth service
 zitadel:
   enabled: true
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  tools:
+    wait4x:
+      image:
+        tag: "3.6@sha256:bec7ac18547781d854562c3729d3195c3880116d6758c49fdf4573ad58805f14"
+      resources: *wait-resources
   # The same limits as the other pods (srdp.podSecurityContext). The subchart
   # applies these to the Zitadel pod, its init and setup Jobs and their wait
   # containers.
@@ -185,6 +250,7 @@ zitadel:
     initContainers:
       - name: wait-for-zitadel-db
         image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+        resources: *wait-resources
         command:
           - sh
           - -c
@@ -241,6 +307,13 @@ zitadel:
 
   login:
     enabled: true
+    resources:
+      requests:
+        cpu: 20m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
     ingress:
       enabled: false
     image:
@@ -260,6 +333,13 @@ zitadel:
         drop: [ALL]
 
   initJob:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
     annotations:
       "helm.sh/hook": post-install,post-upgrade
       "helm.sh/hook-weight": "-5"
@@ -269,6 +349,13 @@ zitadel:
     command: zitadel
 
   setupJob:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
     annotations:
       "helm.sh/hook": post-install,post-upgrade
       "helm.sh/hook-weight": "5"
@@ -276,13 +363,35 @@ zitadel:
     activeDeadlineSeconds: 900
     # The subchart's own image for the job that writes the machine key, pinned by digest.
     machinekeyWriter:
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          cpu: 500m
+          memory: 128Mi
       image:
         repository: alpine/k8s
         tag: "1.37.0@sha256:b421c2e9419edb98db39b6ab641669f4db7bb2acf354f22450c6b7e7176d1ff4"
+  cleanupJob:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 500m
+        memory: 128Mi
 
 # O-Auth2 Proxy
 oauth2-proxy:
   enabled: true
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
   config:
     # client-id, client-secret and cookie-secret (32 characters).
     existingSecret: srdp-oauth2-proxy
@@ -347,6 +456,14 @@ dagster:
   # The webserver and daemon run SRDP's dagster-webserver image, built from
   # uv.lock like Compose's. The tag follows appVersion (tested).
   dagsterWebserver:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+    initContainerResources: *wait-resources
     image:
       repository: ghcr.io/srdp-hub/dagster-webserver
       tag: "0.4.0-rc.2" # release-tag
@@ -386,6 +503,7 @@ dagster:
       # Copy of srdp.waitForDbLogin (_helpers.tpl), the subchart doesn't tpl this.
       - name: wait-for-dagster-db
         image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+        resources: *wait-resources
         command:
           - sh
           - -c
@@ -439,6 +557,14 @@ dagster:
   # dagster/priority for the fast lane. Same limits as Compose's
   # config/dagster/dagster.yaml, a test checks.
   dagsterDaemon:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+    initContainerResources: *wait-resources
     image:
       repository: ghcr.io/srdp-hub/dagster-webserver
       tag: "0.4.0-rc.2" # release-tag
@@ -496,9 +622,17 @@ dagster:
           - "-m"
           - "etl.definitions"
         port: 3030
+        resources: &code-location-resources
+          requests:
+            cpu: 100m
+            memory: 512Mi
+          limits:
+            cpu: "1"
+            memory: 1536Mi
         initContainers:
           - name: wait-for-ducklake-db
             image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+            resources: *wait-resources
             command:
               - sh
               - -c
@@ -533,6 +667,7 @@ dagster:
             # with the writer key. includeConfigInLaunchedRuns copies it into
             # every run pod, so no run starts before the bucket exists.
             image: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+            resources: *wait-resources
             securityContext:
               runAsNonRoot: true
               runAsUser: 100
@@ -655,6 +790,13 @@ dagster:
 # Marimo app
 marimo:
   enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
   image:
     repository: marimo
     pullPolicy: IfNotPresent
@@ -662,6 +804,13 @@ marimo:
 # Streamlit dashboard (projects/cbs-example/streamlit)
 streamlit:
   enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
   image:
     repository: streamlit
     pullPolicy: IfNotPresent
@@ -683,12 +832,74 @@ ducklakeStorage:
   backend: local
   s3:
     bucket: ""
+    # One bucket and prefix belong to one catalog. An empty prefix is the whole bucket.
+    # The lake maintenance deletes old Parquet files below it that the catalog does not know,
+    # so keep no other Parquet files, backups or prefixes of another catalog there.
     prefix: ""
     # Bare host[:port], no scheme; useSsl picks https or http.
     endpoint: ""
     urlStyle: path
     region: ""
     useSsl: true
+
+# Table format of the lake: ducklake or iceberg. All data lives in one format, and a change moves no data.
+# iceberg needs lakekeeper.enabled and the code locations of values-iceberg.yaml, so load that file.
+lake:
+  format: ducklake
+
+# Lakekeeper, the Iceberg catalog, with OpenFGA for its privileges. Both have a cluster Service and no route.
+# Their Secrets are srdp-lakekeeper, srdp-openfga, srdp-lakekeeper-{admin,writer,reader} and
+# srdp-iceberg-s3-{writer,reader}, see deploy/secrets.toml.
+lakekeeper:
+  enabled: false
+  # At rest each server used at most 60 MiB, see docs/research/2026-12-24-lakekeeper-oidc-rechten.md. The migration uses the values of its server.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  # false makes Lakekeeper check no privileges, so the reader account can also write.
+  authorization: true
+  warehouse: lake
+  # ID of the Zitadel project of the three accounts, between quotes. Lakekeeper accepts only tokens for this project.
+  projectId: ""
+  # srdp-iceberg-ca, a ConfigMap with key ca.pem, for an auth.<domain> with a private certificate. Empty uses the public CAs.
+  # The file replaces the public CAs, so it must also hold those of an S3 endpoint with a public certificate.
+  # The Dagster code locations mount this fixed name (values-iceberg.yaml), so the chart refuses another one.
+  caConfigMap: ""
+  # The bucket of the warehouse. The Job lakekeeper-init refuses a change of an existing warehouse.
+  # The chart refuses a bucket and prefix that overlap with ducklakeStorage.s3.
+  s3:
+    bucket: ""
+    prefix: ""
+    # Bare host[:port], no scheme; useSsl picks https or http.
+    endpoint: ""
+    urlStyle: path
+    region: ""
+    useSsl: true
+  # The same images as docker-compose.yml, tests/deploy checks it.
+  image:
+    repository: quay.io/lakekeeper/catalog
+    tag: "v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628"
+    pullPolicy: IfNotPresent
+  openfga:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+    image:
+      repository: openfga/openfga
+      tag: "v1.14.0@sha256:f0d5591d7ddda326ac4b84dbc9d9192cb13e97f79957749006ef0774b0d818f6"
+      pullPolicy: IfNotPresent
+
+# The daily lake maintenance expires snapshots older than retentionDays, at least 1.
+ducklakeMaintenance:
+  retentionDays: 7
 
 # Garage, an S3-compatible server for testing DuckLake on S3 in kind. Not for
 # production. templates/garage.yaml runs it with one node and a setup Job that
@@ -697,31 +908,93 @@ ducklakeStorage:
 # srdp-garage Secret (keys rpc-secret, admin-token).
 garage:
   enabled: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
   image:
     repository: dxflrs/garage
     tag: "v2.4.1@sha256:9c96caa2612d3411acc5b0e6701fb238dbfba33e533a6d7d3d811a4b12d0d020"
     pullPolicy: IfNotPresent
   size: 4Gi
 
+# Nightly copy of the Postgres dump and the DuckLake data files to a bucket outside the cluster,
+# see templates/offsite-backup-cronjob.yaml. Only with lake.format: ducklake, ducklakeStorage.backend: s3
+# and zitadel-db.enabled: true. It does not copy the warehouse of lakekeeper.s3. The key of the bucket
+# comes from the Secret srdp-backup-s3-writer (keys key-id, secret).
+offsiteBackup:
+  enabled: false
+  # UTC, before the local dump (02:00) and the lake maintenance (04:30 Europe/Amsterdam).
+  schedule: "0 1 * * *"
+  activeDeadlineSeconds: 7200
+  # Size limit of the work volume. It holds one file at a time: first the dump, then each data file.
+  # So it must be larger than the largest of these files.
+  workSize: 10Gi
+  s3:
+    # Must differ from ducklakeStorage.s3.bucket and lakekeeper.s3.bucket.
+    bucket: ""
+    prefix: ""
+    # Bare host[:port], no scheme; useSsl picks https or http.
+    endpoint: ""
+    urlStyle: path
+    region: ""
+    useSsl: true
+  # The container that copies to the bucket.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 192Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  # The container that runs pg_dumpall.
+  dumpResources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 256Mi
+
 # Optional monitoring, the counterpart of the Compose profile monitoring:
 # Prometheus, Loki, Alloy and Grafana. Prometheus and Loki keep
 # monitoring.retention and have no route. Grafana serves /grafana on
 # global.domain behind the login, with its admin password from the
 # srdp-grafana Secret (key admin-password). Host metrics are the operator's.
-# Postgres metrics need zitadel-db.metrics.enabled: true.
+# Postgres metrics need zitadel-db.metrics.enabled: true or postgresExporter.enabled.
 monitoring:
   enabled: false
   # Prometheus takes it as is, Loki in hours (7d is 168h).
   retention: 7d
   # The same images as docker-compose.yml, tests/deploy checks it.
+  # The memory limits are those of docker-compose.yml, tests/deploy checks it.
   prometheus:
+    resources:
+      requests:
+        cpu: 20m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 384Mi
     image:
       repository: dhi.io/prometheus
       tag: "3.17.0"
       digest: sha256:5b4beb4b7d371c60b08712cc6ec2a548620212421ff49e89fc1ba9cbef1af6be
       pullPolicy: IfNotPresent
     size: 4Gi
+    # Accept metrics that another Prometheus or a collector pushes to /api/v1/write.
+    remoteWriteReceiver: false
   loki:
+    resources:
+      requests:
+        cpu: 20m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
     image:
       repository: dhi.io/loki
       tag: "3.7.11"
@@ -729,16 +1002,46 @@ monitoring:
       pullPolicy: IfNotPresent
     size: 4Gi
   alloy:
+    resources:
+      requests:
+        cpu: 20m
+        memory: 96Mi
+      limits:
+        cpu: 500m
+        memory: 128Mi
     image:
       repository: dhi.io/alloy
       tag: "1.23.0"
       digest: sha256:5f9219631a08ae3e343a3a022276023ff3aa4f1b8a3f55011a00cf79c4f0e1f4
       pullPolicy: IfNotPresent
   grafana:
+    resources:
+      requests:
+        cpu: 20m
+        memory: 320Mi
+      limits:
+        cpu: 500m
+        memory: 384Mi
     image:
       repository: dhi.io/grafana
       tag: "13.4.0"
       digest: sha256:ff2ab6c569f08e33901de8ecb0976b27889db7705d8f86279f0d940a649ed83c
+      pullPolicy: IfNotPresent
+  # Postgres metrics of an external Postgres, as the monitoring role from the Secret
+  # srdp-postgres-monitoring. The bundled Postgres uses zitadel-db.metrics instead.
+  postgresExporter:
+    enabled: false
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 500m
+        memory: 64Mi
+    image:
+      repository: dhi.io/postgres-exporter
+      tag: "0.21.1"
+      digest: sha256:7a1992143600fe0d8ccebf3281b04ad1956c3b29dc6ed7d8c290f7a3c0a418bd
       pullPolicy: IfNotPresent
 
 # Quarto app
@@ -746,6 +1049,13 @@ monitoring:
 # current use. Flip to true to bring it back, the template stays in place.
 quarto:
   enabled: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
   image:
     repository: quarto
     pullPolicy: IfNotPresent
@@ -756,12 +1066,23 @@ zitadelIngressRoute:
 
 # Setup: database/role bootstrap Job
 setup:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
   # Extra role passwords for SETUP_PASSWORDS__<ROLE>, as a list of {role, secret, key}.
   extraPasswords: []
   # Superuser role that srdp-setup logs in as. Managed Postgres names it differently, such as avnadmin.
   pgUser: postgres
   # Database that srdp-setup connects to for role and database changes. Managed Postgres names it differently, such as defaultdb.
   pgDatabase: postgres
+  # libpq options of the setup connections (PGOPTIONS), for an admin role that is no superuser.
+  pgOptions: ""
+  # SQL that runs in template1 before setup, for a managed Postgres whose template differs from the default.
+  templateSql: ""
   # When disabled, the databases must exist already, consumers wait for them.
   # Zitadel needs the Job, see templates/validate.yaml.
   enabled: true
@@ -794,19 +1115,48 @@ setup:
       role: ods_writer
       reader_role: ods_reader
       ducklake_catalog: false
+    # Lakekeeper and OpenFGA, which srdp-setup turns on together with Lakekeeper.
+    - name: lakekeeper
+      role: lakekeeper
+      enabled: false
+      ducklake_catalog: false
+    - name: openfga
+      role: openfga
+      enabled: false
+      ducklake_catalog: false
 
 # HR source of the platform (#130): the hr database with its own role, filled by a seed Job.
 # The password comes from the Secret srdp-hr-source, key password.
 hrSource:
   enabled: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
   image:
     repository: hr
     project: true
     pullPolicy: IfNotPresent
+  # Publishes the source tables for CDC. The role hr_cdc must exist in Postgres.
+  cdcPublication: false
+
+# The lineage namespaces of UC3 in the ConfigMap srdp-uc3-lineage, for a code location that reads UC3 deliveries.
+uc3Lineage:
+  enabled: false
 
 # SRDP API (core routes + cbs-example's income-ingest router)
 api:
   enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
   image:
     repository: srdp-api
     pullPolicy: IfNotPresent
@@ -826,6 +1176,13 @@ api:
 # projects/cbs-example/README.md for why it needs the internal route below)
 duckdbUi:
   enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
   image:
     repository: duckdb-ui
     platform: true
@@ -834,6 +1191,13 @@ duckdbUi:
 # Static hub landing page, served on the bare domain
 hub:
   enabled: true
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 64Mi
   image:
     repository: hub
     platform: true
@@ -842,6 +1206,16 @@ hub:
 # Marquez (OpenLineage backend + UI); upstream images, not built by this repo
 marquez:
   enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 384Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  # Java options of the Marquez server, with a fixed heap and an exit when the heap is full.
+  # Keep the heap at most half of resources.limits.memory.
+  javaOpts: "-Xmx512m -XX:+ExitOnOutOfMemoryError"
   # Database password from srdp-marquez (key db-password), shared with the
   # srdp-setup Job.
   image:
@@ -850,6 +1224,13 @@ marquez:
     digest: sha256:0721c976cff17d8b14f7949d85d6dac9c7ea37cb9fe857caa19833730fcb1a50
     pullPolicy: IfNotPresent
   web:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
     image:
       repository: marquezproject/marquez-web
       tag: "0.51.1"

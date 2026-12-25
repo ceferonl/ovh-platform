@@ -5,10 +5,12 @@ resources:
   - ../../../../srdp/base
   - ../../../../srdp/ovhcloud
   - ops
+components:
+  - ../../../../openmetadata/base
 patches:
   - path: srdp-values.yaml
   - path: external-dns-values.yaml
-  - path: srdp-operator-split.yaml
+  - path: openmetadata-hosts.yaml
     target:
-      kind: HelmRelease
-      name: srdp
+      kind: Ingress
+      name: openmetadata-ops-.*

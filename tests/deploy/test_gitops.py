@@ -9,7 +9,18 @@ from pathlib import Path
 
 import pytest
 import yaml
-from tests.deploy.test_chart import CHART_DIR, CLASS_ANNOTATION, PADC_FILES, PADC_SCALARS, find, render
+from tests.deploy.test_chart import CHART_DIR, CLASS_ANNOTATION, PADC_FILES, PADC_SCALARS, containers, find, render
+from tests.deploy.test_integration_chart import (
+    INTEGRATION_CHART,
+    KAFKA_DEPLOYMENTS,
+    assert_hardened,
+    compose_service,
+    container,
+    workloads,
+)
+
+from srdp.setup.okms_integration import COPIES
+from srdp.setup.okms_secrets import LAKEKEEPER_SECRETS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GITOPS = REPO_ROOT / "deploy" / "gitops"
@@ -18,7 +29,7 @@ PADC_ENVS = ("dev", "stage", "prod")
 PRIVATE_CLASS = "srdp-traefik-private"
 OKMS_SERVER = "https://eu-west-rbx.okms.ovh.net"
 PAD_C_PROD_FILES = {
-    "deploy/opentofu/ovhcloud/pad-c/envs/prod/main.tf",
+    "deploy/opentofu/ovhcloud/lakehouse/envs/prod/main.tf",
     "docs/specs/2026-12-22-pad-c-ovhcloud-productie-design.md",
     "tests/deploy/test_gitops.py",
 }
@@ -127,7 +138,7 @@ def test_no_leaf_holds_a_secret_value() -> None:
 
 
 SRDP_BASE = GITOPS / "srdp/base"
-SECRETS_TF = REPO_ROOT / "deploy/opentofu/ovhcloud/pad-c/modules/secrets/main.tf"
+SECRETS_TF = REPO_ROOT / "deploy/opentofu/ovhcloud/lakehouse/modules/secrets/main.tf"
 PADC_VALUES = REPO_ROOT / "deploy/kubernetes/srdp-chart/values-padc.yaml"
 
 
@@ -166,16 +177,24 @@ def test_srdp_release_uses_helmchart() -> None:
 
 
 def test_srdp_chart_layers() -> None:
-    """The HelmChart merges the four chart layers in order."""
+    """The HelmChart merges the five chart layers in order."""
     values_files = srdp_chart()["spec"]["valuesFiles"]
-    assert values_files == ["values.yaml", "values-prod.example.yaml", "values-hhs.yaml", "values-padc.yaml"]
+    assert tuple(values_files) == PADC_FILES
 
 
 def test_srdp_chart_verifies_cosign() -> None:
-    """The HelmChart verifies cosign against the hhs-release workflow."""
+    """The HelmChart accepts only a platform-v* tag of platform-release.yml in ceferonl/polder."""
     verify = srdp_chart()["spec"]["verify"]
     assert verify["provider"] == "cosign"
-    assert "hhs-release\\.yml" in verify["matchOIDCIdentity"][0]["subject"]
+    (identity,) = verify["matchOIDCIdentity"]
+    workflows = "https://github.com/ceferonl/polder/.github/workflows"
+    assert re.search(identity["subject"], f"{workflows}/platform-release.yml@refs/tags/platform-v0.1.0-rc.7")
+    for refused in (
+        f"{workflows}/platform-release.yml@refs/heads/main",
+        f"{workflows}/images.yml@refs/tags/platform-v0.1.0",
+        "https://github.com/ceferonl/srdp-hhs-demo/.github/workflows/hhs-release.yml@refs/tags/hhs-v0.1.0-rc.5",
+    ):
+        assert not re.search(identity["subject"], refused)
 
 
 def opentofu_chart_values() -> set[str]:
@@ -221,22 +240,27 @@ def test_values_from_paths_not_in_layer() -> None:
 
 
 def test_srdp_repo_is_oci() -> None:
-    """The HelmRepository points at the OCI chart registry."""
+    """The HelmRepository platform points at the OCI chart registry."""
     repo = yaml.safe_load((SRDP_BASE / "helmrepository.yaml").read_text())
+    assert repo["metadata"]["name"] == "platform"
+    assert srdp_chart()["spec"]["sourceRef"] == {"kind": "HelmRepository", "name": "platform"}
     assert repo["spec"]["type"] == "oci"
     assert repo["spec"]["url"] == "oci://ghcr.io/ceferonl/charts"
 
 
 def test_srdp_base_builds() -> None:
     """Kustomize build succeeds on the SRDP base."""
-    assert "name: srdp-hhs" in kustomize_build(SRDP_BASE)
+    repos = [d for d in yaml.safe_load_all(kustomize_build(SRDP_BASE)) if d["kind"] == "HelmRepository"]
+    assert [repo["metadata"]["name"] for repo in repos] == ["platform"]
 
 
 SECRETS_TOML = REPO_ROOT / "deploy/secrets.toml"
 SRDP_OVHCLOUD = GITOPS / "srdp/ovhcloud"
-# srdp-postgres-monitoring: Compose only, the chart has no postgres-exporter.
-NO_PADC_SECRETS = {"srdp-garage", "srdp-postgres-monitoring"}
+NO_PADC_SECRETS = {"srdp-garage", "srdp-backup-s3-writer"}
+# The dev component of the monitoring holds the ExternalSecrets of these, not srdp/ovhcloud.
+DEV_MONITORING_SECRETS = {"srdp-postgres-monitoring", "srdp-monitoring-write"}
 EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"}
+KAFKA_SECRETS = {"kafka-cdc-reader": "cdc-reader", "kafka-publisher": "publisher", "kafka-lineage": "lineage"}
 DOMAIN_ROOT = "hhs.demo-platform.eu"
 
 
@@ -262,8 +286,14 @@ def built_release(env: str) -> dict:
 
 def test_externalsecrets_cover_secrets_toml() -> None:
     """One ExternalSecret exists for each Secret that pad C uses."""
-    declared = {s["secret"] for s in tomllib.loads(SECRETS_TOML.read_text())["secret"]}
-    expected = declared - NO_PADC_SECRETS | EXTRA_PADC_SECRETS
+    entries = tomllib.loads(SECRETS_TOML.read_text())["secret"]
+    declared = {s["secret"] for s in entries if not s.get("scope")}
+    assert {s["secret"] for s in entries} >= DEV_MONITORING_SECRETS
+    expected = (
+        declared - LAKEKEEPER_SECRETS - NO_PADC_SECRETS - DEV_MONITORING_SECRETS
+        | EXTRA_PADC_SECRETS
+        | set(KAFKA_SECRETS)
+    )
     assert {d["metadata"]["name"] for d in externalsecrets()} == expected
 
 
@@ -279,7 +309,30 @@ def test_externalsecrets_use_okms_store() -> None:
         assert spec["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": "ovh-secret-manager"}
         assert spec["refreshInterval"] == "1h"
         assert spec["target"]["name"] == name
-        assert spec["dataFrom"] == [{"extract": {"key": f"srdp/{name}"}}]
+        if name not in KAFKA_SECRETS:
+            assert spec["dataFrom"] == [{"extract": {"key": f"srdp/{name}"}}]
+
+
+def test_kafka_secrets_map_okms_fields() -> None:
+    """Each kafka- ExternalSecret reads the shared path and the path of its own user."""
+    docs = {d["metadata"]["name"]: d for d in externalsecrets()}
+    for name, user in KAFKA_SECRETS.items():
+        pairs = {
+            (i["secretKey"], i["remoteRef"]["key"], i["remoteRef"]["property"]) for i in docs[name]["spec"]["data"]
+        }
+        assert pairs == {
+            ("bootstrap", "srdp/kafka", "bootstrap"),
+            ("ca.crt", "srdp/kafka", "ca-crt"),
+            ("client.crt", f"srdp/kafka-{user}", "cert"),
+            ("client.key", f"srdp/kafka-{user}", "key"),
+        }
+
+
+def test_kafka_secrets_keep_retain() -> None:
+    """No ExternalSecret whose target starts with kafka- sets a deletionPolicy."""
+    kafka = [d for d in externalsecrets() if d["spec"]["target"]["name"].startswith("kafka-")]
+    assert len(kafka) == len(KAFKA_SECRETS)
+    assert not [d for d in kafka if "deletionPolicy" in d["spec"]["target"]]
 
 
 @pytest.mark.parametrize("env", PADC_ENVS)
@@ -298,12 +351,17 @@ def test_leaf_pins_one_version() -> None:
     assert len(set(versions.values())) == 1
 
 
-def render_leaf(env: str, tmp_path: Path) -> list[dict]:
-    """Render the chart with the four layers, the valuesFrom scalars and the values of a leaf."""
+def render_release(release: dict, tmp_path: Path) -> list[dict]:
+    """Render the chart with the five layers, the valuesFrom scalars and the values of a SRDP HelmRelease."""
     values_file = tmp_path / "leaf-values.yaml"
-    values_file.write_text(json.dumps(built_release(env)["spec"]["values"]))
+    values_file.write_text(json.dumps(release["spec"]["values"]))
     scalars = tuple(s for s in PADC_SCALARS if not s.startswith("global.domain="))
     return render(*PADC_FILES, set_values=scalars, extra_args=("-f", str(values_file)))
+
+
+def render_leaf(env: str, tmp_path: Path) -> list[dict]:
+    """Render the chart with the values of a leaf."""
+    return render_release(built_release(env), tmp_path)
 
 
 @pytest.mark.parametrize("env", PADC_ENVS)
@@ -408,7 +466,7 @@ def merge_values(base: dict, overlay: dict) -> dict:
 
 
 def chart_with_layers(tmp_path: Path) -> Path:
-    """Copy the chart with the four layers merged into its values.yaml, as the HelmChart srdp packages it."""
+    """Copy the chart with the five layers merged into its values.yaml, as the HelmChart srdp packages it."""
     chart = tmp_path / "srdp-chart"
     shutil.copytree(CHART_DIR, chart)
     merged: dict = {}
@@ -580,26 +638,20 @@ def test_leaf_traefik_fixed_node_ports(env: str, tmp_path: Path) -> None:
     assert {port["name"]: port["nodePort"] for port in service["spec"]["ports"]} == TRAEFIK_NODE_PORTS
 
 
-def test_dev_leaf_public_traefik_class() -> None:
-    """The dev leaf itself limits the public Traefik to its class, because the pinned chart does not."""
-    traefik = built_release("dev")["spec"]["values"]["traefik"]
+def test_padc_layer_public_traefik_class() -> None:
+    """The layer values-padc.yaml limits the public Traefik to its class, which is not the default."""
+    traefik = yaml.safe_load(PADC_VALUES.read_text())["traefik"]
     assert traefik["providers"]["kubernetesIngress"]["ingressClass"] == "srdp-traefik"
     assert traefik["ingressClass"]["isDefaultClass"] is False
 
 
-def test_dev_leaf_api_reads_only_dagster() -> None:
-    """The dev leaf points the API at the read-only Dagster webserver and keeps the Traefik post-renderer."""
-    patches = [p for r in built_release("dev")["spec"]["postRenderers"] for p in r["kustomize"]["patches"]]
-    by_target = {p["target"]["name"]: yaml.safe_load(p["patch"]) for p in patches}
-    assert set(by_target) == {"srdp-traefik", "api"}
-    (container,) = by_target["api"]["spec"]["template"]["spec"]["containers"]
-    assert container["name"] == "api"
-    assert container["env"] == [
-        {
-            "name": "DAGSTER_GRAPHQL_URL",
-            "value": "http://srdp-dagster-webserver-read-only.srdp.svc.cluster.local:80/graphql",
-        }
-    ]
+def test_padc_layer_api_reads_only_dagster() -> None:
+    """The layer values-padc.yaml points the API at the read-only webserver, and the dev leaf keeps it."""
+    assert yaml.safe_load(PADC_VALUES.read_text())["api"]["dagsterReadOnlyWebserver"] is True
+    release = built_release("dev")["spec"]
+    assert "api" not in release["values"]
+    patches = [p for r in release["postRenderers"] for p in r["kustomize"]["patches"]]
+    assert {p["target"]["name"] for p in patches} == {"srdp-traefik", "srdp-dagster-user-deployments-hr"}
 
 
 DNS_CLASS = "srdp-traefik"
@@ -704,6 +756,14 @@ INTEGRATION_LEAVES = tuple(f"integration-{e}" for e in PADC_ENVS)
 PRIVATE_RANGES = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 UNGUARDED = {"flux-system", "external-secrets"}
 DATA_CIDR = "${DATA_SUBNET_CIDR}"
+POSTGRES_PORT = "${POSTGRES_PORT:=0}"
+KAFKA_PORT = "${KAFKA_PORT:=0}"
+BASE_POLICIES = {"default-deny-egress", "allow-dns", "allow-public", "allow-postgres"}
+EXPECTED_INTEGRATION_POLICIES = {
+    "integration-dev": BASE_POLICIES | {"allow-kafka", "allow-same-namespace"},
+    "integration-stage": BASE_POLICIES,
+    "integration-prod": BASE_POLICIES,
+}
 
 
 def built_documents(path: Path) -> list[dict]:
@@ -751,7 +811,7 @@ def test_allow_policies_per_namespace(leaf: str) -> None:
         for ns in ("integration", "srdp")
     }
     assert names == {
-        "integration": {"default-deny-egress", "allow-dns", "allow-public", "allow-postgres"},
+        "integration": EXPECTED_INTEGRATION_POLICIES[leaf],
         "srdp": {"default-deny-egress", "allow-dns"},
     }
     public = next(p for p in policies if p["metadata"]["name"] == "allow-public")
@@ -761,10 +821,13 @@ def test_allow_policies_per_namespace(leaf: str) -> None:
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
 def test_allowlist_opens_no_private_range(leaf: str) -> None:
-    """Only ${DATA_SUBNET_CIDR} on ${POSTGRES_PORT:=0} is private; 0.0.0.0/0 excepts the private ranges."""
+    """Only ${DATA_SUBNET_CIDR} is private, on Postgres and in dev on Kafka; 0.0.0.0/0 excepts private ranges."""
+    ports = {"allow-postgres": POSTGRES_PORT}
+    if leaf == "integration-dev":
+        ports["allow-kafka"] = KAFKA_PORT
     rules = [(p, r) for p in egress_policies(leaf) for r in p["spec"].get("egress", [])]
     assert rules
-    for _, rule in rules:
+    for policy, rule in rules:
         assert rule.get("to")
         for target in rule["to"]:
             block = target.get("ipBlock")
@@ -774,7 +837,7 @@ def test_allowlist_opens_no_private_range(leaf: str) -> None:
                 assert sorted(block["except"]) == sorted(PRIVATE_RANGES)
             else:
                 assert block["cidr"] == DATA_CIDR
-                assert rule["ports"] == [{"protocol": "TCP", "port": "${POSTGRES_PORT:=0}"}]
+                assert rule["ports"] == [{"protocol": "TCP", "port": ports.get(policy["metadata"]["name"])}]
 
 
 SUBSTITUTION = re.compile(r"\$\{(\w+)(?::=([^}]*))?\}")
@@ -796,15 +859,45 @@ def flux_substitute(text: str, values: dict[str, str]) -> str:
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
 def test_postgres_port_missing_opens_no_port(leaf: str) -> None:
     """Without POSTGRES_PORT the port is invalid, so the API server rejects allow-postgres."""
-    values = {"DATA_SUBNET_CIDR": "10.0.1.0/24", "INTEGRATION_SUBNET_CIDR": "10.0.2.0/24"}
-    text = flux_substitute(kustomize_build(ovhcloud(leaf)), values)
-    policy = next(
-        d for d in yaml.safe_load_all(text) if isinstance(d, dict) and d["metadata"]["name"] == "allow-postgres"
-    )
-    ports = [port["port"] for rule in policy["spec"]["egress"] for port in rule["ports"]]
+    ports = ports_without_port_variables(leaf, "allow-postgres")
     assert len(ports) == 1
     assert isinstance(ports[0], int)
     assert ports[0] not in range(1, 65536)
+
+
+def ports_without_port_variables(leaf: str, name: str) -> list[int]:
+    """Return the ports of a policy that Flux renders with both CIDRs and no port variable."""
+    values = {"DATA_SUBNET_CIDR": "10.0.1.0/24", "INTEGRATION_SUBNET_CIDR": "10.0.2.0/24"}
+    text = flux_substitute(kustomize_build(ovhcloud(leaf)), values)
+    policy = next(d for d in yaml.safe_load_all(text) if isinstance(d, dict) and d["metadata"]["name"] == name)
+    return [port["port"] for rule in policy["spec"]["egress"] for port in rule["ports"]]
+
+
+def test_kafka_port_missing_opens_no_port() -> None:
+    """Without KAFKA_PORT, allow-kafka renders port 0 in integration-dev."""
+    assert ports_without_port_variables("integration-dev", "allow-kafka") == [0]
+
+
+def test_kafka_policy_opens_one_port() -> None:
+    """allow-kafka opens only TCP ${KAFKA_PORT:=0} on ${DATA_SUBNET_CIDR}."""
+    policy = next(p for p in egress_policies("integration-dev") if p["metadata"]["name"] == "allow-kafka")
+    assert policy["metadata"]["namespace"] == "integration"
+    assert policy["spec"] == {
+        "podSelector": {},
+        "policyTypes": ["Egress"],
+        "egress": [{"to": [{"ipBlock": {"cidr": DATA_CIDR}}], "ports": [{"protocol": "TCP", "port": KAFKA_PORT}]}],
+    }
+
+
+def test_same_namespace_policy_stays_inside() -> None:
+    """allow-same-namespace selects only pods of its own namespace, with no ipBlock or namespaceSelector."""
+    policy = next(p for p in egress_policies("integration-dev") if p["metadata"]["name"] == "allow-same-namespace")
+    assert policy["metadata"]["namespace"] == "integration"
+    assert policy["spec"] == {
+        "podSelector": {},
+        "policyTypes": ["Egress"],
+        "egress": [{"to": [{"podSelector": {}}]}],
+    }
 
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
@@ -825,7 +918,7 @@ def test_integration_store_reads_own_okms(leaf: str) -> None:
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
 def test_network_secret_lands_in_flux_system(leaf: str) -> None:
-    """ExternalSecret integration-network targets flux-system with both CIDR keys and the Postgres port."""
+    """ExternalSecret integration-network targets flux-system with both CIDR keys and the ports of its leaf."""
     secret = next(
         d
         for d in manifests(ovhcloud(f"{leaf}/config"))
@@ -838,22 +931,34 @@ def test_network_secret_lands_in_flux_system(leaf: str) -> None:
         ("DATA_SUBNET_CIDR", "integration/network", "data-subnet-cidr"),
         ("INTEGRATION_SUBNET_CIDR", "integration/network", "integration-subnet-cidr"),
         ("POSTGRES_PORT", "integration/network", "postgres-port"),
-    }
+    } | ({("KAFKA_PORT", "integration/network", "kafka-port")} if leaf == "integration-dev" else set())
+
+
+DB_PAIRS = {
+    ("ODS_READER_PASSWORD", "integration/srdp-ods-pg-reader", "password"),
+    ("UC3_PASSWORD", "integration/srdp-uc3", "db-password"),
+    ("PGHOST", "integration/postgres", "host"),
+    ("PGPORT", "integration/postgres", "port"),
+    ("ca.crt", "integration/postgres", "ca-crt"),
+}
+# Only dev runs Gravitee and Kafka Connect.
+DEV_DB_PAIRS = {
+    ("GRAVITEE_DB_PASSWORD", "integration/srdp-gravitee", "db-password"),
+    ("HR_CDC_PASSWORD", "integration/srdp-hr-cdc", "password"),
+}
+
+
+def remote_pairs(secret: dict) -> set[tuple[str, str, str]]:
+    """Return (key, OKMS path, property) of each entry of an ExternalSecret."""
+    return {(i["secretKey"], i["remoteRef"]["key"], i["remoteRef"]["property"]) for i in secret["spec"]["data"]}
 
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
 def test_db_secret_lands_in_integration(leaf: str) -> None:
-    """ExternalSecret integration-db holds the five keys in namespace integration."""
-    secret = next(d for d in manifests(ovhcloud(f"{leaf}/apps")) if d.get("kind") == "ExternalSecret")
+    """ExternalSecret integration-db holds the keys of its environment in namespace integration."""
+    secret = find(manifests(ovhcloud(f"{leaf}/apps")), "ExternalSecret", "integration-db")
     assert secret["metadata"] == {"name": "integration-db", "namespace": "integration"}
-    pairs = {(i["secretKey"], i["remoteRef"]["key"], i["remoteRef"]["property"]) for i in secret["spec"]["data"]}
-    assert pairs == {
-        ("ODS_READER_PASSWORD", "integration/srdp-ods-pg-reader", "password"),
-        ("UC3_PASSWORD", "integration/srdp-uc3", "db-password"),
-        ("PGHOST", "integration/postgres", "host"),
-        ("PGPORT", "integration/postgres", "port"),
-        ("ca.crt", "integration/postgres", "ca-crt"),
-    }
+    assert remote_pairs(secret) == (DB_PAIRS | DEV_DB_PAIRS if leaf == "integration-dev" else DB_PAIRS)
 
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
@@ -867,6 +972,362 @@ def test_no_remote_property_holds_a_dot(leaf: str) -> None:
     ]
     assert refs
     assert not [r for r in refs if "." in r["property"]]
+
+
+INTEGRATION_NAMESPACE = "integration"
+KAFKA_USERS = {
+    "kafka-cdc-connect": "cdc-connect",
+    "kafka-uc3": "uc3",
+    "kafka-camel-soap": "camel-soap",
+    "kafka-verify": "verify",
+}
+# (key in the Secret, OKMS path, OKMS property) of each ExternalSecret of the dev leaf.
+INTEGRATION_SECRETS = {
+    "integration-db": DB_PAIRS | DEV_DB_PAIRS,
+    "integration-gravitee": {
+        ("admin-password", "integration/srdp-gravitee", "admin-password"),
+        ("jwt-secret", "integration/srdp-gravitee", "jwt-secret"),
+        ("node-password", "integration/srdp-gravitee", "node-password"),
+    },
+    "integration-uc3": {
+        ("client-id", "integration/uc3-client", "client-id"),
+        ("client-secret", "integration/uc3-client", "client-secret"),
+        ("project-id", "integration/uc3-client", "project-id"),
+        ("client-private-key", "integration/srdp-uc3-sftp", "client-private-key"),
+        ("host-private-key", "integration/srdp-uc3-sftp", "host-private-key"),
+        ("known_hosts", "integration/srdp-uc3-sftp-public", "known-hosts"),
+        ("authorized_keys", "integration/srdp-uc3-sftp-public", "authorized-keys"),
+    },
+    "integration-soap": {
+        ("sender-keystore-password", "integration/srdp-soap", "sender-keystore-password"),
+        ("truststore-password", "integration/srdp-soap", "truststore-password"),
+        ("sender.p12", "integration/srdp-soap-keys", "sender-p12"),
+        ("untrusted.p12", "integration/srdp-soap-keys", "untrusted-p12"),
+        ("truststore.p12", "integration/srdp-soap-keys", "truststore-p12"),
+    },
+    **{
+        name: {
+            ("bootstrap", "integration/kafka", "bootstrap"),
+            ("ca.crt", "integration/kafka", "ca-crt"),
+            ("client.crt", f"integration/kafka-{user}", "cert"),
+            ("client.key", f"integration/kafka-{user}", "key"),
+        }
+        for name, user in KAFKA_USERS.items()
+    },
+}
+# padd-netcheck reads this key, no chart does.
+NETCHECK_KEYS = {("integration-db", "ODS_READER_PASSWORD")}
+GRAVITEE_SERVICES = {
+    "api": "gravitee-management-api",
+    "gateway": "gravitee-gateway",
+    "portal": "gravitee-portal",
+}
+GRAVITEE_VERSION = "4.14.17"
+JDBC_URL = "jdbc:postgresql://$(PGHOST):$(PGPORT)/gravitee?sslmode=verify-full&sslrootcert=/etc/pg/ca.crt"
+RELEASE_VERSION = re.compile(r"\d+\.\d+\.\d+(-rc\.\d+)?")
+
+
+def integration_docs() -> list[dict]:
+    """Return every document of the apps build of the dev integration leaf."""
+    return built_documents(ovhcloud("integration-dev/apps"))
+
+
+def integration_object(kind: str, name: str) -> dict:
+    """Return one object of the dev integration leaf, which must be in namespace integration."""
+    document = find(integration_docs(), kind, name)
+    assert document["metadata"]["namespace"] == INTEGRATION_NAMESPACE
+    return document
+
+
+def gravitee_values() -> dict:
+    """Return the values of the HelmRelease gravitee."""
+    return integration_object("HelmRelease", "gravitee")["spec"]["values"]
+
+
+def secret_refs(env: list[dict]) -> dict[str, tuple[str, str]]:
+    """Return {variable: (Secret, key)} of the variables that come from a Secret."""
+    refs = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in env if "valueFrom" in e}
+    return {name: (ref["name"], ref["key"]) for name, ref in refs.items()}
+
+
+def render_integration(tmp_path: Path, replicas: dict | None = None) -> list[dict]:
+    """Render the integration chart as helm-controller does: the ConfigMap values below spec.values."""
+    values = merge_values(replicas or {}, integration_object("HelmRelease", "integration")["spec"]["values"])
+    values_file = tmp_path / "integration-values.yaml"
+    values_file.write_text(json.dumps(values))
+    return render(chart=INTEGRATION_CHART, extra_args=("-f", str(values_file)))
+
+
+def test_integration_release_reads_replicas_configmap(tmp_path: Path) -> None:
+    """The optional ConfigMap sets the replicas of Kafka workloads, which stay at 0 without it."""
+    assert integration_object("HelmRelease", "integration")["spec"]["valuesFrom"] == [
+        {"kind": "ConfigMap", "name": "integration-kafka-replicas", "valuesKey": "values.yaml", "optional": True}
+    ]
+    on = {"kafkaConnect": {"replicas": 1}, "uc3": {"replicas": 1}, "camelSoap": {"replicas": 1}}
+    for source, expected in ((None, 0), (on, 1)):
+        docs = render_integration(tmp_path, source)
+        assert {find(docs, "Deployment", name)["spec"]["replicas"] for name in KAFKA_DEPLOYMENTS} == {expected}
+
+
+def test_integration_release_waits_for_gravitee() -> None:
+    """The release starts after gravitee, whose Ready status includes ready pods."""
+    spec = integration_object("HelmRelease", "integration")["spec"]
+    assert spec["dependsOn"] == [{"name": "gravitee"}]
+    assert spec["install"]["remediation"]["retries"] == INSTALL_RETRIES
+    gravitee = integration_object("HelmRelease", "gravitee")["spec"]
+    assert not [a for a in ("install", "upgrade") if gravitee.get(a, {}).get("disableWait")]
+
+
+def test_integration_release_skips_pod_wait() -> None:
+    """A Debezium connector that does not run cannot hold back the post-upgrade hook gravitee-setup."""
+    spec = integration_object("HelmRelease", "integration")["spec"]
+    assert spec["install"]["disableWait"] is True
+    assert spec["upgrade"]["disableWait"] is True
+
+
+def test_integration_timeout_fits_the_hook(tmp_path: Path) -> None:
+    """The time limit leaves room for the pauses between the attempts of gravitee-setup, 300 seconds each."""
+    attempts = find(render_integration(tmp_path), "Job", "gravitee-setup")["spec"]["backoffLimit"] + 1
+    assert attempts * 300 == 15 * 60
+    assert integration_object("HelmRelease", "integration")["spec"]["timeout"] == "20m"
+
+
+def test_integration_chart_is_verified() -> None:
+    """The release installs the chart from ghcr.io that platform-release.yml in ceferonl/polder signed."""
+    release = integration_object("HelmRelease", "integration")["spec"]
+    assert release["chartRef"] == {"kind": "HelmChart", "name": "integration-chart"}
+    assert "chart" not in release
+    chart = integration_object("HelmChart", "integration-chart")["spec"]
+    assert chart["chart"] == yaml.safe_load((INTEGRATION_CHART / "Chart.yaml").read_text())["name"]
+    assert chart["sourceRef"] == {"kind": "HelmRepository", "name": "platform"}
+    repository = integration_object("HelmRepository", "platform")["spec"]
+    assert (repository["type"], repository["url"]) == ("oci", "oci://ghcr.io/ceferonl/charts")
+    assert chart["verify"]["provider"] == "cosign"
+    (identity,) = chart["verify"]["matchOIDCIdentity"]
+    assert re.search(identity["issuer"], "https://token.actions.githubusercontent.com")
+    workflows = "https://github.com/ceferonl/polder/.github/workflows"
+    assert (REPO_ROOT / ".github/workflows/platform-release.yml").is_file()
+    assert re.search(identity["subject"], f"{workflows}/platform-release.yml@refs/tags/platform-v0.1.0-rc.8")
+    for other in ("platform-release.yml@refs/heads/main", "images.yml@refs/tags/platform-v0.1.0"):
+        assert not re.search(identity["subject"], f"{workflows}/{other}")
+
+
+def test_integration_leaf_pins_a_release() -> None:
+    """The dev leaf itself sets the chart version, and the version is a release."""
+    patch = find(manifests(ovhcloud("integration-dev/apps")), "HelmChart", "integration-chart")
+    assert RELEASE_VERSION.fullmatch(patch["spec"]["version"])
+    assert integration_object("HelmChart", "integration-chart")["spec"]["version"] == patch["spec"]["version"]
+
+
+def test_gateway_has_no_public_entry() -> None:
+    """No object and no Gravitee value opens an entry from outside the cluster."""
+    assert not {d["kind"] for d in integration_docs()} & {"Ingress", "IngressRoute", "HTTPRoute", "Service"}
+    values = gravitee_values()
+    # The chart turns these four on by default.
+    assert values["api"]["ingress"]["management"]["enabled"] is False
+    assert values["api"]["ingress"]["portal"]["enabled"] is False
+    assert values["gateway"]["ingress"]["enabled"] is False
+    assert values["portal"]["ingress"]["enabled"] is False
+    assert {values[part]["service"]["type"] for part in GRAVITEE_SERVICES} == {"ClusterIP"}
+    assert not re.search("LoadBalancer|NodePort|httpRoute|extraObjects", json.dumps(values))
+
+
+def test_gravitee_has_no_mongo_or_elastic() -> None:
+    """Gravitee keeps its data in Postgres and sends no analytics."""
+    values = gravitee_values()
+    assert (values["management"]["type"], values["ratelimit"]["type"]) == ("jdbc", "jdbc")
+    assert values["mongodb"]["enabled"] is False
+    assert values["elasticsearch"]["enabled"] is False
+    assert values["es"]["enabled"] is False
+    assert values["api"]["analytics"]["type"] == "none"
+    # The chart keeps the reporter of the gateway on, also with es.enabled false.
+    assert values["gateway"]["reporters"]["elasticsearch"]["enabled"] is False
+
+
+def test_gravitee_runs_the_compose_version() -> None:
+    """The chart version and the three images with their digests are the ones of Compose, without the console."""
+    spec = integration_object("HelmRelease", "gravitee")["spec"]
+    chart = spec["chart"]["spec"]
+    assert (chart["chart"], chart["version"]) == ("apim", GRAVITEE_VERSION)
+    assert chart["sourceRef"] == {"kind": "HelmRepository", "name": "graviteeio"}
+    assert integration_object("HelmRepository", "graviteeio")["spec"]["url"] == "https://helm.gravitee.io"
+    images = {
+        f"{i['name']}:{i['newTag']}@{i['digest']}" for r in spec["postRenderers"] for i in r["kustomize"]["images"]
+    }
+    assert images == {compose_service(name)["image"] for name in GRAVITEE_SERVICES.values()}
+    assert {part: spec["values"][part]["enabled"] for part in ("api", "gateway", "portal", "ui")} == {
+        "api": True,
+        "gateway": True,
+        "portal": True,
+        "ui": False,
+    }
+
+
+def test_gravitee_admin_password_from_secret() -> None:
+    """The passwords and the JWT secret come from integration-gravitee, for the only user admin."""
+    values = gravitee_values()
+    refs = secret_refs(values["api"]["env"])
+    assert refs["gravitee_security_providers_0_users_0_password"] == ("integration-gravitee", "admin-password")
+    assert refs["gravitee_jwt_secret"] == ("integration-gravitee", "jwt-secret")
+    for part in ("api", "gateway"):
+        node_password = secret_refs(values[part]["env"])["gravitee_services_core_http_authentication_users_admin"]
+        assert node_password == ("integration-gravitee", "node-password")
+    # Without these values the chart writes its default node password to the ConfigMap.
+    for services in (values["api"]["http"]["services"], values["gateway"]["services"]):
+        assert services["core"]["http"]["authentication"]["password"] == "set-by-the-environment"  # noqa: S105
+    # Index 0 in the name of the variable is the memory provider. The chart adds its own providers after this list.
+    compose = yaml.safe_load((REPO_ROOT / "config/gravitee/management-api.yml").read_text())
+    assert values["security"]["providers"] == compose["security"]["providers"]
+    assert values["inMemoryAuth"]["enabled"] is False
+    assert values["graviteeRepoAuth"]["enabled"] is False
+
+
+def test_gravitee_values_hold_no_secret() -> None:
+    """Each variable with a secret in its name comes from a Secret."""
+    values = gravitee_values()
+    literal = [
+        entry["name"]
+        for part in GRAVITEE_SERVICES
+        for entry in values[part].get("env", [])
+        if re.search("password|secret|users", entry["name"]) and "valueFrom" not in entry
+    ]
+    assert not literal
+    assert "password" not in values["jdbc"]
+    # With an optional reference the pod starts with the default password of the chart.
+    assert '"optional"' not in json.dumps(values)
+
+
+def test_gravitee_probes_need_no_password() -> None:
+    """The HTTP probes of the chart send the default node password, which the gateway refuses."""
+    deployment = gravitee_values()["gateway"]["deployment"]
+    for name in ("startupProbe", "readinessProbe", "livenessProbe"):
+        assert deployment[name]["enabled"] is False
+        custom = deployment[f"custom{name[0].upper()}{name[1:]}"]
+        assert custom["tcpSocket"] == {"port": "http"}
+
+
+@pytest.mark.parametrize(("part", "scopes"), [("api", ("management",)), ("gateway", ("management", "ratelimit"))])
+def test_gravitee_jdbc_url_in_env(part: str, scopes: tuple[str, ...]) -> None:
+    """Kubernetes expands $(PGHOST) only in an env entry after PGHOST and PGPORT."""
+    values = gravitee_values()
+    env = values[part]["env"]
+    names = [e["name"] for e in env]
+    refs = secret_refs(env)
+    assert refs["PGHOST"] == ("integration-db", "PGHOST")
+    assert refs["PGPORT"] == ("integration-db", "PGPORT")
+    for scope in scopes:
+        url = next(e for e in env if e["name"] == f"gravitee_{scope}_jdbc_url")
+        assert url["value"] == JDBC_URL
+        assert names.index(url["name"]) > max(names.index("PGHOST"), names.index("PGPORT"))
+        assert refs[f"gravitee_{scope}_jdbc_password"] == ("integration-db", "GRAVITEE_DB_PASSWORD")
+    # Every other value lands in a ConfigMap. The postgresql prefix stops the chart from a MySQL driver download.
+    without_env = {k: {i: j for i, j in v.items() if i != "env"} for k, v in values.items() if isinstance(v, dict)}
+    assert "$(" not in json.dumps(without_env)
+    assert values["jdbc"]["url"].startswith("jdbc:postgresql:")
+    (volume,) = yaml.safe_load(values[part]["extraVolumes"])
+    (volume_mount,) = yaml.safe_load(values[part]["extraVolumeMounts"])
+    assert volume["secret"] == {"secretName": "integration-db", "items": [{"key": "ca.crt", "path": "ca.crt"}]}
+    assert volume_mount == {"name": volume["name"], "mountPath": "/etc/pg", "readOnly": True}
+
+
+def test_gravitee_pods_are_restricted() -> None:
+    """The pods drop every capability, as on Compose, and get no Role that reads Secrets."""
+    values = gravitee_values()
+    for part in GRAVITEE_SERVICES:
+        context = values[part]["deployment"]["securityContext"]
+        assert context == {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}}
+        # One node has 8 GB, so no part scales out.
+        assert values[part]["autoscaling"]["enabled"] is False
+    assert values["apim"]["managedServiceAccount"] is False
+
+
+def test_integration_secrets_map_okms_fields() -> None:
+    """Each ExternalSecret of the dev leaf reads exactly its OKMS properties into its own Secret."""
+    docs = {d["metadata"]["name"]: d for d in integration_docs() if d["kind"] == "ExternalSecret"}
+    assert {name: remote_pairs(doc) for name, doc in docs.items()} == INTEGRATION_SECRETS
+    for name, doc in docs.items():
+        assert doc["metadata"]["namespace"] == INTEGRATION_NAMESPACE
+        assert doc["spec"]["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": "ovh-secret-manager"}
+        # Without a deletionPolicy, the Secrets of Kafka stay when padd-kafka-down removes the OKMS paths.
+        assert doc["spec"]["target"] == {"name": name}
+
+
+def test_integration_secrets_read_copied_keys() -> None:
+    """Each property on a path that padd-secrets copies is one of the copied keys."""
+    copied = {item.target: set(item.keys) for item in COPIES}
+    monitoring = [d for d in built_documents(ovhcloud("integration-dev/monitoring")) if d["kind"] == "ExternalSecret"]
+    pairs = set().union(*INTEGRATION_SECRETS.values(), *map(remote_pairs, monitoring))
+    read = [(path, prop) for _, path, prop in pairs if path in copied]
+    assert {path for path, _ in read} == set(copied)
+    assert not [(path, prop) for path, prop in read if prop not in copied[path]]
+
+
+def test_soap_keystores_decode_base64() -> None:
+    """Only the binary keystores are decoded, because the apps decode the SFTP keys themselves."""
+    decoded = {
+        (d["metadata"]["name"], i["secretKey"]): i["remoteRef"]["decodingStrategy"]
+        for d in integration_docs()
+        if d["kind"] == "ExternalSecret"
+        for i in d["spec"]["data"]
+        if "decodingStrategy" in i["remoteRef"]
+    }
+    assert decoded == {("integration-soap", key): "Base64" for key in ("sender.p12", "untrusted.p12", "truststore.p12")}
+
+
+def chart_secret_keys(docs: list[dict]) -> set[tuple[str, str]]:
+    """Return each (Secret, key) that a workload reads as a variable or as a file."""
+    keys = set()
+    for name, spec in workloads(docs).items():
+        one = container(docs, name)
+        keys |= set(secret_refs(one["env"]).values())
+        mounts = {m["name"]: m["mountPath"] for m in one["volumeMounts"]}
+        for volume in (v for v in spec["volumes"] if "secret" in v):
+            secret = volume["secret"]
+            # A volume without items holds every key, and the env names the files that the app reads.
+            prefix = f"{mounts[volume['name']]}/"
+            files = [e["value"].removeprefix(prefix) for e in one["env"] if e.get("value", "").startswith(prefix)]
+            used = [item["key"] for item in secret["items"]] if "items" in secret else files
+            assert used, (name, volume["name"])
+            keys |= {(secret["secretName"], key) for key in used}
+    return keys
+
+
+def test_secret_keys_match_the_charts(tmp_path: Path) -> None:
+    """The ExternalSecrets make exactly the keys that the integration chart and Gravitee read."""
+    read = chart_secret_keys(render_integration(tmp_path))
+    values = gravitee_values()
+    for part in ("api", "gateway"):
+        read |= set(secret_refs(values[part]["env"]).values())
+        read |= {
+            (v["secret"]["secretName"], i["key"])
+            for v in yaml.safe_load(values[part]["extraVolumes"])
+            for i in v["secret"]["items"]
+        }
+    made = {
+        (d["spec"]["target"]["name"], i["secretKey"])
+        for d in integration_docs()
+        if d["kind"] == "ExternalSecret"
+        for i in d["spec"]["data"]
+    }
+    assert made - NETCHECK_KEYS == read
+
+
+def test_leaf_values_render_the_chart(tmp_path: Path) -> None:
+    """The values of the dev leaf turn on every part, and each container is hardened."""
+    docs = render_integration(tmp_path)
+    for name in ("soap-stub", "uc3-replay", "kafka-verify"):
+        assert find(docs, "CronJob", name)["spec"]["suspend"] is True
+    assert find(docs, "Deployment", "uc3-sftp-receiver")["spec"]["replicas"] == 1
+    assert_hardened(docs)
+    env = {
+        name: {e["name"]: e.get("value") for e in container(docs, name)["env"]} for name in ("uc3", "gravitee-setup")
+    }
+    # The names and ports of the Services in the render of apim.
+    assert env["uc3"]["UC3_OEAPI_BASE_URL"] == "http://gravitee-apim-gateway:82/v2/oeapi"
+    assert env["uc3"]["UC3_CA_FILE"] == "/etc/uc3-ca/ca.pem"
+    assert env["uc3"]["UC3_TOKEN_URL"] == f"https://auth.dev.{DOMAIN_ROOT}/oauth/v2/token"
+    assert env["gravitee-setup"]["GRAVITEE_MANAGEMENT_URL"] == "http://gravitee-apim-api:83"
+    assert env["gravitee-setup"]["GRAVITEE_UPSTREAM"] == f"https://api.dev.{DOMAIN_ROOT}"
 
 
 TRAEFIK_PRIVATE = GITOPS / "srdp/ovhcloud/traefik-private"
@@ -1165,6 +1626,19 @@ def test_dev_private_traefik_network_policy(tmp_path: Path) -> None:
     assert rule["ports"] == [{"protocol": "TCP", "port": "websecure"}]
     (container,) = deployment["spec"]["template"]["spec"]["containers"]
     assert "websecure" in {p["name"] for p in container["ports"]}
+
+
+def test_private_traefik_resources(tmp_path: Path) -> None:
+    """Every container of the private Traefik, shared and in dev, sets CPU and memory requests and limits."""
+    missing = [
+        f"{release_name}/{container['name']}: {kind}.{unit}"
+        for release_name, release in (("shared", private_release()), ("dev", dev_private_release()))
+        for container in containers(private_pod_spec(render_private_traefik(tmp_path, release)))
+        for kind in ("requests", "limits")
+        for unit in ("cpu", "memory")
+        if not (container.get("resources") or {}).get(kind, {}).get(unit)
+    ]
+    assert missing == []
 
 
 def test_dev_private_traefik_values_from() -> None:

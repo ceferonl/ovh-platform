@@ -32,7 +32,7 @@ jobs:
         with:
           tflint_version: v0.65.0
       # The ty hook runs in the project env, so it needs every extra src/srdp imports.
-      - run: uv sync --locked --group dev --extra ducklake --extra openlineage --extra api --extra dbt
+      - run: uv sync --locked --group dev --extra ducklake --extra openlineage --extra api --extra dbt --extra backup
       # The gitleaks hook scans staged files, so it finds nothing on a CI checkout.
       # The secrets job below scans the commits of the pull request instead.
       - run: uv run pre-commit run --all-files --show-diff-on-failure
@@ -97,7 +97,7 @@ jobs:
         with:
           tofu_version: "1.13.13"
           tofu_wrapper: false
-      - run: uv sync --locked --group dev --extra ducklake --extra openlineage --extra api --extra dbt --extra platform
+      - run: uv sync --locked --group dev --extra ducklake --extra openlineage --extra api --extra dbt --extra platform --extra backup
       # Chart.lock pins every subchart, so a hit on its hash skips the fetch from the chart
       # registries. chart-deps retries a failed fetch, such as a 403 or 429 of Docker Hub.
       - id: chart-cache
@@ -107,6 +107,14 @@ jobs:
           key: chart-deps-${{ hashFiles('deploy/kubernetes/srdp-chart/Chart.lock') }}
       - run: just chart-deps
         if: steps.chart-cache.outputs.cache-hit != 'true'
+      # The HelmReleases pin the OpenMetadata charts, so a hit on their hash skips the fetch.
+      - id: openmetadata-chart-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: deploy/gitops/openmetadata/charts
+          key: openmetadata-charts-${{ hashFiles('deploy/gitops/openmetadata/base/helmrelease*.yaml') }}
+      - run: just openmetadata-charts
+        if: steps.openmetadata-chart-cache.outputs.cache-hit != 'true'
       # tests/deploy/test_padc_scripts.py runs padc-tofu, which runs `kill -KILL -1`, in its own
       # user and PID namespaces. Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -153,12 +161,17 @@ jobs:
       - run: >-
           uv run pytest -n auto --dist loadgroup
           tests/deploy/test_ducklake_s3_spike.py
+          tests/deploy/test_iceberg_s3_spike.py
+          tests/deploy/test_justfile_record_install.py
+          tests/deploy/test_justfile_record_kafka.py
+          tests/deploy/test_kafka_profile_spike.py
           tests/deploy/test_kafka_spike.py
           tests/deploy/test_netproef.py
           tests/deploy/test_pad_c.py
           tests/deploy/test_padc_scripts.py
           tests/deploy/test_shell_portability.py
           tests/deploy/test_storage_access_spike.py
+          tests/spikes/test_pseudonimisering_splitsing.py
   architecture:
     runs-on: ubuntu-24.04
     steps:

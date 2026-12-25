@@ -1,4 +1,4 @@
-# apps/kustomization.yaml includes this folder. It needs the class filter of srdp-operator-split.yaml.
+# apps/kustomization.yaml includes this folder. It needs the class filter in values-padc.yaml.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

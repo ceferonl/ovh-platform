@@ -1,0 +1,95 @@
+# javaOpts holds the Java heap. Keep -Xmx at half of resources.limits.memory or less.
+global:
+  registry: ghcr.io/ceferonl
+  tag: "dev" # platform-release-tag
+  # Zitadel is on auth.<domain>.
+  domain: ""
+
+# The Kafka workloads start at 0 replicas, because Kafka is off by default.
+# Kafka Connect creates its own topics with replicationFactor, one replica for each broker.
+kafkaConnect:
+  enabled: true
+  replicas: 0
+  replicationFactor: 3
+  javaOpts: "-Xmx256m -Xms256m"
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+# An empty caFile means the root CA in files/uc3-ca.pem. UC3 trusts only that one certificate.
+uc3:
+  enabled: true
+  replicas: 0
+  oeapiBaseUrl: ""
+  caFile: ""
+  # uc3-replay uses this javaOpts and these resources too.
+  javaOpts: "-Xmx192m"
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+camelSoap:
+  enabled: true
+  replicas: 0
+  javaOpts: "-Xmx256m"
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+# Suspended CronJobs. Start one with `kubectl create job --from=cronjob/<name>`.
+uc3Replay: {enabled: false}
+soapStub:
+  enabled: false
+  javaOpts: "-Xmx128m"
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 384Mi
+kafkaVerify:
+  enabled: true
+  javaOpts: "-Xmx128m"
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 384Mi
+
+# Demo SFTP receiver for the UC3 delivery.
+uc3SftpReceiver:
+  enabled: false
+  storage: 1Gi
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 64Mi
+
+# managementUrl is the management API of Gravitee, upstream the API behind the gateway.
+graviteeSetup:
+  enabled: true
+  managementUrl: ""
+  upstream: ""
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi

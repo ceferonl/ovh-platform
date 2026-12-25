@@ -34,7 +34,7 @@ variable "tofu_access_key" {
 variable "git_url" {
   description = "Repository that Flux reads. It is public, so Flux needs no deploy key."
   type        = string
-  default     = "https://github.com/ceferonl/srdp-hhs-demo.git"
+  default     = "https://github.com/ceferonl/polder.git"
 }
 
 variable "git_branch" {
@@ -49,9 +49,9 @@ variable "kube_version" {
 }
 
 variable "node_type" {
-  description = "Instance type of the nodes."
+  description = "Instance type of the nodes, x86_64 because the Marquez image has no arm64 build. Without a verified identity the quota is 0 for PRO2-S and 5 for DEV1-L."
   type        = string
-  default     = "PRO2-S"
+  default     = "DEV1-L"
 }
 
 variable "postgres_engine" {

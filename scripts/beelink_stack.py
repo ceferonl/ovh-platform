@@ -10,12 +10,13 @@ import fcntl
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -32,12 +33,14 @@ UP_ARGS = ("--force-recreate", "--remove-orphans")
 ALLOWED_RECIPES = frozenset(
     {
         "check-kafka-access",
+        "check-lake-access",
         "check-lineage",
         "check-openmetadata",
         "check-orchestration",
         "check-uc3",
         "demo-presentation",
         "demo-record",
+        "demo-record-full",
         "demo-record-viewer",
         "entra-check",
         "events",
@@ -63,7 +66,19 @@ ALLOWED_RECIPES = frozenset(
     }
 )
 
-LEASE_KEYS = ("worktree", "branch", "deployed_commit", "since", "expires")
+# Variables that `up --env` may set for the owner recipes, with the form of each value.
+ALLOWED_ENV = {
+    "LAKE_FORMAT": re.compile(r"ducklake|iceberg"),
+    "COMPOSE_PROFILES": re.compile(r"[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*"),
+    "LAKEKEEPER_AUTHZ_BACKEND": re.compile(r"openfga|allowall"),
+    "SETUP_GARAGE_ENABLED": re.compile(r"true|false"),
+}
+COMPOSE_DIR = "deploy/docker"
+# Files that `up --compose-file` may add after the files of the Beelink stack.
+ALLOWED_COMPOSE_FILES = ("docker-compose.lake-compare.yml",)
+# The Justfile adds this file to beelink_compose_files, the list of the private _beelink-* recipes.
+EXTRA_FILE_VARIABLE = "SRDP_EXTRA_COMPOSE_FILE"
+
 TIME_FORMAT = "%Y-%m-%d %H:%M"
 CLOCK_FORMAT = "%H:%M"
 RETRY_HINT_MINUTES = 9
@@ -86,6 +101,37 @@ class Holder:
 
 
 @dataclass(frozen=True)
+class Extras:
+    """What the stack runs with on top of its own settings.
+
+    Attributes:
+        env: Variables for the owner recipes. They win from the `.env` of the owner.
+        compose_file: A Compose file that loads last, or None.
+    """
+
+    env: dict[str, str] = field(default_factory=dict)
+    compose_file: str | None = None
+
+    def __str__(self) -> str:
+        """Return the extras as one line, empty without extras."""
+        parts = [f"{key}={value}" for key, value in self.env.items()]
+        return " ".join([*parts, self.compose_file] if self.compose_file else parts)
+
+
+@dataclass(frozen=True)
+class UpRequest:
+    """How `up` starts the stack.
+
+    Attributes:
+        wait_minutes: Minutes to retry while another worktree holds the lease.
+        extras: What the stack runs with on top of its own settings.
+    """
+
+    wait_minutes: int = 0
+    extras: Extras = field(default_factory=Extras)
+
+
+@dataclass(frozen=True)
 class Lease:
     """The lease on the shared stack."""
 
@@ -94,6 +140,7 @@ class Lease:
     deployed_commit: str | None
     since: datetime
     expires: datetime
+    extras: Extras = field(default_factory=Extras)
 
 
 class StackBusyError(Exception):
@@ -121,6 +168,9 @@ class StackRefusedError(Exception):
 def parse_lease(text: str) -> Lease:
     """Parse the JSON text of a lease file.
 
+    A lease without extras comes from an older version of this script. Unknown keys have no effect.
+    A lease with extras that `up` refuses counts as a lease without a successful `up`, so only `up` starts recipes again.
+
     Args:
         text: Content of the lease file.
 
@@ -137,7 +187,7 @@ def parse_lease(text: str) -> Lease:
         commit = data["deployed_commit"]
         if commit is not None:
             commit = _text(commit)
-        return Lease(
+        lease = Lease(
             worktree=worktree,
             branch=branch,
             deployed_commit=commit,
@@ -147,6 +197,11 @@ def parse_lease(text: str) -> Lease:
     except (ValueError, KeyError, TypeError) as err:
         msg = f"invalid lease: {err!r}"
         raise StackRefusedError(msg) from err
+    try:
+        return replace(lease, extras=_parse_extras(data.get("env", {}), data.get("compose_file")))
+    except (ValueError, TypeError) as err:
+        logger.warning("extras of the lease ignored, run just beelink-up again: %s", err)
+        return replace(lease, deployed_commit=None)
 
 
 def _text(value: object) -> str:
@@ -164,6 +219,54 @@ def _text(value: object) -> str:
     if not isinstance(value, str):
         msg = f"expected a string, got {value!r}"
         raise TypeError(msg)
+    return value
+
+
+def _parse_extras(env: object, compose_file: object) -> Extras:
+    """Read the extras of a lease.
+
+    Args:
+        env: The value of `env` in the lease file.
+        compose_file: The value of `compose_file` in the lease file.
+
+    Returns:
+        The extras.
+
+    Raises:
+        TypeError: A value has another type.
+        ValueError: `up` does not allow a key, a value or the file.
+    """
+    if not isinstance(env, dict):
+        msg = f"expected an object, got {env!r}"
+        raise TypeError(msg)
+    if compose_file is not None and compose_file not in ALLOWED_COMPOSE_FILES:
+        msg = f"file not allowed: {compose_file!r}, use {', '.join(ALLOWED_COMPOSE_FILES)}"
+        raise ValueError(msg)
+    return Extras(
+        env={key: _allowed_value(key, _text(value)) for key, value in env.items()},
+        compose_file=None if compose_file is None else _text(compose_file),
+    )
+
+
+def _allowed_value(key: str, value: str) -> str:
+    """Check a variable of the extras against the allowed keys and values.
+
+    Args:
+        key: The name of the variable.
+        value: The value of the variable.
+
+    Returns:
+        The same value.
+
+    Raises:
+        ValueError: The key is not allowed, or the value has another form.
+    """
+    if key not in ALLOWED_ENV:
+        msg = f"key not allowed: {key!r}, use {', '.join(ALLOWED_ENV)}"
+        raise ValueError(msg)
+    if not ALLOWED_ENV[key].fullmatch(value):
+        msg = f"value not allowed for {key}: {value!r}"
+        raise ValueError(msg)
     return value
 
 
@@ -193,7 +296,7 @@ def dump_lease(lease: Lease) -> str:
         lease: The lease to write.
 
     Returns:
-        JSON text with the five lease keys.
+        JSON text with the seven lease keys.
     """
     data = {
         "worktree": lease.worktree,
@@ -201,6 +304,8 @@ def dump_lease(lease: Lease) -> str:
         "deployed_commit": lease.deployed_commit,
         "since": lease.since.isoformat(),
         "expires": lease.expires.isoformat(),
+        "env": lease.extras.env,
+        "compose_file": lease.extras.compose_file,
     }
     return json.dumps(data, indent=2) + "\n"
 
@@ -532,6 +637,8 @@ def status(store: LeaseStore, owner: Path) -> None:
         logger.info("  since     %s", _local_time(lease.since))
         logger.info("  expires   %s", _local_time(lease.expires))
         logger.info("  deployed  %s", lease.deployed_commit or "none")
+        if str(lease.extras):
+            logger.info("  extras    %s", lease.extras)
     for name in foreign_containers(_docker_rows(), owner):
         logger.info("foreign container %s", name)
 
@@ -565,11 +672,33 @@ def _docker_rows() -> str:
     return done.stdout
 
 
-def owner_just(owner: Path, recipe: str, args: Sequence[str]) -> int:
+def owner_env(ambient: Mapping[str, str], extras: Extras) -> dict[str, str]:
+    """Build the environment of an owner recipe.
+
+    A variable of the extras counts only when the lease holds it, so the lease always shows what the stack runs with.
+
+    Args:
+        ambient: The environment of the caller.
+        extras: The extras of the lease.
+
+    Returns:
+        The environment of the caller, with the extras. `beelink-run` gives `COMPOSE_FILE`, which gets the extra file too.
+    """
+    env = {key: value for key, value in ambient.items() if key not in {*ALLOWED_ENV, EXTRA_FILE_VARIABLE}}
+    env |= extras.env
+    if extras.compose_file is not None:
+        env[EXTRA_FILE_VARIABLE] = extras.compose_file
+        if "COMPOSE_FILE" in env:
+            env["COMPOSE_FILE"] = f"{env['COMPOSE_FILE']}:{extras.compose_file}"
+    return env
+
+
+def owner_just(owner: Path, extras: Extras, recipe: str, args: Sequence[str]) -> int:
     """Run a just recipe in the owner clone.
 
     Args:
         owner: The directory of the stack owner.
+        extras: What the stack runs with on top of its own settings.
         recipe: The recipe name.
         args: Arguments for the recipe.
 
@@ -581,7 +710,7 @@ def owner_just(owner: Path, recipe: str, args: Sequence[str]) -> int:
     """
     command = ["just", "--justfile", str(owner / "Justfile"), "--working-directory", str(owner), recipe, *args]
     try:
-        return subprocess.run(command, check=False).returncode  # noqa: S603
+        return subprocess.run(command, env=owner_env(os.environ, extras), check=False).returncode  # noqa: S603
     except FileNotFoundError as err:
         msg = "just not found"
         raise StackRefusedError(msg) from err
@@ -622,14 +751,34 @@ def _check_worktree(holder: Holder, owner: Path) -> None:
         raise StackRefusedError(msg)
 
 
-def up(store: LeaseStore, owner: Path, holder: Holder, wait_minutes: int) -> int:
+def _check_compose_file(holder: Holder, compose_file: str | None) -> None:
+    """Check that the commit of the worktree holds the extra Compose file.
+
+    Args:
+        holder: The worktree that asks to deploy.
+        compose_file: The name of the file, or None.
+
+    Raises:
+        StackRefusedError: The commit does not hold the file.
+    """
+    if compose_file is None:
+        return
+    path = f"{COMPOSE_DIR}/{compose_file}"
+    if not _git(Path(holder.worktree), "ls-tree", "--full-tree", "--name-only", "HEAD", path):
+        msg = f"{path} is not in the commit of {holder.worktree}"
+        raise StackRefusedError(msg)
+
+
+def up(store: LeaseStore, owner: Path, holder: Holder, request: UpRequest) -> int:
     """Move the owner to the worktree commit, start the stack and fail the runs without a process.
+
+    The lease keeps the extras for the later recipes. An up without extras wipes those of an earlier up.
 
     Args:
         store: The lease store.
         owner: The directory of the stack owner.
         holder: The worktree that deploys.
-        wait_minutes: Minutes to retry while another worktree holds the lease.
+        request: The wait and the extras.
 
     Returns:
         The exit code of the start recipe, or of the orphaned-runs recipe after a successful start.
@@ -638,24 +787,27 @@ def up(store: LeaseStore, owner: Path, holder: Holder, wait_minutes: int) -> int
         StackBusyError: Another worktree holds the lease after the wait.
     """
     _check_worktree(holder, owner)
-    deadline = time.monotonic() + wait_minutes * 60
-    until = (datetime.now().astimezone() + timedelta(minutes=wait_minutes)).strftime(CLOCK_FORMAT)
+    extras = request.extras
+    _check_compose_file(holder, extras.compose_file)
+    deadline = time.monotonic() + request.wait_minutes * 60
+    until = (datetime.now().astimezone() + timedelta(minutes=request.wait_minutes)).strftime(CLOCK_FORMAT)
     while True:
         try:
             with store.locked(holder) as current:
                 lease = replace(
                     take_lease(current, holder, LEASE_MINUTES, datetime.now(UTC)),
                     deployed_commit=None,
+                    extras=extras,
                 )
                 store.write(lease)
                 _git(owner, "fetch", holder.worktree, "HEAD")
                 _git(owner, "checkout", "--detach", "FETCH_HEAD")
-                code = owner_just(owner, "_beelink-up", UP_ARGS)
+                code = owner_just(owner, extras, "_beelink-up", UP_ARGS)
                 if code == 0:
                     commit = _owner_commit(owner)
                     store.write(replace(lease, deployed_commit=commit))
                     logger.info("stack runs %s", commit)
-                    code = owner_just(owner, "_beelink-fail-orphaned-runs", ())
+                    code = owner_just(owner, extras, "_beelink-fail-orphaned-runs", ())
                 return code
         except StackBusyError:
             if time.monotonic() >= deadline:
@@ -690,7 +842,7 @@ def run_recipe(store: LeaseStore, owner: Path, holder: Holder, recipe: str, args
                 raise StackRefusedError(msg)
         store.write(take_lease(lease, holder, LEASE_MINUTES, datetime.now(UTC)))
         logger.info("stack runs %s", lease.deployed_commit)
-        return owner_just(owner, recipe, args)
+        return owner_just(owner, lease.extras, recipe, args)
 
 
 def _require_deployed(current: Lease | None, holder: Holder) -> Lease:
@@ -738,7 +890,7 @@ def down(store: LeaseStore, owner: Path, holder: Holder) -> int:
     with store.locked(holder) as current:
         lease = take_lease(current, holder, LEASE_MINUTES, datetime.now(UTC))
         store.write(lease)
-        code = owner_just(owner, "_beelink-down", ())
+        code = owner_just(owner, lease.extras, "_beelink-down", ())
         store.write(replace(lease, deployed_commit=None))
         return code
 
@@ -789,6 +941,25 @@ def _wait_minutes(text: str) -> int:
     return value
 
 
+def _env_pair(text: str) -> tuple[str, str]:
+    """Parse one `KEY=VALUE` of `up --env`.
+
+    Args:
+        text: The command line value.
+
+    Returns:
+        The key and the value.
+
+    Raises:
+        argparse.ArgumentTypeError: The key is not allowed, or the value has another form.
+    """
+    key, _, value = text.partition("=")
+    try:
+        return key, _allowed_value(key, value)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(str(err)) from err
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the command line parser.
 
@@ -804,10 +975,15 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("status", help="show the lease and foreign containers")
     up_parser = commands.add_parser("up", help="deploy the worktree commit")
     up_parser.add_argument("--wait", type=_wait_minutes, default=0, metavar="MINUTES")
+    up_parser.add_argument("--env", type=_env_pair, action="append", default=[], metavar="KEY=VALUE")
+    up_parser.add_argument("--compose-file", choices=ALLOWED_COMPOSE_FILES)
     run_parser = commands.add_parser("run", help="run a stack recipe on the stack")
     run_parser.add_argument("recipe")
     run_parser.add_argument("recipe_args", nargs=argparse.REMAINDER)
     commands.add_parser("oidc", help="run the OIDC setup recipe").set_defaults(recipe_args=[])
+    commands.add_parser("lakekeeper", help="run the setup recipe of the Lakekeeper accounts").set_defaults(
+        recipe_args=[]
+    )
     zitadel_parser = commands.add_parser("zitadel", help="run the Zitadel setup recipe of the platform")
     zitadel_parser.add_argument("recipe_args", nargs=argparse.REMAINDER)
     commands.add_parser("down", help="stop the stack")
@@ -839,10 +1015,11 @@ def _dispatch(args: argparse.Namespace, store: LeaseStore) -> int:
         case "release":
             release(store, holder)
         case "up":
-            return up(store, args.owner, holder, args.wait)
+            request = UpRequest(args.wait, Extras(dict(args.env), args.compose_file))
+            return up(store, args.owner, holder, request)
         case "run":
             return run_recipe(store, args.owner, holder, args.recipe, args.recipe_args)
-        case "oidc" | "zitadel":
+        case "oidc" | "lakekeeper" | "zitadel":
             return run_recipe(store, args.owner, holder, f"_beelink-{args.command}", args.recipe_args)
         case "down":
             return down(store, args.owner, holder)
@@ -857,8 +1034,8 @@ def main(argv: list[str] | None = None) -> int:
 
     Returns:
         The exit code. It is 0 on success, 75 for a busy stack, 1 for a refusal
-        and 2 for a usage error. `up`, `run`, `oidc`, `zitadel` and `down` pass on
-        the exit code of the owner recipe.
+        and 2 for a usage error. `up`, `run`, `oidc`, `lakekeeper`, `zitadel` and
+        `down` pass on the exit code of the owner recipe.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
     args = build_parser().parse_args(argv)

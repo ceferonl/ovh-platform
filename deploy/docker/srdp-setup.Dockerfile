@@ -9,7 +9,7 @@ WORKDIR /app
 
 COPY pyproject.toml uv.lock README.md ./
 COPY src/ src/
-RUN uv sync --locked --no-dev --extra ducklake --no-editable \
+RUN uv sync --locked --no-dev --extra ducklake --extra backup --no-editable \
     && mkdir -p /data/ducklake
 
 # Setup creates the DuckLake catalog tables, so it needs the extensions without a download at start.
@@ -25,6 +25,7 @@ COPY --from=builder --chown=65532:65532 /data/ducklake /data/ducklake
 COPY --from=builder /opt/duckdb/extensions /opt/duckdb/extensions
 
 ENV PATH="/app/.venv/bin:${PATH}" \
-    DUCKLAKE_EXTENSION_DIRECTORY=/opt/duckdb/extensions
+    DUCKLAKE_EXTENSION_DIRECTORY=/opt/duckdb/extensions \
+    ICEBERG_EXTENSION_DIRECTORY=/opt/duckdb/extensions
 
 ENTRYPOINT ["python", "-m", "srdp.setup"]

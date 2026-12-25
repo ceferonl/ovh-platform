@@ -1,0 +1,29 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmChart
+metadata:
+  name: integration-chart
+  namespace: integration
+spec:
+  version: "0.1.0-rc.9"
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: integration
+  namespace: integration
+spec:
+  values:
+    global:
+      domain: dev.hhs.demo-platform.eu
+    # The Services of the release gravitee.
+    uc3:
+      oeapiBaseUrl: http://gravitee-apim-gateway:82/v2/oeapi
+    graviteeSetup:
+      managementUrl: http://gravitee-apim-api:83
+      upstream: https://api.dev.hhs.demo-platform.eu
+    soapStub:
+      enabled: true
+    uc3SftpReceiver:
+      enabled: true
+    uc3Replay:
+      enabled: true

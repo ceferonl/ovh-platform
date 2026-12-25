@@ -1,5 +1,5 @@
 output "id" {
-  description = "ID of the private ops load balancer in srdp-hhs-demo."
+  description = "ID of the private ops load balancer in platform-demo."
   value       = ovh_cloud_loadbalancer.this.id
 }
 

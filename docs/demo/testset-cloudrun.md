@@ -70,13 +70,15 @@ De set draait eerst de stappen 0 tot en met 5 van het demoscript (`e2e/test_demo
 | OEAPI met 401, 403 en de v6-schema's | `test_step_5_access` | `just testset <domein> lakehouse` | ja |
 
 Op target `kubernetes` bereikt de set de containers via `kubectl` in plaats van `docker`.
-Die weg is alleen offline getest.
+Die weg is live getest op Azure ([notitie](../research/2026-12-24-testrun-azure-lakehouse.md)).
 De chart zet `CHECK_GRAPHQL_URL` voor `hr` op de Dagster-webserver in de eigen namespace, zodat de set de GraphQL-API van Dagster bereikt.
 Dat geldt voor een Helm-installatie zonder de NetworkPolicy van pad C (`deploy/gitops/srdp/ovhcloud/traefik-private/networkpolicy.yaml`).
 Die NetworkPolicy laat alleen de privé-Traefik bij de webserver.
 Onder die NetworkPolicy bereikt de set de GraphQL-API niet, dus target `kubernetes` wordt daar niet groen.
 Op Azure draait `just azure-testset` het profiel `lakehouse`.
-De eerste live run is #345.
+De eerste live run was op 24 december 2026 (#401), en daar was de hele set groen.
+De standaardwaarden van regio en groottes staan in `deploy/opentofu/azure/variables.tf`.
+Weigert Azure een regio of een grootte, zet dan `TF_VAR_location`, `TF_VAR_node_vm_size` of `TF_VAR_postgres_sku_name` in het bestand met instellingen.
 
 ## Profiel integratie
 
@@ -91,6 +93,35 @@ Dit profiel draait alle controles van het profiel `lakehouse` en daarnaast de vo
 | SOAP | geen pytest-test | `just soap-send valid` | Alleen met Compose. De soap-stub is een `compose run` met de testsleutels en de chart heeft geen manifest. |
 | Gateway | `test_gateway_serves_oeapi_v2`, `test_tls_certificate_valid_integration` | `just testset <domein> integratie` | ja |
 | Monitoring | `test_gateway_metrics_in_prometheus` | `just testset <domein> integratie` | Alleen met Compose. De controle vraagt Prometheus met een curl-container op het netwerk `srdp-monitoring`. Op target `kubernetes` slaat ze zich over. |
+
+## Demo-video van de run
+
+Maak van elke testrun op een cloud een demo-video.
+Zonder video is de testrun niet af.
+Na de afbraak is er niets meer om op te nemen.
+
+1. Draai eerst de testset.
+2. Lees de skill `demo-video` in [cedanl/.github](https://github.com/cedanl/.github/tree/main/.claude/skills/demo-video).
+3. Neem de draaiende omgeving op volgens die skill.
+4. Controleer de video beeld voor beeld op gegevens die niet naar buiten mogen.
+5. Bewaar de video buiten git.
+6. Breek daarna pas de omgeving af.
+
+Op deze punten wijkt een testrun af van de skill.
+
+- **Data:** neem de echte omgeving op en gebruik geen mockdata, want de data is al synthetisch.
+- **Privacy:** toon geen secret, IP-adres, e-mailadres, account-ID of bedrag, ook niet in de ondertitels.
+- **Ondertitels:** lever een los `.srt`-bestand in het Nederlands met dezelfde naam als de video, en brand ze niet in het beeld.
+- **Leesbaarheid:** een ondertitel heeft hooguit 2 regels van 42 tekens en hooguit 17 tekens per seconde, en staat 1 tot 7 seconden in beeld.
+- **Spreeksnelheid:** reken met 2,5 woorden per seconde en laat elke stap een halve seconde langer staan dan zijn zin duurt.
+- **Stem:** een stem hoeft niet, want de ondertitels zijn het script voor een stem die later komt.
+- **AI-icoon:** het [EU-icoon "AI"](https://digital-strategy.ec.europa.eu/en/policies/eu-icons-labelling-ai-generated-content) met de tekst "Gemaakt met AI" staat de hele video rechtsboven in het beeld.
+- **Publiceren:** publiceer de video alleen als de maintainer daarom vraagt, als prerelease met een tag in de vorm `demo-opname-<datum>-<tijd>`.
+
+Een lange zin met lange woorden duurt langer dan het aantal woorden zegt.
+Reken daarom ook met 13 tekens per seconde en neem het hoogste van de twee.
+
+Noem in de pull request van de run de bestandsnaam en de duur van de video, de duur per ondertitel, en een beeld van het begin, het midden en het einde.
 
 ## Een rode controle zonder uitvoer
 

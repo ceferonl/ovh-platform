@@ -11,8 +11,9 @@ import pytest
 from pydantic import BaseModel, SecretStr
 
 from cloudrun import MIN_CERT_DAYS, days_left, peer_certificate, redirect_hosts, write_probe
-from etl.gold_ods import ODS_ASSET_KEY, ODS_CHECK_NAME
+from etl.gold_ods import ODS_ASSET_KEY
 from oeapi import HTTP_OK, ROLE_ACCOUNT, DemoSettings, OeapiClient, load_validator
+from srdp.ods.assets import ODS_CHECK_NAME
 from stack import DAGSTER_CONTAINER, Chain, Clock, CommandError, Runner
 from targets import TargetSettings
 from test_demo import CDC_BRONZE_ASSET, HTTP_UNAUTHORIZED
@@ -88,7 +89,7 @@ def test_app_cannot_write(runner: Runner) -> None:
 
 def test_lineage_in_marquez(runner: Runner) -> None:
     """The lineage check in the Dagster container finds the jobs and datasets in Marquez."""
-    runner(["exec", DAGSTER_CONTAINER, "python", "-m", "etl.lineage_check"], None)
+    runner(["exec", DAGSTER_CONTAINER, "python", "-m", "etl.cli", "check-lineage"], None)
 
 
 @pytest.mark.integration
@@ -116,7 +117,7 @@ def test_kafka_access_rules(runner: Runner, target_settings: TargetSettings) -> 
     _skip_on_kubernetes(
         target_settings, f"the gold event listener has no Kubernetes workload yet, see {INTEGRATION_LAYER_ISSUE}"
     )
-    runner(["exec", EVENT_LISTENER_CONTAINER, "python", "-m", "etl.event_access_check"], None)
+    runner(["exec", EVENT_LISTENER_CONTAINER, "python", "-m", "srdp.events.access_check"], None)
 
 
 @pytest.mark.integration
@@ -126,7 +127,7 @@ def test_uc3_delivery_lineage(runner: Runner, clock: Clock, target_settings: Tar
     deadline = clock.monotonic() + UC3_WAIT_SECONDS
     while True:
         try:
-            runner(["exec", DAGSTER_CONTAINER, "python", "-m", "etl.uc3_check"], None)
+            runner(["exec", DAGSTER_CONTAINER, "python", "-m", "etl.cli", "check-uc3"], None)
         except CommandError:
             if clock.monotonic() >= deadline:
                 raise

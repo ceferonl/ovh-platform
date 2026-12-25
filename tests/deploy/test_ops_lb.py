@@ -55,6 +55,12 @@ def test_ops_lb_state_key_is_own() -> None:
     assert keys == ["ops-lb/dev.tfstate"]
 
 
+def test_ops_lb_reads_new_state_keys() -> None:
+    """The ops-lb root reads the lakehouse and integration states of dev."""
+    keys = STATE_KEY.findall((OPS_LB_DEV / "main.tf").read_text())
+    assert keys == ["lakehouse/dev.tfstate", "integration/dev.tfstate"]
+
+
 def test_ops_lb_has_no_floating_ip() -> None:
     """The ops load balancer stays private: no .tf file of the root has a Floating IP."""
     text = "".join(path.read_text() for path in sorted(OPS_LB_DEV.glob("*.tf")))
@@ -186,7 +192,7 @@ def test_padd_down_goes_on_without_ops_lb(ops_lb_sandbox: Sandbox, state: str) -
 
 def test_padd_down_stage_skips_ops_lb_check(ops_lb_sandbox: Sandbox) -> None:
     """padd-down stage makes no tofu call in ops-lb."""
-    (ops_lb_sandbox.root / STACK_REL / "pad-d/envs/stage").mkdir(parents=True)
+    (ops_lb_sandbox.root / STACK_REL / "integration/envs/stage").mkdir(parents=True)
     (ops_lb_sandbox.cfg / "ovhcloud-stage-backend.hcl").write_text(PADD_BACKEND)
     ops_lb_sandbox.write_secrets("ovhcloud-stage.secrets", KEYED_SECRETS + PADD_SECRETS)
     result = ops_lb_sandbox.just("padd-down", "stage", extra_env={"STATE_EMPTY": "1"})

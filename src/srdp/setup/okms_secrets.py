@@ -1,8 +1,8 @@
-"""Fill the OVHcloud Secret Manager of one pad C environment with the platform secrets, its DNS key, the Entra values and the OpenTofu values.
+"""Fill the OVHcloud Secret Manager of one pad C environment with the platform secrets, its DNS key, the Entra values, the dhi.io pull token and the OpenTofu values.
 
 Each Kubernetes Secret from ``deploy/secrets.toml`` is one OKMS secret on ``srdp/<secret>``, with its
-keys as data fields. A value that exists is never replaced. The DNS key and the Entra values come from local
-files and are overwritten when the stored data differs.
+keys as data fields. A value that exists is never replaced. The DNS key, the Entra values and the dhi.io pull
+token come from local files and are overwritten when the stored data differs.
 The OpenTofu paths come as the JSON of the ``okms_secrets`` output on stdin, and each one is written with its
 full data when the stored data differs. Every path is read before the first write, so a failed read writes nothing.
 
@@ -22,11 +22,25 @@ from http.client import HTTPResponse
 from pathlib import Path
 from typing import Protocol
 
-from srdp.setup.local_secrets import LocalSecret, env_value, load_secrets
+from srdp.setup.local_secrets import LocalSecret, env_value, load_secrets, make_values
 
 logger = logging.getLogger(__name__)
 
-SKIPPED_SECRETS = frozenset({"srdp-postgres", "srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader", "srdp-garage"})
+SKIPPED_SECRETS = frozenset(
+    {"srdp-postgres", "srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader", "srdp-garage", "srdp-backup-s3-writer"}
+)
+# Pad C runs DuckLake, so it has no Lakekeeper and no bucket for an Iceberg warehouse.
+LAKEKEEPER_SECRETS = frozenset(
+    {
+        "srdp-lakekeeper",
+        "srdp-lakekeeper-admin",
+        "srdp-lakekeeper-writer",
+        "srdp-lakekeeper-reader",
+        "srdp-openfga",
+        "srdp-iceberg-s3-writer",
+        "srdp-iceberg-s3-reader",
+    }
+)
 SKIPPED_KEYS = frozenset({("srdp-oauth2-proxy", "client-id"), ("srdp-oauth2-proxy", "client-secret")})
 DNS_PATH = "srdp/srdp-external-dns"
 ENTRA_PATH = "srdp/srdp-entra"
@@ -37,6 +51,8 @@ ENTRA_FIELDS = {
     "hr-demo-user": "ENTRA_USER_HR_DEMO",
 }
 ENTRA_USER_KEY = "ENTRA_USER_HR_DEMO"
+DHI_PATH = "srdp/srdp-dhi-pull"
+DHI_FIELDS = {"username": "DHI_USERNAME", "token": "DHI_TOKEN"}
 TOKEN_URL = "https://www.ovh.com/auth/oauth2/token"  # noqa: S105
 REQUEST_TIMEOUT_SECONDS = 30
 REQUIRED_TOFU_PATHS = frozenset(
@@ -48,7 +64,7 @@ REQUIRED_TOFU_PATHS = frozenset(
         "srdp/srdp-chart-values",
     }
 )
-OPTIONAL_TOFU_PATHS = frozenset({"mesh/routes"})
+OPTIONAL_TOFU_PATHS = frozenset({"mesh/routes", "srdp/srdp-hr-cdc"})
 
 
 class SecretStore(Protocol):
@@ -85,7 +101,7 @@ class _ReadAhead:
 
 
 def platform_secrets(specs: tuple[LocalSecret, ...]) -> tuple[LocalSecret, ...]:
-    """Drop the Secrets that OpenTofu or Garage own and the OIDC client keys that Zitadel makes.
+    """Drop the Secrets that OpenTofu or Garage own, the backup key, those of Lakekeeper and the OIDC client keys.
 
     Args:
         specs: The credentials from ``deploy/secrets.toml``.
@@ -93,7 +109,8 @@ def platform_secrets(specs: tuple[LocalSecret, ...]) -> tuple[LocalSecret, ...]:
     Returns:
         The credentials that belong in Secret Manager, in file order.
     """
-    return tuple(s for s in specs if s.secret not in SKIPPED_SECRETS and (s.secret, s.key) not in SKIPPED_KEYS)
+    skipped = SKIPPED_SECRETS | LAKEKEEPER_SECRETS
+    return tuple(s for s in specs if s.secret not in skipped and (s.secret, s.key) not in SKIPPED_KEYS)
 
 
 def _platform_paths(specs: tuple[LocalSecret, ...]) -> dict[str, tuple[LocalSecret, ...]]:
@@ -106,7 +123,7 @@ def _platform_paths(specs: tuple[LocalSecret, ...]) -> dict[str, tuple[LocalSecr
 def sync_platform_secrets(store: SecretStore, specs: tuple[LocalSecret, ...]) -> list[str]:
     """Create each missing platform secret and add each missing key, and keep every existing value.
 
-    Every path is read before the first write.
+    Every path is read and every new value is made before the first write.
 
     Args:
         store: The secret store.
@@ -114,13 +131,17 @@ def sync_platform_secrets(store: SecretStore, specs: tuple[LocalSecret, ...]) ->
 
     Returns:
         The paths that were created or updated.
+
+    Raises:
+        ValueError: When a path holds only one half of an RSA key pair. Nothing is written then.
+        RuntimeError: When openssl is missing or fails. Nothing is written then.
     """
     wanted = _platform_paths(specs)
     existing = {path: store.read(path) for path in wanted}
+    new = {path: make_values([s for s in keys if s.key not in (existing[path] or {})]) for path, keys in wanted.items()}
     written: list[str] = []
-    for path, keys in wanted.items():
+    for path, missing in new.items():
         current = existing[path]
-        missing = {s.key: s.make() for s in keys if current is None or s.key not in current}
         if current is None:
             store.create(path, missing)
         elif missing:
@@ -176,6 +197,33 @@ def read_entra_files(entra_file: Path, user_file: Path) -> dict[str, str]:
     for field, key in ENTRA_FIELDS.items():
         path = user_file if key == ENTRA_USER_KEY else entra_file
         value = env_value(texts[path], key)
+        if not value or not value.strip():
+            msg = f"{key} missing in {path}"
+            raise ValueError(msg)
+        values[field] = value.strip()
+    return values
+
+
+def read_dhi_file(path: Path) -> dict[str, str]:
+    """Read the dhi.io login for ``srdp-dhi-pull`` from a local file.
+
+    Args:
+        path: The file with ``DHI_USERNAME`` and ``DHI_TOKEN`` lines.
+
+    Returns:
+        The login as ``username`` and ``token``.
+
+    Raises:
+        ValueError: If the file does not exist, or a key is missing or empty. The message names the file
+            and the key only.
+    """
+    if not path.is_file():
+        msg = f"{path} missing"
+        raise ValueError(msg)
+    text = path.read_text()
+    values: dict[str, str] = {}
+    for field, key in DHI_FIELDS.items():
+        value = env_value(text, key)
         if not value or not value.strip():
             msg = f"{key} missing in {path}"
             raise ValueError(msg)
@@ -366,15 +414,20 @@ def run(
 
 
 def main(argv: list[str]) -> None:
-    """Fill Secret Manager for ``argv = [env, dns_file, entra_file, user_file]``, the ``okms_secrets`` JSON on stdin and the environment."""
+    """Fill Secret Manager from ``argv``, the ``okms_secrets`` JSON on stdin and the environment.
+
+    Args:
+        argv: ``[env, dns_file, entra_file, user_file, dhi_file]``.
+    """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    env, dns_file, entra_file, user_file = argv
+    env, dns_file, entra_file, user_file, dhi_file = argv
     tofu = read_tofu_secrets(sys.stdin.read())
     dns_key = read_dns_key(Path(dns_file), env)
     entra = read_entra_files(Path(entra_file), Path(user_file))
+    dhi = read_dhi_file(Path(dhi_file))
     token = fetch_token(os.environ["OVH_CLIENT_ID"], os.environ["OVH_CLIENT_SECRET"])
     store = OkmsClient(os.environ["OKMS_REST_ENDPOINT"], os.environ["OKMS_ID"], token)
-    run(store, load_secrets(), {DNS_PATH: dns_key, ENTRA_PATH: entra}, tofu)
+    run(store, load_secrets(), {DNS_PATH: dns_key, ENTRA_PATH: entra, DHI_PATH: dhi}, tofu)
 
 
 if __name__ == "__main__":

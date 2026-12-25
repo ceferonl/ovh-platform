@@ -87,6 +87,7 @@ Voor de stap-id's gelden drie regels.
 - Een nieuwe stap krijgt het volgende nummer in zijn blok.
 
 De korte opname uit #144 dekt DP-1 tot en met DP-5, ML-1 en GW-3.
+[Video 1](videos.md#video-1-de-hele-hr-keten-op-de-beelink) dekt ook SB-1, SB-3, SB-4 en ML-2, en laat DP-5 weg.
 
 Vragen komen na 30:00.
 Loopt een blok uit, dan kort de presentator in deze volgorde in: eerst DP-7, dan GW-4, dan DP-6, dan ML-2.
@@ -143,7 +144,7 @@ Een ketenrun duurde daar 60 tot 70 seconden.
 | VB-1 | uiterlijk 2 dagen ervoor | De controles van #89 op de omgeving van de demo | #89 noemt datum en uitkomst |
 | VB-2 | T−75 min | `<start>`, `<exclusief>` en `just beelink-status` | De stack draait op de gekozen commit, `docker inspect --format '{{.State.ExitCode}}' srdp-gravitee-setup` geeft `0`, en geen andere sessie kan de stack overnemen |
 | VB-3 | T−70 min | `<run> platform-demo` | Twee keer `7 passed` |
-| VB-4 | T−50 min | Zet `hr_chain_schedule` uit in Dagster, en wacht tot geen run meer actief is | De schedule staat uit |
+| VB-4 | T−50 min | Zet `chain_schedule` uit in Dagster, en wacht tot geen run meer actief is | De schedule staat uit |
 | VB-5 | T−45 min | `<run> uc3 start uc3-sftp-receiver`, `<run> uc3-replay`, `<run> uc3-reset`, `<run> hr-seed reset`, `<run> hr-seed init`, 60 seconden wachten en een ketenrun | De run eindigt in `SUCCESS` |
 | VB-6 | T−15 min | `<run> hr-seed inject-bad`, en daarna 60 seconden wachten en een ketenrun | Q5 toont drie rijen, en Q1 toont één rij met fte 0,6 |
 | VB-7 | T−12 min | `<run> check-lineage`, `<run> check-kafka-access` en `<run> check-uc3` | Alle drie eindigen met exitcode 0 |
@@ -330,7 +331,7 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 | Veld | Inhoud |
 |---|---|
 | Tijd | 6:00 tot 8:30 |
-| Scherm of commando | Dagster, de job `hr_chain_job` onder Jobs, knop "Materialize all", ten vroegste 60 seconden na DP-2, zodat Debezium de wijziging heeft gepubliceerd<br>De knop start de run direct, en "View" in de melding opent hem |
+| Scherm of commando | Dagster, de job `chain_job` onder Jobs, knop "Materialize all", ten vroegste 60 seconden na DP-2, zodat Debezium de wijziging heeft gepubliceerd<br>De knop start de run direct, en "View" in de melding opent hem |
 | Wat de kijker ziet | De assets lopen van brons naar platinum en de run eindigt in `SUCCESS` |
 | Wat de presentator zegt | Wij starten de keten met de hand. Het run-id van deze run volgt de wijziging tot het einde van de demo. |
 | Terugval | Toont Q2 na de run geen `u`, wacht dan 30 seconden.<br>Start de job daarna opnieuw.<br>Faalt de run, start de job dan één keer opnieuw en vertel intussen DP-5. |
@@ -415,8 +416,8 @@ De terminal staat klaar sinds VB-8, dus geen commando toont een token of een geh
 |---|---|
 | `$GW` | `https://gateway.<domein>` |
 | `$T0` | Een tijdstip na de laatste voorbereidende run, zonder `+` in de URL |
-| `$TOKEN` | Het token van `hhs-demo-client` |
-| `$TOKEN_NOROLE` | Het token van `hhs-demo-norole` |
+| `$TOKEN` | Het token van `demo-client` |
+| `$TOKEN_NOROLE` | Het token van `demo-norole` |
 | `call` | `curl` met de CA van de omgeving en zonder voortgangsbalk |
 
 #### GW-1 De developer portal
@@ -506,7 +507,7 @@ De presentator wijst daarom op het run-id.
 | Scherm of commando | Terminal, `<events>` |
 | Wat de kijker ziet | Drie regels met het run-id van DP-3, één per goudtabel |
 | Wat de presentator zegt | Na de run publiceert de keten een event per goudtabel. Een ontvanger hoeft dus niet te vragen of er iets nieuws is. |
-| Terugval | De geslaagde tick van `hr_gold_event_sensor` in Dagster |
+| Terugval | De geslaagde tick van `gold_event_sensor` in Dagster |
 
 #### SB-3 Een mislukte levering op de dead-letter-topic
 
@@ -583,7 +584,7 @@ In de grafiek van `UC3 dead letters` staat de dead letter dus van DP-3 tot SB-4,
 | Stap | Wanneer | Actie |
 |---|---|---|
 | RS-1 | tussen twee doorlopen | Voer VB-5 tot en met VB-9 opnieuw uit |
-| RS-2 | na afloop | Zet `hr_chain_schedule` aan, start `uc3-sftp-receiver` met `<run> uc3 start uc3-sftp-receiver` als die nog stilstaat, en geef de stack vrij met `just beelink-release` |
+| RS-2 | na afloop | Zet `chain_schedule` aan, start `uc3-sftp-receiver` met `<run> uc3 start uc3-sftp-receiver` als die nog stilstaat, en geef de stack vrij met `just beelink-release` |
 | RS-3 | na de laatste demo via de tunnel | Trek het vertrouwen in de CA in, zoals [het Beelink-runbook](beelink-runbook.md#de-stack-openen-vanaf-de-mac) beschrijft |
 | RS-4 | na de laatste demo, uiterlijk op 2027-01-23 | Ruim de Qlik-tenant op met de stappen hieronder, en noem de verwijderde onderdelen in een comment op #414 |
 

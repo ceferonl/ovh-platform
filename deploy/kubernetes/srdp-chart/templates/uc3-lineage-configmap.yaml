@@ -1,0 +1,9 @@
+{{- if .Values.uc3Lineage.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: srdp-uc3-lineage
+data:
+  UC3_SFTP_LINEAGE_NAMESPACE: sftp://uc3-sftp-receiver:2222
+  UC3_OEAPI_LINEAGE_NAMESPACE: {{ printf "https://api.%s" .Values.global.domain | quote }}
+{{- end }}

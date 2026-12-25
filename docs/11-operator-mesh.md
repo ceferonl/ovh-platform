@@ -48,6 +48,8 @@ The full list is in section 12 of the [path C spec](specs/2026-12-22-pad-c-ovhcl
 - Run each `headscale` command on the hub VM, for example `ssh -i ~/.config/platform/padc-hub-ssh debian@<hub-ip> sudo headscale users list`.
 - Never put a pre-auth key in a shell argument that stays in history.
   Write it to a file with mode 600.
+- Most hub plans in this file leave out the DNS policy with `-exclude=ovh_iam_policy.dns`.
+  Do not leave it out when a change renames that policy, as [Pad C: build and remove an environment](06-deployment.md#pad-c-build-and-remove-an-environment) describes.
 
 ## Check the firewall on a VM
 
@@ -137,13 +139,61 @@ Do these steps for such a host.
 The recipe `just padc-mesh-probe <env>` does the same for a test.
 It uses a private `tailscaled` with `--socket` and never the system daemon.
 
+### Run a command in a temporary mesh session
+
+The script `scripts/padc-mesh-session.sh` runs one command inside a temporary session on the mesh.
+`just padc-mesh-probe` and `just demo-record-platform` use it.
+The host needs `tailscale`, `tailscaled`, `tofu`, `jq`, `curl`, SSH access to the hub and a free port 1055 on `localhost`.
+
+```bash
+SRDP_DOMAIN=<env>.hhs.<zone> scripts/padc-mesh-session.sh <env> <command> [args...]
+```
+
+The session has its own Headscale user `probe`, with a key that expires after 10 minutes.
+It has its own userspace `tailscaled`, so the system daemon stays untouched.
+The ACL gives `probe` access to the operator hosts only while `TF_VAR_operators` holds it.
+
+The command gets these variables.
+
+| Variable | Value |
+|---|---|
+| `MESH_PROXY` | The SOCKS5 proxy into the mesh, as `host:port`. |
+| `MESH_OPS_ADDRESS` | The address of `dagster.ops.<domain>`. It is empty when the mesh has no such record. It is also empty when the lookup fails, and the script then prints a warning. |
+| `MESH_SOCKET` | The socket for `tailscale --socket`. |
+| `MESH_HUB_ADDRESS` | The public address of the Headscale VM. Do not log it or show it. |
+| `MESH_WORK_DIR` | A private folder that the session removes at the end. |
+
+The command gets no input on stdin, and it runs in its own process group.
+At every exit the script removes the node, the user, the key and the folder.
+It cannot clean up after `SIGKILL` or a power failure.
+The private `tailscaled` can then keep running and hold port 1055, so the next session stops at its port check.
+The command of the session can also keep running.
+Do these steps.
+
+1. Run `pgrep -af 'padc-mesh-session|padc-atlantis-probe'`.
+   A live session or a live `just padc-atlantis-probe` uses the same port.
+   If the command prints a process, wait until that process ends.
+2. Stop the command of the killed session if it still runs.
+   For `just demo-record-platform`, this is `record_platform.py`.
+   For `just padc-mesh-probe`, this is `_padc-mesh-probe-checks`.
+3. Run `pgrep -af 'socks5-server=localhost:1055'`.
+   It shows the leftover `tailscaled`.
+4. Write down the path after `--statedir=`.
+5. Stop the leftover `tailscaled`.
+6. Remove the parent folder of the `--statedir` path.
+7. Start a session of the same environment.
+   It removes the node and the user with its keys from the hub.
+
+When a cleanup call fails, the script prints the command to run by hand.
+
 ## Reach the Dagster webserver
 
-An operator reaches `dagster.ops.<domain>` over the mesh, through the private Traefik of the environment.
-The hub already holds the DNS record of that host, in `deploy/opentofu/ovhcloud/pad-c/hub/headscale.tf`.
-The record points to the fixed address `ops-lb-ip`.
-The public Traefik answers 404 on this host.
-The route is live in dev since 2026-12-24.
+An operator reaches `dagster.ops.<domain>` and `openmetadata.ops.<domain>` over the mesh, through the private Traefik of the environment.
+The file `deploy/opentofu/ovhcloud/lakehouse/hub/headscale.tf` defines the DNS records of these hosts.
+The records point to the fixed address `ops-lb-ip`.
+The host of OpenMetadata works only after the steps in [Pad C: OpenMetadata](06-deployment.md#pad-c-openmetadata).
+The public Traefik answers 404 on the Dagster host.
+The Dagster route is live in dev since 2026-12-24.
 The leaves of stage and prod do not list the folder `apps/ops/` yet.
 See [Pad C: private Traefik for operator routes](06-deployment.md#pad-c-private-traefik-for-operator-routes) for the rollout.
 
@@ -215,7 +265,7 @@ The policy has empty owner lists in `tagOwners`, so no user can tag a node as a 
 5. Check the plan.
 6. Run `just padc-hub-apply`.
    This writes the key to the OKMS of the environment.
-7. Apply `pad-c/envs/<env>` again.
+7. Apply `lakehouse/envs/<env>` again.
    The environment reads the new key from its OKMS and passes it to the router.
    Check that the plan shows `ovh_cloud_instance.this will be replaced due to changes in replace_triggered_by`.
 8. Delete the old node of the router.
@@ -275,11 +325,11 @@ OpenTofu then marks the router as tainted.
 1. Check that the router is online with `headscale nodes list`.
 2. Run `just _padc-tofu <env> APPLY untaint 'module.mesh_router[0].ovh_cloud_instance.this'`.
 
-After that, each plan shows an in-place update of the router for `auto_assign_public_ip`.
-The provider does not store that value in the state.
-An apply of that update ends with the same error.
-In dev on 2026-12-24 the router was not tainted after it, and it kept its hypervisor and its address (#236).
-The next plan shows the update again.
+The provider does not store `auto_assign_public_ip` in the state.
+The router module ignores changes to that value, so the next plan does not show an update for it (#447).
+The plan of dev showed `No changes` on 2026-12-24.
+A change of the network or the subnet still shows in the plan.
+The module sets the value to `false` when it creates a router.
 
 ## Connections through the mesh time out
 
@@ -324,7 +374,7 @@ A hub plan with `routed = true` and no key file fails on purpose.
    With no routed environment, the policy denies all traffic.
 2. Run `just padc-mesh-key <env>`.
    Run `just padc-hub-apply` after you check the plan.
-3. Apply `pad-c/envs/<env>` with `TF_VAR_mesh_router=true`.
+3. Apply `lakehouse/envs/<env>` with `TF_VAR_mesh_router=true`.
    Then run `just padc-secrets <env>`, because the hub reads `mesh/routes`.
 4. Set `routed = true` for the environment and apply the hub again.
 
@@ -336,8 +386,8 @@ It writes `TF_VAR_okms_id` to `~/.config/platform/ovhcloud-<env>.secrets`.
 `just padc-secrets <env>` writes the address of the integration API to `mesh/routes`, and the hub reads only `mesh/routes`.
 After path D, apply the roots in this order.
 
-1. `pad-d/envs/<env>`.
-2. Set `TF_VAR_integration_api=true` and apply `pad-c/envs/<env>`.
+1. `integration/envs/<env>`.
+2. Set `TF_VAR_integration_api=true` and apply `lakehouse/envs/<env>`.
 3. Run `just padc-secrets <env>`.
 4. `hub/`.
 

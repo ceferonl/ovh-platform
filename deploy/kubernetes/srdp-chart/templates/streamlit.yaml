@@ -18,13 +18,14 @@ spec:
       {{- include "srdp.imagePullSecrets" . | nindent 6 }}
       {{- include "srdp.podSecurityContext" . | nindent 6 }}
       initContainers:
-        {{- include "srdp.waitForDucklakeDb" . | nindent 8 }}
-        {{- include "srdp.waitForDucklakeBucket" "srdp-ducklake-s3-reader" | nindent 8 }}
+        {{- include "srdp.waitForLake" . | nindent 8 }}
       containers:
         - name: streamlit
           image: {{ include "srdp.image" (list . .Values.streamlit.image) }}
           imagePullPolicy: {{ .Values.streamlit.image.pullPolicy }}
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.streamlit.resources | nindent 12 }}
           ports:
             - containerPort: 8000
           envFrom:

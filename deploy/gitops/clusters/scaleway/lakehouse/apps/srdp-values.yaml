@@ -1,17 +1,23 @@
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmChart
-metadata:
-  name: srdp
-  namespace: srdp
-spec:
-  version: "0.1.0-rc.5"
----
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: srdp
   namespace: srdp
 spec:
+  # The admin of Scaleway Managed PostgreSQL is no superuser. Since PostgreSQL 16 it may not SET ROLE to a role it
+  # creates, so CREATE DATABASE ... OWNER fails without this setting.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: Job
+              name: srdp-setup
+            patch: |
+              - op: add
+                path: /spec/template/spec/containers/0/env/-
+                value:
+                  name: PGOPTIONS
+                  value: "-c createrole_self_grant=set,inherit"
   values:
     global:
       domain: ${SRDP_DOMAIN}

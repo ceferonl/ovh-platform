@@ -64,7 +64,8 @@ Waiting stops path D for an unknown time.
 An account with rights in demo can place a VM or a port on the network of dev.
 Rights in demo therefore count as rights on the network of dev.
 
-On 2026-12-23 these identities had rights in `srdp-hhs-demo`:
+On 2026-12-23 these identities had rights in `srdp-hhs-demo`.
+The last row is a later, temporary identity with its own dates.
 
 | Identity | Rights | Follow-up |
 |:---|:---|:---|
@@ -73,6 +74,7 @@ On 2026-12-23 these identities had rights in `srdp-hhs-demo`:
 | `srdp-hhs-dev-apply` | 26 explicit actions in demo for the vRack network, the subnet, the gateway, the Kubernetes cluster, the node pool and the IP restrictions, without a wildcard and without a vRack action | None |
 | `srdp-hhs-dev-apply`, with the policy `srdp-hhs-dev-apply-ops-lb` | 16 more explicit actions in demo for load balancers, listeners, pools and members: create, get, edit and delete of each. The switch `TF_VAR_ops_lb_access` is off by default | The temporary operator route of dev ([#236](https://github.com/ceferonl/srdp-hhs-demo/issues/236)). [#278](https://github.com/ceferonl/srdp-hhs-demo/issues/278) removes the policy |
 | OAuth2 client `srdp-hhs-demo-opentofu`, from path B | 13 actions: bucket get, create, edit and delete, user get, openrc get and delete, S3 credential create, get, delete and secret display, and user policy create and get | The policy no longer allows `user/create` or a role change. A fresh `just prod-bootstrap` without a project, or `just iceberg-spike-bucket`, fails on `user/create`, so a path B cluster root no longer works in demo |
+| OAuth2 client `srdp-hhs-restore-test` (removed) | 44 explicit actions in demo for the cluster, the user, the bucket and the cleanup, without a wildcard and without a vRack action. They included `user/create`, which the client of path B lost before. That was an accepted risk for the short life of the client | Temporary, for the recovery test ([#383](https://github.com/ceferonl/srdp-hhs-demo/issues/383)). Created and removed on 2026-12-24 for the network probe. Created again on 2026-12-24 and removed on 2026-12-25 (UTC) for the measured run. The client no longer exists. A next run creates the client `platform-restore-test` with 46 actions, including `storage/object/bucket/lifecycle/get` and `storage/object/bucket/lifecycle/edit` for the retention period of the bucket ([#422](https://github.com/ceferonl/polder/issues/422)) |
 
 The apply key of dev also runs on the Atlantis server of nonprod.
 That server therefore holds the cluster actions in demo as well.
@@ -84,6 +86,9 @@ A policy of the Managed Kafka spike ([#165](https://github.com/ceferonl/srdp-hhs
 
 No other identity has rights in demo.
 A new identity needs a change to this table and to `pad-c/access`.
+A temporary identity with its own root and its own cleanup is an exception.
+It needs only a row in this table, with the dates of its creation and removal.
+The client of the recovery test used this exception, with the root `restore-test/access` and the recipe `just restore-test-down`.
 
 ### Consequences
 

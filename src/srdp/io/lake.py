@@ -1,13 +1,16 @@
 """Table format settings and the ``LakeCatalog`` interface that the lake variants implement."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
-from datetime import datetime
+from collections.abc import Collection, Sequence
+from contextlib import AbstractContextManager
+from datetime import datetime, timedelta
 from typing import Literal
 
 import duckdb
 from pydantic import BaseModel, Secret
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from srdp.io.storage import S3StorageSettings
 
 LakeFormat = Literal["ducklake", "iceberg"]
 
@@ -44,6 +47,7 @@ class DltS3Access(BaseModel):
     secret: Secret[str]
     endpoint_url: str
     region: str
+    url_style: Literal["path", "vhost"]
 
 
 class DltLakeStorage(BaseModel):
@@ -53,16 +57,64 @@ class DltLakeStorage(BaseModel):
     s3: DltS3Access | None = None
 
 
-class DltLakeTarget(BaseModel):
-    """What a dlt destination needs to write into the lake.
+class DltDuckLakeTarget(BaseModel):
+    """What the dlt destination ``ducklake`` needs to write into the lake.
 
-    ``kind`` names the dlt destination: ``ducklake`` or ``filesystem``.
+    ``attach_statements`` is the SQL that attaches the catalog on each connection that dlt opens.
     """
 
-    kind: Literal["ducklake", "filesystem"]
     catalog_url: Secret[str]
+    attach_statements: list[Secret[str]] = []
     storage: DltLakeStorage
     extension_directory: str | None = None
+
+
+class IcebergLogin(BaseModel):
+    """The OAuth2 client credentials for an Iceberg REST catalog."""
+
+    client_id: str
+    client_secret: Secret[str]
+    token_url: str
+    scope: str
+
+
+class IcebergRestCatalog(BaseModel):
+    """Where an Iceberg REST catalog is, and how to log in to it.
+
+    ``login`` is None for a catalog that asks for no token.
+    ``ca_cert_file`` holds the CAs to trust instead of the public ones.
+    """
+
+    url: str
+    warehouse: str
+    login: IcebergLogin | None
+    ca_cert_file: str | None
+
+
+class DltIcebergTarget(BaseModel):
+    """What the dlt destination ``filesystem`` needs to write Iceberg tables.
+
+    ``bucket_url`` is the root of the warehouse, below which dlt gives each schema a directory.
+    """
+
+    catalog: IcebergRestCatalog
+    bucket_url: str
+    s3: DltS3Access
+
+
+DltLakeTarget = DltDuckLakeTarget | DltIcebergTarget
+
+
+def dlt_s3_access(s3: S3StorageSettings) -> DltS3Access:
+    """Describe the access to the bucket of ``s3`` for dlt."""
+    scheme = "https" if s3.use_ssl else "http"
+    return DltS3Access(
+        key_id=s3.key_id,
+        secret=s3.secret,
+        endpoint_url=f"{scheme}://{s3.endpoint}",
+        region=s3.region,
+        url_style=s3.url_style,
+    )
 
 
 def table_ref(asset_key_path: list[str]) -> str:
@@ -94,6 +146,23 @@ def lineage_namespace(fmt: LakeFormat) -> str:
     return fmt
 
 
+def no_maintenance_message(fmt: LakeFormat) -> str:
+    """Return the text that says that the platform does not maintain tables in ``fmt``."""
+    return f"The platform has no maintenance for {fmt} tables, see 'Limits of Iceberg' in docs/04-architecture.md."
+
+
+class LakeLockedError(RuntimeError):
+    """The file lock of the catalog is held by another session."""
+
+
+class KnownFileError(RuntimeError):
+    """A file that would be deleted as an orphan has a name that the catalog knows."""
+
+
+class ForeignFileError(RuntimeError):
+    """A file that would be deleted as an orphan can belong to another catalog."""
+
+
 class LakeCatalog(ABC):
     """Base class for lake table formats.
 
@@ -110,6 +179,11 @@ class LakeCatalog(ABC):
     @abstractmethod
     def lineage_namespace(self) -> str:
         """The lineage namespace of this format."""
+
+    @property
+    @abstractmethod
+    def has_maintenance(self) -> bool:
+        """Whether the maintenance methods work on this format. Otherwise each raises ``NotImplementedError``."""
 
     @abstractmethod
     def attach(self, conn: duckdb.DuckDBPyConnection, *, writer: bool) -> None:
@@ -163,6 +237,95 @@ class LakeCatalog(ABC):
         """
 
     @abstractmethod
+    def drop_dlt_tables(
+        self, conn: duckdb.DuckDBPyConnection, schema: str, tables: Sequence[str], pipeline_name: str
+    ) -> None:
+        """Drop ``tables`` and what the lake keeps of one dlt pipeline, so its next load starts from the beginning.
+
+        Tables that do not exist are skipped. Other tables and the state of other pipelines in ``schema`` stay.
+
+        Args:
+            conn: A connection with the catalog attached.
+            schema: Schema that the pipeline writes to.
+            tables: Names of the tables that the pipeline wrote.
+            pipeline_name: Name of the pipeline, which is also the name of its dlt schema.
+        """
+
+    @abstractmethod
+    def merge_small_files(self, conn: duckdb.DuckDBPyConnection) -> int:
+        """Merge small data files of each table into larger ones.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+
+        Returns:
+            The number of files that were merged.
+        """
+
+    @abstractmethod
+    def expire_snapshots(self, conn: duckdb.DuckDBPyConnection, older_than: datetime, keep: Collection[int]) -> int:
+        """Expire the snapshots from before ``older_than``. The newest snapshot and ``keep`` stay.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+            older_than: Time zone aware limit.
+            keep: Snapshot ids that stay.
+
+        Returns:
+            The number of expired snapshots.
+        """
+
+    @abstractmethod
+    def file_lock(self, timeout: timedelta) -> AbstractContextManager[None]:
+        """Hold the file lock of the catalog, which file deletions and backups share.
+
+        Args:
+            timeout: How long to wait for the lock.
+
+        Raises:
+            LakeLockedError: If the lock is still held after ``timeout``.
+            psycopg2.OperationalError: If the catalog database cannot be reached,
+                or the session of the lock is lost when the block ends without error.
+        """
+
+    @abstractmethod
+    def delete_old_files(self, conn: duckdb.DuckDBPyConnection, older_than: datetime, lock_timeout: timedelta) -> int:
+        """Delete the files that the catalog scheduled for deletion before ``older_than``, under ``file_lock``.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+            older_than: Time zone aware limit.
+            lock_timeout: How long to wait for the file lock.
+
+        Returns:
+            The number of deleted files.
+
+        Raises:
+            LakeLockedError: If the lock is still held after ``lock_timeout``.
+        """
+
+    @abstractmethod
+    def delete_orphaned_files(
+        self, conn: duckdb.DuckDBPyConnection, older_than: datetime, lock_timeout: timedelta
+    ) -> int:
+        """Delete the files unknown to the catalog that changed before ``older_than``, under ``file_lock``.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+            older_than: Time zone aware limit.
+            lock_timeout: How long to wait for the file lock.
+
+        Returns:
+            The number of deleted files.
+
+        Raises:
+            LakeLockedError: If the lock is still held after ``lock_timeout``.
+            KnownFileError: If a candidate has the name of a file in the catalog. No file is deleted.
+            ForeignFileError: If a candidate is older than the catalog, or the catalog has no creation time.
+                No file is deleted.
+        """
+
+    @abstractmethod
     def dlt_credentials(self) -> DltLakeTarget:
         """Return what a dlt destination needs to write into this lake."""
 
@@ -192,12 +355,13 @@ def get_lake_catalog(settings: LakeSettings) -> LakeCatalog:
         settings: Lake settings with the table format.
 
     Raises:
-        NotImplementedError: Until the catalog of the selected format exists.
+        pydantic.ValidationError: If a setting of the selected format is missing or invalid.
     """
+    # Local imports, because the modules of the formats import this module.
     if settings.format == "iceberg":
-        msg = "LAKE_FORMAT=iceberg needs IcebergCatalog, see #382"
-        raise NotImplementedError(msg)
-    # A local import, because srdp.io.ducklake imports this module.
+        from srdp.io.iceberg import iceberg_catalog_from_env  # noqa: PLC0415
+
+        return iceberg_catalog_from_env()
     from srdp.io.ducklake import ducklake_catalog_from_env  # noqa: PLC0415
 
     return ducklake_catalog_from_env()

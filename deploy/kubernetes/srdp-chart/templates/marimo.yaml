@@ -18,13 +18,14 @@ spec:
       {{- include "srdp.imagePullSecrets" . | nindent 6 }}
       {{- include "srdp.podSecurityContext" . | nindent 6 }}
       initContainers:
-        {{- include "srdp.waitForDucklakeDb" . | nindent 8 }}
-        {{- include "srdp.waitForDucklakeBucket" "srdp-ducklake-s3-reader" | nindent 8 }}
+        {{- include "srdp.waitForLake" . | nindent 8 }}
       containers:
         - name: marimo
           image: {{ include "srdp.image" (list . .Values.marimo.image) }}
           imagePullPolicy: {{ .Values.marimo.image.pullPolicy }}
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.marimo.resources | nindent 12 }}
           ports:
             - containerPort: 8000
           envFrom:
