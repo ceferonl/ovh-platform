@@ -31,14 +31,15 @@ Voor een mkcert-omgeving, zoals de Beelink, geef je het bestand `rootCA.pem` mee
 Het recept stopt met code 2 bij een onbekend profiel, een onbekend target of een `ca`-bestand dat niet bestaat.
 
 Het profiel `integratie` draait na de pytest-run ook het SOAP-geval `valid`.
-Op target `kubernetes` slaat het recept die stap over en schrijft het de regel `NOT RUN: SOAP case valid, the soap-stub is a Compose run only`.
+Op target `kubernetes` slaat het recept die stap over en schrijft het de regel `NOT RUN: SOAP case valid, the recipe of the environment sends it`.
+Het recept van de omgeving stuurt dan zelf het SOAP-bericht, zoals `just azure-testset integratie`.
 
 Op de Beelink draai je het recept via `beelink-run`.
 Het runbook beschrijft dat in de sectie "Testset voor een cloudrun" van `docs/demo/beelink-runbook.md`.
 
 ## Invoer van een cloudrun
 
-Naast het domein leest de set vier instellingen.
+Naast het domein leest de set vijf instellingen.
 
 - `SRDP_PROJECT_ID` is het Zitadel-project-ID.
   Zonder deze variabele leest de set `deploy/docker/.env`.
@@ -48,6 +49,9 @@ Naast het domein leest de set vier instellingen.
   De standaardwaarde is `srdp`.
 - `KUBECONFIG` wijst `kubectl` op target `kubernetes` naar het cluster.
   Zonder deze variabele gebruikt `kubectl` zijn eigen standaardbestand.
+- `SRDP_TESTSET_GATEWAY_URL` is het adres van een gateway zonder publieke host, zoals een lokale port-forward.
+  Zonder deze variabele gebruikt de set `https://gateway.<domein>`.
+  Met deze variabele slaat `test_tls_certificate_valid_integration` zich over.
 
 Op een cloud zet je deze instellingen voor de omgeving van die run.
 De bron staat in `e2e/oeapi.py` en `e2e/targets.py`.
@@ -77,21 +81,26 @@ Die NetworkPolicy laat alleen de privé-Traefik bij de webserver.
 Onder die NetworkPolicy bereikt de set de GraphQL-API niet, dus target `kubernetes` wordt daar niet groen.
 Op Azure draait `just azure-testset` het profiel `lakehouse`.
 De eerste live run was op 24 december 2026 (#401), en daar was de hele set groen.
+Het [draaiboek voor Azure](testrun-azure.md) beschrijft de hele run, ook met het profiel `integratie`.
 De standaardwaarden van regio en groottes staan in `deploy/opentofu/azure/variables.tf`.
 Weigert Azure een regio of een grootte, zet dan `TF_VAR_location`, `TF_VAR_node_vm_size` of `TF_VAR_postgres_sku_name` in het bestand met instellingen.
 
 ## Profiel integratie
 
 Dit profiel draait alle controles van het profiel `lakehouse` en daarnaast de volgende.
+Op Azure draait `just azure-testset integratie` dit profiel.
+Dat recept opent een port-forward naar de gateway en zet `SRDP_TESTSET_GATEWAY_URL`.
+Het profiel op target `kubernetes` is alleen offline getest, en een live run volgt.
 
 | Onderdeel | Controle | Commando | Op een cloud |
 |---|---|---|---|
 | CDC tot gold | `test_step_6_cdc`, `test_cdc_chain_present` | `just testset <domein> integratie` | ja |
 | ODS | `test_ods_matches_gold` | `just testset <domein> integratie` | ja |
-| Kafka-toegang | `test_kafka_access_rules`, gelijk aan `just check-kafka-access` | `just testset <domein> integratie` | Alleen met Compose. Op target `kubernetes` slaat de controle zich over, omdat het Kubernetes-workload van `srdp-gold-event-listener` op #105 wacht. |
-| UC3 door Camel | `test_uc3_delivery_lineage` | `just testset <domein> integratie` | Alleen met Compose. Op target `kubernetes` slaat de controle zich over, omdat de Kubernetes-manifesten van Camel op #105 wachten. |
-| SOAP | geen pytest-test | `just soap-send valid` | Alleen met Compose. De soap-stub is een `compose run` met de testsleutels en de chart heeft geen manifest. |
-| Gateway | `test_gateway_serves_oeapi_v2`, `test_tls_certificate_valid_integration` | `just testset <domein> integratie` | ja |
+| Kafka-toegang | `test_kafka_access_rules`, gelijk aan `just check-kafka-access` | `just testset <domein> integratie` | Alleen met Compose. Op target `kubernetes` slaat de controle zich over, omdat ze met een verkeerd wachtwoord inlogt en deze Kafka alleen mTLS accepteert. Een controle met mTLS staat in #516. |
+| UC3 door Camel | `test_uc3_delivery_lineage` | `just testset <domein> integratie` | ja |
+| SOAP | geen pytest-test | `just soap-send valid` met Compose, `just azure-testset integratie` op Azure | Ja, via het recept van de omgeving. Dat start een Job met de soap-stub en controleert of er een nieuw bericht op `srdp.hr.contract.changed` staat. |
+| Gateway | `test_gateway_serves_oeapi_v2` | `just testset <domein> integratie` | ja |
+| TLS van `gateway` en `portal` | `test_tls_certificate_valid_integration` | `just testset <domein> integratie` | Alleen met een publieke gateway. Met `SRDP_TESTSET_GATEWAY_URL` slaat de controle zich over, en een publieke route volgt in #444. |
 | Monitoring | `test_gateway_metrics_in_prometheus` | `just testset <domein> integratie` | Alleen met Compose. De controle vraagt Prometheus met een curl-container op het netwerk `srdp-monitoring`. Op target `kubernetes` slaat ze zich over. |
 
 ## Demo-video van de run
