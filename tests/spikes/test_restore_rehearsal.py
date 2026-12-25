@@ -155,7 +155,7 @@ def stack() -> Iterator[None]:
         for name in SECRET_NAMES:
             patch.setenv(name, secrets.token_hex(16))
         compose("down", "-v", "--remove-orphans")
-        compose("build", "hr")
+        compose("build", "setup", "hr")
         try:
             compose("up", "-d", "--wait", "db-old", "db-new", "s3")
             yield

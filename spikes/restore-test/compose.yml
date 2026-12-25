@@ -35,7 +35,6 @@ x-lake-env: &lake-env
 x-hr: &hr
   <<: *hardened
   # Built from the checkout, because the probes import the modules of the same commit.
-  image: srdp-restore-rehearsal-hr:dev
   build:
     context: ../..
     dockerfile: projects/hr/Dockerfile
