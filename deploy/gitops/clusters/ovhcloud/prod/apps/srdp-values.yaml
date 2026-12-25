@@ -6,7 +6,7 @@ metadata:
 spec:
   # TODO(#134): prod pins a stable release; there is none yet.
   # TODO(#388): this chart reads the shared S3 Secrets, and this environment no longer makes them. Before padc-up, pin a chart with ducklakeStorage.s3.keySecrets and remove the writer and reader ExternalSecrets.
-  version: "0.1.0-rc.7"
+  version: "0.1.0-rc.9"
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease

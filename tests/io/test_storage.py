@@ -2,7 +2,13 @@ import duckdb
 import pytest
 from pydantic import ValidationError
 
-from srdp.io.storage import LocalStorageBackend, S3StorageBackend, S3StorageSettings, get_storage_backend
+from srdp.io.storage import (
+    IcebergS3Settings,
+    LocalStorageBackend,
+    S3StorageBackend,
+    S3StorageSettings,
+    get_storage_backend,
+)
 
 S3 = {
     "bucket": "lake",
@@ -106,6 +112,47 @@ def test_s3_endpoint_with_a_scheme_is_refused():
         S3StorageSettings(_env_file=None, **{**S3, "endpoint": "https://s3.nl-ams.scw.cloud"})
 
     assert _invalid_fields(exc) == {"endpoint"}
+
+
+def test_iceberg_s3_reads_its_own_environment(monkeypatch):
+    """The Iceberg variant reads ICEBERG_S3_*, also when DUCKLAKE_S3_* is set."""
+    for key, value in S3.items():
+        monkeypatch.setenv(f"DUCKLAKE_S3_{key.upper()}", "ducklake")
+        monkeypatch.setenv(f"ICEBERG_S3_{key.upper()}", value)
+
+    settings = IcebergS3Settings(_env_file=None)
+
+    assert (settings.bucket, settings.prefix) == ("lake", "dev")
+
+
+def test_iceberg_s3_names_all_missing_variables():
+    """An empty environment names each required variable, and no optional one."""
+    with pytest.raises(ValidationError) as exc:
+        IcebergS3Settings(_env_file=None)
+
+    [error] = exc.value.errors()
+    assert error["msg"].endswith(
+        "needs ICEBERG_S3_BUCKET, ICEBERG_S3_ENDPOINT, ICEBERG_S3_URL_STYLE, ICEBERG_S3_REGION, "
+        "ICEBERG_S3_KEY_ID, ICEBERG_S3_SECRET"
+    )
+
+
+def test_iceberg_s3_missing_key_hides_the_secret(monkeypatch):
+    """The error for one missing variable names only that one, and does not echo the secret."""
+    for key, value in S3.items():
+        monkeypatch.setenv(f"ICEBERG_S3_{key.upper()}", value)
+    monkeypatch.setenv("ICEBERG_S3_KEY_ID", "")
+
+    with pytest.raises(ValidationError, match=r"needs ICEBERG_S3_KEY_ID \[") as exc:
+        IcebergS3Settings(_env_file=None)
+
+    assert "reader-secret" not in str(exc.value)
+
+
+def test_iceberg_s3_error_names_its_variable():
+    """The refusal of a scheme names ICEBERG_S3_USE_SSL and not the DuckLake variable."""
+    with pytest.raises(ValidationError, match="with ICEBERG_S3_USE_SSL"):
+        IcebergS3Settings(_env_file=None, **{**S3, "endpoint": "https://s3.nl-ams.scw.cloud"})
 
 
 # S3 backend

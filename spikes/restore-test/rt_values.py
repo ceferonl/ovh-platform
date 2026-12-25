@@ -14,7 +14,7 @@ PLACEHOLDER_DOMAIN = "LOAD_BALANCER_IP.nip.io"
 ACME_EMAIL_FLAG = "--certificatesresolvers.le.acme.email"
 FULL_VALUES = ("values-platform.yaml", "values-hr.yaml", "values-ovhcloud-hr.yaml")
 
-APPS = ("dagster", "marimo", "quarto", "streamlit", "api", "duckdbUi", "marquez")
+APPS = ("dagster", "marimo", "quarto", "streamlit", "api", "duckdbUi", "marquez", "lakekeeper")
 TRAEFIK_OFF = ("zitadel", "zitadel-db", "oauth2-proxy", "setup", "hub", *APPS)
 LAYER_SWITCHES: dict[Layer, dict[str, bool]] = {
     "traefik": dict.fromkeys(TRAEFIK_OFF, False),
@@ -22,6 +22,8 @@ LAYER_SWITCHES: dict[Layer, dict[str, bool]] = {
     "auth": {"zitadel": True, "oauth2-proxy": True} | dict.fromkeys(APPS, False),
     "full": {},
 }
+# Without Lakekeeper the chart refuses the Iceberg format.
+LAKEKEEPER_OFF_ARGS = ("--set", "lake.format=ducklake")
 
 
 class ValuesParams(BaseModel):
@@ -94,6 +96,8 @@ def layer_args(layer: Layer, chart_dir: Path) -> list[str]:
     args = [arg for name in files for arg in ("-f", str(chart_dir / name))]
     for name, enabled in LAYER_SWITCHES[layer].items():
         args += ["--set", f"{name}.enabled={str(enabled).lower()}"]
+    if layer != "full":
+        args += LAKEKEEPER_OFF_ARGS
     return args
 
 

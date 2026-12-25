@@ -20,7 +20,7 @@ from tests.deploy.test_integration_chart import (
 )
 
 from srdp.setup.okms_integration import COPIES
-from srdp.setup.okms_secrets import LAKE_SERVICES
+from srdp.setup.okms_secrets import LAKE_SERVICES, LAKEKEEPER_SECRETS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GITOPS = REPO_ROOT / "deploy" / "gitops"
@@ -289,7 +289,11 @@ def test_externalsecrets_cover_secrets_toml() -> None:
     entries = tomllib.loads(SECRETS_TOML.read_text())["secret"]
     declared = {s["secret"] for s in entries if not s.get("scope")}
     assert {s["secret"] for s in entries} >= DEV_MONITORING_SECRETS
-    expected = declared - NO_PADC_SECRETS - DEV_MONITORING_SECRETS | EXTRA_PADC_SECRETS | set(KAFKA_SECRETS)
+    expected = (
+        declared - LAKEKEEPER_SECRETS - NO_PADC_SECRETS - DEV_MONITORING_SECRETS
+        | EXTRA_PADC_SECRETS
+        | set(KAFKA_SECRETS)
+    )
     assert {d["metadata"]["name"] for d in externalsecrets()} == expected
 
 

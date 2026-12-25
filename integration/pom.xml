@@ -22,6 +22,7 @@
     <camel.version>4.22.3</camel.version>
     <cxf.version>4.2.3</cxf.version>
     <wss4j.version>4.0.1</wss4j.version>
+    <bouncycastle.version>1.87</bouncycastle.version>
     <slf4j.version>2.0.17</slf4j.version>
     <junit.version>5.11.4</junit.version>
     <postgresql.version>42.7.15</postgresql.version>
@@ -54,6 +55,22 @@
         <groupId>org.apache.wss4j</groupId>
         <artifactId>wss4j-ws-security-dom</artifactId>
         <version>${wss4j.version}</version>
+      </dependency>
+      <!-- wss4j brings an older Bouncy Castle with critical CVEs. The three jars must share one version. -->
+      <dependency>
+        <groupId>org.bouncycastle</groupId>
+        <artifactId>bcprov-jdk18on</artifactId>
+        <version>${bouncycastle.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.bouncycastle</groupId>
+        <artifactId>bcpkix-jdk18on</artifactId>
+        <version>${bouncycastle.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.bouncycastle</groupId>
+        <artifactId>bcutil-jdk18on</artifactId>
+        <version>${bouncycastle.version}</version>
       </dependency>
       <dependency>
         <groupId>org.postgresql</groupId>

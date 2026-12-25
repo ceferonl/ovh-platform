@@ -3,6 +3,7 @@
 import ast
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 
@@ -11,6 +12,8 @@ import pytest
 from srdp.setup import plan_guard
 from srdp.setup.plan_guard import (
     DESTROY_MODE,
+    PROTECTED_TYPES,
+    STATE_BUCKET,
     DestroyRule,
     Finding,
     ResourceChange,
@@ -26,6 +29,41 @@ from srdp.setup.plan_guard import (
 BUCKET = "module.storage.ovh_cloud_storage_object_bucket.ducklake"
 PREFIX = "module.storage"
 RETRY = "just padc-apply dev"
+CLUSTER = "module.cluster.ovh_cloud_project_kube.this"
+CLUSTER_TYPE = "ovh_cloud_project_kube"
+RENAME_SECTION = '"Pad C: rename a cloud resource" in docs/06-deployment.md'
+OVHCLOUD_DIR = Path(__file__).resolve().parents[2] / "deploy/opentofu/ovhcloud"
+RESOURCE = re.compile(r'^\s*resource\s+"(\w+)"', re.MULTILINE)
+KIND_WORDS = frozenset(
+    {
+        "kube",
+        "cluster",
+        "database",
+        "network",
+        "vrack",
+        "subnet",
+        "loadbalancer",
+        "iploadbalancing",
+        "storage",
+        "bucket",
+    }
+)
+# Parts and links of a protected object. A plan may replace them.
+CHILD_TYPES = frozenset(
+    {
+        "ovh_cloud_loadbalancer_listener",
+        "ovh_cloud_loadbalancer_pool",
+        "ovh_cloud_loadbalancer_pool_member",
+        "ovh_cloud_project_database_integration",
+        "ovh_cloud_project_database_kafka_acl",
+        "ovh_cloud_project_database_kafka_topic",
+        "ovh_cloud_project_database_postgresql_user",
+        "ovh_cloud_project_database_user",
+        "ovh_cloud_project_kube_iprestrictions",
+        "ovh_cloud_project_kube_nodepool",
+        "ovh_vrack_cloudproject",
+    }
+)
 
 
 def _change(
@@ -155,6 +193,15 @@ def test_state_bucket_message(*, tainted: bool, expected: str) -> None:
     assert "again." not in message
 
 
+@pytest.mark.parametrize("reason", ["replace_because_tainted", None], ids=["tainted", "not-tainted"])
+def test_state_bucket_delete_advice(reason: str | None) -> None:
+    """A delete of the state bucket gives no rename advice and names no destroy recipe."""
+    change = _change(STATE_BUCKET, ["delete"], reason, resource_type="ovh_cloud_storage_object_bucket")
+    message = format_stop(find_false_recreates(frozenset(), [change], ""), RETRY)
+    assert RENAME_SECTION not in message
+    assert "destroy recipe" not in message
+
+
 def test_main_exit_codes(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Findings give 1 and the message, none give 0, a bad plan gives 2, a bad call gives 2."""
     state = tmp_path / "state"
@@ -249,3 +296,105 @@ def test_guard_source_is_stdlib_py311() -> None:
             assert node.level == 0
             roots.add((node.module or "").split(".")[0])
     assert roots <= set(sys.stdlib_module_names)
+
+
+@pytest.mark.parametrize("actions", [["delete"], ["delete", "create"], ["create", "delete"]])
+@pytest.mark.parametrize(
+    "resource_type",
+    [
+        "ovh_cloud_project_kube",
+        "ovh_cloud_project_database",
+        "ovh_cloud_project_database_database",
+        "ovh_cloud_network_private_vrack",
+        "ovh_cloud_network_private_vrack_subnet",
+        "ovh_cloud_loadbalancer",
+        "ovh_cloud_storage_object_bucket",
+    ],
+)
+def test_protected_type_delete_stops(resource_type: str, actions: list[str]) -> None:
+    """A delete or replace of a protected type gives a finding, without a prefix and with an empty state."""
+    address = f"module.x.{resource_type}.this"
+    (finding,) = find_false_recreates(frozenset(), [_change(address, actions, resource_type=resource_type)], "")
+    assert finding == Finding(address, tuple(actions), tainted=False, protected=True)
+
+
+@pytest.mark.parametrize("actions", [["update"], ["no-op"], ["create"], ["forget"]])
+def test_protected_type_without_delete_passes(actions: list[str]) -> None:
+    """A rename in place, a no-op, a first create and a forget of a cluster pass."""
+    change = _change(CLUSTER, actions, resource_type=CLUSTER_TYPE)
+    assert find_false_recreates(frozenset(), [change], "") == []
+
+
+def test_mesh_router_replace_passes() -> None:
+    """A plan that replaces only the mesh router and its cloud_init gives no finding."""
+    router = "module.mesh_router[0]."
+    changes = [
+        _change(f"{router}terraform_data.cloud_init", ["delete", "create"], resource_type="terraform_data"),
+        _change(f"{router}ovh_cloud_instance.this", ["delete", "create"], resource_type="ovh_cloud_instance"),
+        _change(CLUSTER, ["no-op"], resource_type=CLUSTER_TYPE),
+    ]
+    assert find_false_recreates(frozenset(c["address"] for c in changes), changes, PREFIX) == []
+
+
+def test_protected_message_names_section() -> None:
+    """The message names the address, the actions and the section with the separate steps."""
+    message = format_stop([Finding(CLUSTER, ("delete", "create"), tainted=False, protected=True)], RETRY)
+    assert f"{CLUSTER} (delete/create)" in message
+    assert RENAME_SECTION in message
+    assert "#261" not in message
+    assert "again." not in message
+
+
+def test_protected_tainted_message() -> None:
+    """A tainted cluster points to the taint recovery and to the separate steps."""
+    message = format_stop([Finding(CLUSTER, ("delete", "create"), tainted=True, protected=True)], RETRY)
+    assert "Recover tainted DuckLake storage" in message
+    assert RENAME_SECTION in message
+
+
+def test_mixed_message_holds_both_advices() -> None:
+    """A false create next to a replaced cluster gives both addresses and both advices."""
+    findings = [
+        Finding(BUCKET, ("create",), tainted=False),
+        Finding(CLUSTER, ("delete", "create"), tainted=False, protected=True),
+    ]
+    message = format_stop(findings, RETRY)
+    assert BUCKET in message
+    assert CLUSTER in message
+    assert "#261" in message
+    assert RENAME_SECTION in message
+
+
+def _unlisted_types(root: Path) -> set[str]:
+    """Return the resource types under root of a protected kind that no list holds."""
+    types = {
+        resource_type
+        for path in root.rglob("*.tf")
+        if ".terraform" not in path.parts
+        for resource_type in RESOURCE.findall(path.read_text())
+        if KIND_WORDS.intersection(resource_type.split("_"))
+    }
+    return types - PROTECTED_TYPES - CHILD_TYPES
+
+
+def test_ovhcloud_types_are_listed() -> None:
+    """Each OVHcloud resource type of a protected kind is in PROTECTED_TYPES or is a known child."""
+    assert any(OVHCLOUD_DIR.rglob("*.tf"))
+    assert _unlisted_types(OVHCLOUD_DIR) == set()
+
+
+def test_unlisted_type_is_found(tmp_path: Path) -> None:
+    """The scan reads nested roots, reports a new bucket type and skips the provider cache."""
+    root = tmp_path / "new/envs/dev"
+    (root / ".terraform").mkdir(parents=True)
+    (root / "main.tf").write_text(
+        'resource "ovh_cloud_project_storage" "x" {}\nresource "ovh_cloud_project_kube" "y" {}\n'
+    )
+    (root / ".terraform/main.tf").write_text('resource "ovh_other_bucket" "x" {}\n')
+    assert _unlisted_types(tmp_path) == {"ovh_cloud_project_storage"}
+
+
+def test_rename_section_exists() -> None:
+    """The section that the guard names is a heading in the deployment guide."""
+    guide = Path(__file__).resolve().parents[2] / "docs/06-deployment.md"
+    assert "## Pad C: rename a cloud resource" in guide.read_text().splitlines()

@@ -52,6 +52,7 @@ Use `*.srdp.localhost` for local domains, because `.localhost` resolves to loopb
 
 One Postgres instance serves the `zitadel`, `dagster`, `marquez` and `ducklake` databases, as a container in Compose and the Bitnami subchart (`zitadel-db`) in Kubernetes.
 The `srdp-setup` service (Compose) or Job (Kubernetes) creates every database and role from `srdp.toml` `[setup]` or `values.yaml` `setup.databases`, and resets each role's password to the configured value on every deploy.
+With Iceberg on, `srdp-setup` also creates the databases `lakekeeper` and `openfga`.
 Never delete the Postgres volume or PVC to fix a password mismatch, because that destroys all data.
 Rerun the deploy instead, as `docs/07-troubleshooting.md` describes.
 
@@ -62,6 +63,14 @@ The DuckLake catalog has two roles, with the Secrets `srdp-ducklake-pg-writer` (
 Never give an app the writer Secret or the `srdp-postgres` Secret, because the reader role can only read the catalog.
 DuckLake on S3 (`ducklakeStorage.backend: s3`) adds `srdp-ducklake-s3-writer` for Dagster and `srdp-ducklake-s3-reader` for the apps.
 Never give an app the writer Secret, because a SQL console runs with the full authority of its S3 key.
+Iceberg (`lake.format: iceberg`) adds these Secrets:
+
+- `srdp-lakekeeper` and `srdp-openfga` hold the passwords and keys of the two servers.
+- `srdp-lakekeeper-admin` holds the administrator account. Give it only to `lakekeeper-init`.
+- `srdp-lakekeeper-writer` and `srdp-iceberg-s3-writer` hold the account and the S3 key for Dagster.
+- `srdp-lakekeeper-reader` and `srdp-iceberg-s3-reader` hold the account and the S3 key for the apps.
+
+Never give an app `srdp-lakekeeper-writer` or `srdp-iceberg-s3-writer`, because an app must only read the lake.
 In kind, `just local-secrets` generates them once, from the list in `deploy/secrets.toml`.
 Elsewhere, the operator creates them by hand or from its own secret manager.
 Path C uses one Secret per service, `srdp-ducklake-s3-<service>`.

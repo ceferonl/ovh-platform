@@ -12,7 +12,7 @@ from srdp.openmetadata.sensor import (
     BatchSummary,
     batch_body,
     check_batch_summary,
-    ducklake_datasets_only,
+    filter_namespace,
     make_openmetadata_sensor,
     push_run_events,
 )
@@ -105,7 +105,7 @@ def test_openmetadata_drops_ods_dataset():
         outputs=[OutputDataset(namespace="postgres://postgres:5432", name="ods.public.hr_employee")],
     )
 
-    (kept,) = ducklake_datasets_only([event], "ducklake")
+    (kept,) = filter_namespace([event], "ducklake")
 
     assert [o.namespace for o in kept.outputs] == []
     assert {i.namespace for i in kept.inputs} == {"ducklake"}

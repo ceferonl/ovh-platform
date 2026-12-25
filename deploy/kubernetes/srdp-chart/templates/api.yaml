@@ -1,5 +1,4 @@
 {{- if .Values.api.enabled }}
-{{- $s3Secret := include "srdp.ducklakeKeySecret" (dict "root" . "app" "api") }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,8 +22,7 @@ spec:
         {{- index .Values "oauth2-proxy" "hostAliases" | toYaml | nindent 8 }}
       {{- end }}
       initContainers:
-        {{- include "srdp.waitForDucklakeDb" . | nindent 8 }}
-        {{- include "srdp.waitForDucklakeBucket" (dict "root" . "secret" $s3Secret) | nindent 8 }}
+        {{- include "srdp.waitForLake" (dict "root" . "app" "api") | nindent 8 }}
       containers:
         - name: api
           image: {{ include "srdp.image" (list . .Values.api.image) }}
@@ -37,7 +35,7 @@ spec:
           envFrom:
             {{- include "srdp.ducklakeEnvFrom" . | nindent 12 }}
           env:
-            {{- include "srdp.ducklakeEnv" (dict "root" . "secret" $s3Secret) | nindent 12 }}
+            {{- include "srdp.ducklakeEnv" (dict "root" . "app" "api") | nindent 12 }}
             - name: DAGSTER_GRAPHQL_URL
               value: "http://{{ .Release.Name }}-dagster-webserver{{ if and .Values.api.dagsterReadOnlyWebserver .Values.dagster.dagsterWebserver.enableReadOnly }}-read-only{{ end }}.{{ .Release.Namespace }}.svc.cluster.local:80/graphql"
             - name: DAGSTER_REPOSITORY_LOCATION

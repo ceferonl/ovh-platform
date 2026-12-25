@@ -1,5 +1,4 @@
 {{- if .Values.streamlit.enabled }}
-{{- $s3Secret := include "srdp.ducklakeKeySecret" (dict "root" . "app" "streamlit") }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -19,8 +18,7 @@ spec:
       {{- include "srdp.imagePullSecrets" . | nindent 6 }}
       {{- include "srdp.podSecurityContext" . | nindent 6 }}
       initContainers:
-        {{- include "srdp.waitForDucklakeDb" . | nindent 8 }}
-        {{- include "srdp.waitForDucklakeBucket" (dict "root" . "secret" $s3Secret) | nindent 8 }}
+        {{- include "srdp.waitForLake" (dict "root" . "app" "streamlit") | nindent 8 }}
       containers:
         - name: streamlit
           image: {{ include "srdp.image" (list . .Values.streamlit.image) }}
@@ -33,7 +31,7 @@ spec:
           envFrom:
             {{- include "srdp.ducklakeEnvFrom" . | nindent 12 }}
           env:
-            {{- include "srdp.ducklakeEnv" (dict "root" . "secret" $s3Secret) | nindent 12 }}
+            {{- include "srdp.ducklakeEnv" (dict "root" . "app" "streamlit") | nindent 12 }}
           {{- include "srdp.ducklakeVolumeMounts" . | nindent 10 }}
       {{- include "srdp.ducklakeVolumes" . | nindent 6 }}
 ---
