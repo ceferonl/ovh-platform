@@ -22,14 +22,14 @@ from change_plan import (
     read_comments,
     read_pull_request,
     reconciled_at,
+    scene_after_cut,
 )
-from install_plan import cut_scene
 from platform_plan import PlatformCheckError
 from recording_plan import SEGMENT_TAIL_SECONDS, RecordingMeta
 from subtitles import MAX_CUE_SECONDS, MAX_LINE_CHARS, MAX_LINES, cue_seconds, hold_seconds, wrap_cue
 
 CUT_SCENES = ("plan", "applied", "merged", "revision")
-FILMED = [cut_scene(scene, 3 * 3600) if scene.key in CUT_SCENES else scene for scene in CHANGE_SCENES]
+FILMED = [scene_after_cut(scene, 3 * 3600) if scene.key in CUT_SCENES else scene for scene in CHANGE_SCENES]
 COMMIT = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
 OTHER = "ffffffff4e5f60718293a4b5c6d7e8f901234567"
 ADDRESS = "10.0.0.1"
@@ -280,10 +280,32 @@ def test_command_before_the_answer_counts() -> None:
     assert apply_command(comments, apply_answer(comments)).id == 101
 
 
+@pytest.mark.parametrize(
+    ("command", "found"),
+    [
+        ("atlantis apply", True),
+        (f"atlantis apply -d {DIR}\r\n", True),
+        ("atlantis apply -d deploy/opentofu/ovhcloud/lakehouse/envs/stage", False),
+        (f"atlantis apply -d {DIR}-old", False),
+        ("atlantis apply is de volgende stap", False),
+    ],
+    ids=["bare", "dev", "stage", "longer", "sentence"],
+)
+def test_command_is_for_dev(command: str, found: bool) -> None:  # noqa: FBT001
+    """Only the bare command and the one for the directory of dev count."""
+    comments = read_comments(_comments(("a", command), (BOT, APPLY)))
+
+    if found:
+        assert apply_command(comments, apply_answer(comments)).id == 100
+    else:
+        with pytest.raises(PlatformCheckError, match="no comment with only atlantis apply"):
+            apply_command(comments, apply_answer(comments))
+
+
 def test_answer_without_command_is_refused() -> None:
     comments = read_comments(_comments((BOT, APPLY)))
 
-    with pytest.raises(PlatformCheckError, match="no comment with"):
+    with pytest.raises(PlatformCheckError, match="no comment with only atlantis apply"):
         apply_command(comments, apply_answer(comments))
 
 

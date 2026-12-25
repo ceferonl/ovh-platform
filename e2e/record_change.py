@@ -34,9 +34,9 @@ from change_plan import (
     read_comments,
     read_pull_request,
     reconciled_at,
+    scene_after_cut,
 )
 from film import FilmSegment
-from install_plan import cut_scene
 from platform_plan import PlatformCheckError
 from pydantic import Field
 from record import SCREEN_TIMEOUT_MS
@@ -134,7 +134,7 @@ class ChangeFilm:
         number = self._number("plan")
         pull = self._pull_request(number)
         answer = plan_answer(self._comments(number))
-        scene = cut_scene(SCENES["plan"], cut_seconds(pull.created_at, answer.comment.created_at))
+        scene = scene_after_cut(SCENES["plan"], cut_seconds(pull.created_at, answer.comment.created_at))
         files = f"{pull.html_url}/files"
         sync = ADDED_LINE.format(text=f'sync_interval = "{NEW_SYNC_INTERVAL}"')
         release = ADDED_LINE.format(text=f"interval: {NEW_RELEASE_INTERVAL}")
@@ -172,7 +172,7 @@ class ChangeFilm:
                 *film_scene(stage, SCENES["command"], [lambda: show_part(stage, asked)], f"command: {APPLY_COMMAND}"),
                 *film_scene(
                     stage,
-                    cut_scene(SCENES["applied"], seconds),
+                    scene_after_cut(SCENES["applied"], seconds),
                     [lambda: show_part(stage, answered)],
                     f"applied: {answer.line}",
                 ),
@@ -187,7 +187,7 @@ class ChangeFilm:
         pull = self._pull_request(number)
         merge = merge_of(pull)
         applied = apply_answer(self._comments(number)).comment.created_at
-        scene = cut_scene(SCENES["merged"], cut_seconds(applied, merge.at))
+        scene = scene_after_cut(SCENES["merged"], cut_seconds(applied, merge.at))
 
         def film(studio: Studio) -> list[FilmSegment]:
             stage = _guest(studio)
@@ -200,7 +200,7 @@ class ChangeFilm:
         """Check that dev runs the merge commit, and return the film of it, the new interval and the closing page."""
         merge = merge_of(self._pull_request(self._number("after")))
         kustomization = self._kubectl(KUSTOMIZATION)
-        scene = cut_scene(SCENES["revision"], cut_seconds(merge.at, reconciled_at(kustomization, merge.commit)))
+        scene = scene_after_cut(SCENES["revision"], cut_seconds(merge.at, reconciled_at(kustomization, merge.commit)))
         applied = flux_table(kustomization, NEW_SYNC_INTERVAL)
         release = flux_table(self._kubectl(RELEASE), NEW_RELEASE_INTERVAL)
 

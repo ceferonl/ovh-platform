@@ -189,11 +189,11 @@ def test_before_refuses_a_changed_cluster() -> None:
 def test_cut_uses_the_clock_of_the_platform(
     camera: FakeCamera, studio: Studio, stage: str, segment: str, cut: str
 ) -> None:
-    """The length runs from the previous step to this one, by the times of GitHub and Flux."""
+    """The first subtitle after the cut gives the time since the previous step, by the times of GitHub and Flux."""
     segments = getattr(_film(FakePlatform()), stage)()(studio)
 
     texts = {filmed.path.stem: filmed.texts for filmed in segments}
-    assert texts[segment][-1] == cut
+    assert texts[segment][0] == cut
     assert sum("geknipt" in text for filmed in segments for text in filmed.texts) == 1
 
 

@@ -9,6 +9,7 @@ from install_plan import READY, Condition, parse_answer, text_table
 from platform_plan import PlatformCheckError, PlatformScene
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 from recording_plan import RecordingMeta, local_page, title_page
+from stage_film import cut_text
 
 STAGES = ("before", "plan", "apply", "merge", "after")
 CHANGE_LIMIT_SECONDS = 180
@@ -24,6 +25,7 @@ SYNC_FILE = f"{PROJECT_DIR}/main.tf"
 RELEASE_FILE = "deploy/gitops/clusters/ovhcloud/dev/apps/external-dns-values.yaml"
 ATLANTIS_LOGIN = "platform-atlantis-nonprod[bot]"
 APPLY_COMMAND = "atlantis apply"
+DEV_APPLY_COMMANDS = (APPLY_COMMAND, f"{APPLY_COMMAND} -d {PROJECT_DIR}")
 PLAN = "plan"
 APPLY = "apply"
 PLAN_LINE = "Plan: 0 to add, 2 to change, 0 to destroy."
@@ -391,16 +393,21 @@ def apply_command(comments: Sequence[Comment], answer: Answer) -> Comment:
         answer: The answer of Atlantis.
 
     Returns:
-        The last comment before the answer that starts with the command.
+        The last comment before the answer that holds only the command, for dev or without a directory.
 
     Raises:
         PlatformCheckError: There is no such comment.
     """
     for comment in reversed(comments):
-        if comment.created_at <= answer.comment.created_at and comment.body.startswith(APPLY_COMMAND):
+        if comment.created_at <= answer.comment.created_at and comment.body.strip() in DEV_APPLY_COMMANDS:
             return comment
-    msg = f"the pull request has no comment with {APPLY_COMMAND} before the answer"
+    msg = f"the pull request has no comment with only {APPLY_COMMAND} for dev before the answer"
     raise PlatformCheckError(msg)
+
+
+def scene_after_cut(scene: PlatformScene, seconds: float) -> PlatformScene:
+    """Return the scene with a first subtitle that names the length of the cut before it."""
+    return scene.model_copy(update={"texts": (cut_text(seconds), *scene.texts)})
 
 
 def cut_seconds(start: datetime, end: datetime) -> float:

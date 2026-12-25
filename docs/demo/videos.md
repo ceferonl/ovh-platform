@@ -359,14 +359,16 @@ Een `retake` van `after` kan niet meer na een volgende merge naar `main`, want d
 
 ### Controles per scène
 
-Elke stap controleert GitHub en het cluster voordat de browser start.
+Elke stap doet een deel van de controles voordat de browser start.
+`before` leest dan alleen het cluster, `plan` en `merge` lezen alleen GitHub, en `apply` en `after` lezen beide.
+De toegevoegde regels, de getoonde comments en het label `Merged` controleert de stap daarna op de pagina zelf.
 
 | Scène | Controle |
 |---|---|
 | Oude intervallen | `flux2-sync` staat op `2m` en `external-dns-ingress` op `30m`, en beide zijn `Ready`. |
 | Wijziging | Het eerste bestand heeft één toegevoegde regel met `sync_interval = "1m"`, en het tweede heeft er twee met `interval: 10m`. |
 | Plan | Het nieuwste antwoord van Atlantis op een plan gaat alleen over de map van dev, bevat geen fout en noemt 0, 2 en 0. |
-| Apply | Het nieuwste antwoord op een apply gaat alleen over de map van dev, bevat geen fout en meldt `apply of dev finished` of `Apply complete!`. Vóór dat antwoord staat een comment met `atlantis apply`. |
+| Apply | Het nieuwste antwoord op een apply gaat alleen over de map van dev, bevat geen fout en meldt `apply of dev finished` of `Apply complete!`. Vóór dat antwoord staat een comment met alleen `atlantis apply`, zonder map of met `-d` en de map van dev. |
 | Nieuw interval | `flux2-sync` staat op `1m` en is `Ready`. |
 | Merge | De pull request is gemerged, en GitHub toont het label `Merged`. |
 | Merge-commit | Kustomization `apps` staat op de merge-commit en op `1m`, en is `Ready`. |
@@ -395,6 +397,7 @@ Geen controle toetst de volgende uitspraken uit het beeld en de ondertitels.
 - Beide onderdelen voor webadressen krijgen elke 10 minuten een controle.
   De opname leest na de merge alleen `external-dns-ingress`.
 - De pull request wijzigt verder niets.
+- Het plan hoort bij de nieuwste commit van de pull request.
 
 ### Wat afwijkt van de echte pagina's
 
@@ -403,6 +406,8 @@ Geen controle toetst de volgende uitspraken uit het beeld en de ondertitels.
 - De scènes met een commando tonen een nagemaakte terminalpagina.
   De tabel bevat alleen de naam, het interval, de status en de eerste 8 tekens van de revisie.
 - Het wachten tussen de stappen is geknipt, en de ondertitels noemen de echte duur.
+- De scènes met het commando en met `Merged` tonen de openbare GitHub-naam van wie het commando geeft en merget.
+  De scan zoekt niet naar namen.
 
 ### Bekende beperkingen
 
@@ -429,6 +434,8 @@ Zet beide intervallen terug, ook als de opname is mislukt.
 | OVHcloud dev, chart `0.1.0-rc.7` | `df6d5361` | 2026-12-25 | 121,6 s | `video-3-pr-tot-platform.webm` en `.srt` |
 
 De video toont pull request [#500](https://github.com/ceferonl/polder/pull/500).
+De volgorde van de ondertitels bij de vier knippen is na de opname gecorrigeerd in het `.srt`-bestand en in `ondertitels.md`.
+De beelden zijn ongewijzigd.
 
 ![Begin, midden en einde van video 3](images/video-3.jpg)
 
