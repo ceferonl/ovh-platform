@@ -60,7 +60,7 @@ CHART = "deploy/kubernetes/srdp-chart"
 BUDGET_TARGET = "-target=azurerm_consumption_budget_resource_group.test"
 EXTERNALSECRETS_APPLY = "kubectl apply -f deploy/kubernetes/azure/externalsecrets.yaml"
 NODE_GROUP_MAX_CHECKS = 10
-AZURE_RECIPES = ("_azure-tofu", "azure-up", "azure-down", "azure-testset")
+AZURE_RECIPES = ("_azure-tofu", "azure-up", "azure-integration-up", "azure-down", "azure-testset")
 AMBIENT_PREFIXES = ("ARM_", "TF_VAR_", "OVH_", "AZURE_")
 AMBIENT_NAMES = ("KUBECONFIG", "SSL_CERT_FILE", "SRDP_PROJECT_ID", "DEMO_CLIENTS_FILE")
 
@@ -95,6 +95,7 @@ def write_stubs(stub_dir: Path) -> None:
         'echo "tofu $*" >> "$STUB_LOG"\n'
         'echo "tofu-env OVH_CLIENT_ID=${OVH_CLIENT_ID-unset}" >> "$STUB_LOG"\n'
         'case "$1" in -chdir=*) shift ;; esac\n'
+        'echo "tofu-switch $1 TF_VAR_integration_enabled=${TF_VAR_integration_enabled-unset}" >> "$STUB_LOG"\n'
         'case "$1" in\n'
         '  init) echo "Initializing the backend..." ;;\n'
         '  output) if [ -f "$STUB_OUTPUTS/$3" ]; then cat "$STUB_OUTPUTS/$3"; else echo "no output $3" >&2; exit 1; fi ;;\n'
@@ -597,11 +598,11 @@ def test_azure_recipes_echo_no_secret() -> None:
 
 
 def test_azure_recipes_are_listed() -> None:
-    """Just --summary lists azure-up, azure-down and azure-testset, and hides _azure-tofu."""
+    """Just --summary lists the public Azure recipes and hides _azure-tofu."""
     assert JUST is not None
     # Fixed argv, no shell: every argument comes from this test module.
     summary = subprocess.run(  # noqa: S603
         [JUST, "--justfile", str(JUSTFILE), "--summary"], capture_output=True, text=True, check=True
     ).stdout.split()
-    assert {"azure-up", "azure-down", "azure-testset"} <= set(summary)
+    assert {"azure-up", "azure-integration-up", "azure-down", "azure-testset"} <= set(summary)
     assert "_azure-tofu" not in summary
