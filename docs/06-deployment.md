@@ -1157,14 +1157,20 @@ The server and client certificates are valid for one year.
 `just padd-apply dev` renews them only in the last 30 days.
 Nothing renews them automatically.
 The [alerts of dev](#alerts) watch the expiry dates ([#535](https://github.com/ceferonl/polder/issues/535)).
-
-When the alert `GatewayCertificateExpiresSoon` fires, do the steps below.
-The alert gives the certificate in its label `cn`.
-The server certificate has the name `gateway-edge.internal`, and the client certificate has the name `srdp-traefik`.
+The alerts need a chart newer than `0.1.0-rc.12`.
 
 When the alert `GatewayCertificateMetricMissing` fires, Prometheus has no expiry date of that certificate.
 Check `up{job="gateway-edge"}` for the server certificate.
 Check `up{job="traefik"}` for the client certificate.
+The expected value is `1`.
+If the value is not `1`, or there is no result, repair the scrape.
+[Check each target](#check-each-target) lists the expected series of each job.
+If `up{job="traefik"}` is `1`, check `tls.secretName` of the IngressRoute `integration-gateway` in namespace `srdp`.
+Then check that its Secret `integration-gateway-client` exists in that namespace.
+
+When the alert `GatewayCertificateExpiresSoon` fires, do the steps below.
+The alert gives the certificate in its label `cn`.
+The server certificate has the name `gateway-edge.internal`, and the client certificate has the name `srdp-traefik`.
 
 1. Run `just padd-apply dev` in the last 30 days.
 2. Refresh the two ExternalSecrets.
@@ -2227,6 +2233,10 @@ They watch the certificates of the [public entry of the gateway](#public-entry-o
 |:---|:---|
 | `GatewayCertificateExpiresSoon` | The server or client certificate expires within 30 days, for 15 minutes. |
 | `GatewayCertificateMetricMissing` | Prometheus has no expiry date of one of these certificates, for one hour. |
+
+`just padd-down dev` removes the integration cluster.
+About one hour later, `GatewayCertificateMetricMissing` fires.
+This alert is expected.
 
 Nobody gets an e-mail or a message, because no Alertmanager runs.
 The panel `Firing alerts` of the platform dashboard on `/grafana` shows the alerts.
