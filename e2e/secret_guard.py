@@ -13,6 +13,8 @@ from pydantic import BaseModel, Field
 
 MIN_KNOWN_LENGTH = 8
 ALLOWED_HOST_PREFIXES = ("dagster", "duckdb", "marquez")
+# Grafana has no host of its own. It serves under this path of the base domain.
+GRAFANA_SEGMENT = "grafana"
 ALLOWED_MEDIA_TAGS = frozenset({"encoder", "duration"})
 SECRET_KEY_PATTERN = re.compile(r"PASSWORD|SECRET|TOKEN|MASTERKEY|_KEY$|PAT$")
 QUERY_PARAMETERS = ("code", "state", "token", "access_token", "id_token")
@@ -278,11 +280,12 @@ def check_navigation(url: str, domain: str) -> None:
     segments = [unquote(segment) for segment in parts.path.split("/") if segment]
     where = f"{parts.hostname or '?'}/{segments[0] if segments else ''}"
     allowed_hosts = {f"{prefix}.{domain}" for prefix in ALLOWED_HOST_PREFIXES}
+    on_grafana = parts.hostname == domain and segments[:1] == [GRAFANA_SEGMENT]
     query_keys = {key.lower() for key, _ in _url_pairs(parts)}
     reason = None
     if parts.username is not None or parts.password is not None:
         reason = "userinfo in URL"
-    elif parts.scheme != "https" or parts.hostname not in allowed_hosts:
+    elif parts.scheme != "https" or not (parts.hostname in allowed_hosts or on_grafana):
         reason = "host not allowed"
     elif segments and segments[0].lower() == "oauth2":
         reason = "oauth2 path"
