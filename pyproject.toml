@@ -162,7 +162,7 @@ fixable = ["ALL"]
 convention = "google"
 
 [tool.ruff.lint.isort]
-known-first-party = ["srdp", "api", "etl", "hr_model", "seed", "stack", "oeapi", "cloudrun", "targets", "test_demo"]
+known-first-party = ["srdp", "api", "etl", "hr_model", "seed", "stack", "oeapi", "cloudrun", "targets", "test_demo", "test_cloudrun", "kafka_access"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
