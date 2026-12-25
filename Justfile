@@ -84,7 +84,7 @@ kind-load-images: kind-up
 	docker build -t {{project_registry}}/srdp-platform-setup:dev -f deploy/docker/srdp-setup.Dockerfile .
 	docker build -t {{platform_registry}}/dagster-webserver:dev -f deploy/docker/dagster-webserver.Dockerfile .
 	docker build -t {{platform_registry}}/duckdb-ui:dev --build-arg DUCKDB_EXTENSIONS="${DUCKDB_EXTENSIONS:-}" -f services/duckdb-ui/Dockerfile .
-	docker build -t {{platform_registry}}/hub:dev services/hub
+	docker build -t {{project_registry}}/platform-hub:dev -f services/hub/Dockerfile .
 	docker build -t {{registry}}/marimo:dev -f projects/cbs-example/notebooks/Dockerfile .
 	docker build -t {{registry}}/cbs-example:dev -f projects/cbs-example/Dockerfile .
 	docker build -t {{registry}}/srdp-api:dev -f projects/cbs-example/api/Dockerfile .
@@ -93,7 +93,7 @@ kind-load-images: kind-up
 		{{project_registry}}/srdp-platform-setup:dev \
 		{{platform_registry}}/dagster-webserver:dev \
 		{{platform_registry}}/duckdb-ui:dev \
-		{{platform_registry}}/hub:dev \
+		{{project_registry}}/platform-hub:dev \
 		{{registry}}/marimo:dev \
 		{{registry}}/cbs-example:dev \
 		{{registry}}/srdp-api:dev \

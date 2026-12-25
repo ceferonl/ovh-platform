@@ -965,22 +965,34 @@ services:
       - marquez
 
   # ---------------------------------------------
-  # Hub — static landing page linking the other services
+  # Hub — start page with links to the other services
   # ---------------------------------------------
   # Gated behind SSO like every other service, so who's landing on it is known too.
-  # Plain nginx + static HTML, deliberately, no generator, no toolchain, nothing to
-  # crash (Quarto's toolchain-heavy image is exactly why it's disabled by default).
+  # The page shows the components that HUB_COMPONENTS__* and HUB_PROFILES turn on.
+  # A Compose file names only the components that it adds itself.
   hub:
     <<: *hardened
+    # The released upstream image is nginx, which needs the two nginx mounts to start.
     tmpfs:
       - /tmp
       - /var/cache/nginx:uid=65532,gid=65532
       - /run/nginx:uid=65532,gid=65532
     image: ${SRDP_PLATFORM_REGISTRY:-ghcr.io/srdp-hub}/hub:${SRDP_VERSION:-dev}
     build:
-      context: ../../services/hub
-      dockerfile: Dockerfile
+      context: ../../
+      dockerfile: services/hub/Dockerfile
     container_name: srdp-hub
+    environment:
+      HUB_NAME: "${PLATFORM_NAME:-Dataplatform}"
+      HUB_DOMAIN: "${SRDP_DOMAIN:?set it in srdp.toml, use just docker-up}"
+      HUB_PROFILES: "${COMPOSE_PROFILES:-}"
+      HUB_COMPONENTS__DAGSTER: "true"
+      HUB_COMPONENTS__MARIMO: "true"
+      HUB_COMPONENTS__STREAMLIT: "true"
+      HUB_COMPONENTS__API: "true"
+      HUB_COMPONENTS__DUCKDB: "true"
+      HUB_COMPONENTS__MARQUEZ: "true"
+      HUB_COMPONENTS__ZITADEL: "true"
     networks:
       - app
 
