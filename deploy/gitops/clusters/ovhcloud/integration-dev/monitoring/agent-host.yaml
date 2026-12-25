@@ -15,3 +15,12 @@
       items:
         - key: password
           path: write/password
+# The password of the gateway metrics, as /etc/prometheus/gravitee/node-password.
+- op: add
+  path: /spec/template/spec/volumes/0/projected/sources/-
+  value:
+    secret:
+      name: gravitee-node
+      items:
+        - key: node-password
+          path: gravitee/node-password
