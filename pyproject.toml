@@ -88,7 +88,7 @@ dev = [
 # The extras that the project tests import, so a bare `uv run pytest` works. The group
 # is part of dev, because `uv sync --no-dev` in the images skips only the dev group.
 projects = [
-    "srdp[api,dbt,ducklake,platform,openlineage]",
+    "srdp[api,backup,dbt,ducklake,platform,openlineage]",
 ]
 lint = [
     "ruff>=0.15.0",

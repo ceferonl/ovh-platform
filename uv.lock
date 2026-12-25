@@ -3074,7 +3074,7 @@ dev = [
     { name = "pytest-xdist" },
     { name = "pyyaml" },
     { name = "ruff" },
-    { name = "srdp", extra = ["api", "dbt", "ducklake", "openlineage", "platform"] },
+    { name = "srdp", extra = ["api", "backup", "dbt", "ducklake", "openlineage", "platform"] },
     { name = "streamlit" },
     { name = "ty" },
     { name = "uv-secure" },
@@ -3088,7 +3088,7 @@ marimo = [
     { name = "marimo" },
 ]
 projects = [
-    { name = "srdp", extra = ["api", "dbt", "ducklake", "openlineage", "platform"] },
+    { name = "srdp", extra = ["api", "backup", "dbt", "ducklake", "openlineage", "platform"] },
 ]
 recording = [
     { name = "playwright" },
@@ -3153,7 +3153,7 @@ dev = [
     { name = "pytest-xdist", specifier = ">=3.8.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruff", specifier = ">=0.15.0" },
-    { name = "srdp", extras = ["api", "dbt", "ducklake", "platform", "openlineage"] },
+    { name = "srdp", extras = ["api", "backup", "dbt", "ducklake", "platform", "openlineage"] },
     { name = "streamlit", specifier = ">=1.50.0" },
     { name = "ty", specifier = ">=0.0.15" },
     { name = "uv-secure", specifier = ">=0.15.4" },
@@ -3164,7 +3164,7 @@ lint = [
     { name = "ty", specifier = ">=0.0.15" },
 ]
 marimo = [{ name = "marimo", specifier = ">=0.13" }]
-projects = [{ name = "srdp", extras = ["api", "dbt", "ducklake", "platform", "openlineage"] }]
+projects = [{ name = "srdp", extras = ["api", "backup", "dbt", "ducklake", "platform", "openlineage"] }]
 recording = [{ name = "playwright", specifier = ">=1.59" }]
 security = [{ name = "uv-secure", specifier = ">=0.15.4" }]
 streamlit = [{ name = "streamlit", specifier = ">=1.50.0" }]
