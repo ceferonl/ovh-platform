@@ -24,6 +24,7 @@ Garage step's secrets come in as SETUP_GARAGE__* env vars, see setup-job.yaml.
 {{- end }}
 {{- if and .Values.monitoring.enabled .Values.monitoring.postgresExporter.enabled }}
 {{- $_ := set $setup "monitoring_role" "monitoring" }}
+{{- $_ := set $setup "monitoring_pg_monitor" .Values.monitoring.postgresExporter.pgMonitor }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap

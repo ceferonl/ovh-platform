@@ -12,6 +12,15 @@ spec:
     monitoring:
       enabled: true
       retention: 7d
+      # On dev, Alloy and Grafana use more than 80% of the memory limit of the chart.
+      alloy:
+        resources:
+          limits:
+            memory: 256Mi
+      grafana:
+        resources:
+          limits:
+            memory: 512Mi
       prometheus:
         remoteWriteReceiver: true
       # OVHcloud does not let avnadmin give pg_monitor to the role monitoring (#564).
