@@ -59,7 +59,7 @@ def _env(monkeypatch: pytest.MonkeyPatch, ducklake_tables: list[tuple[str, str]]
         SourceColumn(schema_name=schema, table_name=table, column_name="id", data_type="integer")
         for schema, table in (ducklake_tables if ducklake_tables is not None else _all_ducklake_tables())
     ]
-    monkeypatch.setattr(openmetadata_check, "ducklake_columns", lambda _catalog: columns)
+    monkeypatch.setattr(openmetadata_check, "lake_columns", lambda _catalog: columns)
 
 
 def _all_ducklake_tables() -> list[tuple[str, str]]:

@@ -29,7 +29,7 @@ from srdp.openmetadata.setup import (
     _add_lineage,
     _register_services,
     _source_columns,
-    ducklake_columns,
+    lake_columns,
     missing_tables,
     open_lineage_settings,
     source_edges,
@@ -125,7 +125,7 @@ def main() -> int:
     try:
         settings = IngestSettings()
         client = OpenMetadataClient(settings.openmetadata_url, settings.om_bot_token.get_secret_value())
-        ducklake = ducklake_columns(get_lake_catalog(LakeSettings()))
+        ducklake = lake_columns(get_lake_catalog(LakeSettings()))
         source = _source_columns(HR_CATALOG, SourceSettings().dsn)
         missing = ingest(client, ducklake, source, OUT_DIR, uuid.uuid4().hex)
     except (OSError, OpenMetadataError, psycopg2.Error, duckdb.Error):
