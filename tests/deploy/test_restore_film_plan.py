@@ -112,7 +112,7 @@ def test_unusable_answer_is_refused(answer: dict[str, object]) -> None:
 
 
 def test_run_query_asks_for_the_chain() -> None:
-    assert 'pipelineName: "hr_chain_job", statuses: [SUCCESS]}, limit: 1' in plan.RUN_QUERY
+    assert 'pipelineName: "chain_job", statuses: [SUCCESS]}, limit: 1' in plan.RUN_QUERY
     assert "repositoryOrigin { repositoryLocationName }" in plan.RUN_QUERY
 
 
