@@ -145,7 +145,7 @@ RUN_SUCCEEDED = f'text="{RUN_SUCCESS_TEXT}" >> visible=true'
 LINEAGE_PATH = "/lineage/dataset/ducklake/ducklake.gold.hr_employee?depth=3"
 DELIVERY_LINEAGE_PATH = "/lineage/job/srdp/uc3%2Fhr_csv_delivery?depth=1&isCompact=true"
 UPLOAD_FOLDER = 'text="/upload/hr" >> visible=true'
-PANEL_PATH = "/grafana/d/api-gateway?viewPanel=panel-{number}&from=now-30m&to=now&kiosk"
+PANEL_PATH = "/grafana/d/api-gateway?viewPanel=panel-{number}&from=now-15m&to=now&kiosk"
 PANEL_GRAPH = '[data-testid="data-testid Panel header {title}"] canvas'
 
 

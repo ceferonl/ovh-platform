@@ -105,7 +105,7 @@ FULL_SCENES: tuple[PlatformScene, ...] = (
     PlatformScene(
         key="ML-2",
         texts=(
-            "Grafana houdt de leveringen bij. De piek is de mislukte levering.",
+            "Grafana houdt de leveringen bij. De groene piek is de mislukte levering.",
             "Deze grafiek telt de berichten die apart staan. De teller ging van 0 naar 1.",
         ),
     ),

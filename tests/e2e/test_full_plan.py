@@ -212,6 +212,18 @@ def test_panels_are_on_the_dashboard() -> None:
     assert all(titles[panel.number] == panel.title for panel in PANELS)
 
 
+def test_filmed_legends_hide_the_client_id() -> None:
+    """The id of the UC3 service account is `uc3-camel`, so a legend with that name stops the recording."""
+    dashboard = json.loads(DASHBOARD.read_text(encoding="utf-8"))
+    filmed = {panel.number for panel in PANELS}
+    legends = [
+        target["legendFormat"] for panel in dashboard["panels"] if panel["id"] in filmed for target in panel["targets"]
+    ]
+
+    assert len(legends) == len(PANELS)
+    assert not [legend for legend in legends if "uc3-camel" in legend]
+
+
 @pytest.mark.parametrize("peak", ["1", "1.05"])
 def test_panel_with_one_failure_passes(peak: str) -> None:
     """The line starts at 0, rises to one failure and may fall again."""
