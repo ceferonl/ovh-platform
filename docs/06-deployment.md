@@ -1217,11 +1217,21 @@ The second pass reads the nodes of the cluster and saves a plan of the rest.
 Both passes apply a saved plan that the recipe checks first.
 The recipe stops when the plan creates an object that is already in the state.
 It also stops when the plan deletes anything in `module.storage`, as part of a replace too.
+Each recipe with the plan guard also stops when the plan deletes or replaces a protected object.
+The protected types are cluster, database, network, subnet, load balancer and bucket.
+`PROTECTED_TYPES` in `src/srdp/setup/plan_guard.py` is the list.
 In a new environment the state holds no objects, so the first create goes on.
 The recipes `just padd-apply <env>` and `just padc-hub-apply` also apply a saved plan.
-They stop only when the plan creates an object that is already in the state.
-They have no protected prefix, so a plan that deletes an object does not stop them.
+They have no protected prefix.
+So a deletion of another type, such as an S3 key, does not stop them.
 For `just padc-hub-apply`, run `just padc-hub-plan` first.
+
+To remove protected objects on purpose, use the destroy recipe of the stack:
+
+- `just padc-down <env>`
+- `just padd-down <env>`
+- `just padd-kafka-down <env>`
+- `just ops-lb-down <env>`
 
 **Recover tainted DuckLake storage.**
 The first create of the bucket can fail while a new S3 user propagates.
@@ -1232,6 +1242,12 @@ Do these steps. They are not tested live.
 2. If the bucket exists, run `just _padc-tofu <env> APPLY untaint <address>` with the address from the message.
 3. If the bucket does not exist, run `just _padc-tofu <env> APPLY state rm <address>`.
 4. Run `just padc-apply <env>` again.
+
+The same steps apply to another tainted protected object, such as a cluster.
+In steps 2 and 3, use the `tofu` recipe of its stack, such as `just _padd-tofu` for pad D.
+In step 4, use the apply recipe of that stack.
+If an object exists but is broken, first delete it in the OVHcloud console.
+Then do steps 3 and 4.
 
 In a new environment `just padc-plan <env>` fails until the cluster exists, with `Invalid for_each argument`.
 Run `just padc-up <env>` or `just padc-apply <env>` for the first build.
@@ -1254,8 +1270,13 @@ A full plan can show any object as deleted and created again, such as the bucket
 The OVHcloud API sometimes answers 404 for an object that exists, and the provider then removes the object from its state (#261).
 An apply of such a plan tries to create the object again.
 So `just padc-apply <env>`, `just padd-apply <env>`, `just padc-up <env>`, `just padc-hub-apply`, `just padc-access <env>`, `just padc-bootstrap <env>` and `just prod-bootstrap` stop with an error that names the object.
-An Atlantis apply (`padc-tofu`) stops too, and `padc-run` reports `padc-run: the plan of <env> creates an object that is already in the state, or deletes protected storage (#261).`
-Run the recipe again, because the next plan usually has no such change.
+An Atlantis apply (`padc-tofu`) stops too, and `padc-run` reports this message:
+
+```text
+padc-run: the plan of <env> creates an object that is already in the state, or deletes or replaces a protected object (#261, #483). To see the addresses, run just _padc-tofu <env> PLAN plan -input=false on your own machine. See "Recover a falsely deleted object" and "Pad C: rename a cloud resource" in docs/06-deployment.md.
+```
+
+For a false 404, run the recipe again, because the next plan usually has no such change.
 For Atlantis, comment `atlantis plan` and then `atlantis apply`.
 Never run `tofu apply` without the recipe.
 
