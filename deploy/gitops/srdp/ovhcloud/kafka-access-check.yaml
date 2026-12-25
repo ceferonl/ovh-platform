@@ -1,0 +1,8 @@
+# The managed Kafka has ACLs on topics only, so it accepts every consumer group. Only the Job of the access check reads this.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-access-check
+  namespace: srdp
+data:
+  skip-foreign-group-check: "true"
