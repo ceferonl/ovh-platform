@@ -50,4 +50,5 @@ spec:
                   runbook: docs/06-deployment.md#renew-the-certificates
       # OVHcloud does not let avnadmin give pg_monitor to the role monitoring (#564).
       postgresExporter:
-        enabled: false
+        enabled: true
+        pgMonitor: false

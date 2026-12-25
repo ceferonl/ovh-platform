@@ -2163,7 +2163,7 @@ The operator part runs in the namespace `monitoring` and reads the nodes.
 | Part | Source | Cluster |
 |:---|:---|:---|
 | Prometheus, Loki, Alloy and Grafana | the chart, with `monitoring.enabled` | dev |
-| `monitoring-postgres-exporter` | the chart, with `monitoring.postgresExporter.enabled` | none |
+| `monitoring-postgres-exporter` | the chart, with `monitoring.postgresExporter.enabled` | dev |
 | `monitoring-agent`, a Prometheus in agent mode | `deploy/gitops/monitoring/base` | dev and `integration-dev` |
 | `node-exporter`, one pod on each node | `deploy/gitops/monitoring/base` | dev and `integration-dev` |
 
@@ -2215,9 +2215,8 @@ The role cannot connect to a database of the platform.
 `srdp-setup` does not remove a membership that already exists.
 This setup is measured with PostgreSQL 18.7 in a container and not yet on dev.
 
-Chart `0.1.0-rc.13`, which dev pins, has the value `pgMonitor`.
-Dev keeps the exporter off until it sets this value to `false`.
-Dev therefore has no `postgres` target, and the panel "Postgres connections" is empty there ([#564](https://github.com/ceferonl/polder/issues/564)).
+Dev turns on the exporter with `pgMonitor` on `false` ([#564](https://github.com/ceferonl/polder/issues/564)).
+The measurement on dev follows after the merge, in the same issue.
 
 ### Storage and retention
 
@@ -2235,7 +2234,7 @@ On 2026-12-25, both volumes were `Bound`.
 | `prometheus` | Prometheus | itself |
 | `traefik` | Prometheus | `srdp-traefik-metrics:9100` |
 | `zitadel` | Prometheus | `srdp-zitadel:8080`, path `/debug/metrics` |
-| `postgres` | Prometheus | `monitoring-postgres-exporter:9187`, only with the exporter on, so not on dev |
+| `postgres` | Prometheus | `monitoring-postgres-exporter:9187`, only with the exporter on |
 | `monitoring-agent` | each agent | itself |
 | `node` | each agent | `node-exporter` on each node, port 9100 |
 | `kubelet` | each agent | the kubelet of each node, port 10250 |
@@ -2402,7 +2401,7 @@ Each series in a result must have the value 1.
 | `up{job="prometheus"}` | one |
 | `up{job="traefik"}` | one |
 | `up{job="zitadel"}` | one |
-| `up{job="postgres"}` | none on dev, because the exporter is off |
+| `up{job="postgres"}` | one, and `pg_up` must also be 1 |
 | `up{job="monitoring-agent"}` | one for each cluster |
 | `up{job="node"}` | one for each node of both clusters |
 | `up{job="kubelet"}` | one for each node of both clusters |
@@ -2445,7 +2444,6 @@ The table lists the panels without data.
 
 | Dashboard | Panel | Reason |
 |:---|:---|:---|
-| `SRDP: platform and host` | "Postgres connections" | The exporter is off, so there is no `postgres` target ([#564](https://github.com/ceferonl/polder/issues/564)). |
 | `Pad D: API gateway` | The three API panels, after [#567](https://github.com/ceferonl/polder/issues/567) | Flux applies the new labels at once, but the dashboard comes from the chart. The panels show data again when the chart pin of dev has a release with the new dashboard. |
 | `Pad D: API gateway` | The three UC3 panels | While [Kafka](#kafka-on-dev) is off, there is no `uc3-camel` target. |
 
