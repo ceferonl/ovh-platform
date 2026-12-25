@@ -300,6 +300,32 @@ def test_cost_not_hidden(tmp_path: Path, value: str | None) -> None:
     assert "hidden" not in result.stdout
 
 
+def settle_env(tmp_path: Path, broker: str) -> dict[str, str]:
+    """Return an environment whose API reports a finished upgrade to 4.3, and whose broker supports this version."""
+    env = stub_curl(
+        tmp_path,
+        'cat >/dev/null 2>&1 || true\ncase "$*" in *oauth2*) echo \'{"access_token":"t"}\';; '
+        '*/node) echo \'["a","b","c"]\';; *) echo \'{"version":"4.3","status":"READY"}\';; esac',
+    )
+    docker = tmp_path / "bin" / "docker"
+    docker.write_text(f'#!/bin/sh\nprintf "Feature: metadata.version\\tSupportedMaxVersion: {broker}\\tEpoch: 1\\n"\n')
+    docker.chmod(0o755)
+    files = tmp_path / ".config/platform/kafka-spike"
+    files.mkdir(parents=True, exist_ok=True)
+    (files / "spike.env").write_text("KAFKA_SPIKE_KAFKA_ID='abc'\n")
+    return {**env, "KAFKA_SPIKE_SETTLE_POLLS": "1"}
+
+
+@pytest.mark.parametrize(("broker", "code"), [("4.3-IV0", 0), ("4.2-IV1", 1)], ids=["new-broker", "old-broker"])
+def test_settle_asks_the_broker(tmp_path: Path, broker: str, code: int) -> None:
+    """An API that reports READY on the new version is not enough while a broker runs the old one."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    result = run_just("kafka-spike-settle", "4.3", env=settle_env(tmp_path, broker))
+    assert result.returncode == code, result.stderr
+    assert ("settled on 4.3" in result.stdout.splitlines()) == (code == 0)
+
+
 @pytest.mark.parametrize("value", ["1", None], ids=["set", "unset"])
 def test_bg_passes_hide_cost(tmp_path: Path, value: str | None) -> None:
     """kafka-spike-bg gives the unit KAFKA_SPIKE_HIDE_COST when it is set, and leaves it out when it is not."""
