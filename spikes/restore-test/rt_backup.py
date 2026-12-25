@@ -9,9 +9,10 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import NamedTuple
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, SecretStr
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 from rt_cluster import (
     BACKUP,
+    LOGIN_FILES,
     NAMESPACE,
     PLATFORM,
     Context,
@@ -22,6 +23,7 @@ from rt_cluster import (
     kubectl_once,
     lake_settings,
     poll,
+    read_secrets,
     read_tofu,
     record_cluster,
     save,
@@ -29,7 +31,6 @@ from rt_cluster import (
 )
 from rt_dump import DumpError, is_complete, lake_path, pick_dump, require_data_path
 from rt_lake import Route, Store, copy_objects, wait_for_key
-from rt_login import VIEWER_FILE
 from rt_ovh import Watch
 from rt_platform import (
     HR_EXEC,
@@ -45,7 +46,7 @@ from rt_platform import (
     take_stand,
     wait_idle,
 )
-from rt_secrets import SECRETS_FILE, SavedSecret, dump_saved, names_to_save, require_complete, values_of
+from rt_secrets import SECRETS_FILE, dump_saved, require_complete
 from rt_shell import ShellError
 from rt_state import Command, Phase, RunState, is_first_loss, require, write_private
 from rt_values import LAKE_PREFIX
@@ -55,8 +56,6 @@ logger = logging.getLogger(__name__)
 T1_FILE = "stand-t1.json"
 T2_FILE = "stand-t2.json"
 INSTIGATORS_FILE = "instigators.json"
-ACCOUNTS_FILE = "zitadel-service-accounts-kind.secrets"
-LOGIN_FILES = (ACCOUNTS_FILE, VIEWER_FILE)
 DUMP_FILE = "dump.pgdump"
 DUMP_FOLDER = "dump/"
 LAKE_FOLDER = "lake/"
@@ -414,33 +413,16 @@ def _back_up_lake(ctx: Context, stores: _Stores) -> None:
     logger.info("The backup bucket holds %d objects of the lake, %d bytes.", len(copied), sum(copied.values()))
 
 
-class _Metadata(_Answer):
-    name: str
-
-
-class _LiveSecret(_Answer):
-    metadata: _Metadata
-    type: str
-    data: dict[str, SecretStr] = {}
-
-
 def _save_secrets(ctx: Context) -> None:
     """Save the Secrets that a restore needs in the state directory, and mask their values.
 
     Raises:
         SecretsError: A Secret that the restore needs is missing or not complete.
     """
-    listed = names_to_save((ctx.repo_root / "deploy" / "secrets.toml").read_text(encoding="utf-8"))
-    answers = [
-        kubectl(ctx, "get", "secret", name, "-n", NAMESPACE, "--ignore-not-found", "-o", "json") for name in listed
-    ]
-    live = [_LiveSecret.model_validate_json(text) for text in answers if text.strip()]
-    saved = [SavedSecret(name=item.metadata.name, type=item.type, data=item.data) for item in live]
-    ctx.shell.hide(*values_of(saved))
+    saved = read_secrets(ctx)
     require_complete(saved)
     write_private(ctx.state_dir / SECRETS_FILE, dump_saved(saved))
-    absent = sorted(set(listed) - {item.name for item in saved})
-    logger.info("Saved %d Secrets. The cluster does not have: %s.", len(saved), ", ".join(absent) or "none")
+    logger.info("Saved %d Secrets.", len(saved))
 
 
 def _copy_platform(ctx: Context, stores: _Stores) -> None:

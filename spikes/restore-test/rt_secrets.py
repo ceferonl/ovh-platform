@@ -32,6 +32,7 @@ class SavedSecret(BaseModel):
 
 class _Entry(BaseModel):
     secret: str
+    scope: str = ""
 
 
 class _SecretsFile(BaseModel):
@@ -49,10 +50,10 @@ def names_to_save(secrets_toml: str) -> tuple[str, ...]:
         secrets_toml: The content of `deploy/secrets.toml`.
 
     Returns:
-        The names in the file without the S3 Secrets, followed by the Zitadel Secrets.
+        The names of the rows without a scope and without the S3 Secrets, followed by the Zitadel Secrets.
     """
     entries = _SecretsFile.model_validate(tomllib.loads(secrets_toml)).secret
-    listed = dict.fromkeys(entry.secret for entry in entries if entry.secret not in S3_SECRETS)
+    listed = dict.fromkeys(item.secret for item in entries if not item.scope and item.secret not in S3_SECRETS)
     return (*listed, *ZITADEL_SECRETS)
 
 

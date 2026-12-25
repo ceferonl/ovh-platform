@@ -6,7 +6,6 @@ from collections.abc import Callable
 from functools import partial
 
 from rt_backup import (
-    ACCOUNTS_FILE,
     DATA_PATH_QUERY,
     LAKE_FOLDER,
     SOURCE_FOLDER,
@@ -17,6 +16,7 @@ from rt_backup import (
     wait_for_nightly,
 )
 from rt_cluster import (
+    ACCOUNTS_FILE,
     NAMESPACE,
     PLATFORM,
     Context,
@@ -63,6 +63,7 @@ from rt_phases import (
     install,
     prepare_chart,
     s3_secrets,
+    save_dev_networks,
     set_accounts,
     set_dns,
     wait_https,
@@ -211,6 +212,8 @@ def _restore_databases(ctx: Context, backup: Store) -> None:
 
 def _build(ctx: Context, mode: Mode) -> str:
     """Build an empty environment and put the Secrets, the lake and the databases back."""
+    # Dev can have a new network since `up`.
+    save_dev_networks(ctx)
     backup = require_backup(ctx)
     build_cluster(ctx)
     stamp(ctx, "restore_cluster")

@@ -13,7 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, TypeAdapter
 
-from srdp.orchestration.check import REPOSITORY_NAME, post_graphql
+from srdp.orchestration.check import REPOSITORY_NAME, OrchestrationCheckError, post_graphql
 
 logger = logging.getLogger("probe_dagster")
 
@@ -267,6 +267,8 @@ def switch_all(items: Sequence[Instigator], status: Status) -> None:
             _switch(item, status)
         except ProbeError as err:
             failures.append(str(err))
+        except (OrchestrationCheckError, OSError) as err:
+            failures.append(f"{item.kind} {item.name} of {item.location}: {err}")
     if failures:
         raise ProbeError("; ".join(failures))
 

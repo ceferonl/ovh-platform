@@ -14,9 +14,10 @@ import httpx
 import rt_lake
 import rt_ovh
 from pydantic import BaseModel, ConfigDict, JsonValue, SecretStr, TypeAdapter, ValidationError
+from rt_login import VIEWER_FILE
 from rt_ovh import OvhError, Region, Watch
-from rt_secrets import SECRETS_FILE, load_saved, values_of
-from rt_shell import Call, Settings, Shell, ShellError
+from rt_secrets import SECRETS_FILE, SavedSecret, load_saved, names_to_save, values_of
+from rt_shell import Call, Settings, Shell, ShellError, read_secret_values
 from rt_state import RunState, StateStore, write_private
 
 from srdp.setup.padc_lake import LakeSettings
@@ -30,6 +31,8 @@ STATE_KEY = "srdp-hhs/restore-test.tfstate"
 KUBECONFIG_FILE = "kubeconfig.yaml"
 BEFORE_FILE = "before.json"
 DEV_NETWORKS_FILE = "dev-networks.json"
+ACCOUNTS_FILE = "zitadel-service-accounts-kind.secrets"
+LOGIN_FILES = (ACCOUNTS_FILE, VIEWER_FILE)
 CLUSTER_ADDRESS = "ovh_cloud_project_kube.srdp"
 CLUSTER_TYPE = "ovh_cloud_project_kube"
 BUCKET_TYPE = "ovh_cloud_storage_object_bucket"
@@ -107,12 +110,15 @@ class Context(BaseModel):
 
 
 def hide_known(ctx: Context) -> None:
-    """Mask every setting, every known load balancer address and every saved Secret in the log."""
+    """Mask every setting, every known load balancer address, every saved Secret and the logins in the log."""
     values = [value.get_secret_value() for _, value in ctx.settings if isinstance(value, SecretStr)]
     ctx.shell.hide(*values, *ctx.store.load().lb_ips)
     path = ctx.state_dir / SECRETS_FILE
     if path.exists():
         ctx.shell.hide(*values_of(load_saved(path.read_text(encoding="utf-8"))))
+    for login in (ctx.state_dir / name for name in LOGIN_FILES):
+        if login.exists():
+            ctx.shell.hide(*read_secret_values(login))
 
 
 def save(ctx: Context, **changes: object) -> RunState:
@@ -459,6 +465,30 @@ def kubectl(ctx: Context, *args: str, stdin: bytes | None = None, stdout_path: P
     return redial(ctx, lambda: kubectl_once(ctx, *args, stdin=stdin, stdout_path=stdout_path))
 
 
+class _SecretName(_Shown):
+    name: str
+
+
+class _LiveSecret(_Shown):
+    metadata: _SecretName
+    type: str
+    data: dict[str, SecretStr] = {}
+
+
+def read_secrets(ctx: Context) -> list[SavedSecret]:
+    """Return the Secrets in the cluster that a restore needs, and mask their values in the log."""
+    listed = names_to_save((ctx.repo_root / "deploy" / "secrets.toml").read_text(encoding="utf-8"))
+    answers = [
+        kubectl(ctx, "get", "secret", name, "-n", NAMESPACE, "--ignore-not-found", "-o", "json") for name in listed
+    ]
+    live = [_LiveSecret.model_validate_json(text) for text in answers if text.strip()]
+    found = [SavedSecret(name=item.metadata.name, type=item.type, data=item.data) for item in live]
+    ctx.shell.hide(*values_of(found))
+    absent = sorted(set(listed) - {item.name for item in found})
+    logger.info("Read %d Secrets. Not in the cluster: %s.", len(found), ", ".join(absent) or "none")
+    return found
+
+
 def save_volumes(ctx: Context) -> None:
     """Add the volume of every PersistentVolume to the state."""
     volumes = _VolumeList.model_validate_json(kubectl(ctx, "get", "pv", "-o", "json"))
@@ -497,16 +527,17 @@ class _OwnCluster(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str
+    region: str
     kubeconfig: SecretStr
 
 
 def _own_cluster(state: TofuState) -> _OwnCluster | None:
     """Return the cluster in a tofu state, also one whose creation did not finish."""
     for item in state.resources:
-        cluster_id = item.values.get("id")
-        if item.type == CLUSTER_TYPE and isinstance(cluster_id, str) and cluster_id:
-            text = item.values.get("kubeconfig")
-            return _OwnCluster(id=cluster_id, kubeconfig=SecretStr(text if isinstance(text, str) else ""))
+        values = {key: value for key, value in item.values.items() if isinstance(value, str)}
+        if item.type == CLUSTER_TYPE and values.get("id"):
+            text = SecretStr(values.get("kubeconfig", ""))
+            return _OwnCluster(id=values["id"], region=values.get("region", ""), kubeconfig=text)
     return None
 
 
@@ -532,13 +563,17 @@ def record_cluster(ctx: Context, state: TofuState) -> str:
         The cluster ID, or an empty text without a cluster.
 
     Raises:
-        OvhError: The cluster existed before the run.
+        OvhError: The cluster is in another region, or existed before the run.
     """
     path = kubeconfig(ctx)
     cluster = _own_cluster(state)
     if cluster is None:
         path.unlink(missing_ok=True)
         return ""
+    # An unfinished cluster can have no region in the state, and `down` must be able to remove it.
+    if cluster.region not in {"", KUBE_REGION}:
+        msg = f"refuse: cluster {cluster.id} is in {cluster.region}, not in {KUBE_REGION}"
+        raise OvhError(msg)
     before = load_before(ctx)
     if before and cluster.id in before.clusters:
         msg = f"refuse: cluster {cluster.id} existed before this run"
@@ -868,15 +903,16 @@ def _unknown_balancers(ctx: Context) -> list[str]:
 def destroy_cluster(ctx: Context) -> None:
     """Destroy the cluster and the data bucket of the run, with everything that MKS leaves behind.
 
+    The cluster comes from the own state key `STATE_KEY`.
+    `record_cluster` refuses one in another region, and one that is in the snapshot from before the run.
+
     Raises:
-        OvhError: The cluster is not of this run, or a half created one cannot be deleted; tofu destroys nothing then.
+        OvhError: The cluster is refused, or a half created one cannot be deleted; tofu destroys nothing then.
         ShellError: The tofu state or the volumes cannot be read; nothing is destroyed then.
         StepError: Both destroy attempts failed, or the region stays in use.
     """
     cluster_id = record_cluster(ctx, read_tofu(ctx, PLATFORM))
-    if cluster_id:
-        rt_ovh.require_test_cluster(cluster_id, ctx.store.load())
-    else:
+    if not cluster_id:
         _delete_half_cluster(ctx)
     reachable = bool(cluster_id) and _api_answers(ctx)
     if reachable:

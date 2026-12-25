@@ -43,6 +43,7 @@ from rt_cluster import (
     load_before,
     poll,
     read_region,
+    read_secrets,
     read_tofu,
     record_cluster,
     record_lb_ip,
@@ -59,6 +60,8 @@ from rt_state import Command, Phase, domain, new_run_id, require, write_private
 logger = logging.getLogger(__name__)
 
 VERSION = re.compile(r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?")
+# The images of these releases hold the module names from before #467, which the recipes no longer use.
+OLD_MODULES = re.compile(r"0\.1\.0-rc\.[1-7]")
 PROGRAMS = ("tofu", "kubectl", "helm", "dig", "just", "uv", "jq", "curl")
 CLIENT_FILE = "ovhcloud-restore-test.secrets"
 RELEASE = "srdp"
@@ -131,16 +134,27 @@ def _dns_api(ctx: Context) -> rt_ovh.Api:
 
 
 def _begin(ctx: Context, version: str) -> None:
-    """Check the phase, the version and the programs, and save the run ID and the phase."""
+    """Check the phase, the version, the programs and the chart, and save the run ID and the phase.
+
+    Raises:
+        PhaseError: The phase does not allow `up`.
+        ShellError: The registry does not have the chart version, or cannot be read.
+        StepError: The version cannot be used, or a program is missing.
+    """
     state = ctx.store.load()
     require(Command.UP, state)
     if not VERSION.fullmatch(version):
-        msg = f"the chart version must look like 0.1.0-rc.7, not {version!r}"
+        msg = f"the chart version must look like X.Y.Z or X.Y.Z-rc.N, not {version!r}"
+        raise StepError(msg)
+    if OLD_MODULES.fullmatch(version):
+        msg = f"chart {version} holds the module names from before #467, use a newer version"
         raise StepError(msg)
     missing = [name for name in PROGRAMS if ctx.effects.which(name) is None]
     if missing:
         msg = f"programs not found: {', '.join(missing)}"
         raise StepError(msg)
+    show = ("helm", "show", "chart", rt_values.chart_ref(_srdp_toml(ctx)), "--version", version)
+    ctx.shell.run(Call(argv=show, hold_lock=True))
     run_id = state.run_id or new_run_id(ctx.effects.now())
     save(ctx, phase=Phase.UP_STARTED, run_id=run_id, version=version)
     stamp(ctx, "up_started")
@@ -175,7 +189,7 @@ def _refuse_busy_project(ctx: Context, before: rt_ovh.Snapshot, now: rt_ovh.Snap
         raise OvhError(msg)
 
 
-def _save_dev_networks(ctx: Context) -> None:
+def save_dev_networks(ctx: Context) -> None:
     """Save the private networks of the dev project for the VLAN check."""
     api = ctx.effects.connect(ctx.settings.dev_plan_id, ctx.settings.dev_plan_secret)
     networks = rt_ovh.read_networks(api, ctx.settings.dev_project.get_secret_value())
@@ -204,7 +218,7 @@ def check_start(ctx: Context) -> None:
     if foreign:
         msg = f"refuse: zone {rt_ovh.DNS_ZONE} holds other records: {', '.join(foreign)}"
         raise OvhError(msg)
-    _save_dev_networks(ctx)
+    save_dev_networks(ctx)
     # Last, because this file says that the project was free when the run began.
     write_private(ctx.state_dir / BEFORE_FILE, before.model_dump_json(indent=2))
 
@@ -295,7 +309,10 @@ def _local_secrets(ctx: Context, *args: str) -> None:
 
 
 def create_secrets(ctx: Context) -> None:
-    """Create the namespace and every Secret that the platform needs, and keep generated values that exist."""
+    """Create the namespace and every Secret that the platform needs, and mask their values in the log.
+
+    Generated values that exist stay.
+    """
     create_namespace(ctx)
     apply_secrets(ctx, s3_secrets(read_tofu(ctx, PLATFORM)))
     _local_secrets(ctx, "kind", NAMESPACE)
@@ -304,6 +321,7 @@ def create_secrets(ctx: Context) -> None:
         password = "".join(secrets.choice(letters) for _ in range(PASSWORD_LENGTH))
         ctx.shell.hide(password)
         apply_secrets(ctx, [_opaque("srdp-postgres", {"replication-password": password})])
+    read_secrets(ctx)
 
 
 def _srdp_toml(ctx: Context) -> str:
@@ -507,6 +525,8 @@ def _fill_and_check(ctx: Context) -> None:
     for url in (f"https://api.{name}/persons", f"https://dagster.{name}/"):
         wait_https(ctx, url)
     ensure_viewer(ctx)
+    # The login files are new.
+    hide_known(ctx)
     run_chain(ctx)
     check_oeapi(ctx)
     check_login(ctx)

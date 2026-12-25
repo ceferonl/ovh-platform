@@ -3,6 +3,7 @@
 
 import base64
 import json
+import logging
 import os
 import re
 import shlex
@@ -14,6 +15,8 @@ from typing import BinaryIO
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+logger = logging.getLogger(__name__)
+
 MASK = "***"
 AMBIENT_PREFIXES = ("OVH_", "AWS_", "TF_VAR_")
 AMBIENT_NAMES = frozenset({"KUBECONFIG"})
@@ -24,6 +27,7 @@ _GROUPS = f"(?:{_GROUP}(?::{_GROUP}){{0,6}})?"
 # Eight groups, or fewer with a double colon, so a time and a MAC address do not match.
 IPV6 = re.compile(f"(?<![0-9A-Za-z])(?:(?:{_GROUP}:){{7}}{_GROUP}|{_GROUPS}::{_GROUPS})(?![0-9A-Za-z])")
 ASSIGNMENT = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+SECRET_KEY = re.compile("PASSWORD|SECRET")
 
 
 class Settings(BaseModel):
@@ -90,6 +94,10 @@ class _SettingsFile:
             raise ShellError(msg)
         return SecretStr(words[0])
 
+    def secrets(self) -> set[str]:
+        """Return the values of the keys that name a password or a secret, as they are in the file."""
+        return {value for key, value in self._raw.items() if SECRET_KEY.search(key)}
+
 
 def _read_settings_file(path: Path) -> _SettingsFile:
     """Return the assignments of a file.
@@ -104,6 +112,15 @@ def _read_settings_file(path: Path) -> _SettingsFile:
         raise ShellError(msg) from err
     raw = {match[1]: match[2].strip() for line in content.splitlines() if (match := ASSIGNMENT.match(line))}
     return _SettingsFile(path.name, raw)
+
+
+def read_secret_values(path: Path) -> set[str]:
+    """Return the passwords and secrets in a file with assignments, without its user names and IDs.
+
+    Raises:
+        ShellError: The file cannot be read.
+    """
+    return _read_settings_file(path).secrets()
 
 
 def load_settings(config_dir: Path) -> Settings:
@@ -204,8 +221,10 @@ class Shell:
         The command gets the environment without `OVH_*`, `AWS_*`, `TF_VAR_*` and `KUBECONFIG`, plus `call.env`.
         The log holds the output only with `call.show_output`, and the last lines of stderr of a failed command.
         With `call.stderr_lines`, the log and the error only hold the lines of stderr that match it.
+        After Ctrl-C, a command with `call.hold_lock` ends by itself first, and another command is killed.
 
         Raises:
+            KeyboardInterrupt: The operator pressed Ctrl-C.
             ShellError: The command cannot start, times out or exits with another code than 0.
         """
         env = {
@@ -218,16 +237,15 @@ class Shell:
         kept = self._lock if call.hold_lock else ()
         try:
             with _stdout_target(call.stdout_path) as target:
-                done = subprocess.run(  # noqa: S603
+                process = subprocess.Popen(  # noqa: S603
                     call.argv,
-                    input=call.stdin,
+                    stdin=None if call.stdin is None else subprocess.PIPE,
                     env=env,
                     stdout=target,
                     stderr=subprocess.PIPE,
-                    timeout=call.timeout,
-                    check=False,
                     pass_fds=kept,
                 )
+                done = _finish(process, call)
         except subprocess.TimeoutExpired as expired:
             status = f"timed out after {call.timeout:g} s"
             code, stdout, stderr = None, expired.stdout or b"", expired.stderr or b""
@@ -268,6 +286,30 @@ class Shell:
         with os.fdopen(handle, "a", encoding="utf-8") as file:
             os.fchmod(file.fileno(), 0o600)
             file.write(self.clean(entry))
+
+
+def _finish(process: subprocess.Popen[bytes], call: Call) -> subprocess.CompletedProcess[bytes]:
+    """Wait until a command ends and return its output.
+
+    Raises:
+        KeyboardInterrupt: The operator pressed Ctrl-C.
+        subprocess.TimeoutExpired: The command took too long and is killed.
+    """
+    with process:
+        try:
+            stdout, stderr = process.communicate(call.stdin, timeout=call.timeout)
+        except KeyboardInterrupt:
+            if call.hold_lock:
+                # The terminal gives the signal to the command too, and a second one can cut its cleanup short.
+                logger.warning("Interrupted. Wait until %s has ended, and do not press Ctrl-C again.", call.argv[0])
+                process.communicate()
+            else:
+                process.kill()
+            raise
+        except BaseException:
+            process.kill()
+            raise
+    return subprocess.CompletedProcess(call.argv, process.returncode, stdout, stderr)
 
 
 @contextmanager

@@ -33,6 +33,8 @@ from pydantic import SecretStr
 from tests.conftest import docker
 from tests.deploy.test_kafka_profile_spike import run_tofu
 
+from srdp.orchestration.check import OrchestrationCheckError
+
 if TYPE_CHECKING:
     from tests.conftest import Postgres
 
@@ -641,7 +643,7 @@ def test_addresses_are_masked(tmp_path: Path, text: str, expected: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "chart 0.1.0-rc.7",
+        "chart 0.1.0-rc.8",
         "at 12:30:45",
         "2026-12-24T12:30:45.123Z",
         "v1.32.4-3",
@@ -653,6 +655,40 @@ def test_addresses_are_masked(tmp_path: Path, text: str, expected: str) -> None:
 def test_versions_and_times_stay(tmp_path: Path, text: str) -> None:
     """A version, a time, a digest and other text with dots or colons is not masked."""
     assert rt_shell.Shell(tmp_path / "run.log").clean(text) == text
+
+
+# SIGINT goes to the whole process group, as from a terminal. The child then needs a moment to save its work.
+INTERRUPTED_CHILD = """
+import os, pathlib, signal, sys, time
+signal.signal(signal.SIGINT, lambda *_: None)
+os.killpg(0, signal.SIGINT)
+time.sleep(1)
+print("x" * 200_000, flush=True)
+pathlib.Path(sys.argv[1]).write_text("saved")
+"""
+INTERRUPTED_PARENT = """
+import signal, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import rt_shell
+signal.signal(signal.SIGINT, signal.default_int_handler)
+argv = (sys.executable, "-c", sys.argv[2], sys.argv[4])
+rt_shell.Shell(Path(sys.argv[3])).run(rt_shell.Call(argv=argv, hold_lock=sys.argv[5] == "True"))
+"""
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_interrupt_waits_for_tofu(tmp_path: Path, *, held: bool) -> None:
+    """After Ctrl-C a command with `hold_lock` ends by itself, another one is killed, and the interrupt goes on."""
+    saved = tmp_path / "saved"
+    args = (str(REPO_ROOT / "spikes/restore-test"), INTERRUPTED_CHILD, str(tmp_path / "x.log"), str(saved), str(held))
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", INTERRUPTED_PARENT, *args],
+        capture_output=True, text=True, check=False, timeout=60, start_new_session=True,
+    )  # fmt: skip
+    assert "KeyboardInterrupt" in done.stderr
+    assert done.returncode != 0
+    assert saved.exists() == held
 
 
 def test_missing_program_raises(tmp_path: Path) -> None:
@@ -830,6 +866,12 @@ def test_s3_secrets_are_not_saved() -> None:
     assert len(names) == len(set(names))
 
 
+def test_scoped_secrets_are_not_saved() -> None:
+    """A row with a scope is for another environment, so the cluster of the test does not have its Secret."""
+    names = rt_secrets.names_to_save(SECRETS_TOML)
+    assert not {"srdp-openmetadata", "srdp-openmetadata-jwt", "srdp-monitoring-write"} & set(names)
+
+
 def test_manifests_hold_every_secret() -> None:
     """Each saved Secret becomes one Secret manifest with its type and data."""
     documents = list(yaml.safe_load_all(rt_secrets.manifests(saved_secrets(), frozenset())))
@@ -898,7 +940,7 @@ def test_saved_secret_repr_hides_data() -> None:
 CHART = REPO_ROOT / "deploy" / "kubernetes" / "srdp-chart"
 PARAMS = {
     "domain": "rt-12241930.stage.example.test",
-    "version": "0.1.0-rc.7",
+    "version": "0.1.0-rc.8",
     "bucket": "rt-bucket",
     "s3_host": "s3.gra.example.test",
     "s3_region": "gra",
@@ -919,7 +961,7 @@ def test_values_hold_no_placeholder() -> None:
         "gra",
         "restore-test",
     )
-    assert values["setup"]["image"]["tag"] == "0.1.0-rc.7"
+    assert values["setup"]["image"]["tag"] == "0.1.0-rc.8"
     assert values["zitadel-db"]["backup"]["enabled"] is True
     assert "--certificatesresolvers.le.acme.tlschallenge=true" in values["traefik"]["additionalArguments"]
     for unwanted in ("LOAD_BALANCER_IP", "john@doe.com", "acme.email"):
@@ -1894,7 +1936,8 @@ BUCKET_RESOURCE = tofu_resource("ovh_cloud_storage_object_bucket.x", id="b")
 
 def cluster_resource(cluster_id: str = "c1") -> dict[str, object]:
     """Return the cluster resource of `tofu show -json`."""
-    return tofu_resource("ovh_cloud_project_kube.srdp", id=cluster_id, kubeconfig=f"kubeconfig of {cluster_id}")
+    kubeconfig = f"kubeconfig of {cluster_id}"
+    return tofu_resource("ovh_cloud_project_kube.srdp", id=cluster_id, region="GRA11", kubeconfig=kubeconfig)
 
 
 class LoggedStore(MemoryStore):
@@ -1927,6 +1970,7 @@ class World:
         self.tofu: dict[str, tuple[list[object], dict[str, str]]] = {}
         self.clusters = {"dev": dict(DEV_CLUSTER)}
         self.networks = [dict(DEV_NETWORK)]
+        self.dev_networks: list[dict[str, object]] = [{"id": "pn-d", "name": "dev", "vlanId": 30}]
         self.region: dict[str, list[dict[str, object]]] = {
             name: [] for name in ("instance", "volume", "loadbalancer", "gateway", "network")
         }
@@ -2228,7 +2272,7 @@ class World:
         answers = {
             f"{DEMO_CLOUD}/kube": list(self.clusters),
             f"{DEMO_CLOUD}/network/private": self.networks,
-            "/v1/cloud/project/dev-project-1/network/private": [{"id": "pn-d", "name": "dev", "vlanId": 30}],
+            "/v1/cloud/project/dev-project-1/network/private": self.dev_networks,
             f"{DEMO_CLOUD}/user": [{"id": 1}],
             f"/v2/publicCloud/project/{DEMO}/storage/object/bucket": [
                 {"targetSpec": {"name": name}} for name in self.buckets
@@ -2542,7 +2586,7 @@ def ctx(tmp_path: Path, world: World) -> "rt_cluster.Context":
 @pytest.fixture
 def built(ctx: "rt_cluster.Context", world: World) -> "rt_cluster.Context":
     """Return a context after `up` stopped at the network check, with cluster c1."""
-    rt_phases.up(ctx, "0.1.0-rc.7", "network")
+    rt_phases.up(ctx, "0.1.0-rc.8", "network")
     world.events.clear()
     world.calls.clear()
     return ctx.model_copy(update={"settings": rt_shell.load_settings(ctx.settings.config_dir)})
@@ -2550,7 +2594,7 @@ def built(ctx: "rt_cluster.Context", world: World) -> "rt_cluster.Context":
 
 def test_up_reaches_phase_up(ctx: "rt_cluster.Context", world: World) -> None:
     """A full `up` runs its steps in the order of the plan."""
-    rt_phases.up(ctx, "0.1.0-rc.7", "")
+    rt_phases.up(ctx, "0.1.0-rc.8", "")
     order = [
         "tofu access apply",
         "tofu bucket apply",
@@ -2574,13 +2618,13 @@ def test_up_reaches_phase_up(ctx: "rt_cluster.Context", world: World) -> None:
     assert positions == sorted(positions)
     assert world.count("oidc-kind") == 2
     state = ctx.store.load()
-    assert (state.phase, state.run_id, state.version) == ("up", RUN_ID, "0.1.0-rc.7")
+    assert (state.phase, state.run_id, state.version) == ("up", RUN_ID, "0.1.0-rc.8")
     assert (state.cluster_ids, state.lb_ips, state.volume_ids) == (("c1",), (LB_IP,), ("v1", "v2"))
 
 
 def test_up_keeps_secrets_out_of_argv(ctx: "rt_cluster.Context", world: World) -> None:
     """No secret and no project ID is an argument of a program."""
-    rt_phases.up(ctx, "0.1.0-rc.7", "")
+    rt_phases.up(ctx, "0.1.0-rc.8", "")
     text = "\n".join(shlex.join(call.argv) for call in world.calls)
     hidden = (*VALUES_IN_FILES, "rt-secret-1", "writer-secret-1", "reader-secret-1", "backup-secret-1", "admin-pat-1")
     assert not [value for value in hidden if value in text]
@@ -2592,7 +2636,7 @@ def test_up_keeps_secrets_out_of_argv(ctx: "rt_cluster.Context", world: World) -
 
 def test_up_resumes_with_own_cluster(built: "rt_cluster.Context", world: World) -> None:
     """A second `up` keeps the run ID and does not refuse its own cluster in the region."""
-    rt_phases.up(built, "0.1.0-rc.7", "")
+    rt_phases.up(built, "0.1.0-rc.8", "")
     state = built.store.load()
     assert (state.phase, state.run_id, state.cluster_ids) == ("up", RUN_ID, ("c1",))
 
@@ -2604,10 +2648,39 @@ def test_up_refuses_odd_version(ctx: "rt_cluster.Context", world: World, version
     assert world.events == []
 
 
+@pytest.mark.parametrize("number", range(1, 8))
+def test_up_refuses_old_modules(built: "rt_cluster.Context", world: World, number: int) -> None:
+    """A release from before #467 stops `up` at once, and `down` still removes an existing run."""
+    before = built.store.load()
+    with pytest.raises(rt_cluster.StepError, match=r"#467.*newer"):
+        rt_phases.up(built, f"0.1.0-rc.{number}", "")
+    assert world.events == []
+    assert built.store.load() == before
+    rt_phases.down(built)
+    assert list(world.clusters) == ["dev"]
+
+
+@pytest.mark.parametrize("version", ["0.1.0-rc.10", "0.1.0-rc.70", "0.1.0", "0.2.0-rc.1"])
+def test_up_accepts_later_version(ctx: "rt_cluster.Context", version: str) -> None:
+    rt_phases.up(ctx, version, "network")
+    assert ctx.store.load().version == version
+
+
+def test_up_refuses_unpublished_chart(ctx: "rt_cluster.Context", world: World) -> None:
+    """A version that the registry does not have stops `up` before the client, and is not saved."""
+    ref = rt_values.chart_ref((REPO_ROOT / "srdp.toml").read_text(encoding="utf-8"))
+    show = f"helm show chart {ref} --version 0.1.0-rc.99"
+    world.failures[show] = 1
+    with pytest.raises(rt_shell.ShellError, match="helm show chart"):
+        rt_phases.up(ctx, "0.1.0-rc.99", "")
+    assert world.events == [show]
+    assert ctx.store.load() == rt_state.RunState()
+
+
 def test_up_names_missing_program(ctx: "rt_cluster.Context", world: World) -> None:
     effects = ctx.effects.model_copy(update={"which": lambda name: None if name == "dig" else name})
     with pytest.raises(rt_cluster.StepError, match="dig"):
-        rt_phases.up(ctx.model_copy(update={"effects": effects}), "0.1.0-rc.7", "")
+        rt_phases.up(ctx.model_copy(update={"effects": effects}), "0.1.0-rc.8", "")
     assert world.events == []
 
 
@@ -2615,7 +2688,7 @@ def test_up_refuses_busy_region(ctx: "rt_cluster.Context", world: World) -> None
     """One instance in GRA11 stops `up` before any paid resource, and `down` then removes the client."""
     world.region["instance"] = [{"id": "i", "name": "other", "region": "GRA11"}]
     with pytest.raises(rt_ovh.OvhError, match="GRA11"):
-        rt_phases.up(ctx, "0.1.0-rc.7", "")
+        rt_phases.up(ctx, "0.1.0-rc.8", "")
     assert world.count("tofu platform apply") == world.count("tofu bucket apply") == 0
     rt_phases.down(ctx)
     assert "access" not in world.tofu
@@ -2626,7 +2699,7 @@ def test_up_refuses_stage_records(ctx: "rt_cluster.Context", world: World) -> No
     """A record of stage stops `up` before any paid resource."""
     world.records[1] = {"id": 1, "fieldType": "A", "subDomain": "auth", "target": "203.0.113.9"}
     with pytest.raises(rt_ovh.OvhError, match="A auth"):
-        rt_phases.up(ctx, "0.1.0-rc.7", "")
+        rt_phases.up(ctx, "0.1.0-rc.8", "")
     assert world.count("tofu platform apply") == world.count("tofu bucket apply") == 0
 
 
@@ -2634,7 +2707,7 @@ def test_up_refuses_leftover_state(ctx: "rt_cluster.Context", world: World) -> N
     """Resources in the tofu state without before.json come from another run, and `down` removes them."""
     world.add_cluster("old")
     with pytest.raises(rt_cluster.StepError, match="restore-test-down"):
-        rt_phases.up(ctx, "0.1.0-rc.7", "")
+        rt_phases.up(ctx, "0.1.0-rc.8", "")
     assert world.count("tofu platform apply") == 0
     rt_phases.down(ctx)
     assert list(world.clusters) == ["dev"]
@@ -2645,7 +2718,7 @@ def test_up_refuses_unknown_cluster(built: "rt_cluster.Context", world: World) -
     world.tofu.pop("platform")
     world.region = {name: [] for name in world.region}
     with pytest.raises(rt_ovh.OvhError, match="cluster c1"):
-        rt_phases.up(built, "0.1.0-rc.7", "")
+        rt_phases.up(built, "0.1.0-rc.8", "")
     assert world.count("tofu platform apply") == 0
 
 
@@ -2654,7 +2727,7 @@ def test_public_bucket_stops_up(ctx: "rt_cluster.Context", world: World, status:
     """An anonymous 200 stops at once, and an answer that proves nothing stops after a wait."""
     world.bucket_status = status
     with pytest.raises(rt_cluster.StepError, match="backup bucket"):
-        rt_phases.up(ctx, "0.1.0-rc.7", "")
+        rt_phases.up(ctx, "0.1.0-rc.8", "")
     assert world.count("tofu platform apply") == 0
     assert (world.slept > 0) == slept
 
@@ -2664,7 +2737,7 @@ def test_dev_vlan_stops_up(ctx: "rt_cluster.Context", world: World, vlan: int) -
     """A VLAN of dev removes the Service, the gateway and the network, and no layer follows."""
     world.vlan = vlan
     with pytest.raises(rt_ovh.OvhError, match=f"VLAN {vlan}"):
-        rt_phases.up(ctx, "0.1.0-rc.7", "")
+        rt_phases.up(ctx, "0.1.0-rc.8", "")
     order = [
         world.index("delete svc srdp-traefik"),
         world.index(f"DELETE {DEMO_REGION}/gateway/gw-c1"),
@@ -2680,7 +2753,7 @@ def test_unchecked_vlan_disconnects(ctx: "rt_cluster.Context", world: World) -> 
     """A network whose VLAN stays unknown is removed like one with a VLAN of dev."""
     world.vlan = None
     with pytest.raises(rt_ovh.OvhError, match="cannot check the VLAN"):
-        rt_phases.up(ctx, "0.1.0-rc.7", "")
+        rt_phases.up(ctx, "0.1.0-rc.8", "")
     assert world.networks == [DEV_NETWORK]
 
 
@@ -2694,7 +2767,7 @@ def test_lb_ip_never_comes(ctx: "rt_cluster.Context", world: World, monkeypatch:
     """Without a load balancer address the wait ends with an error."""
     monkeypatch.setattr(world, "add_service", lambda: None)
     with pytest.raises(rt_cluster.StepError, match="address"):
-        rt_phases.up(ctx, "0.1.0-rc.7", "network")
+        rt_phases.up(ctx, "0.1.0-rc.8", "network")
     assert ctx.store.load().lb_ips == ()
 
 
@@ -2703,7 +2776,7 @@ def half(ctx: "rt_cluster.Context", world: World) -> "rt_cluster.Context":
     """Return a context after an apply that failed while cluster c1 was not READY yet."""
     world.failures["tofu platform apply"] = 1
     with pytest.raises(rt_shell.ShellError):
-        rt_phases.up(ctx, "0.1.0-rc.7", "")
+        rt_phases.up(ctx, "0.1.0-rc.8", "")
     world.events.clear()
     return ctx.model_copy(update={"settings": rt_shell.load_settings(ctx.settings.config_dir)})
 
@@ -2759,7 +2832,7 @@ def test_up_after_half_cluster_stops(half: "rt_cluster.Context", world: World) -
     """A second `up` names the half cluster and the command to run, and changes nothing."""
     half.store.save(half.store.load().model_copy(update={"cluster_ids": ()}))
     with pytest.raises(rt_cluster.StepError, match=r"c1.*restore-test-down"):
-        rt_phases.up(half, "0.1.0-rc.7", "")
+        rt_phases.up(half, "0.1.0-rc.8", "")
     assert world.count("tofu platform apply") == world.count(f"DELETE {DEMO_CLOUD}") == 0
     assert half.store.load().cluster_ids == ("c1",)
 
@@ -2786,9 +2859,9 @@ def test_unclear_half_cluster_is_refused(
 
     world.add_half_cluster = other
     with pytest.raises(rt_shell.ShellError):
-        rt_phases.up(ctx, "0.1.0-rc.7", "")
+        rt_phases.up(ctx, "0.1.0-rc.8", "")
     assert "c1" not in ctx.store.load().cluster_ids
-    for command in (lambda: rt_phases.up(ctx, "0.1.0-rc.7", ""), lambda: rt_phases.down(ctx)):
+    for command in (lambda: rt_phases.up(ctx, "0.1.0-rc.8", ""), lambda: rt_phases.down(ctx)):
         with pytest.raises((rt_ovh.OvhError, rt_cluster.StepError), match=r"refuse.*c1") as error:
             command()
         assert change is not None or "c2" in str(error.value)
@@ -2811,7 +2884,7 @@ def test_refused_cluster_is_never_adopted(
 
     world.add_half_cluster = two
     with pytest.raises(rt_shell.ShellError):
-        rt_phases.up(ctx, "0.1.0-rc.7", "")
+        rt_phases.up(ctx, "0.1.0-rc.8", "")
     # The operator deletes c1 with its gateway and network by hand.
     del world.clusters["c1"]
     world.region |= {"gateway": [], "network": []}
@@ -2857,7 +2930,7 @@ def test_failed_apply_warns_about_costs(
     """The log says that the cluster still costs money and which command removes it."""
     world.failures["tofu platform apply"] = 1
     with pytest.raises(rt_shell.ShellError):
-        rt_phases.up(ctx, "0.1.0-rc.7", "")
+        rt_phases.up(ctx, "0.1.0-rc.8", "")
     warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
     assert [text for text in warnings if "c1" in text and "costs money" in text and "restore-test-down" in text]
 
@@ -2867,7 +2940,7 @@ def test_provider_names_the_cluster(ctx: "rt_cluster.Context", world: World) -> 
     world.failures["tofu platform apply"] = 1
     world.named = "c1"
     with pytest.raises(rt_shell.ShellError):
-        rt_phases.up(ctx, "0.1.0-rc.7", "")
+        rt_phases.up(ctx, "0.1.0-rc.8", "")
     assert (ctx.store.load().cluster_ids, ctx.store.load().created_id) == (("c1",), "c1")
 
 
@@ -2906,7 +2979,7 @@ def test_unknown_lb_needs_a_manual_step(built: "rt_cluster.Context", world: Worl
 
 def test_second_up_keeps_the_layers(built: "rt_cluster.Context", world: World) -> None:
     """With the Service in place the layer `traefik`, which switches the rest off, is not installed again."""
-    rt_phases.up(built, "0.1.0-rc.7", "")
+    rt_phases.up(built, "0.1.0-rc.8", "")
     upgrades = [event for event in world.events if event.startswith("helm upgrade")]
     assert len(upgrades) == 2
     assert "zitadel.enabled=false" not in " ".join(upgrades)
@@ -2926,7 +2999,7 @@ def test_pending_release_is_cleared(
 ) -> None:
     """A release that a killed helm left goes back to its deployed revision, or away without its hooks."""
     world.releases = [{"revision": number, "status": item} for number, item in enumerate(statuses, start=1)]
-    rt_phases.up(built, "0.1.0-rc.7", "network")
+    rt_phases.up(built, "0.1.0-rc.8", "network")
     repairs = [event for event in world.events if event.startswith(("helm uninstall", "helm rollback"))]
     assert len(repairs) == bool(expected)
     # The post-delete hook of Zitadel deletes the Secrets of its setup.
@@ -3040,7 +3113,7 @@ def test_helm_outlives_its_hooks(built: "rt_cluster.Context", world: World) -> N
 
 def test_apply_output_stays_out_of_log(built: "rt_cluster.Context", world: World) -> None:
     """No apply writes its output, which holds access key IDs and a client ID, to the log."""
-    rt_phases.up(built, "0.1.0-rc.7", "network")
+    rt_phases.up(built, "0.1.0-rc.8", "network")
     applies = [call for call in world.calls if call.argv[0] == "tofu" and call.argv[2] == "apply"]
     assert len(applies) == 3
     assert not any(call.show_output for call in applies)
@@ -3048,14 +3121,14 @@ def test_apply_output_stays_out_of_log(built: "rt_cluster.Context", world: World
 
 def test_tofu_and_helm_hold_the_lock(built: "rt_cluster.Context", world: World) -> None:
     """The programs that change the project or the release keep the lock of the command."""
-    rt_phases.up(built, "0.1.0-rc.7", "")
+    rt_phases.up(built, "0.1.0-rc.8", "")
     assert {call.argv[0] for call in world.calls if call.hold_lock} == {"tofu", "helm"}
     assert all(call.hold_lock for call in world.calls if call.argv[0] in {"tofu", "helm"})
 
 
 def test_platform_state_is_separate(ctx: "rt_cluster.Context", world: World) -> None:
     """Every init of the platform names the own state key and an own data directory."""
-    rt_phases.up(ctx, "0.1.0-rc.7", "network")
+    rt_phases.up(ctx, "0.1.0-rc.8", "network")
     calls = [call for call in world.calls if call.argv[0] == "tofu" and call.argv[1].endswith("/ovhcloud")]
     inits = [call for call in calls if call.argv[2] == "init"]
     assert inits
@@ -3068,7 +3141,7 @@ def test_platform_state_is_separate(ctx: "rt_cluster.Context", world: World) -> 
 
 def test_access_uses_admin_only(ctx: "rt_cluster.Context", world: World) -> None:
     """The admin client reaches the access root and no other root."""
-    rt_phases.up(ctx, "0.1.0-rc.7", "network")
+    rt_phases.up(ctx, "0.1.0-rc.8", "network")
     changes = [call for call in world.calls if call.argv[0] == "tofu" and call.argv[2] == "apply"]
     used = {TOFU_ROOTS[Path(call.argv[1]).name]: call.env["OVH_CLIENT_ID"] for call in changes}
     assert used == {"access": "admin-id-1", "bucket": "rt-id-1", "platform": "rt-id-1"}
@@ -3112,6 +3185,30 @@ def test_down_runs_again_after_failure(built: "rt_cluster.Context", world: World
     assert not built.state_dir.exists()
 
 
+def test_down_after_corrected_snapshot(built: "rt_cluster.Context", world: World) -> None:
+    """New items of dev stop `down`, and it finishes once before.json has them as the message shows them."""
+    added = {"id": "dev2", "name": "srdp-dev", "region": "RBX-A", "status": "READY"}
+    world.clusters["dev2"] = added
+    world.buckets.append("dev-bucket")
+    # The fake removes every cluster but `dev` with the cluster of the test.
+    drop = world.drop_cluster
+    world.drop_cluster = lambda: (drop(), world.clusters.update(dev2=added))
+    world.networks.append({"id": "pn-2", "name": "dev-net", "vlanId": 40})
+    with pytest.raises(rt_cluster.StepError) as error:
+        rt_phases.down(built)
+    message = str(error.value)
+    assert "the project differs from before.json: cluster added: dev2 (srdp-dev RBX-A READY); " in message
+    assert "network added: pn-2 (dev-net vlan 40); bucket added: dev-bucket" in message
+    path = built.state_dir / "before.json"
+    before = json.loads(path.read_text())
+    before["clusters"]["dev2"] = "srdp-dev RBX-A READY"
+    before["networks"].append({"id": "pn-2", "name": "dev-net", "vlan": 40})
+    before["buckets"].append("dev-bucket")
+    path.write_text(json.dumps(before))
+    rt_phases.down(built)
+    assert not built.state_dir.exists()
+
+
 @pytest.mark.parametrize("bucket", [False, True], ids=["access-only", "with-bucket"])
 def test_down_without_cluster(ctx: "rt_cluster.Context", world: World, *, bucket: bool) -> None:
     """From up_started without a cluster `down` succeeds and the client goes."""
@@ -3121,7 +3218,7 @@ def test_down_without_cluster(ctx: "rt_cluster.Context", world: World, *, bucket
     else:
         world.records[1] = {"id": 1, "fieldType": "A", "subDomain": "auth", "target": "203.0.113.9"}
     with pytest.raises((rt_shell.ShellError, rt_ovh.OvhError)):
-        rt_phases.up(ctx, "0.1.0-rc.7", "")
+        rt_phases.up(ctx, "0.1.0-rc.8", "")
     assert ctx.store.load().cluster_ids == ()
     rt_phases.down(ctx)
     assert "access" not in world.tofu
@@ -3206,6 +3303,22 @@ def test_unreachable_cluster_is_destroyed(built: "rt_cluster.Context", world: Wo
     assert all("--raw=/readyz" in event for event in kubectl)
     assert world.index(f"DELETE {DEMO_LB}/lb-1") < world.index("tofu platform destroy")
     assert built.store.load().volume_ids == before == ("v1", "v2")
+
+
+def test_cluster_in_other_region_stays(built: "rt_cluster.Context", world: World) -> None:
+    """A tofu state with a cluster outside the region of the test is of another stack, also without before.json."""
+    (built.state_dir / "before.json").unlink()
+    world.tofu["platform"][0][0]["values"] |= {"id": "dev", "region": "RBX-A"}
+    with pytest.raises(rt_ovh.OvhError, match="refuse: cluster dev is in RBX-A"):
+        rt_cluster.destroy_cluster(built)
+    assert world.count("destroy") == world.count("DELETE") == world.count("kubectl") == 0
+
+
+def test_cluster_without_region_goes(built: "rt_cluster.Context", world: World) -> None:
+    """A cluster whose creation did not finish can lack its region in the tofu state, and `down` still removes it."""
+    world.tofu["platform"][0][0]["values"]["region"] = None
+    rt_phases.down(built)
+    assert list(world.clusters) == ["dev"]
 
 
 def test_failed_destroy_retries_once(built: "rt_cluster.Context", world: World) -> None:
@@ -3558,13 +3671,32 @@ def test_failed_start_tries_the_rest(dagster: FakeDagster) -> None:
     assert dagster.status["watch"] == "RUNNING"
 
 
+@pytest.mark.parametrize(
+    "error",
+    [OrchestrationCheckError("HTTP 502"), TimeoutError("timed out")],
+    ids=["http", "network"],
+)
+def test_http_error_switches_the_rest(dagster: FakeDagster, monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    """A request that fails for the schedule is an error that names it, and the sensor after it still starts."""
+
+    def post(url: str, query: str, variables: object = None) -> dict[str, object]:
+        if "startSchedule(" in query:
+            raise error
+        return dagster.post(url, query, variables)
+
+    monkeypatch.setattr(probe_dagster, "post_graphql", post)
+    with pytest.raises(probe_dagster.ProbeError, match=f"chain.*{error}"):
+        probe_dagster.main(["start", json.dumps([CHAIN_ITEM, WATCH_ITEM])])
+    assert dagster.status["watch"] == "RUNNING"
+
+
 # The two phases
 
 
 @pytest.fixture
 def ready(ctx: "rt_cluster.Context", world: World) -> "rt_cluster.Context":
     """Return a context after a full `up`, with the files that a restore needs."""
-    rt_phases.up(ctx, "0.1.0-rc.7", "")
+    rt_phases.up(ctx, "0.1.0-rc.8", "")
     world.fill()
     for name in ("zitadel-service-accounts-kind.secrets", "viewer.secrets"):
         rt_state.write_private(ctx.state_dir / name, "KEY=value\n")
@@ -3667,6 +3799,36 @@ def test_later_command_masks_saved_secrets(backed_up: "rt_cluster.Context", tmp_
     later = backed_up.model_copy(update={"shell": rt_shell.Shell(tmp_path / "later.log")})
     rt_cluster.hide_known(later)
     assert later.shell.clean("masterkey-value") == "***"
+
+
+def test_login_files_are_masked(ctx: "rt_cluster.Context") -> None:
+    """The passwords and client secrets in both login files are masked, and the names and IDs stay readable."""
+    viewer = "VIEWER_LOGIN_NAME=demo-viewer\nVIEWER_PASSWORD=pa.ss-w%rd'1\n"
+    accounts = "CLIENT_ID_UC3=uc3-camel\nCLIENT_SECRET_UC3=uc3-secret-1\nCLIENT_SECRET_NO_ROLE=\n"
+    rt_state.write_private(ctx.state_dir / "viewer.secrets", viewer)
+    rt_state.write_private(ctx.state_dir / rt_cluster.ACCOUNTS_FILE, accounts)
+    rt_cluster.hide_known(ctx)
+    text = "demo-viewer pa.ss-w%rd'1 uc3-camel uc3-secret-1 VIEWER_PASSWORD"
+    assert ctx.shell.clean(text) == "demo-viewer *** uc3-camel *** VIEWER_PASSWORD"
+
+
+def test_up_masks_new_logins(ctx: "rt_cluster.Context", world: World) -> None:
+    """The login files that `up` itself makes are masked before their values are used."""
+    path = ctx.state_dir / rt_cluster.ACCOUNTS_FILE
+    world.on_accounts = lambda: rt_state.write_private(path, "CLIENT_SECRET_UC3=uc3-secret-1\n")
+    rt_phases.up(ctx, "0.1.0-rc.8", "")
+    assert ctx.shell.clean("uc3-secret-1") == "***"
+
+
+def test_create_secrets_masks_live_values(ctx: "rt_cluster.Context", world: World) -> None:
+    """The values that `local_secrets.py` generates in the cluster are masked before a backup saves them."""
+    value = base64.b64encode(b"cookie-value-1").decode()
+    world.secrets = {
+        "srdp-oauth2-proxy": {"cookie-secret": value},
+        "srdp-postgres": {"replication-password": base64.b64encode(b"replication-1").decode()},
+    }
+    rt_phases.up(ctx, "0.1.0-rc.8", "network")
+    assert ctx.shell.clean(f"srdp-oauth2-proxy cookie-value-1 {value}") == "srdp-oauth2-proxy *** ***"
 
 
 def test_backup_retry_keeps_schedules(ready: "rt_cluster.Context", world: World) -> None:
@@ -3928,7 +4090,7 @@ def test_endless_run_stops_the_wait(ready: "rt_cluster.Context", world: World) -
 
 
 def test_up_waits_before_the_chain(ctx: "rt_cluster.Context", world: World) -> None:
-    rt_phases.up(ctx, "0.1.0-rc.7", "")
+    rt_phases.up(ctx, "0.1.0-rc.8", "")
     assert in_order(world, "python - active", "prod-hr-chain")
 
 
@@ -4591,9 +4753,17 @@ def test_dev_vlan_stops_restore(lost: "rt_cluster.Context", world: World) -> Non
     assert lost.store.load().phase == "restore_started"
 
 
+def test_new_dev_vlan_stops_restore(lost: "rt_cluster.Context", world: World) -> None:
+    """A network that dev made between `up` and the restore counts for the VLAN check of the restore."""
+    world.dev_networks.append({"id": "pn-e", "name": "dev-new", "vlanId": world.vlan})
+    with pytest.raises(rt_ovh.OvhError, match=f"VLAN {world.vlan}"):
+        rt_restore.restore(lost, "full")
+    assert world.databases == set()
+
+
 def test_new_account_secret_fails_restore(lost: "rt_cluster.Context", world: World) -> None:
     """New service accounts prove that the old ones are not back, and the saved file stays."""
-    path = lost.state_dir / rt_backup.ACCOUNTS_FILE
+    path = lost.state_dir / rt_cluster.ACCOUNTS_FILE
     before = path.read_text()
     world.on_accounts = lambda: path.write_text("KEY=new\n")
     with pytest.raises(rt_cluster.StepError, match="service account"):
@@ -4603,7 +4773,7 @@ def test_new_account_secret_fails_restore(lost: "rt_cluster.Context", world: Wor
 
 def test_failed_accounts_keep_saved_file(lost: "rt_cluster.Context", world: World) -> None:
     """The saved service accounts stay for the next restore, also when the recipe fails after a change."""
-    path = lost.state_dir / rt_backup.ACCOUNTS_FILE
+    path = lost.state_dir / rt_cluster.ACCOUNTS_FILE
     before = path.read_text()
 
     def change() -> None:
@@ -5039,7 +5209,7 @@ def test_unreadable_version_keeps_the_report(restored: "rt_cluster.Context", wor
     rt_check.check(restored)
     text = report(restored)
     assert "| PostgreSQL | onbekend |" in text
-    for version in ("0.1.0-rc.7", "v1.35.1", "1.13.20", "v4.11.1", "2.0.0"):
+    for version in ("0.1.0-rc.8", "v1.35.1", "1.13.20", "v4.11.1", "2.0.0"):
         assert version in text
 
 
@@ -5109,7 +5279,7 @@ def at(hour: int, minute: int, second: int = 0) -> datetime:
 def made_report(t1: "rt_stand.Stand", **stamps: datetime) -> "rt_report.Report":
     """Return a report where the loss took one changed table and one new table."""
     t2 = with_table(with_table(t1, CONTRACT, rows=5, checksum="b"), "hr.public.contract", checksum="b")
-    state = rt_state.RunState(run_id=RUN_ID, version="0.1.0-rc.7", compared=True, stamps=stamps)
+    state = rt_state.RunState(run_id=RUN_ID, version="0.1.0-rc.8", compared=True, stamps=stamps)
     return rt_report.Report(state=state, t1=t1, t2=t2, now=t1, findings=(), versions={})
 
 
@@ -5197,9 +5367,9 @@ def test_recipes_call_run_py() -> None:
         shown = just("--show", recipe)
         assert shown.returncode == 0, shown.stderr
         assert "spikes/restore-test/run.py" in shown.stdout
-    dry = just("--dry-run", "restore-test-up", "0.1.0-rc.7; id")
+    dry = just("--dry-run", "restore-test-up", "0.1.0-rc.8; id")
     assert dry.returncode == 0, dry.stderr
-    assert shlex.split(dry.stderr)[-3:] == ["up", "0.1.0-rc.7; id", ""]
+    assert shlex.split(dry.stderr)[-3:] == ["up", "0.1.0-rc.8; id", ""]
     for args, mode in (((), "full"), (("omit-zitadel-secrets",), "omit-zitadel-secrets")):
         dry = just("--dry-run", "restore-test-restore", *args)
         assert shlex.split(dry.stderr)[-2:] == ["restore", mode]

@@ -64,7 +64,7 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     up = commands.add_parser("up", help="build the platform on a new cluster")
-    up.add_argument("version", help="version of the published chart, such as 0.1.0-rc.7")
+    up.add_argument("version", help="version of the published chart, as X.Y.Z or X.Y.Z-rc.N")
     up.add_argument("stop_after", nargs="?", default="", choices=("", "network"))
     commands.add_parser("backup", help="make a backup outside the cluster")
     commands.add_parser("lose", help="change data after the backup and destroy the cluster and the data bucket")
