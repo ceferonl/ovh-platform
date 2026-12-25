@@ -189,11 +189,12 @@ fi
   | `srdp-ducklake-s3-reader` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
   | `srdp-grafana` | `admin-password` (only with `monitoring.enabled`, the admin user of a new Grafana volume) |
   | `srdp-postgres-monitoring` | `password` (only with `monitoring.postgresExporter.enabled`, the `monitoring` role of postgres-exporter) |
-  | `srdp-monitoring-write` | `password` (only on dev of pad C, the basic auth of the metrics from the integration cluster) |
+  | `srdp-monitoring-write` | `username` (`integration`), `password` (only on dev of pad C, type `kubernetes.io/basic-auth`, the login for the metrics from the integration cluster) |
   | `dhi-pull` | `.dockerconfigjson` (only with `monitoring.enabled`, the login for `dhi.io`) |
 
 - `dhi-pull` is not in `deploy/secrets.toml`, because Docker issues its token.
-  The name is free, so set it in `global.imagePullSecrets`.
+  You can choose another name for this Secret.
+  Set the name in `global.imagePullSecrets`.
 
 - The DuckLake catalog has two Postgres roles.
   Dagster writes the catalog as `ducklake_writer`, which owns the `ducklake` database.
@@ -1511,24 +1512,36 @@ Start only after #356 and #105 are closed and all Flux Kustomizations of both cl
 ### Roll out
 
 1. Create `~/.config/platform/dhi.secrets`, as [the account section](#pad-c-accounts-per-environment) describes.
-2. Run `just padc-secrets dev`, and then run `just padd-secrets dev`.
-3. Run `just padc-secret-paths dev` and check the three `srdp/` paths of the table above.
-4. Run `just padd-apply dev`.
+2. Run `just padc-secrets dev`.
+3. Run `just padc-secret-paths dev`.
+   Check the three `srdp/` paths of the table above.
+4. Run `just padd-secrets dev`.
+   Check that its log has these two lines.
+
+   ```text
+   wrote integration/dhi-pull with keys username, token
+   wrote integration/monitoring-write with keys password
+   ```
+
+   The recipe prints no line for a path that already holds the same values.
+   A run without an error and without a line then also shows that the path is correct.
+5. Run `just padd-apply dev`.
    Expect at most a new version of `integration/network`, with the key `ops-lb-ip`.
-5. Run `just ops-lb-apply dev`.
+6. Run `just ops-lb-apply dev`.
    Expect a change of the listener only.
    Stop when a plan destroys or replaces another resource.
-6. Merge one pull request with these changes.
+7. Merge one pull request with these changes.
    - Add `monitoring` under `components` in `dev/apps/kustomization.yaml`.
    - Add the key `OPS_LB_IP` to `integration-dev/config/externalsecret-network.yaml`.
    - Add the Flux Kustomization `monitoring` to `pad-d/envs/dev/main.tf`, with `substitute_from` and a dependency on `config`.
    - Add `monitoring` to the suspend step of `padd-down`.
-7. Wait until Flux applied the component on dev.
+8. Wait until Flux applied the component on dev.
    Do not run `helm install`.
-8. Wait until the Secret `integration-network` in `flux-system` of `integration-dev` has the key `OPS_LB_IP`.
-9. Run `just padd-apply dev` on `main`.
-   Expect only the new Flux Kustomization, and check that it becomes `Ready`.
-10. Add the scrape jobs of the API gateway and UC3 in a second pull request.
+9. Wait until the Secret `integration-network` in `flux-system` of `integration-dev` has the key `OPS_LB_IP`.
+10. Run `just padd-apply dev` on `main`.
+    Expect only the new Flux Kustomization.
+    Check that it becomes `Ready`.
+11. Add the scrape jobs of the API gateway and UC3 in a second pull request.
 
 ### Check each target
 
