@@ -2,14 +2,16 @@
 
 import json
 from collections.abc import Sequence
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from jsonschema import Draft7Validator
 from pydantic import BaseModel, ConfigDict
 
 import test_cloudrun as testset
-from kafka_access import access_check_job, run_access_check_job
+from kafka_access import access_check_job, run_access_check_job, skipped_checks
 from stack import CommandError, StackError
 from targets import TargetSettings
 
@@ -47,7 +49,7 @@ class _Strict(BaseModel):
 class _Env(_Strict):
     name: str
     value: str | None = None
-    valueFrom: dict[str, dict[str, str]] | None = None  # noqa: N815
+    valueFrom: dict[str, dict[str, str | bool]] | None = None  # noqa: N815
 
 
 class _Mount(_Strict):
@@ -175,7 +177,8 @@ def test_job_has_only_the_subscriber_secret() -> None:
     pod = _job().spec.template.spec
     env = pod.containers[0].env
     volume_secrets = {volume.secret["secretName"] for volume in pod.volumes}
-    env_secrets = {item.valueFrom["secretKeyRef"]["name"] for item in env if item.valueFrom}
+    refs = [item.valueFrom for item in env if item.valueFrom]
+    env_secrets = {ref["secretKeyRef"]["name"] for ref in refs if "secretKeyRef" in ref}
     assert volume_secrets | env_secrets == {"kafka-subscriber"}
     assert pod.automountServiceAccountToken is False
     text = json.dumps(access_check_job(DEPLOYMENT))
@@ -215,7 +218,12 @@ def test_job_env_builds_ssl_settings() -> None:
         "GOLD_EVENTS_SSL_KEY_LOCATION": "/etc/kafka/subscriber/client.key",
     }
     refs = {item.name: item.valueFrom for item in container.env if item.valueFrom}
-    assert refs == {"GOLD_EVENTS_BOOTSTRAP_SERVERS": {"secretKeyRef": {"name": "kafka-subscriber", "key": "bootstrap"}}}
+    assert refs == {
+        "GOLD_EVENTS_BOOTSTRAP_SERVERS": {"secretKeyRef": {"name": "kafka-subscriber", "key": "bootstrap"}},
+        "GOLD_EVENTS_SKIP_FOREIGN_GROUP_CHECK": {
+            "configMapKeyRef": {"name": "kafka-access-check", "key": "skip-foreign-group-check", "optional": True}
+        },
+    }
     assert [mount.mountPath for mount in container.volumeMounts] == ["/etc/kafka/subscriber"]
 
 
@@ -306,7 +314,7 @@ def test_missing_secret_stops_before_the_job() -> None:
     assert "create" not in kubectl.verbs()
 
 
-def test_access_rules_run_on_kubernetes(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_access_rules_run_on_kubernetes(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """The test set runs the Job on kubernetes and does not skip."""
     namespaces: list[str] = []
 
@@ -316,7 +324,22 @@ def test_access_rules_run_on_kubernetes(monkeypatch: pytest.MonkeyPatch) -> None
 
     monkeypatch.setattr(testset, "run_access_check_job", fake_job)
     try:
-        testset.test_kafka_access_rules(FakeKubectl(), TargetSettings(target="kubernetes"), FakeClock())
+        testset.test_kafka_access_rules(FakeKubectl(), TargetSettings(target="kubernetes"), FakeClock(), capsys)
     except pytest.skip.Exception as err:
         pytest.fail(f"skipped: {err}")
     assert namespaces == ["srdp"]
+
+
+def test_skipped_checks_reads_the_skip_lines() -> None:
+    """Only the lines that start with SKIP count."""
+    log = "PASS a\nSKIP foreign_group_is_denied: reason\nFAIL b: SKIPPED\n"
+    assert skipped_checks(log) == ["SKIP foreign_group_is_denied: reason"]
+
+
+def test_access_rules_show_a_skipped_check(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The test set prints a skipped check of the Job on stderr."""
+    line = "SKIP foreign_group_is_denied: reason"
+    monkeypatch.setattr(testset, "run_access_check_job", lambda *_args: f"PASS a\n{line}\n")
+    capture = SimpleNamespace(disabled=nullcontext)
+    testset.test_kafka_access_rules(FakeKubectl(), TargetSettings(target="kubernetes"), FakeClock(), capture)
+    assert f"\nNOT RUN: {line}\n" in capsys.readouterr().err

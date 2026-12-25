@@ -1860,3 +1860,23 @@ def test_dev_leaf_apps_with_ops() -> None:
     assert ingress["spec"]["ingressClassName"] == "srdp-traefik-private"
     assert {rule["host"] for rule in ingress["spec"]["rules"]} == {f"dagster.ops.dev.{DOMAIN_ROOT}"}
     assert find(docs, "NetworkPolicy", "dagster-webserver-read-write")["metadata"]["namespace"] == "srdp"
+
+
+def test_only_ovhcloud_skips_the_group_check() -> None:
+    """The ConfigMap that skips the group check exists for OVHcloud and in no other deploy file."""
+    found = [d for d in manifests(SRDP_OVHCLOUD) if d.get("metadata", {}).get("name") == "kafka-access-check"]
+    assert [(d["kind"], d["metadata"]["namespace"], d["data"]) for d in found] == [
+        ("ConfigMap", "srdp", {"skip-foreign-group-check": "true"})
+    ]
+    kustomization = yaml.safe_load((SRDP_OVHCLOUD / "kustomization.yaml").read_text())
+    assert "kafka-access-check.yaml" in kustomization["resources"]
+    deploy = SRDP_OVHCLOUD.parents[2]
+    hits = {
+        path.relative_to(deploy).as_posix()
+        for path in deploy.rglob("*")
+        if path.is_file()
+        and ".terraform" not in path.parts
+        and path.suffix in {".yaml", ".yml", ".tf", ".toml", ".env", ".example"}
+        and any(n in path.read_text() for n in ("skip-foreign-group-check", "SKIP_FOREIGN_GROUP_CHECK"))
+    }
+    assert hits == {"gitops/srdp/ovhcloud/kafka-access-check.yaml"}

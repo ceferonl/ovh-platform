@@ -2,6 +2,7 @@
 import logging
 import subprocess
 import sys
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from pydantic import ValidationError
 
 from srdp.events import access_check
 from srdp.events.access_check import (
+    AccessCheckSettings,
     check_bad_password_is_denied,
     check_foreign_certificate_is_denied,
     check_subscriber_cannot_publish,
@@ -138,6 +140,58 @@ def test_access_check_fails_on_unexpected_success(monkeypatch, caplog):
     assert [record.getMessage() for record in caplog.records] == [
         "PASS subscriber_cannot_publish",
         "FAIL foreign_group_is_denied: group read a message",
+        "PASS bad_password_is_denied",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("protocol", "third"),
+    [("SASL_PLAINTEXT", "bad_password_is_denied"), ("SSL", "foreign_certificate_is_denied")],
+)
+def test_foreign_group_fails_per_protocol(monkeypatch, caplog, protocol, third):
+    """Without the skip setting a foreign group that reads gives FAIL and exit 1, with SASL and with mTLS."""
+    settings = AccessCheckSettings.model_construct(security_protocol=protocol)
+    monkeypatch.setattr(access_check, "AccessCheckSettings", lambda: settings)
+    monkeypatch.setattr(access_check, "check_subscriber_cannot_publish", lambda _settings: None)
+    monkeypatch.setattr(access_check, "check_foreign_group_is_denied", lambda _settings: "the group read a message")
+    monkeypatch.setattr(access_check, f"check_{third}", lambda _settings: None)
+    with caplog.at_level(logging.INFO), pytest.raises(SystemExit) as caught:
+        access_check.main()
+    assert caught.value.code == 1
+    assert "FAIL foreign_group_is_denied: the group read a message" in caplog.messages
+
+
+def test_skip_setting_is_off_by_default():
+    """Without the variable the group check is not skipped."""
+    assert AccessCheckSettings().skip_foreign_group_check is False
+
+
+def test_empty_skip_setting_is_rejected(monkeypatch):
+    """An empty variable is an error and does not fall back to the default."""
+    monkeypatch.setenv("GOLD_EVENTS_SKIP_FOREIGN_GROUP_CHECK", "")
+    with pytest.raises(ValidationError, match="skip_foreign_group_check"):
+        AccessCheckSettings()
+
+
+@pytest.mark.parametrize(("publish_problem", "exits"), [(None, False), ("published", True)])
+def test_skip_covers_only_the_group_check(monkeypatch, caplog, publish_problem, exits):
+    """The setting replaces the group check by one SKIP line, and another failing check still gives exit 1."""
+    monkeypatch.setenv("GOLD_EVENTS_SKIP_FOREIGN_GROUP_CHECK", "true")
+
+    def must_not_run(_settings):
+        pytest.fail("the group check ran")
+
+    monkeypatch.setattr(access_check, "check_subscriber_cannot_publish", lambda _settings: publish_problem)
+    monkeypatch.setattr(access_check, "check_foreign_group_is_denied", must_not_run)
+    monkeypatch.setattr(access_check, "check_bad_password_is_denied", lambda _settings: None)
+    with caplog.at_level(logging.INFO), pytest.raises(SystemExit) if exits else nullcontext():
+        access_check.main()
+    assert caplog.messages == [
+        "FAIL subscriber_cannot_publish: published" if exits else "PASS subscriber_cannot_publish",
+        (
+            "SKIP foreign_group_is_denied: GOLD_EVENTS_SKIP_FOREIGN_GROUP_CHECK is on, "
+            "so Kafka may accept a foreign consumer group"
+        ),
         "PASS bad_password_is_denied",
     ]
 

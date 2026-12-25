@@ -3,6 +3,7 @@
 
 Each check returns ``None`` when Kafka refuses as expected, and a line that tells what happened otherwise.
 The third check offers a wrong password with SASL and a forged certificate with mTLS.
+``GOLD_EVENTS_SKIP_FOREIGN_GROUP_CHECK`` replaces the consumer group check by a ``SKIP`` line.
 This module does not import Dagster.
 """
 
@@ -44,6 +45,12 @@ FORGED_BACKDATE = timedelta(minutes=5)
 FORGED_LIFETIME = timedelta(days=1)
 
 logger = logging.getLogger(__name__)
+
+
+class AccessCheckSettings(GoldEventSettings):
+    """The Kafka settings of the access check, read from ``GOLD_EVENTS_*`` variables."""
+
+    skip_foreign_group_check: bool = False
 
 
 def _verdict(codes: list[int], expected: set[int], unexpected: str) -> str | None:
@@ -269,11 +276,20 @@ def select_checks(settings: GoldEventSettings) -> list[tuple[str, Callable[[Gold
 
 
 def main() -> None:
-    """Run the three checks of the protocol as ``subscriber``, log each result, and exit 1 when one fails."""
+    """Run the checks of the protocol as ``subscriber``, and exit 1 when one fails.
+
+    Each check logs ``PASS`` or ``FAIL``, and a consumer group check that the settings skip logs ``SKIP``.
+    """
     configure_logging()
-    settings = GoldEventSettings()
+    settings = AccessCheckSettings()
     failed = False
     for name, check in select_checks(settings):
+        if name == "foreign_group_is_denied" and settings.skip_foreign_group_check:
+            logger.info(
+                "SKIP %s: GOLD_EVENTS_SKIP_FOREIGN_GROUP_CHECK is on, so Kafka may accept a foreign consumer group",
+                name,
+            )
+            continue
         problem = check(settings)
         if problem is None:
             logger.info("PASS %s", name)

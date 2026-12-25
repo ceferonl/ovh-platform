@@ -4,6 +4,7 @@ Tests without a marker belong to the profile `lakehouse`.
 Tests with the marker `integration` belong to the profile `integratie`.
 """
 
+import sys
 from datetime import UTC, datetime
 
 import httpx
@@ -12,7 +13,7 @@ from pydantic import BaseModel, SecretStr
 
 from cloudrun import MIN_CERT_DAYS, days_left, peer_certificate, redirect_hosts, write_probe
 from etl.gold_ods import ODS_ASSET_KEY
-from kafka_access import run_access_check_job
+from kafka_access import run_access_check_job, skipped_checks
 from oeapi import HTTP_OK, ROLE_ACCOUNT, DemoSettings, OeapiClient, load_validator
 from srdp.ods.assets import ODS_CHECK_NAME
 from stack import DAGSTER_CONTAINER, Chain, Clock, CommandError, Runner, command_runner
@@ -115,10 +116,15 @@ def test_ods_matches_gold(chain: Chain) -> None:
 
 
 @pytest.mark.integration
-def test_kafka_access_rules(runner: Runner, target_settings: TargetSettings, clock: Clock) -> None:
+def test_kafka_access_rules(
+    runner: Runner, target_settings: TargetSettings, clock: Clock, capsys: pytest.CaptureFixture[str]
+) -> None:
     """The Kafka access check passes, in the event listener or in a Job on kubernetes."""
     if target_settings.target == KUBERNETES:
-        run_access_check_job(command_runner("kubectl"), target_settings.namespace, clock)
+        log = run_access_check_job(command_runner("kubectl"), target_settings.namespace, clock)
+        with capsys.disabled():
+            for line in skipped_checks(log):
+                sys.stderr.write(f"\nNOT RUN: {line}\n")
         return
     runner(["exec", EVENT_LISTENER_CONTAINER, "python", "-m", "srdp.events.access_check"], None)
 
