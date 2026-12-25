@@ -2073,6 +2073,37 @@ def test_demo_hr_env_contract(files: tuple[str, ...]) -> None:
     assert args[args.index("-m") + 1] == "etl.definitions"
 
 
+@pytest.mark.parametrize("files", [PLATFORM, LOCAL_PLATFORM, OVHCLOUD_PLATFORM])
+@pytest.mark.parametrize(
+    ("set_values", "days"), [((), "7"), (("ducklakeMaintenance.retentionDays=30",), "30")], ids=["default", "set"]
+)
+def test_hr_code_gets_retention(files: tuple[str, ...], set_values: tuple[str, ...], days: str) -> None:
+    """The HR code location reads the retention from the DuckLake ConfigMap, 7 days unless the values set it."""
+    manifests = render(*files, set_values=set_values)
+    container = find(manifests, "Deployment", HR_LOCATION)["spec"]["template"]["spec"]["containers"][0]
+    assert {"configMapRef": {"name": "srdp-ducklake-storage"}} in container["envFrom"]
+    storage = find(manifests, "ConfigMap", "srdp-ducklake-storage")["data"]
+    assert storage["LAKE_MAINTENANCE_RETENTION_DAYS"] == days
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", "week", "null"])
+def test_bad_retention_fails_the_render(tmp_path: Path, value: str) -> None:
+    """A retention below 1 or not a whole number fails, with --set and in a values file."""
+    leaf = tmp_path / "leaf.yaml"
+    leaf.write_text(f"ducklakeMaintenance: {{retentionDays: {value}}}\n")
+    message = "ducklakeMaintenance.retentionDays must be a whole number of at least 1"
+    assert message in render_error("values.yaml", str(leaf))
+    assert message in render_error("values.yaml", set_values=(f"ducklakeMaintenance.retentionDays={value}",))
+
+
+def test_retention_from_a_values_file(tmp_path: Path) -> None:
+    """A whole number in a values file, which Helm reads as a float, renders without a fraction."""
+    leaf = tmp_path / "leaf.yaml"
+    leaf.write_text("ducklakeMaintenance: {retentionDays: 30}\n")
+    storage = find(render("values.yaml", str(leaf)), "ConfigMap", "srdp-ducklake-storage")["data"]
+    assert storage["LAKE_MAINTENANCE_RETENTION_DAYS"] == "30"
+
+
 @pytest.mark.parametrize("files", [PLATFORM, LOCAL_PLATFORM, OVHCLOUD_PLATFORM, PADC_FILES])
 def test_demo_hr_reaches_dagster_graphql(files: tuple[str, ...]) -> None:
     """Hr gets the GraphQL URL of the Dagster webserver in its namespace."""

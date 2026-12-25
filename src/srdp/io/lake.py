@@ -1,8 +1,9 @@
 """Table format settings and the ``LakeCatalog`` interface that the lake variants implement."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
-from datetime import datetime
+from collections.abc import Collection, Sequence
+from contextlib import AbstractContextManager
+from datetime import datetime, timedelta
 from typing import Literal
 
 import duckdb
@@ -96,6 +97,18 @@ def lineage_namespace(fmt: LakeFormat) -> str:
     return fmt
 
 
+class LakeLockedError(RuntimeError):
+    """The file lock of the catalog is held by another session."""
+
+
+class KnownFileError(RuntimeError):
+    """A file that would be deleted as an orphan has a name that the catalog knows."""
+
+
+class ForeignFileError(RuntimeError):
+    """A file that would be deleted as an orphan can belong to another catalog."""
+
+
 class LakeCatalog(ABC):
     """Base class for lake table formats.
 
@@ -162,6 +175,78 @@ class LakeCatalog(ABC):
         Args:
             conn: A connection with the catalog attached.
             schemas: Schema names.
+        """
+
+    @abstractmethod
+    def merge_small_files(self, conn: duckdb.DuckDBPyConnection) -> int:
+        """Merge small data files of each table into larger ones.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+
+        Returns:
+            The number of files that were merged.
+        """
+
+    @abstractmethod
+    def expire_snapshots(self, conn: duckdb.DuckDBPyConnection, older_than: datetime, keep: Collection[int]) -> int:
+        """Expire the snapshots from before ``older_than``. The newest snapshot and ``keep`` stay.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+            older_than: Time zone aware limit.
+            keep: Snapshot ids that stay.
+
+        Returns:
+            The number of expired snapshots.
+        """
+
+    @abstractmethod
+    def file_lock(self, timeout: timedelta) -> AbstractContextManager[None]:
+        """Hold the file lock of the catalog, which file deletions and backups share.
+
+        Args:
+            timeout: How long to wait for the lock.
+
+        Raises:
+            LakeLockedError: If the lock is still held after ``timeout``.
+        """
+
+    @abstractmethod
+    def delete_old_files(self, conn: duckdb.DuckDBPyConnection, older_than: datetime, lock_timeout: timedelta) -> int:
+        """Delete the files that the catalog scheduled for deletion before ``older_than``, under ``file_lock``.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+            older_than: Time zone aware limit.
+            lock_timeout: How long to wait for the file lock.
+
+        Returns:
+            The number of deleted files.
+
+        Raises:
+            LakeLockedError: If the lock is still held after ``lock_timeout``.
+        """
+
+    @abstractmethod
+    def delete_orphaned_files(
+        self, conn: duckdb.DuckDBPyConnection, older_than: datetime, lock_timeout: timedelta
+    ) -> int:
+        """Delete the files unknown to the catalog that changed before ``older_than``, under ``file_lock``.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+            older_than: Time zone aware limit.
+            lock_timeout: How long to wait for the file lock.
+
+        Returns:
+            The number of deleted files.
+
+        Raises:
+            LakeLockedError: If the lock is still held after ``lock_timeout``.
+            KnownFileError: If a candidate has the name of a file in the catalog. No file is deleted.
+            ForeignFileError: If a candidate is older than the catalog, or the catalog has no creation time.
+                No file is deleted.
         """
 
     @abstractmethod
