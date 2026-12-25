@@ -83,6 +83,11 @@ def bind_mounts(service: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {mount["target"]: mount for mount in service.get("volumes", []) if mount["type"] == "bind"}
 
 
+def test_prometheus_reads_alert_files() -> None:
+    """Prometheus reads every rule file of alerts.d, and a pattern without a file is valid."""
+    assert yaml.safe_load(PROMETHEUS_CONFIG.read_text())["rule_files"] == ["/etc/prometheus/alerts.d/*.yml"]
+
+
 @needs_docker
 def test_profile_holds_monitoring_services(services: dict[str, Any]) -> None:
     """Every monitoring service renders with the monitoring profile only."""

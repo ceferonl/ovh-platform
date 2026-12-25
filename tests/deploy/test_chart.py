@@ -978,6 +978,50 @@ def test_monitoring_remote_write_is_opt_in(*, enabled: bool) -> None:
     assert ("--web.enable-remote-write-receiver" in container["args"]) is enabled
 
 
+ALERT_GROUPS = [
+    {
+        "name": "example",
+        "rules": [{"alert": "Example", "expr": "up == 0", "annotations": {"summary": "{{ $labels.cn }} is down"}}],
+    }
+]
+
+
+def render_alerts(groups: list[Manifest]) -> list[Manifest]:
+    """Render the local chart with monitoring on and these Prometheus rule groups."""
+    values_files, set_values = RENDERS["local-monitoring"]
+    set_json = (f"monitoring.prometheus.alertGroups={json.dumps(groups)}",)
+    return render(*values_files, set_values=set_values, set_json=set_json)
+
+
+def test_monitoring_has_no_alerts_by_default(local_monitoring: list[Manifest]) -> None:
+    """Without alertGroups Prometheus reads no rule file and its pod has no checksum."""
+    data = find(local_monitoring, "ConfigMap", "monitoring-prometheus-config")["data"]
+    assert "rule_files" not in yaml.safe_load(data["prometheus.yml"])
+    assert "alerts.yml" not in data
+    template = find(local_monitoring, "Deployment", "monitoring-prometheus")["spec"]["template"]
+    assert "checksum/alerts" not in template["metadata"].get("annotations", {})
+
+
+def test_monitoring_renders_alert_groups() -> None:
+    """The rule groups reach Prometheus as they are, also the alert templates."""
+    manifests = render_alerts(ALERT_GROUPS)
+    data = find(manifests, "ConfigMap", "monitoring-prometheus-config")["data"]
+    assert yaml.safe_load(data["prometheus.yml"])["rule_files"] == ["/etc/prometheus/alerts.yml"]
+    assert yaml.safe_load(data["alerts.yml"]) == {"groups": ALERT_GROUPS}
+
+
+def test_monitoring_restarts_on_a_new_rule() -> None:
+    """The checksum on the Prometheus pod changes with the rules."""
+    changed = [{**ALERT_GROUPS[0], "name": "changed"}]
+    first, second = (
+        find(render_alerts(groups), "Deployment", "monitoring-prometheus")["spec"]["template"]["metadata"][
+            "annotations"
+        ]["checksum/alerts"]
+        for groups in (ALERT_GROUPS, changed)
+    )
+    assert first != second
+
+
 def test_monitoring_ships_compose_dashboards(local_monitoring: list[Manifest]) -> None:
     """Grafana gets every Compose dashboard with equal content, plus the logs per pod."""
     data = find(local_monitoring, "ConfigMap", "monitoring-grafana-dashboards")["data"]

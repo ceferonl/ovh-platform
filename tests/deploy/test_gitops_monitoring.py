@@ -3,8 +3,12 @@
 
 import base64
 import ipaddress
+import os
+import shutil
+import subprocess
 from functools import cache
 from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 import yaml
@@ -29,6 +33,7 @@ DEV_APPS = GITOPS / "clusters/ovhcloud/dev/apps"
 DEV_COMPONENT = DEV_APPS / "monitoring"
 INTEGRATION_LEAF = GITOPS / "clusters/ovhcloud/integration-dev"
 INTEGRATION_MONITORING = INTEGRATION_LEAF / "monitoring"
+ALERT_TESTS = Path(__file__).parent / "alerts" / "gateway-certificates.test.yml"
 COMPOSE_SCRAPE = GITOPS.parents[1] / "config/prometheus/scrape.d/integration.yml"
 METRICS_TARGETS = {
     "gravitee-gateway": ("gravitee-gateway-metrics", 18082),
@@ -289,11 +294,28 @@ def test_dev_component_turns_monitoring_on(tmp_path: Path) -> None:
     assert values["monitoring"] == {
         "enabled": True,
         "retention": "7d",
-        "prometheus": {"remoteWriteReceiver": True},
+        "prometheus": {"remoteWriteReceiver": True, "alertGroups": ANY},
         "postgresExporter": {"enabled": True},
     }
+    assert [group["name"] for group in values["monitoring"]["prometheus"]["alertGroups"]] == ["gateway-certificates"]
     assert values["global"]["imagePullSecrets"] == [{"name": "dhi-pull"}]
     assert values["global"]["domain"] == "dev.hhs.demo-platform.eu"
+
+
+def test_gateway_certificate_alerts(tmp_path: Path) -> None:
+    """The rules of dev warn for each certificate of the gateway entry that expires within 30 days."""
+    promtool = shutil.which("promtool")
+    if promtool is None:
+        if os.environ.get("CI"):
+            pytest.fail("promtool is not on PATH, CI must install it")
+        pytest.skip("promtool is not on PATH")
+    values = find(dev_overlay(tmp_path), "HelmRelease", "srdp")["spec"]["values"]
+    groups = values["monitoring"]["prometheus"]["alertGroups"]
+    (tmp_path / "alerts.yml").write_text(yaml.safe_dump({"groups": groups}))
+    shutil.copy(ALERT_TESTS, tmp_path)
+    for args in (["check", "rules", "alerts.yml"], ["test", "rules", ALERT_TESTS.name]):
+        result = subprocess.run([promtool, *args], cwd=tmp_path, capture_output=True, text=True, check=False)  # noqa: S603
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_dev_component_renders_with_chart(tmp_path: Path) -> None:
