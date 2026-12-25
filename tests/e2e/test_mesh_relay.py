@@ -72,8 +72,9 @@ def test_relay_asks_for_the_mesh_address(proxy: StubProxy) -> None:
 @pytest.mark.parametrize("proxy", [CONNECT_REFUSED], indirect=True)
 def test_refused_connection_gives_no_data(proxy: StubProxy, caplog: pytest.LogCaptureFixture) -> None:
     """A proxy that refuses closes the browser connection and leaves a log line without the address."""
-    with mesh_relay(proxy.address, TARGET) as port:
-        assert _exchange(port) == b""
+    with mesh_relay(proxy.address, TARGET) as port, socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+        # Unread client data turns the close into a reset, so the client only reads.
+        assert client.makefile("rb").read() == b""
 
     assert "SOCKS5 reply 5" in caplog.text
     assert str(TARGET) not in caplog.text
