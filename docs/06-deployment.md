@@ -2009,11 +2009,14 @@ These steps matter because a new run-status sensor starts at the latest event, a
 1. Turn off the old schedule in the Dagster UI.
 2. Wait until no run is active.
 3. Wait until the event sensor `hr_gold_event_sensor` has a tick after the end of the last run.
-   Skip this step if the cluster does not have this sensor.
+   Skip this step if the sensor is off or absent.
 4. Wait until the lineage sensor `hr_openlineage_sensor` has a tick after the end of the last run.
-5. Upgrade the cluster to the new release.
-6. Check in the Dagster UI that `chain_schedule` runs.
-7. Set each sensor that somebody stopped or started by hand again.
+   Skip this step if the sensor is off.
+5. Wait until the OpenMetadata sensor `hr_openmetadata_sensor` has a tick after the end of the last run.
+   Skip this step if the sensor is off or absent.
+6. Upgrade the cluster to the new release.
+7. Check in the Dagster UI that `chain_schedule` runs.
+8. Set each sensor that somebody stopped or started by hand again.
    Dagster gives every renamed schedule and sensor its default status.
 
 ### Make a release
