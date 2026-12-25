@@ -175,7 +175,7 @@ SRDP applies this to what an image contains, who runs it, what it can change and
 
 ## Reporting and Standards
 
-Report a vulnerability through [GitHub's private vulnerability reporting](https://github.com/srdp-hub/srdp/security/advisories/new).
-The [security policy](https://github.com/srdp-hub/srdp/blob/main/SECURITY.md) has the details.
+Report a vulnerability through [GitHub's private vulnerability reporting](https://github.com/ceferonl/polder/security/advisories/new).
+The [security policy](https://github.com/ceferonl/polder/blob/main/SECURITY.md) has the details.
 SRDP does not claim compliance with a standard.
 The controls on this page can support the supply chain part of an assessment under NEN 7510, ISO 27001, NIS2 or the EU Cyber Resilience Act.
