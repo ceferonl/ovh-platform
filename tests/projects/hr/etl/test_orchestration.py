@@ -28,7 +28,7 @@ def _load_defs() -> dg.Definitions:
 
 
 def _remote_job_origin(job_name: str = CHAIN_JOB_NAME) -> RemoteJobOrigin:
-    location = InProcessCodeLocationOrigin(LoadableTargetOrigin(module_name="etl.definitions"))
+    location = InProcessCodeLocationOrigin(LoadableTargetOrigin(module_name="etl.definitions"), location_name="hr")
     return RemoteJobOrigin(RemoteRepositoryOrigin(location, "__repository__"), job_name)
 
 

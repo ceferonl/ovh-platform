@@ -12,23 +12,44 @@ from typing import NotRequired, TypedDict
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from srdp.orchestration.chain import CHAIN_SCHEDULE_NAME, RUN_FAILURE_SENSOR_NAME, RUN_SUCCESS_SENSOR_NAME
+from srdp.orchestration.chain import (
+    CHAIN_SCHEDULE_NAME,
+    REPOSITORY_NAME,
+    REPOSITORY_TAG_KEY,
+    RUN_FAILURE_SENSOR_NAME,
+    RUN_SUCCESS_SENSOR_NAME,
+    repository_tag_value,
+)
 from srdp.orchestration.freshness import FRESHNESS_SENSOR_NAME
 
 logger = logging.getLogger(__name__)
 
-REPOSITORY_NAME = "__repository__"
 SCHEDULE_TAG_KEY = "dagster/schedule_name"
 SENSOR_TICK_LIMIT = 10
 REQUEST_TIMEOUT_SECONDS = 30
 ERROR_BODY_PREVIEW_CHARS = 200
 
-RUNS_QUERY = (
-    "query { runsOrError(filter: {tags: [{key: "
-    f'"{SCHEDULE_TAG_KEY}", value: "{CHAIN_SCHEDULE_NAME}"'
-    "}], statuses: [SUCCESS]}, limit: 1) "
-    "{ ... on Runs { results { runId } } ... on PythonError { message } } }"
-)
+
+def runs_query(code_location: str) -> str:
+    """Build the query for one successful run that the chain schedule started.
+
+    Args:
+        code_location: The code location of the run.
+
+    Returns:
+        The GraphQL query.
+    """
+    tags = ", ".join(
+        f'{{key: "{key}", value: "{value}"}}'
+        for key, value in (
+            (SCHEDULE_TAG_KEY, CHAIN_SCHEDULE_NAME),
+            (REPOSITORY_TAG_KEY, repository_tag_value(code_location)),
+        )
+    )
+    return (
+        f"query {{ runsOrError(filter: {{tags: [{tags}], statuses: [SUCCESS]}}, limit: 1) "
+        "{ ... on Runs { results { runId } } ... on PythonError { message } } }"
+    )
 
 
 def _ticks_query(code_location: str, sensor_name: str, statuses: str) -> str:
@@ -137,7 +158,7 @@ def parse_evidence(
     """Build the evidence from the four GraphQL responses.
 
     Args:
-        runs_response: Response to `RUNS_QUERY`.
+        runs_response: Response to `runs_query`.
         ticks_response: Response to the tick query of the run-success sensor.
         freshness_response: Response to the tick query of the freshness sensor.
         failure_response: Response to the tick query of the run-failure sensor.
@@ -209,14 +230,14 @@ def check_orchestration(settings: CheckSettings, code_location: str) -> None:
 
     Args:
         settings: The GraphQL endpoint.
-        code_location: The code location whose sensors must have ticked.
+        code_location: The code location of the scheduled run and of the sensors that must have ticked.
 
     Raises:
         SystemExit: Code 1 when a request fails or evidence is missing.
     """
     try:
         evidence = parse_evidence(
-            post_graphql(settings.graphql_url, RUNS_QUERY),
+            post_graphql(settings.graphql_url, runs_query(code_location)),
             post_graphql(settings.graphql_url, _ticks_query(code_location, RUN_SUCCESS_SENSOR_NAME, "SUCCESS")),
             post_graphql(settings.graphql_url, _ticks_query(code_location, FRESHNESS_SENSOR_NAME, "SUCCESS, SKIPPED")),
             post_graphql(

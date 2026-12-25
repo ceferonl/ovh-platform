@@ -8,9 +8,8 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict
 
-from srdp.orchestration.chain import CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
+from srdp.orchestration.chain import CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME, REPOSITORY_NAME
 from srdp.orchestration.check import (
-    REPOSITORY_NAME,
     CheckSettings,
     GraphQLResponse,
     OrchestrationCheckError,
