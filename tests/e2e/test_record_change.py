@@ -12,7 +12,7 @@ from film import FilmSegment
 from film_screen import FilmScreen
 from platform_plan import PlatformCheckError
 from playwright.sync_api import Browser, Page
-from record_change import ChangeFilm, ChangeSettings, change_video
+from record_change import ChangeFilm, ChangeSettings, WebPart, change_video
 from record_platform import Stage
 from recording_plan import RecordingMeta
 from secret_guard import SecretGuard
@@ -40,11 +40,12 @@ COMMENTS = [
 
 
 class FakeCamera(FilmScreen):
-    """Lists the terminal pages, and returns a segment without filming."""
+    """Lists the terminal pages and the parts of web pages, and returns a segment without filming."""
 
     def __init__(self) -> None:
         """Start without a page."""
         self.terminals: list[tuple[str, str]] = []
+        self.parts: list[WebPart] = []
 
     def show_terminal(self, command: str, output: str) -> None:
         """List the command and its output."""
@@ -102,7 +103,7 @@ def camera(monkeypatch: pytest.MonkeyPatch) -> FakeCamera:
     camera = FakeCamera()
     stage = Stage(create_autospec(Page, instance=True), camera)
     monkeypatch.setattr("record_change.open_stage", lambda _studio, _context: stage)
-    monkeypatch.setattr("record_change.show_part", lambda _stage, _part: None)
+    monkeypatch.setattr("record_change.show_part", lambda _stage, part: camera.parts.append(part))
     return camera
 
 
@@ -135,7 +136,7 @@ def test_number_must_be_numeric(number: str) -> None:
 
 
 def test_every_stage_checks_before_the_browser(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stages have the fixed order, and a wrong number stops them without a browser."""
+    """Every stage has a preparation, and the video has the fixed order, name and limit."""
     monkeypatch.delenv("SRDP_PR", raising=False)
 
     video = change_video()
@@ -194,6 +195,71 @@ def test_cut_uses_the_clock_of_the_platform(
     texts = {filmed.path.stem: filmed.texts for filmed in segments}
     assert texts[segment][-1] == cut
     assert sum("geknipt" in text for filmed in segments for text in filmed.texts) == 1
+
+
+@pytest.mark.parametrize(
+    ("stage", "parts"),
+    [
+        (
+            "plan",
+            [
+                WebPart(
+                    "https://example.test/pull/7/files",
+                    "[data-tagsearch-path='deploy/opentofu/ovhcloud/lakehouse/envs/dev/main.tf']",
+                    "tr:has(td.blob-code-addition):has-text('sync_interval = \"1m\"')",
+                    1,
+                ),
+                WebPart(
+                    "https://example.test/pull/7/files",
+                    "[data-tagsearch-path='deploy/gitops/clusters/ovhcloud/dev/apps/external-dns-values.yaml']",
+                    "tr:has(td.blob-code-addition):has-text('interval: 10m')",
+                    2,
+                ),
+                WebPart(
+                    "https://example.test/pull/7",
+                    "#issuecomment-1 .timeline-comment",
+                    ".comment-body :text('Plan: 0 to add, 2 to change, 0 to destroy.')",
+                    1,
+                ),
+            ],
+        ),
+        (
+            "apply",
+            [
+                WebPart(
+                    "https://example.test/pull/7",
+                    "#issuecomment-2 .timeline-comment",
+                    ".comment-body :text('atlantis apply')",
+                    1,
+                ),
+                WebPart(
+                    "https://example.test/pull/7",
+                    "#issuecomment-3 .timeline-comment",
+                    ".comment-body :text('apply of dev finished')",
+                    1,
+                ),
+            ],
+        ),
+        (
+            "merge",
+            [
+                WebPart(
+                    "https://example.test/pull/7",
+                    "[data-component=PageHeader]:has([data-component=StateLabel][data-status=pullMerged])",
+                    "[data-component=StateLabel][data-status=pullMerged]",
+                    1,
+                ),
+            ],
+        ),
+        ("after", []),
+    ],
+    ids=["plan", "apply", "merge", "after"],
+)
+def test_stage_films_the_named_parts(camera: FakeCamera, studio: Studio, stage: str, parts: list[WebPart]) -> None:
+    """Each stage shows the files, comments and label that its subtitles name, in that order."""
+    getattr(_film(FakePlatform()), stage)()(studio)
+
+    assert camera.parts == parts
 
 
 def test_apply_films_the_new_interval(camera: FakeCamera, studio: Studio) -> None:

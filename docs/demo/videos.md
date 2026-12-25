@@ -304,6 +304,7 @@ De pull request wijzigt twee bestanden.
 
 In de voorbeelden is `<pr>` het nummer van de pull request.
 De opname opent, wijzigt en merget zelf niets.
+Geef elke stap met een nummer hetzelfde nummer, want de opname controleert dat niet.
 
 1. Film de oude intervallen.
 

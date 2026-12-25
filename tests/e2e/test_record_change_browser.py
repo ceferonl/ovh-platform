@@ -5,10 +5,11 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
+from change_plan import Comment, PullRequest
 from platform_plan import PlatformCheckError
 from playwright.sync_api import Browser, BrowserContext, Route
 from playwright.sync_api import Error as PlaywrightError
-from record_change import ADDED_LINE, DIFF_FILE, MERGED_HEADER, MERGED_LABEL, WebPart, show_part
+from record_change import ADDED_LINE, DIFF_FILE, MERGED_HEADER, MERGED_LABEL, WebPart, comment_part, show_part
 from record_platform import browser_context
 from recording_plan import RecordingMeta
 from secret_guard import SecretGuard
@@ -28,7 +29,10 @@ PAGE = """<!doctype html><body>
   <tr><td class="blob-code blob-code-context">git_url        = var.git_url</td></tr>
   <tr><td class="blob-code blob-code-deletion">sync_interval  = "5m"</td></tr>
   <tr><td class="blob-code blob-code-addition"><span>sync_interval</span>  = <span>"1m"</span></td></tr>
-</table></div></body>"""
+</table></div>
+<div id="issuecomment-1"><div class="timeline-comment"><h3>somebody</h3>
+  <div class="comment-body"><p>atlantis apply -d envs/dev</p></div></div></div>
+</body>"""
 MAIN_FILE = DIFF_FILE.format(path="envs/dev/main.tf")
 
 
@@ -76,6 +80,19 @@ def test_only_the_named_file_shows(studio: Studio) -> None:
     ]
     assert page.locator(line).evaluate("(row) => row.style.outlineStyle") == "solid"
     assert segment.path.stat().st_size > 0
+
+
+def test_only_the_named_comment_shows(studio: Studio) -> None:
+    """The comment shows with its author, and the ring is around the text that the subtitle names."""
+    stage = open_stage(studio, _context(studio.browser))
+    moment = datetime(2027, 1, 15, 8, tzinfo=UTC)
+    pull = PullRequest(html_url=URL, created_at=moment, merged_at=None, merge_commit_sha=None)
+    comment = Comment.model_validate({"id": 1, "user": {"login": "somebody"}, "created_at": moment, "body": ""})
+
+    show_part(stage, comment_part(pull, comment, "atlantis apply"))
+
+    assert stage.page.locator("body").inner_text().split() == ["somebody", "atlantis", "apply", "-d", "envs/dev"]
+    assert stage.page.locator("p").evaluate("(line) => line.style.outlineStyle") == "solid"
 
 
 def test_merged_label_shows_once(studio: Studio) -> None:
