@@ -1,14 +1,29 @@
 # SPDX-License-Identifier: MPL-2.0
 """Tests for the maintenance operations of the DuckLake catalog."""
 
+import os
+import shutil
+import subprocess
+import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
+import psycopg2
 import pytest
 
-from srdp.io.lake import LakeSettings, get_lake_catalog
+from srdp.io.ducklake import FILE_LOCK_KEY
+from srdp.io.lake import KnownFileError, LakeLockedError, LakeSettings, get_lake_catalog
 
 METADATA = "__ducklake_metadata_ducklake"
 FUTURE = timedelta(days=1)
+NO_WAIT = timedelta(milliseconds=200)
+DOCKER = shutil.which("docker")
+BACKUP_SCRIPT = rf"""SELECT pg_advisory_lock({FILE_LOCK_KEY});
+\! {{command}}
+\if :SHELL_ERROR
+DO $$ BEGIN RAISE EXCEPTION 'backup failed'; END $$;
+\endif
+"""
 
 
 @pytest.fixture
@@ -75,3 +90,130 @@ def test_expire_keeps_the_reset_boundary(lake):
     kept = [version.snapshot_id for version in catalog.table_versions(conn, "p", "t", 145)]
     catalog.expire_snapshots(conn, datetime.now(UTC) + FUTURE, kept)
     assert [version.snapshot_id for version in catalog.table_versions(conn, "p", "t", 145)] == kept
+
+
+def _psql_argv(postgres, database: str) -> list[str]:
+    assert DOCKER
+    return [DOCKER, "exec", "-i", postgres.name, "psql", "-U", "postgres", "-d", database, "-v", "ON_ERROR_STOP=1"]
+
+
+def _wait_until_locked(postgres, database: str) -> None:
+    sql = """SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"""
+    conn = psycopg2.connect(host="127.0.0.1", port=postgres.port, user="postgres", password="pw", dbname=database)  # noqa: S106
+    try:
+        conn.autocommit = True
+        deadline = time.monotonic() + 10
+        with conn.cursor() as cursor:
+            while time.monotonic() < deadline:
+                cursor.execute(sql)
+                if cursor.fetchone() != (0,):
+                    return
+                time.sleep(0.1)
+    finally:
+        conn.close()
+    pytest.fail("the backup did not take the lock within 10 s")
+
+
+def _files(tmp_path) -> set[str]:
+    return {path.name for path in (tmp_path / "lake").rglob("*.parquet")}
+
+
+def _catalog_files(conn) -> set[str]:
+    rows = conn.execute(
+        f"SELECT path FROM {METADATA}.ducklake_data_file UNION ALL SELECT path FROM {METADATA}.ducklake_delete_file"
+    ).fetchall()
+    return {Path(row[0]).name for row in rows}
+
+
+def _expired_lake(catalog, conn) -> None:
+    for value in range(3):
+        _replace(conn, value)
+    catalog.expire_snapshots(conn, datetime.now(UTC) + FUTURE, [])
+
+
+def test_old_files_go_and_catalog_files_stay(lake, tmp_path):
+    """Files of expired snapshots go, and the files on disk equal the files in the catalog."""
+    catalog, conn = lake
+    _expired_lake(catalog, conn)
+    assert catalog.delete_old_files(conn, datetime.now(UTC) + FUTURE, NO_WAIT) == 2
+    assert _files(tmp_path) == _catalog_files(conn)
+    assert conn.execute("SELECT count(*) FROM ducklake.p.t").fetchone() == (100,)
+
+
+def test_orphan_goes_but_young_file_stays(lake, tmp_path):
+    """An unknown file older than the limit goes. A young one, such as an uncommitted write, stays."""
+    catalog, conn = lake
+    _replace(conn, 1)
+    folder = next((tmp_path / "lake").rglob("*.parquet")).parent
+    old, young = folder / "old.parquet", folder / "young.parquet"
+    old.write_bytes(b"x")
+    young.write_bytes(b"x")
+    three_days_ago = time.time() - 3 * 86400
+    os.utime(old, (three_days_ago, three_days_ago))
+    assert catalog.delete_orphaned_files(conn, datetime.now(UTC) - timedelta(days=2), NO_WAIT) == 1
+    assert not old.exists()
+    assert young.exists()
+
+
+def test_known_file_stops_orphan_deletion(lake, tmp_path):
+    """A candidate whose name is in the catalog under another path raises, and no file goes."""
+    catalog, conn = lake
+    _replace(conn, 1)
+    conn.execute(f"UPDATE {METADATA}.ducklake_data_file SET path = 'elsewhere/' || path")
+    before = _files(tmp_path)
+    with pytest.raises(KnownFileError):
+        catalog.delete_orphaned_files(conn, datetime.now(UTC) + FUTURE, NO_WAIT)
+    assert _files(tmp_path) == before
+
+
+@pytest.mark.parametrize("method", ["delete_old_files", "delete_orphaned_files"])
+def test_no_file_goes_during_a_backup(lake, tmp_path, method):
+    """While a backup holds the lock both deletions raise and leave every file. Afterwards they run."""
+    catalog, conn = lake
+    _expired_lake(catalog, conn)
+    before = _files(tmp_path)
+    delete = getattr(catalog, method)
+    with catalog.file_lock(NO_WAIT), pytest.raises(LakeLockedError):
+        delete(conn, datetime.now(UTC) + FUTURE, NO_WAIT)
+    assert _files(tmp_path) == before
+    delete(conn, datetime.now(UTC) + FUTURE, NO_WAIT)
+
+
+def test_psql_backup_shares_the_lock(lake, postgres):
+    """The documented psql form holds the same lock, so a deletion raises while it runs."""
+    catalog, conn = lake
+    database = os.environ["DUCKLAKE_PG_DB"]
+    with subprocess.Popen(_psql_argv(postgres, database), stdin=subprocess.PIPE, text=True) as backup:  # noqa: S603
+        assert backup.stdin
+        backup.stdin.write(BACKUP_SCRIPT.format(command="sleep 5"))
+        backup.stdin.close()
+        _wait_until_locked(postgres, database)
+        with pytest.raises(LakeLockedError):
+            catalog.delete_old_files(conn, datetime.now(UTC) + FUTURE, NO_WAIT)
+        assert backup.wait(timeout=30) == 0
+    catalog.delete_old_files(conn, datetime.now(UTC) + FUTURE, NO_WAIT)
+
+
+def test_psql_backup_reports_a_failure(lake, postgres):
+    """The documented psql form exits non-zero when the backup command fails."""
+    argv = _psql_argv(postgres, os.environ["DUCKLAKE_PG_DB"])
+    script = BACKUP_SCRIPT.format(command="false")
+    result = subprocess.run(argv, input=script, text=True, check=False)  # noqa: S603
+    assert result.returncode == 3
+
+
+def test_running_deletion_holds_the_lock(lake, monkeypatch):
+    """A backup cannot take the lock while a deletion runs."""
+    catalog, conn = lake
+    seen: list[str] = []
+
+    def try_backup(*_args: object) -> int:
+        with pytest.raises(LakeLockedError), catalog.file_lock(NO_WAIT):
+            pass
+        seen.append("blocked")
+        return 0
+
+    monkeypatch.setattr("srdp.io.ducklake._delete_old_files", try_backup)
+    catalog.delete_old_files(conn, datetime.now(UTC) + FUTURE, NO_WAIT)
+    assert seen == ["blocked"]

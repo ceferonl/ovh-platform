@@ -2,13 +2,16 @@
 
 import logging
 import time
-from collections.abc import Collection, Sequence
-from datetime import datetime
-from pathlib import Path
+from collections.abc import Collection, Generator, Sequence
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from pathlib import Path, PurePosixPath
 from typing import Literal
 from urllib.parse import quote
 
 import duckdb
+import psycopg2
+from psycopg2 import errors
 from pydantic import Field, ValidationError, ValidatorFunctionWrapHandler, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -18,8 +21,10 @@ from srdp.io.lake import (
     DltLakeStorage,
     DltLakeTarget,
     DltS3Access,
+    KnownFileError,
     LakeCatalog,
     LakeFormat,
+    LakeLockedError,
     TableVersion,
 )
 from srdp.io.storage import (
@@ -36,6 +41,7 @@ _CATALOG_SECRET = "ducklake_catalog"  # noqa: S105  # the name of a DuckDB secre
 _SCHEMA_RACE_ERROR = "another transaction has created a schema with this name already"
 PG_POOL_MAX_CONNECTIONS = 64
 MAX_TARGET_FILE_SIZE = 2**53  # DuckDB rounds a larger number of bytes
+FILE_LOCK_KEY = 450_422  # the Postgres advisory lock that file deletions and backups share
 
 
 # ---------------------------------------------------------------------------
@@ -277,6 +283,35 @@ WHERE snapshot_time < ?
 """  # noqa: S608
 
 
+_CATALOG_FILES_SQL = f"""
+SELECT path FROM __ducklake_metadata_{LAKE_ALIAS}.ducklake_data_file
+UNION ALL
+SELECT path FROM __ducklake_metadata_{LAKE_ALIAS}.ducklake_delete_file
+"""  # noqa: S608
+
+
+def _delete_old_files(conn: duckdb.DuckDBPyConnection, older_than: datetime) -> int:
+    """Delete the files scheduled for deletion before ``older_than`` and return their number."""
+    sql = f"CALL ducklake_cleanup_old_files('{LAKE_ALIAS}', older_than => ?)"
+    return len(conn.execute(sql, [older_than]).fetchall())
+
+
+def _delete_orphaned_files(conn: duckdb.DuckDBPyConnection, older_than: datetime) -> int:
+    """Delete the orphaned files from before ``older_than``, after a check of their names.
+
+    Raises:
+        KnownFileError: If a candidate has the name of a file in the catalog.
+    """
+    dry_run = f"CALL ducklake_delete_orphaned_files('{LAKE_ALIAS}', older_than => ?, dry_run => true)"
+    candidates = {PurePosixPath(row[0]).name for row in conn.execute(dry_run, [older_than]).fetchall()}
+    known = candidates & {PurePosixPath(row[0]).name for row in conn.execute(_CATALOG_FILES_SQL).fetchall()}
+    if known:
+        msg = f"{len(known)} orphan candidates have a name that the catalog knows, such as {min(known)}"
+        raise KnownFileError(msg)
+    sql = f"CALL ducklake_delete_orphaned_files('{LAKE_ALIAS}', older_than => ?)"
+    return len(conn.execute(sql, [older_than]).fetchall())
+
+
 class DuckLakeCatalog(LakeCatalog):
     """The DuckLake table format: a Postgres catalog with data files on ``storage``.
 
@@ -397,6 +432,79 @@ class DuckLakeCatalog(LakeCatalog):
             return 0
         sql = f"CALL ducklake_expire_snapshots('{LAKE_ALIAS}', versions => ?)"
         return len(conn.execute(sql, [versions]).fetchall())
+
+    @contextmanager
+    def file_lock(self, timeout: timedelta) -> Generator[None]:
+        """Hold a Postgres advisory lock in the catalog database, on a session of its own.
+
+        Args:
+            timeout: How long to wait for the lock, at least one millisecond.
+
+        Raises:
+            LakeLockedError: If the lock is still held after ``timeout``.
+            psycopg2.OperationalError: If the catalog database cannot be reached.
+        """
+        settings = self._settings
+        connection = psycopg2.connect(
+            host=settings.pg_host,
+            port=settings.pg_port,
+            user=settings.pg_user,
+            password=settings.pg_password,
+            dbname=settings.pg_db,
+            keepalives=1,
+            keepalives_idle=30,
+        )
+        try:
+            connection.autocommit = True
+            with connection.cursor() as cursor:
+                # Postgres reads a lock_timeout of 0 as no limit.
+                cursor.execute("SET lock_timeout = %s", [max(1, timeout // timedelta(milliseconds=1))])
+                try:
+                    cursor.execute("SELECT pg_advisory_lock(%s)", [FILE_LOCK_KEY])
+                # psycopg2.errors creates its classes at runtime.
+                except errors.LockNotAvailable as err:  # ty: ignore[missing-attribute]
+                    msg = f"the file lock of catalog {settings.pg_db} is still held after {timeout}"
+                    raise LakeLockedError(msg) from err
+            yield
+        finally:
+            connection.close()
+
+    def delete_old_files(self, conn: duckdb.DuckDBPyConnection, older_than: datetime, lock_timeout: timedelta) -> int:
+        """Delete the files that expiry or a merge scheduled for deletion before ``older_than``.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+            older_than: Time zone aware limit.
+            lock_timeout: How long to wait for the file lock.
+
+        Returns:
+            The number of deleted files.
+
+        Raises:
+            LakeLockedError: If the lock is still held after ``lock_timeout``.
+        """
+        with self.file_lock(lock_timeout):
+            return _delete_old_files(conn, older_than)
+
+    def delete_orphaned_files(
+        self, conn: duckdb.DuckDBPyConnection, older_than: datetime, lock_timeout: timedelta
+    ) -> int:
+        """Delete the Parquet files under the data path that the catalog does not know.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+            older_than: Time zone aware limit for the modification time of a file.
+            lock_timeout: How long to wait for the file lock.
+
+        Returns:
+            The number of deleted files.
+
+        Raises:
+            LakeLockedError: If the lock is still held after ``lock_timeout``.
+            KnownFileError: If a candidate has the name of a file in the catalog. No file is deleted.
+        """
+        with self.file_lock(lock_timeout):
+            return _delete_orphaned_files(conn, older_than)
 
     def dlt_credentials(self) -> DltLakeTarget:
         """Return the Postgres catalog URL, the attach statements, the data location and the extension directory.
