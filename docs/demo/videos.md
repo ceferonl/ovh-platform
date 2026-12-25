@@ -841,6 +841,7 @@ Na elke storing toont de video de tijd tot de broker terug is en de telling van 
 De voorwaarden van [video 5](#video-5-managed-kafka-met-een-upgrade) gelden ook hier, behalve die over de regio.
 De titelpagina leest de regio uit het bestand dat `kafka-profile-spike-up` schrijft.
 Installeer daarnaast `kubectl` en `helm`.
+Zet ook hier `COMPOSE_PROJECT_NAME` op een eigen naam, en geef die naam ook aan `kafka-profile-spike-down`.
 
 ### Opnemen
 
@@ -1012,6 +1013,22 @@ Geen controle toetst de volgende uitspraken uit het beeld en de ondertitels.
 
 Ook hier toont en controleert de opname de telling `cdc` niet.
 
+### Opnames
+
+| Omgeving | Commit | Datum | Duur | Bestandsnaam |
+|---|---|---|---|---|
+| OVHcloud, regio `GRA11`, Kubernetes 1.36.6, Strimzi 1.4.0, Kafka 4.3.2 | `3bd34fbf` | 2026-12-25 | 106,6 s | `video-6-strimzi-uitval.webm` en `.srt` |
+
+De opname staat op de machine die opnam, in de map `20261225-133942`.
+Na het verwijderen van broker 0 was die broker na 35 seconden terug.
+Het testprogramma stuurde rond die storing 1.012 berichten.
+Na de herstart van de server onder broker 0 was die broker na 69 seconden terug.
+Rond die storing stuurde het testprogramma 1.331 berichten.
+Alle berichten kwamen precies één keer aan.
+De omgeving en de tijdelijke client zijn op 2026-12-25 verwijderd.
+
+![Begin, midden en einde van video 6](images/video-6.jpg)
+
 ### Wat afwijkt van de live uitvoering
 
 Dit geldt voor video 5 en video 6.
@@ -1102,12 +1119,6 @@ De opnamecode zelf stond toen nog niet in een commit.
 De stap `soap` is gefilmd vóór de stap `uc3`, terwijl de video ze andersom toont.
 
 ![Begin, midden en einde van video 7](images/video-7.jpg)
-
-## Video's zonder opname
-
-| Video | Onderwerp | Bestandsnaam | Status |
-|---|---|---|---|
-| 6 | Strimzi met uitval | `video-6-strimzi-uitval` | nog niet opgenomen |
 
 ## De video van de hersteltest
 

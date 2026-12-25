@@ -244,6 +244,11 @@ Een verzoek liep na 30 seconden op `REQUEST_TIMED_OUT`, en daarna lukte de verbi
 De Python-clients meldden `Disconnected: connection reset by peer` en `Connection refused`.
 Alle clients herstelden zichzelf.
 
+Bij de herhaling voor video 6 op 2026-12-25 ([#539](https://github.com/ceferonl/polder/issues/539)) ging opnieuw geen bericht verloren en kwam geen bericht dubbel aan.
+Broker 0 was 35 seconden na het verwijderen van zijn pod weer `Ready`, met 1.012 probeberichten en 104 CDC-wijzigingen.
+Na de harde reboot van de node duurde dat 69 seconden, met 1.331 probeberichten en 134 CDC-wijzigingen.
+Die run legde niet vast welke broker leider was.
+
 Deze punten zijn niet gemeten:
 
 - de vertraging per bericht, dus een korte stilstand is in deze tellingen niet zichtbaar;
@@ -294,6 +299,12 @@ Het recept herkent nu beide vormen, met een test.
 
 `just kafka-spike-access-destroy` gaf exitcode 0 en verwijderde de twee resources van de tijdelijke client.
 Daarna stond er geen sleutel van die client meer op de Beelink.
+
+Bij de herhaling voor video 6 op 2026-12-25 ([#539](https://github.com/ceferonl/polder/issues/539)) stopte `kafka-profile-spike-up` eerst na 356 seconden met een fout.
+OpenTofu zette de IP-restrictie terwijl de node pool nog installeerde, en de API weigerde dat met status 400.
+De node pool wacht nu op de IP-restrictie.
+Een tweede aanroep maakte het cluster daarna in 287 seconden af, en `kafka-profile-spike-down` ruimde alles in 192 seconden op met exitcode 0.
+De nieuwe volgorde is niet getest met een verse installatie, want de node pool bestond toen al.
 
 ## Meting 6: verbruik
 
