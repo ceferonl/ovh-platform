@@ -311,6 +311,17 @@ def test_server_avoids_the_search_node(env: str) -> None:
 
 
 @pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_server_update_needs_no_second_pod(env: str) -> None:
+    """An update of the server makes no extra pod."""
+    [workload] = [d for d in render_release(env, "openmetadata") if d["kind"] == "Deployment"]
+    assert workload["spec"]["replicas"] == 1
+    assert workload["spec"]["strategy"] == {
+        "type": "RollingUpdate",
+        "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1},
+    }
+
+
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
 def test_reindex_job_shares_the_search_node(env: str) -> None:
     """The reindex job has no required rule and keeps the preferred rule against SRDP pods."""
     [job] = [d for d in render_release(env, "openmetadata") if d["kind"] == "CronJob"]

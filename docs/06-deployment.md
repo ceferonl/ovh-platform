@@ -2125,6 +2125,10 @@ The operator part runs in the namespace `monitoring` and reads the nodes.
 | `monitoring-agent`, a Prometheus in agent mode | `deploy/gitops/monitoring/base` | dev and `integration-dev` |
 | `node-exporter`, one pod on each node | `deploy/gitops/monitoring/base` | dev and `integration-dev` |
 
+Prometheus, Loki, Alloy and Grafana prefer a node without the search index of OpenMetadata.
+The node of the search index has little free memory.
+When there is no other node, the four pods start on the same node as the search index.
+
 The Kustomize component `deploy/gitops/clusters/ovhcloud/dev/apps/monitoring` sets the chart values of dev.
 It also adds the secrets, the write route, the NetworkPolicies and the agent of dev.
 The folder `deploy/gitops/clusters/ovhcloud/integration-dev/monitoring` holds the agent of the integration cluster.
@@ -2136,6 +2140,9 @@ The chart has these values for monitoring.
 | `monitoring.<part>.resources` | requests and limits for CPU and memory | Sets the resources of `prometheus`, `loki`, `alloy`, `grafana` or `postgresExporter`. |
 | `monitoring.prometheus.remoteWriteReceiver` | `false` | Lets Prometheus accept metrics on `/api/v1/write`. |
 | `monitoring.postgresExporter.enabled` | `false` | Runs postgres-exporter for an external Postgres. |
+
+Dev raises the memory limit of Alloy to 192Mi and of Grafana to 512Mi.
+Each of the two used more than 80% of the limit of the chart.
 
 The chart refuses `monitoring.postgresExporter.enabled` together with `zitadel-db.enabled`.
 For the bundled Postgres, set `zitadel-db.metrics.enabled` instead.
@@ -2360,6 +2367,8 @@ Only the leaf of dev has the Component.
 The server never shares a node with the search index.
 With one node, one of the two pods stays `Pending` until a second node is there.
 The reindex job does not have this rule, so it can run on the node of the search index.
+An update makes no extra server pod.
+OpenMetadata is down until the new pod is ready.
 
 To turn it on in a leaf, do these steps in `apps/kustomization.yaml` of the leaf.
 

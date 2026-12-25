@@ -750,7 +750,11 @@ def test_padc_layer_api_reads_only_dagster() -> None:
     release = built_release("dev")["spec"]
     assert "api" not in release["values"]
     patches = [p for r in release["postRenderers"] for p in r["kustomize"]["patches"]]
-    assert {p["target"]["name"] for p in patches} == {"srdp-traefik", "srdp-dagster-user-deployments-hr"}
+    assert {p["target"]["name"] for p in patches} == {
+        "srdp-traefik",
+        "srdp-dagster-user-deployments-hr",
+        "monitoring-(prometheus|loki|alloy|grafana)",
+    }
 
 
 DNS_CLASS = "srdp-traefik"
