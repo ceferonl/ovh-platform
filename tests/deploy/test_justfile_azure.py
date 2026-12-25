@@ -429,7 +429,7 @@ def test_azure_up_ends_with_oidc_and_demo_accounts(stubs: Stubs) -> None:
 
 
 def test_azure_up_keeps_entra_values_out_of_argv(stubs: Stubs) -> None:
-    """With entra.secrets present, azure-up passes only its folder and never a value."""
+    """With entra.secrets present, no value from it reaches the output or the arguments."""
     (config_dir(stubs) / "entra.secrets").write_text("ENTRA_CLIENT_SECRET_ZITADEL=entra-secret-example\n")
     result = run_recipe(stubs.env, "azure-up")
     assert result.returncode == 0, result.stderr

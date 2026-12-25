@@ -850,13 +850,17 @@ def test_entra_idp_names_a_missing_key(key: str, replacement: str) -> None:
     """A missing or empty key stops before any call to Zitadel, and the error holds no value."""
     changed = replacement.format(key=key)
     lines = [changed if line.startswith(f"{key}=") else line for line in ENTRA.splitlines(keepends=True)]
-    zitadel = FakeDemoZitadel()
+    calls: list[tuple[str, str]] = []
+
+    def admin(method: str, path: str, _body: dict | None = None) -> dict:
+        calls.append((method, path))
+        return {}
 
     with pytest.raises(RuntimeError, match=key) as error:
-        local_secrets.ensure_entra_idp(zitadel.admin, "".join(lines))
+        local_secrets.ensure_entra_idp(admin, "".join(lines))
 
     assert "es1" not in str(error.value)
-    assert zitadel.writes == []
+    assert calls == []
 
 
 def test_compose_sets_entra_idp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
