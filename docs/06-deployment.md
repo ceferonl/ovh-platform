@@ -30,7 +30,8 @@ The main stack in `deploy/opentofu/ovhcloud/` keeps its state in that bucket and
 - Flux, which installs External Secrets Operator from `deploy/gitops/clusters/ovhcloud/demo`.
 
 PostgreSQL runs **in-cluster** through the Bitnami Helm chart.
-The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
+The images come from `ghcr.io/srdp-hub` and `ghcr.io/ceferonl`, so you need no registry of your own.
+The `srdp-setup` Job and the hub come from `ghcr.io/ceferonl`, and [Tags and versions](#tags-and-versions) explains their tags.
 
 ## 1) Prepare the OVHcloud account
 
@@ -2109,7 +2110,7 @@ just prod-use-kubeconfig
 just prod-traefik-only
 just prod-get-values                    # note the LOAD_BALANCER_IP
 # → Update values-prod.yaml with LB IP in domain fields
-# → For the platform layer: set setup.image.tag in values-prod.yaml to the platform release tag
+# → Set setup.image.tag and hub.image.tag in values-prod.yaml to the platform release tag
 just prod-auth-only
 # → Create the Zitadel app and store its client in the srdp-oauth2-proxy Secret (step D)
 just prod-full
@@ -2132,6 +2133,8 @@ Each image gets its exact version as a tag, which never moves, and `latest` poin
 Use `latest` for trying SRDP out, and pin the exact version (or the digest) in a deployment, so it only changes when you change it.
 The Helm chart pulls these images from `ghcr.io/srdp-hub` at its `appVersion`, which is the release version, and the Dagster webserver and daemon run the same `dagster-webserver` image.
 `just docker-up-release <version>` starts Compose with the published images of that release, the example project images included, and `just docker-up` builds them all from source and tags them `dev`.
+With `just docker-up-release`, the hub is the upstream nginx image `ghcr.io/srdp-hub/hub`.
+That image shows the old start page and ignores the `HUB_*` variables.
 The images of your own project still come from your registry, which is set by `[deploy] registry` in `srdp.toml`.
 
 Check an image before you deploy it, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and the [GitHub CLI](https://cli.github.com/):
@@ -2149,7 +2152,7 @@ gh attestation verify oci://ghcr.io/srdp-hub/srdp-setup:<version> --repo srdp-hu
 ## Releasing the platform
 
 The platform has its own releases, apart from the SRDP releases.
-A release publishes ten project images and two Helm charts to `ghcr.io/ceferonl`.
+A release publishes eleven project images and two Helm charts to `ghcr.io/ceferonl`.
 The registry comes from `[deploy] project_registry` in `srdp.toml`.
 
 ### Tags and versions
@@ -2167,6 +2170,7 @@ The version after `platform-v` is the chart version and the platform version.
 The chart `appVersion` stays the SRDP version.
 The `srdp.image` helper renders the images of the chart's own templates, such as `api`, `hub` and `srdp-setup`.
 For these images, an image with `project: true` takes the chart version as its tag.
+The hub is such an image, with the name `platform-hub`.
 The other images of the helper take `appVersion` as their tag.
 Set `global.imageTag` to replace both defaults.
 An explicit `image.tag` of an image wins over `global.imageTag` and over both defaults.
@@ -2174,6 +2178,11 @@ An explicit `image.tag` of an image wins over `global.imageTag` and over both de
 The `srdp-setup` Job always runs the platform setup image, because the SRDP image does not know every key of `setup.databases`.
 The chart in a checkout has the SRDP version, and no project image exists with that version.
 Set `setup.image.tag` in `values-prod.yaml` to a published platform version before you run `just prod-auth-only` or `just prod-full`.
+
+The hub needs `hub.image.tag` for the same reason.
+Set it next to `setup.image.tag`.
+The image `platform-hub` exists from the first release after `0.1.0-rc.9`.
+Until that release exists, the hub pod of a deploy from a checkout cannot pull its image.
 
 The Dagster subchart does not use the helper and takes explicit tags from the `dagster` values, so `global.imageTag` does not reach it.
 
@@ -2188,6 +2197,7 @@ It publishes these artifacts:
 | OEAPI image | `ghcr.io/ceferonl/srdp-oeapi-api:<version>` |
 | HR dashboard image | `ghcr.io/ceferonl/srdp-hr-dashboard:<version>` |
 | Platform setup image | `ghcr.io/ceferonl/srdp-platform-setup:<version>` |
+| Start page image | `ghcr.io/ceferonl/platform-hub:<version>` |
 | Kafka Connect image with Debezium | `ghcr.io/ceferonl/kafka-connect:<version>` |
 | UC3 image | `ghcr.io/ceferonl/uc3:<version>` |
 | SOAP integration image | `ghcr.io/ceferonl/camel:<version>` |
@@ -2205,6 +2215,10 @@ The workflow runs these jobs in order:
 4. `chart` packages both charts with `helm package --version`, pushes them and signs them.
    It checks that both versions are free before the first push.
 5. `verify` pulls every image and both charts without a login, runs `cosign verify` and runs `helm show chart`.
+
+A new package on ghcr.io is private, so `verify` fails on the first release that has it.
+This applies to `platform-hub`.
+Set the visibility of the package to public once, then run the job again.
 
 The Dockerfiles build on `dhi.io`.
 The workflow logs in with the repository secrets `DHI_USERNAME` and `DHI_TOKEN`.
@@ -2271,9 +2285,11 @@ The Job `srdp-setup` runs at `just prod-auth-only`, before the four recipes.
 The Job uses the image `srdp-platform-setup`.
 Follow these steps in order.
 
-1. Set `setup.image.tag` in `values-prod.yaml` to the platform release tag, for example `0.1.0-rc.6`.
+1. Set `setup.image.tag` and `hub.image.tag` in `values-prod.yaml` to the platform release tag.
    Do this before `just prod-auth-only`.
-   The tag defaults to the SRDP version, which has no platform setup image.
+   Use a release after `0.1.0-rc.9`, because older releases have no `platform-hub`.
+   Both tags default to the SRDP version, which has no project images.
+   `values-prod.yaml` also overrides the released chart, so use the `<version>` of step 3.
 2. Run `just prod-traefik-only`, `just prod-auth-only` and the Zitadel app step, as the quick reference shows.
 3. Run `just prod-full-platform <version>`.
    The recipe installs the released chart with `values-prod.yaml`, `values-platform.yaml`, `values-hr.yaml` and `values-ovhcloud-hr.yaml`.
@@ -2384,7 +2400,8 @@ helm show chart oci://ghcr.io/ceferonl/charts/srdp-chart --version <version>
 helm show chart oci://ghcr.io/ceferonl/charts/integration-chart --version <version>
 ```
 
-A release `platform-v*` has the ten images and the two charts of [What the workflow publishes](#what-the-workflow-publishes).
+A release `platform-v*` has the eleven images and the two charts of [What the workflow publishes](#what-the-workflow-publishes).
+The image `platform-hub` exists from the first release after `0.1.0-rc.9`.
 The release `platform-v0.1.0-rc.7` has only `hr`, `srdp-oeapi-api`, `srdp-hr-dashboard`, `srdp-platform-setup` and `charts/srdp-chart`.
 A release `hhs-v*` has the images `hhs-hr`, `srdp-hhs-api`, `srdp-hhs-streamlit` and `srdp-hhs-setup`.
 Use the same `cosign verify` call for `charts/srdp-chart` and `charts/integration-chart`.

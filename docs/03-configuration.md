@@ -90,7 +90,10 @@ When the stack is up, run `just docker-oidc` in a second terminal, as [First boo
 
 Quarto is disabled by default, because it has no current use.
 The chart can run it with `quarto.enabled: true`. Its image builds from `services/quarto/` on a Docker Hardened Image, runs as uid 65532 and listens on 8080.
-Docker Compose has no Quarto service. To add one, copy the `hub` service and route it in `config/traefik/dynamic/srdp.yml`.
+Docker Compose has no Quarto service.
+To add one, define a `quarto` service that builds `services/quarto/`.
+Route it in `config/traefik/dynamic/srdp.yml`.
+Set `HUB_COMPONENTS__QUARTO: "true"` on the `hub` service, so the [start page](#start-page) shows it.
 
 To stop the stack:
 
@@ -156,6 +159,43 @@ PostgreSQL hosts the `zitadel`, `dagster`, `marquez`, and `ducklake` databases.
 The Bitnami subchart's `auth.*` fields create `zitadel`, and the `srdp-setup` Job creates the rest from the `setup.databases` list in `values.yaml` on every install and upgrade.
 
 ---
+
+## Start page
+
+The start page at `https://<domain>` shows an overview of the data flow and a link to each active component.
+The hub container renders the page from its environment at startup.
+Recreate the container after a change.
+
+The name of the platform is `Dataplatform` by default and has at most 60 characters.
+
+- In Docker Compose, set `PLATFORM_NAME` in `deploy/docker/.env`.
+- In the chart, set `hub.platformName`.
+
+The page shows only the components that are turned on.
+`HUB_COMPONENTS__<KEY>=true` turns one on.
+The keys are:
+
+- `STREAMLIT`, `QUARTO`, `MARIMO`, `DUCKDB` and `OPENMETADATA`
+- `DAGSTER` and `MARQUEZ`
+- `API` and `PORTAL`
+- `ZITADEL` and `GRAFANA`
+
+A Compose file sets the key of each component that it starts without a profile.
+The chart sets the keys from the `enabled` value of each component.
+The chart never sets `OPENMETADATA` or `PORTAL`, because it has no Ingress for them.
+
+In Compose, `HUB_PROFILES` takes the value of `COMPOSE_PROFILES`.
+The profile `monitoring` turns on Grafana, and the profile `openmetadata` turns on OpenMetadata.
+Name these profiles in `COMPOSE_PROFILES`.
+The page does not see a profile that you pass with the option `--profile`.
+
+The hub container stops with an error in these cases:
+
+- `HUB_DOMAIN` is empty or has a character other than a letter, a digit, a dot or a hyphen.
+- A `HUB_COMPONENTS__*` variable has an unknown key.
+- `HUB_NAME` is empty or too long.
+
+Compose replaces an empty `PLATFORM_NAME` with `Dataplatform`.
 
 ## First boot: the Zitadel OIDC application
 

@@ -46,7 +46,7 @@ Compose does not run it.
 | `srdp-marimo` | Reactive notebook app | Built from `projects/cbs-example/notebooks/` | App content is tenant-owned |
 | `srdp-streamlit` | Dashboard app | Built from `projects/cbs-example/streamlit/` | App content is tenant-owned |
 | `srdp-duckdb-ui` | SQL console on DuckLake | Built from `services/duckdb-ui/` | |
-| `srdp-hub` | Landing page with links to the apps | Built from `services/hub/` | |
+| `srdp-hub` | Start page with an overview of the data flow and links to the active apps | Built from `services/hub/`, code in `src/srdp/hub/` | Renders the page from `HUB_*` at startup |
 | `srdp-marquez` | Lineage API | `marquezproject/marquez:0.51.1` | |
 | `srdp-marquez-web` | Lineage UI | `marquezproject/marquez-web:0.51.1` | |
 | `srdp-garage` | S3 server for testing DuckLake on S3, and the storage of Iceberg in Compose | `dxflrs/garage:v2.4.1` | Optional, Compose profile `s3` |
@@ -589,7 +589,7 @@ projects/
     src/api/
 services/
   duckdb-ui/              # SQL console runtime
-  hub/                    # Landing page
+  hub/                    # Image of the start page
   quarto/                 # Generic reporting runtime (Helm only, off by default)
 src/
   srdp/                   # Core platform library
@@ -598,6 +598,7 @@ src/
     cdc.py                # Debezium change events: Kafka reader, bronze and silver assets
     delivery/             # Delivery to a receiver: event model, sensors and check
     duckdb_ui/            # Proxy in front of the DuckDB UI
+    hub/                  # Start page: renders one HTML page from HUB_* and serves it
     events/               # Gold events: model, sensor, listener and Kafka access check
     io/                   # Lake catalog, IO manager, object storage and dlt destination
     kafka_auth.py         # Sign-in settings of the Kafka clients
