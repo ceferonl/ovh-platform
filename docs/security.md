@@ -93,7 +93,7 @@ A manifest setting alone does not demonstrate enforcement on a running host or c
 | Sign-in and TLS | Traefik and OAuth2-Proxy protect app routes, but base proxy flags skip issuer verification and TLS certificate verification for the OIDC provider. | The base chart also sets both proxy verification skips. | Verify the issuer and certificate on both targets, including with a trusted development CA. |
 | First administrator | The base configuration requires the first password change of the admin, and local development waives it. | The base chart and the production example require the first password change, and `values-local.yaml` waives it. | Require the first password change on both targets. |
 | Self-registration | Compose creates the instance with self-registration off. | The chart creates the instance with self-registration off. | Nobody registers through the login page, on both targets. An external IdP with creation allowed still adds its own users, as [Who Can Sign In](#who-can-sign-in) describes. The recipes `just demo-accounts` (Compose), `just azure-up` and `just padc-oidc <env>` can add the Entra IdP, and the chart alone adds none. |
-| Secrets and database access | Local credentials come from `.env` and setup provisions database roles. | Consumers reference named Secrets, with distinct DuckLake reader and writer credentials. | Give each workload only its own credentials and verify denied writes to both catalog and data files. |
+| Secrets and database access | Local credentials come from `.env` and setup provisions database roles. | Consumers reference named Secrets, with distinct DuckLake reader and writer credentials. The code of path C gives each service its own S3 key, as [Pad C: one S3 key per service](06-deployment.md#pad-c-one-s3-key-per-service) describes. | Give each workload only its own credentials and verify denied writes to both catalog and data files. |
 | Container permissions | Services use capability drops and privilege restrictions. | Chart helpers and component values set security contexts, including read-only root filesystems and seccomp profiles for selected workloads. | Check effective permissions on every service and run, including writable mounts. |
 | Workload identity | Host and Docker administration remain trusted capabilities. | The setup Job disables automatic ServiceAccount token mounting, and other components have their own settings. | Limit API access to the Kubernetes workloads that need it and verify their effective RBAC grants. |
 | Network isolation | Published ports and Compose networks define reachable services on one host. | The PostgreSQL dependency supplies its own policies, which allow port 5432 from any source. SRDP does not yet supply a least-privilege policy for connections between its workloads. | Core ships policies for connections between SRDP workloads, as [ADR-0013](adr/0013-platform-state-and-network-needs.md) decides. The operator supplies an enforcing network plugin and the flows to external services. Verify a denied connection. |
@@ -166,6 +166,11 @@ SRDP applies this to what an image contains, who runs it, what it can change and
 - Docker Compose reads them from `.env`.
 - With S3 storage, the apps get a read-only key.
   Only Dagster and the setup service get the key that can write.
+- On path C, each service has its own S3 key that opens only its own layers.
+  The key of `hr` opens all layers, because `hr` writes the whole chain and runs the lake maintenance.
+  The key of `duckdb-ui` can read all layers.
+  Dev uses the shared keys until its bucket switch (#388).
+  If a key leaks, follow the [runbook for a leaked key](12-leaked-s3-key.md).
 
 ## Reporting and Standards
 

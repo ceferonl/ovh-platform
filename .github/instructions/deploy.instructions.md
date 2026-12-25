@@ -62,6 +62,9 @@ The DuckLake catalog has two roles, with the Secrets `srdp-ducklake-pg-writer` (
 Never give an app the writer Secret or the `srdp-postgres` Secret, because the reader role can only read the catalog.
 DuckLake on S3 (`ducklakeStorage.backend: s3`) adds `srdp-ducklake-s3-writer` for Dagster and `srdp-ducklake-s3-reader` for the apps.
 Never give an app the writer Secret, because a SQL console runs with the full authority of its S3 key.
+Path C uses one Secret per service, `srdp-ducklake-s3-<service>`.
+Never give a service the bucket owner key.
+The stacks on other clouds also load `values-padc.yaml`, but they keep one writer key and one reader key.
 In kind, `just local-secrets` generates them once, from the list in `deploy/secrets.toml`.
 Elsewhere, the operator creates them by hand or from its own secret manager.
 The Zitadel master key in `srdp-zitadel` must be exactly 32 characters.
