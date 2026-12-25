@@ -55,3 +55,15 @@ def test_target_defaults_to_compose(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_command_error_names_program() -> None:
     """CommandError names the program it ran."""
     assert str(CommandError(["get", "pods"], 1, "kubectl")) == "kubectl get pods exited with 1"
+
+
+def test_gateway_url_defaults_to_the_public_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without SRDP_TESTSET_GATEWAY_URL the gateway is the public host of the domain."""
+    monkeypatch.delenv("SRDP_TESTSET_GATEWAY_URL", raising=False)
+    assert TargetSettings().gateway_base("x.example") == "https://gateway.x.example"
+
+
+def test_gateway_url_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SRDP_TESTSET_GATEWAY_URL replaces the public host."""
+    monkeypatch.setenv("SRDP_TESTSET_GATEWAY_URL", "http://127.0.0.1:18082")
+    assert TargetSettings().gateway_base("x.example") == "http://127.0.0.1:18082"

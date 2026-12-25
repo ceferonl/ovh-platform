@@ -1,0 +1,19 @@
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata:
+  name: srdp-kafka
+spec:
+  kafka:
+    version: 4.4.0
+    metadataVersion: 4.4-IV2
+  entityOperator:
+    topicOperator:
+      resources:
+        requests:
+          cpu: 50m
+          memory: 256Mi
+    userOperator:
+      resources:
+        requests:
+          cpu: 50m
+          memory: 256Mi
