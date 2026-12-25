@@ -6,12 +6,12 @@ resource "random_id" "suffix" {
 }
 
 locals {
-  bucket = "srdp-hhs-restore-test-${random_id.suffix.hex}"
+  bucket = "platform-restore-test-${random_id.suffix.hex}"
 }
 
 resource "ovh_cloud_project_user" "restore_test" {
   service_name = var.service_name
-  description  = "srdp-hhs restore test"
+  description  = "platform restore test"
   role_names   = ["objectstore_operator"]
 }
 

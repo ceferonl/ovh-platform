@@ -1171,7 +1171,9 @@ def volume(volume_id: str, region: str = "GRA11") -> dict[str, str]:
 
 
 OWN = rt_state.RunState(cluster_ids=("mine",), volume_ids=("vol-mine",), lb_ips=("203.0.113.1", "203.0.113.2"))
-GATEWAYS = ("k8s-cluster-mine", "k8s-cluster-other", "srdp-hhs-dev-integration", "k8s-cluster-mine-2")
+# The integration cluster of dev runs in the same project and gets its new name later than the code (#356).
+DEV_NAMES = ("srdp-hhs-dev-integration", "platform-dev-integration")
+GATEWAYS = ("k8s-cluster-mine", "k8s-cluster-other", *DEV_NAMES, "platform", "k8s-cluster-mine-2")
 
 
 def leftover_region() -> dict[str, object]:
@@ -1891,8 +1893,8 @@ DEMO = "demo-project-1"
 DEMO_CLOUD = f"/v1/cloud/project/{DEMO}"
 DEMO_REGION = f"{DEMO_CLOUD}/region/GRA11"
 DEMO_LB = f"{DEMO_REGION}/loadbalancing/loadbalancer"
-DEV_CLUSTER = {"id": "dev", "name": "srdp-hhs-dev-integration", "region": "RBX-A", "status": "READY"}
-DEV_NETWORK = {"id": "pn-dev", "name": "srdp-hhs-dev-integration", "vlanId": 10}
+DEV_CLUSTER = {"id": "dev", "name": "platform-dev-integration", "region": "RBX-A", "status": "READY"}
+DEV_NETWORK = {"id": "pn-dev", "name": "platform-dev-integration", "vlanId": 10}
 LB_IP = "203.0.113.1"
 RUN_ID = "12241000"
 TOFU_ROOTS = {"ovhcloud": "platform", "restore-test": "bucket", "access": "access"}
@@ -2181,7 +2183,7 @@ class World:
         """Put a cluster with a node, a gateway and a network in the project."""
         cluster_id = cluster_id or self.new_platform[0]
         name = f"k8s-cluster-{cluster_id}"
-        self.clusters[cluster_id] = {"id": cluster_id, "name": "srdp-hhs", "region": "GRA11", "status": "READY"}
+        self.clusters[cluster_id] = {"id": cluster_id, "name": "platform", "region": "GRA11", "status": "READY"}
         self.region["instance"] = [{"id": "node", "name": "node", "region": "GRA11"}]
         self.region["volume"] = [volume(item) for item in self.pvs]
         self.tofu["platform"] = ([cluster_resource(cluster_id), BUCKET_RESOURCE], self.new_platform[1])
@@ -2846,8 +2848,13 @@ def test_up_after_half_cluster_stops(half: "rt_cluster.Context", world: World) -
 
 @pytest.mark.parametrize(
     "change",
-    [{"name": "srdp-hhs-other"}, {"region": "RBX-A"}, None, "named"],
-    ids=["name", "region", "two", "provider-id"],
+    [
+        *({"name": name} for name in (*DEV_NAMES, "srdp-hhs", "platform-kafka-profile-spike")),
+        {"region": "RBX-A"},
+        None,
+        "named",
+    ],
+    ids=["dev-old", "dev-new", "old-name", "spike", "region", "two", "provider-id"],
 )
 def test_unclear_half_cluster_is_refused(
     ctx: "rt_cluster.Context", world: World, change: dict[str, str] | str | None
@@ -2953,12 +2960,40 @@ def test_provider_names_the_cluster(ctx: "rt_cluster.Context", world: World) -> 
 
 def test_later_cluster_is_never_adopted(built: "rt_cluster.Context", world: World) -> None:
     """After a good apply, a new cluster with the same name and region is of somebody else."""
-    world.clusters["c2"] = {"id": "c2", "name": "srdp-hhs", "region": "GRA11", "status": "READY"}
+    world.clusters["c2"] = {"id": "c2", "name": "platform", "region": "GRA11", "status": "READY"}
     world.tofu["platform"] = ([BUCKET_RESOURCE], PLATFORM_OUTPUTS)
     world.clusters.pop("c1")
     with pytest.raises(rt_cluster.StepError, match="cluster added: c2"):
         rt_phases.down(built)
     assert "c2" in world.clusters
+
+
+@pytest.mark.parametrize("name", DEV_NAMES)
+def test_down_keeps_dev(built: "rt_cluster.Context", world: World, name: str) -> None:
+    """The cluster, network, gateway and state bucket of dev stay, also in the region of the test."""
+    world.clusters["dev"] |= {"name": name, "region": "GRA11"}
+    world.networks[0] |= {"name": name}
+    world.region["gateway"].append({"id": "gw-dev", "name": name})
+    world.region["network"].append(private("net-dev", name))
+    world.buckets.append("platform-tfstate-1a2b3c4d")
+    with pytest.raises(rt_cluster.StepError, match=f"gateway {name}, network {name}"):
+        rt_phases.down(built)
+    assert world.clusters["dev"]["status"] == "READY"
+    assert [item["id"] for item in world.networks] == ["pn-dev"]
+    assert [item["id"] for item in world.region["gateway"]] == ["gw-dev"]
+    assert [item["id"] for item in world.region["network"]] == ["net-dev"]
+    assert world.emptied == ["rt-lake", "rt-backup"]
+    assert world.buckets == ["lake-of-others", "platform-tfstate-1a2b3c4d"]
+
+
+def test_down_fails_without_tofu_state(built: "rt_cluster.Context", world: World) -> None:
+    """When the state key holds no cluster of the run, such as after a new key, `down` names it and keeps the client."""
+    world.tofu.pop("platform")
+    with pytest.raises(rt_cluster.StepError, match="cluster added: c1"):
+        rt_phases.down(built)
+    assert list(world.clusters) == ["dev", "c1"]
+    assert world.count("tofu access destroy") == 0
+    assert built.state_dir.exists()
 
 
 def test_delete_refuses_other_cluster(world: World) -> None:
@@ -3139,11 +3174,51 @@ def test_platform_state_is_separate(ctx: "rt_cluster.Context", world: World) -> 
     calls = [call for call in world.calls if call.argv[0] == "tofu" and call.argv[1].endswith("/ovhcloud")]
     inits = [call for call in calls if call.argv[2] == "init"]
     assert inits
-    assert all("-backend-config=key=srdp-hhs/restore-test.tfstate" in call.argv for call in inits)
+    assert all("-backend-config=key=platform/restore-test.tfstate" in call.argv for call in inits)
     assert {call.env["TF_DATA_DIR"] for call in calls} == {str(ctx.state_dir / "tofu-platform")}
     assert {call.env["TF_VAR_kube_region"] for call in calls} == {"GRA11"}
     data_dirs = {call.env["TF_DATA_DIR"] for call in world.calls if call.argv[0] == "tofu"}
     assert len(data_dirs) == 3
+
+
+def test_state_key_is_not_shared() -> None:
+    """No root in the repo uses the state key of the test, because `down` destroys all that this state holds."""
+    texts = [path.read_text() for path in (REPO_ROOT / "deploy" / "opentofu").rglob("*.tf")]
+    keys = {key for text in texts for key in re.findall(r'^\s*key\s*=\s*"([^"]+\.tfstate)"', text, re.MULTILINE)}
+    assert "platform/prod.tfstate" in keys
+    assert rt_cluster.STATE_KEY == "platform/restore-test.tfstate"
+    assert rt_cluster.STATE_KEY not in keys
+
+
+def _cleanup_lists() -> tuple[str, str]:
+    """Return what the manual cleanup lets the operator delete, and what it says must stay."""
+    runbook = (REPO_ROOT / "docs" / "06-deployment.md").read_text().split("### Runbook: recovery test")[1]
+    delete, keep = runbook.split("#### When a recipe fails")[1].split("## 8) Clean up")[0].split("Never delete ")
+    return delete, keep
+
+
+def test_runbook_names_what_to_delete() -> None:
+    """The manual cleanup gives the full names of the users and buckets of the test, and no short name."""
+    root = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud"
+    test_roots = (root / "storage.tf").read_text() + (RESTORE_DIR / "main.tf").read_text()
+    users = re.findall(r'description\s*=\s*"([^"]+)"\s*role_names', test_roots)
+    buckets = re.findall(r'bucket\s*=\s*"([^"$]+)\$\{random_id', test_roots)
+    assert (len(users), len(buckets)) == (3, 2)
+    delete, _ = _cleanup_lists()
+    assert all(f"`{name}`" in delete for name in users)
+    assert all(f"`{name}<suffix>`" in delete for name in buckets)
+    assert "`platform`" not in delete
+    assert "`srdp-hhs`" not in delete
+
+
+def test_runbook_names_what_to_keep() -> None:
+    """The manual cleanup names the state user, the state bucket and the cluster of dev as resources that stay."""
+    bootstrap = (REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "bootstrap" / "main.tf").read_text()
+    (state_user,) = re.findall(r'description\s*=\s*"([^"]+)"', bootstrap)
+    (state_bucket,) = re.findall(r'state_bucket\s*=\s*"([^"$]+)\$\{random_id', bootstrap)
+    _, keep = _cleanup_lists()
+    kept = (state_user, f"{state_bucket}<suffix>", "srdp-hhs OpenTofu state", "srdp-hhs-tfstate-<suffix>", *DEV_NAMES)
+    assert all(f"`{name}`" in keep for name in kept)
 
 
 def test_access_uses_admin_only(ctx: "rt_cluster.Context", world: World) -> None:

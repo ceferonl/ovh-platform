@@ -1,5 +1,5 @@
 locals {
-  name   = "srdp-hhs-netproef"
+  name   = "platform-netproef"
   region = "RBX-A"
 
   # Address plan of #274: demo has its own subnet on the VLAN of dev.

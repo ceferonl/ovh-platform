@@ -21,6 +21,7 @@ TAINTED_REASON = "replace_because_tainted"
 ARGUMENT_COUNT = 4
 PREVIEW_LENGTH = 80
 DESTROY_MODE = "--destroy"
+STATE_BUCKET = "ovh_cloud_storage_object_bucket.state"
 SECRET_TYPE = "ovh_okms_secret"  # noqa: S105  # resource type, no credential
 USAGE = "usage: plan_guard <state_file> <plan_file> <retry> <protected_prefix|--destroy>"
 DESTROY_ACTIONS = (["delete"], ["forget"], ["no-op"])
@@ -150,7 +151,19 @@ def parse_plan(text: str) -> list[ResourceChange]:
 def format_stop(findings: list[Finding], retry: str) -> str:
     """Return the message that explains why the recipe does not apply the plan."""
     head = "the plan creates objects that are already in the state, or deletes protected storage, so the recipe does not apply it:"
-    if any(f.tainted for f in findings):
+    state_bucket = [f for f in findings if f.address == STATE_BUCKET and "delete" in f.actions]
+    if any(f.tainted for f in state_bucket):
+        advice = (
+            "The OpenTofu state bucket is tainted, and a new run does not help."
+            ' See the steps for a failed first bootstrap under "Pad C: accounts per environment"'
+            " in docs/06-deployment.md. That section also names the differences for path B (just prod-bootstrap)."
+        )
+    elif state_bucket:
+        advice = (
+            "A delete of the OpenTofu state bucket loses the state of the stacks, and a new run gives the same plan."
+            " Compare the bucket name in deploy/opentofu/ovhcloud/bootstrap/main.tf with the bucket in the state."
+        )
+    elif any(f.tainted for f in findings):
         advice = (
             "A tainted object was only half made, and a new run does not help."
             ' See "Recover tainted DuckLake storage" in docs/06-deployment.md.'

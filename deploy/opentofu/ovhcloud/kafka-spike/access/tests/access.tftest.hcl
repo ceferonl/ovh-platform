@@ -24,7 +24,7 @@ run "policy_is_demo_only" {
   }
 
   assert {
-    condition     = ovh_me_api_oauth2_client.kafka_spike.name == "srdp-hhs-kafka-spike"
+    condition     = ovh_me_api_oauth2_client.kafka_spike.name == "platform-kafka-spike"
     error_message = "The client must carry the spike name."
   }
 }

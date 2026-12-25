@@ -692,7 +692,7 @@ def test_access_tofu_output_is_redacted(recipe: str, tmp_path: Path) -> None:
     result = run_just(recipe, env=env)
     assert result.returncode != 0
     assert "demo-project" not in result.stdout + result.stderr
-    assert "publicCloudProject:srdp-hhs-demo" in result.stdout
+    assert "publicCloudProject:platform-demo" in result.stdout
 
 
 def test_access_destroy_keeps_keys_on_tofu_error(tmp_path: Path) -> None:

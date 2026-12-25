@@ -86,7 +86,7 @@ run "kafka_defaults" {
   }
 
   assert {
-    condition     = ovh_cloud_project_database.kafka.description == "srdp-hhs-kafka-spike-kafka"
+    condition     = ovh_cloud_project_database.kafka.description == "platform-kafka-spike-kafka"
     error_message = "Kafka description must carry the spike prefix."
   }
 

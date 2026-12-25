@@ -342,7 +342,7 @@ def test_key_of_refuses_other_bucket() -> None:
 def test_empty_refusal() -> None:
     """Only a bucket with the own prefix and a suffix may be emptied."""
     assert cases.empty_refusal(BUCKET) is None
-    for bucket in ("", cases.SPIKE_BUCKET_PREFIX, "srdp-hhs-iceberg-spike-ab12"):
+    for bucket in ("", cases.SPIKE_BUCKET_PREFIX, "platform-iceberg-spike-ab12"):
         reason = cases.empty_refusal(bucket)
         assert reason is not None
         assert reason.startswith("refuse:")
