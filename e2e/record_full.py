@@ -29,7 +29,6 @@ from full_plan import (
     check_delivery,
     check_panel,
     dead_letter_lines,
-    dead_letter_seconds,
     delivery_file,
     delivery_lines,
     file_lines,
@@ -404,10 +403,9 @@ class FullFilm:
             return output, check_dead_letter(output, run.run_id)
 
         output, check = retry_check(self._platform.stack.clock, read_topic)
-        scene = with_seconds(SCENES["SB-3"], dead_letter_seconds(output, run.run_id))
         main = self._cameras.main
         lines = dead_letter_lines(output, run.run_id)
-        return self._shoot(main, scene, [lambda: main.camera.show_terminal(DEAD_LETTER_COMMAND, lines)], check)
+        return self._shoot(main, SCENES["SB-3"], [lambda: main.camera.show_terminal(DEAD_LETTER_COMMAND, lines)], check)
 
     def recovery(self, run: ChainRun) -> list[FilmSegment]:
         """Replay the dead letter, and film the replay, the files and the row of the change."""

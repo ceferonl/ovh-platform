@@ -3,7 +3,6 @@
 import csv
 import io
 from collections.abc import Collection, Mapping
-from datetime import datetime
 from typing import NamedTuple
 
 import polars as pl
@@ -14,7 +13,6 @@ from recording_plan import CREATE_OPS, GATEWAY_EMPLOYEE_CODE, UPDATE_OP, Recordi
 from seed.source import MUTATION_FTE_AFTER, MUTATION_FTE_BEFORE
 from srdp.cdc import OP_COLUMN
 
-MAX_FULL_SECONDS = 330
 GOLD_SUBJECT = "gold/hr_employee"
 HEADER_SEPARATOR = "|#|"
 DELIVERY_ATTEMPTS = "5"
@@ -84,7 +82,7 @@ FULL_SCENES: tuple[PlatformScene, ...] = (
         key="SB-3",
         texts=(
             "Het platform levert ook een bestand af, maar de ontvanger staat met opzet uit.",
-            "Na vijf pogingen in {seconds} seconden staat het bericht apart. Het wachten is geknipt.",
+            "Na vijf pogingen staat het bericht apart. Het wachten is uit de video geknipt.",
         ),
     ),
     PlatformScene(
@@ -225,24 +223,6 @@ def dead_letter_lines(text: str, run_id: str) -> str:
     """
     headers = _dead_letter(text, run_id)
     return "\n".join(f"{name}:{value}" for name, value in headers.items() if name in SHOWN_HEADERS)
-
-
-def dead_letter_seconds(text: str, run_id: str) -> float:
-    """Return the time from the event of the gold table to the dead letter of a run.
-
-    Args:
-        text: Output of `just uc3-dlt`.
-        run_id: Id of the chain run.
-
-    Returns:
-        Seconds between the headers `ce_time` and `uc3_failed_at`.
-
-    Raises:
-        RecordingCheckError: No message has the `ce_id` of the run.
-    """
-    headers = _dead_letter(text, run_id)
-    waited = datetime.fromisoformat(headers["uc3_failed_at"]) - datetime.fromisoformat(headers["ce_time"])
-    return waited.total_seconds()
 
 
 def replay_lines(output: str, run_id: str) -> str:

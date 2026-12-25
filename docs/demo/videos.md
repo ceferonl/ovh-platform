@@ -54,7 +54,7 @@ De maintainer beslist of een video publiek wordt.
 | SB-1 | Het nieuwste event is de update naar fte 1,0, na de create met 0,6. |
 | SB-3 | De dead letter heeft het run-id van DP-3 en noemt vijf pogingen. |
 | SB-4 | De replay eindigt met exitcode 0, en de CSV van de run heeft een `.done`-bestand en medewerker `100042` met fte 1,0. |
-| ML-1 | De map `/upload/hr` staat in beeld. |
+| ML-1 | De map `/upload/hr` staat op de pagina. |
 | ML-2 | Beide lijnen stijgen na de start van de run van 0 naar 1. |
 
 | Scène van video 2 | Controle |
@@ -146,13 +146,16 @@ De opname duurt ongeveer een kwartier.
 Doe de stappen 4 tot en met 6 ook als de opname is mislukt.
 Het recept start de ontvanger en `uc3-camel` na een fout zelf weer, en zet de schedule terug.
 Na een fout verwijdert het ook de hele map van de opname.
+Na een replay die langer duurde dan zijn limiet, kan de container `srdp-uc3-replay` achterblijven.
+Controleer dat met `docker ps -a --filter name=srdp-uc3-replay`.
 
 ### Wat afwijkt van de live demo
 
 - DP-2, GW-3, SB-3 en SB-4 tonen een nagemaakte terminalpagina met echte uitvoer.
-  Het script draait het recept buiten beeld en past het getoonde filter zelf toe.
+  Het script doet de actie van het getoonde commando buiten beeld en past het getoonde filter zelf toe.
+  Alleen bij SB-3 en SB-4 draait het daarvoor het `just`-recept.
 - Het wachten op de ketenrun, de dead letter en de replay is geknipt.
-  De ondertitels noemen de echte duur van de run en van de vijf pogingen.
+  De ondertitels noemen de echte duur van de run.
 - Grafana toont de laatste 15 minuten.
   Daarin staat ook de geslaagde levering uit de voorbereiding, als gele lijn.
 - Marquez kan ook jobs met een oude naam tonen, omdat de stack oude lineage bewaart.

@@ -7,7 +7,6 @@ import polars as pl
 import pytest
 from full_plan import (
     FULL_SCENES,
-    MAX_FULL_SECONDS,
     PANELS,
     check_any_delivery,
     check_cdc,
@@ -15,7 +14,6 @@ from full_plan import (
     check_delivery,
     check_panel,
     dead_letter_lines,
-    dead_letter_seconds,
     delivery_lines,
     file_lines,
     replay_lines,
@@ -30,6 +28,7 @@ RUN_ID = "11111111-2222-3333-4444-555555555555"
 OLD_RUN_ID = "99999999-2222-3333-4444-555555555555"
 FILE = f"hr-medewerkers-{RUN_ID}.csv"
 LONGEST_WAIT = 999
+MAX_FULL_SECONDS = 330
 CSV = (
     "person_id,employee_number,given_name,surname_prefix,surname,display_name,fte\n"
     "aaaaaaaa-0000-0000-0000-000000000001,100017,Test,,Een,Test Een,1.4\n"
@@ -85,18 +84,29 @@ def test_scenes_fit_in_the_maximum() -> None:
     filled = [with_seconds(scene, LONGEST_WAIT) for scene in FULL_SCENES]
     total = sum(hold_seconds(scene.texts) + SEGMENT_TAIL_SECONDS * len(scene.texts) for scene in filled)
 
-    assert MAX_FULL_SECONDS == 330
     assert total <= MAX_FULL_SECONDS
 
 
-@pytest.mark.parametrize("key", ["DP-3", "SB-3"])
-def test_cut_waits_name_their_length(key: str) -> None:
-    """The scenes with a wait off camera name the real seconds and the cut."""
+def _texts(key: str) -> str:
+    """Join the texts of a scene, filled with a wait of 71.9 s."""
     scene = next(scene for scene in FULL_SCENES if scene.key == key)
-    texts = " ".join(with_seconds(scene, 71.9).texts)
+    return " ".join(with_seconds(scene, 71.9).texts)
+
+
+def test_cut_waits_name_their_length() -> None:
+    """The run scene names the real seconds and the cut."""
+    texts = _texts("DP-3")
 
     assert "71 seconden" in texts
     assert "geknipt" in texts
+
+
+def test_dead_letter_wait_has_no_length() -> None:
+    """The dead letter scene names the cut and no duration."""
+    texts = _texts("SB-3")
+
+    assert "geknipt" in texts
+    assert not [character for character in texts if character.isdigit()]
 
 
 def test_dead_letter_of_the_run_passes() -> None:
@@ -126,10 +136,6 @@ def test_dead_letter_shows_four_headers() -> None:
         "ce_time:2027-01-14T12:00:00Z",
         f"ce_id:{RUN_ID}:gold/hr_employee",
     ]
-
-
-def test_dead_letter_gives_the_real_wait() -> None:
-    assert dead_letter_seconds(_message(), RUN_ID) == 72
 
 
 def test_delivery_of_the_change_passes() -> None:

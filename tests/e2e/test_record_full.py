@@ -1,20 +1,25 @@
 """Offline tests for the retakes, the preparation and the cleanup in `e2e/record_full.py`."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from datetime import date
 from pathlib import Path
-from unittest.mock import create_autospec
+from unittest.mock import Mock, create_autospec
 
 import pytest
 import record_full
 from film import FilmSegment
 from film_screen import FilmScreen, ScanGapError
 from full_plan import FULL_SCENES, PANELS
-from playwright.sync_api import Page
+from playwright.sync_api import Browser, BrowserContext, Page
+from pydantic import SecretStr
 from record_full import (
+    Cameras,
     ChainRun,
     FullFilm,
     RetakeScreen,
+    Session,
+    film_chain,
     film_scenes,
     panel_answer,
     prepare_delivery,
@@ -23,10 +28,10 @@ from record_full import (
     retry_check,
     run_seconds,
 )
-from recording_plan import RecordingCheckError
+from recording_plan import RecordingCheckError, RecordingMeta
 from secret_guard import SecretGuard, SecretLeakError
 
-from stack import StackError
+from stack import ACTIVE_RUNS, LOCATION_RUNS, RESET_SCHEDULE, SCHEDULE_ID, STOP_SCHEDULE, StackError
 
 RUN_ID = "11111111-2222-3333-4444-555555555555"
 FILE = f"hr-medewerkers-{RUN_ID}.csv"
@@ -299,3 +304,58 @@ def test_failed_recording_leaves_no_folder(monkeypatch: pytest.MonkeyPatch, tmp_
 
     assert len(made) == 1
     assert not made[0].exists()
+
+
+class FakeSchedule:
+    """GraphQL fake of an idle code location with one running chain schedule."""
+
+    def __init__(self) -> None:
+        """Start with the schedule on."""
+        self.running = True
+
+    def __call__(self, document: str, _variables: Mapping[str, object]) -> Mapping[str, object]:
+        """Stop or reset the schedule, and answer without any run."""
+        if document == SCHEDULE_ID:
+            return {"scheduleOrError": {"__typename": "Schedule", "scheduleState": {"id": "s"}}}
+        if document == STOP_SCHEDULE:
+            self.running = False
+            return {"stopRunningSchedule": {"__typename": "ScheduleStateResult"}}
+        if document == RESET_SCHEDULE:
+            self.running = True
+            return {"resetSchedule": {"__typename": "ScheduleStateResult"}}
+        assert document in {ACTIVE_RUNS, LOCATION_RUNS}
+        return {"runsOrError": {"__typename": "Runs", "results": []}}
+
+
+def test_failed_scene_restores_the_schedule(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: list[str]) -> None:
+    """The schedule is off while the scenes are filmed, and on again after a scene fails."""
+    schedule = FakeSchedule()
+    running_while_filming: list[bool] = []
+
+    def fail(*_args: object) -> list[FilmSegment]:
+        running_while_filming.append(schedule.running)
+        msg = "secret found"
+        raise SecretLeakError(msg)
+
+    monkeypatch.setattr(record_full, "save_label", lambda *_: None)
+    monkeypatch.setattr(record_full, "docker_runner", lambda: FakeJust(log))
+    monkeypatch.setattr(record_full, "command_runner", lambda *_: FakeJust(log))
+    monkeypatch.setattr(record_full, "docker_graphql", lambda _docker: schedule)
+    monkeypatch.setattr(record_full, "SystemClock", lambda: FakeClock(log))
+    monkeypatch.setattr(record_full, "prepare_delivery", lambda *_: "2027-01-14T12:00:00Z")
+    monkeypatch.setattr(record_full, "open_cameras", lambda *_: create_autospec(Cameras, instance=True))
+    monkeypatch.setattr(record_full, "film_scenes", fail)
+    session = Session(
+        browser=create_autospec(Browser, instance=True),
+        context=create_autospec(BrowserContext, instance=True),
+        guard=SecretGuard({}),
+        http=Mock(),
+        token=SecretStr("token"),
+    )
+    meta = RecordingMeta(environment="test", commit="abc1234", recorded_on=date(2027, 1, 14))
+
+    with pytest.raises(SecretLeakError):
+        film_chain(session, "example.test", tmp_path, meta)
+
+    assert running_while_filming == [False]
+    assert schedule.running
