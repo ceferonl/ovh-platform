@@ -13,8 +13,8 @@ from srdp.openmetadata.setup import (
     SourceColumn,
     _source_columns,
     column_type,
-    ducklake_columns,
     ensure_admin_password,
+    lake_columns,
     missing_tables,
     setup_openmetadata,
     source_edges,
@@ -171,18 +171,52 @@ def test_other_error_is_not_retried(monkeypatch):
     assert seen == [NEW]
 
 
-def test_openmetadata_where_skips_lake(monkeypatch):
-    """The DuckLake columns for OpenMetadata hold no table of the technical schema ``_lake``."""
-    conn = duckdb.connect()
-    conn.execute("ATTACH ':memory:' AS ducklake")
+@pytest.fixture
+def lake():
+    """An in-memory database under the alias of the lake."""
+    with duckdb.connect() as conn:
+        conn.execute("ATTACH ':memory:' AS ducklake")
+        conn.execute("CREATE SCHEMA ducklake.gold")
+        yield conn
+
+
+def _lake_columns(conn: object) -> list[SourceColumn]:
+    return lake_columns(SimpleNamespace(connect=lambda: conn))
+
+
+def test_openmetadata_where_skips_lake(lake):
+    """The lake columns for OpenMetadata hold no table of the technical schema ``_lake``."""
+    lake.execute("CREATE SCHEMA ducklake._lake")
     for schema in ("gold", "_lake"):
-        conn.execute(f"CREATE SCHEMA ducklake.{schema}")
-        conn.execute(f"CREATE TABLE ducklake.{schema}.t (a INT)")
-    catalog = SimpleNamespace(connect=lambda: conn)
+        lake.execute(f"CREATE TABLE ducklake.{schema}.t (a INT)")
 
-    columns = ducklake_columns(catalog)
+    assert [(column.schema_name, column.table_name) for column in _lake_columns(lake)] == [("gold", "t")]
 
-    assert [(column.schema_name, column.table_name) for column in columns] == [("gold", "t")]
+
+def test_lake_columns_keep_type_and_order(lake):
+    """Tables and views come sorted, with columns in table order, any name and the type text of DuckDB."""
+    lake.execute("""CREATE TABLE ducklake.gold."b ""x"".y" (z DECIMAL(9,2), "a b" TIMESTAMPTZ, s STRUCT(n INT)[])""")
+    lake.execute("CREATE VIEW ducklake.gold.a AS SELECT 1 AS one")
+
+    assert _lake_columns(lake) == [
+        _column("gold", "a", "one", "INTEGER"),
+        _column("gold", 'b "x".y', "z", "DECIMAL(9,2)"),
+        _column("gold", 'b "x".y', "a b", "TIMESTAMP WITH TIME ZONE"),
+        _column("gold", 'b "x".y', "s", "STRUCT(n INTEGER)[]"),
+    ]
+
+
+@pytest.mark.parametrize("change", ["DROP TABLE ducklake.gold.old", "ALTER TABLE ducklake.gold.old RENAME a TO b"])
+def test_broken_view_gives_no_columns(lake, change):
+    """A view on a table or column that no longer exists is left out, and the other tables stay."""
+    lake.execute("CREATE TABLE ducklake.gold.t (a INT); CREATE TABLE ducklake.gold.old (a INT)")
+    lake.execute("CREATE VIEW ducklake.gold.broken AS SELECT a FROM ducklake.gold.old")
+    lake.execute(change)
+
+    columns = _lake_columns(lake)
+
+    assert _column("gold", "t", "a", "INTEGER") in columns
+    assert "broken" not in {column.table_name for column in columns}
 
 
 class _Client:
@@ -213,7 +247,7 @@ def _settings() -> OpenMetadataSettings:
 
 def test_openmetadata_maps_lake_namespace(monkeypatch, om_calls):
     """With an iceberg catalog the lineage setting maps namespace iceberg to srdp_ducklake."""
-    monkeypatch.setattr(openmetadata_setup, "ducklake_columns", lambda _catalog: [])
+    monkeypatch.setattr(openmetadata_setup, "lake_columns", lambda _catalog: [])
     monkeypatch.setattr(openmetadata_setup, "_source_columns", lambda _source, _dsn: [])
     monkeypatch.setattr(openmetadata_setup, "source_edges", lambda _source: [])
     catalog = SimpleNamespace(lineage_namespace="iceberg")
@@ -236,7 +270,7 @@ def test_setup_registers_the_given_source(monkeypatch, om_calls):
     """The service, database, tables and lineage of the source come from the source catalog."""
     _fake_source(monkeypatch, "public", [("public", "course", "id", "text")])
     lake = [_column("bronze", "edu_course", "id")]
-    monkeypatch.setattr(openmetadata_setup, "ducklake_columns", lambda _catalog: lake)
+    monkeypatch.setattr(openmetadata_setup, "lake_columns", lambda _catalog: lake)
     catalog = SimpleNamespace(lineage_namespace="ducklake")
 
     setup_openmetadata(_settings(), catalog, _edu_source(), Secret("postgresql://u:p@127.0.0.1:1/edu"))

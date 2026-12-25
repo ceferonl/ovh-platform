@@ -1,7 +1,8 @@
 """Install the DuckDB extensions SRDP needs into one directory, for image builds.
 
 Run as ``python -m srdp.io.extensions <directory> [extra extension ...]``. The images set
-``DUCKLAKE_EXTENSION_DIRECTORY`` to that directory, so no container downloads code at start.
+``DUCKLAKE_EXTENSION_DIRECTORY`` and ``ICEBERG_EXTENSION_DIRECTORY`` to that directory, so no
+container downloads code at start.
 """
 
 import logging
@@ -12,7 +13,7 @@ import duckdb
 
 logger = logging.getLogger(__name__)
 
-EXTENSIONS = ("ducklake", "httpfs", "postgres")
+EXTENSIONS = ("ducklake", "httpfs", "postgres", "avro", "iceberg")
 _NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 
@@ -35,10 +36,23 @@ def install_extensions(directory: str, extra: tuple[str, ...] = ()) -> None:
         logger.info("Installed DuckDB extension %s into %s.", name, directory)
 
 
+def configure_extension_directory(conn: duckdb.DuckDBPyConnection, directory: str | None) -> None:
+    """Point ``conn`` at the extensions baked into the image and stop it from downloading others.
+
+    Args:
+        conn: An open DuckDB connection.
+        directory: Directory with the extensions, or ``None`` to keep the defaults of DuckDB.
+    """
+    if directory is None:
+        return
+    conn.execute("SET extension_directory = ?", [directory])
+    conn.execute("SET autoinstall_known_extensions = false")
+
+
 def load_extension(conn: duckdb.DuckDBPyConnection, name: str) -> None:
     """Load a DuckDB extension, installing it first unless ``conn`` may not download extensions.
 
-    With ``DUCKLAKE_EXTENSION_DIRECTORY`` set, the extensions come from the image and
+    After ``configure_extension_directory`` with a directory, the extensions come from the image and
     nothing is downloaded at start. Without it (local development), ``INSTALL`` runs first.
 
     Args:

@@ -1,0 +1,181 @@
+{{- /*
+Lakekeeper: the Iceberg REST catalog for lake.format: iceberg. The Job in
+lakekeeper-init-job.yaml creates the warehouse and gives the privileges. It
+has a cluster Service and no route, so only pods reach it.
+*/ -}}
+{{- if .Values.lakekeeper.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lakekeeper
+  labels:
+    app: lakekeeper
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: lakekeeper
+  template:
+    metadata:
+      labels:
+        app: lakekeeper
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      {{- include "srdp.podSecurityContext" . | nindent 6 }}
+      initContainers:
+        # Lakekeeper accepts an empty key, and would then store the S3 key of the warehouse with it.
+        - name: check-encryption-key
+          image: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+          resources:
+            {{- toYaml .Values.waitContainers.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 100
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: LAKEKEEPER__PG_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-lakekeeper
+                  key: encryption-key
+          command:
+            - sh
+            - -c
+            - |
+              if [ -n "$LAKEKEEPER__PG_ENCRYPTION_KEY" ]; then exit 0; fi
+              echo "The key encryption-key of the Secret srdp-lakekeeper is empty. Give it a value." >&2
+              exit 1
+        {{- include "srdp.waitForDbLogin" (dict "root" $ "db" "lakekeeper" "user" "lakekeeper" "secretName" "srdp-lakekeeper" "secretKey" "db-password") | nindent 8 }}
+        # Lakekeeper reads the discovery document once, at its start, and stops without it.
+        - name: wait-for-issuer
+          image: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+          resources:
+            {{- toYaml .Values.waitContainers.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 100
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: ISSUER
+              value: {{ printf "https://auth.%s" .Values.global.domain | quote }}
+            {{- if .Values.lakekeeper.caConfigMap }}
+            - name: ICEBERG_CA_CERT_FILE
+              value: /etc/srdp/iceberg-ca/ca.pem
+            {{- end }}
+          command:
+            - sh
+            - -c
+            - |
+              if [ -n "$ICEBERG_CA_CERT_FILE" ]; then set -- --cacert "$ICEBERG_CA_CERT_FILE"; fi
+              for i in $(seq 1 60); do
+                curl -sf "$@" -o /dev/null --connect-timeout 3 --max-time 10 "$ISSUER/.well-known/openid-configuration" && exit 0
+                echo "waiting for $ISSUER ($i/60)..."
+                sleep 2
+              done
+              exit 1
+          {{- if .Values.lakekeeper.caConfigMap }}
+          volumeMounts:
+            {{- include "srdp.icebergCaVolumeMount" . | nindent 12 }}
+          {{- end }}
+        # It also writes the authorization model to OpenFGA.
+        - name: migrate
+          args: ["migrate"]
+          {{- include "srdp.lakekeeperContainer" . | nindent 10 }}
+          {{- if .Values.global.postgresqlSslMode }}
+          volumeMounts:
+            {{- include "srdp.postgresCaVolumeMount" . | nindent 12 }}
+          {{- end }}
+      containers:
+        - name: lakekeeper
+          args: ["serve"]
+          {{- include "srdp.lakekeeperContainer" . | nindent 10 }}
+            - name: LAKEKEEPER__OPENID_PROVIDER_URI
+              value: {{ printf "https://auth.%s" .Values.global.domain | quote }}
+            - name: LAKEKEEPER__OPENID_AUDIENCE
+              value: {{ .Values.lakekeeper.projectId | quote }}
+            - name: LAKEKEEPER__OPENID_SUBJECT_CLAIM
+              value: sub
+            {{- if .Values.lakekeeper.caConfigMap }}
+            - name: SSL_CERT_FILE
+              value: /etc/srdp/iceberg-ca/ca.pem
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8181
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+          {{- if or .Values.global.postgresqlSslMode .Values.lakekeeper.caConfigMap }}
+          volumeMounts:
+            {{- include "srdp.postgresCaVolumeMount" . | nindent 12 }}
+            {{- include "srdp.icebergCaVolumeMount" . | nindent 12 }}
+          {{- end }}
+      {{- if or .Values.global.postgresqlSslMode .Values.lakekeeper.caConfigMap }}
+      volumes:
+        {{- include "srdp.postgresCaVolume" . | nindent 8 }}
+        {{- include "srdp.icebergCaVolume" . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lakekeeper
+spec:
+  selector:
+    app: lakekeeper
+  ports:
+    - name: http
+      port: 8181
+      targetPort: http
+{{- end }}
+{{- /* The part that the migration and the server share. It ends with env, so the server can add its own. */ -}}
+{{- define "srdp.lakekeeperContainer" -}}
+image: "{{ .Values.lakekeeper.image.repository }}:{{ .Values.lakekeeper.image.tag }}"
+imagePullPolicy: {{ .Values.lakekeeper.image.pullPolicy }}
+{{ include "srdp.containerSecurityContext" . }}
+resources:
+  {{- toYaml .Values.lakekeeper.resources | nindent 2 }}
+env:
+  - name: LAKEKEEPER__PG_HOST_W
+    value: {{ .Values.global.postgresqlHost | quote }}
+  - name: LAKEKEEPER__PG_PORT
+    value: {{ .Values.global.postgresqlPort | default 5432 | quote }}
+  - name: LAKEKEEPER__PG_USER
+    value: lakekeeper
+  - name: LAKEKEEPER__PG_DATABASE
+    value: lakekeeper
+  - name: LAKEKEEPER__PG_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: srdp-lakekeeper
+        key: db-password
+  {{- with .Values.global.postgresqlSslMode }}
+  - name: LAKEKEEPER__PG_SSL_MODE
+    value: {{ . | quote }}
+  - name: LAKEKEEPER__PG_SSL_ROOT_CERT
+    value: /etc/srdp/postgres-ca/ca.crt
+  {{- end }}
+  # Lakekeeper encrypts the S3 key of the warehouse in its database with this.
+  - name: LAKEKEEPER__PG_ENCRYPTION_KEY
+    valueFrom:
+      secretKeyRef:
+        name: srdp-lakekeeper
+        key: encryption-key
+  - name: LAKEKEEPER__AUTHZ_BACKEND
+    value: {{ include "srdp.lakekeeperAuthzBackend" . }}
+  - name: LAKEKEEPER__OPENFGA__ENDPOINT
+    value: http://openfga:8081
+  - name: LAKEKEEPER__OPENFGA__API_KEY
+    valueFrom:
+      secretKeyRef:
+        name: srdp-openfga
+        key: preshared-key
+{{- end -}}

@@ -2771,6 +2771,8 @@ The schedule `lake_maintenance_schedule` starts it each day at 04:30 (Europe/Ams
 The schedule is on by default.
 It skips a day while a run of the job is still active.
 Only the code location `hr` has this job, so a deploy without `hr` has no maintenance.
+With `LAKE_FORMAT=iceberg`, the schedule skips every day, because the platform has no maintenance for Iceberg tables.
+[Limits of Iceberg](04-architecture.md#limits-of-iceberg) describes what that means.
 
 The job does four steps in this order:
 
@@ -2794,6 +2796,12 @@ The chart has an empty prefix by default, so the data path is then the whole buc
 - Do not put the data path of another catalog below it.
 - If two catalogs share a bucket, give each catalog its own prefix.
 - Do not put one of these prefixes below another one.
+- Give the warehouse of Iceberg its own bucket, or a prefix outside the data path.
+
+`srdp-setup` and the chart enforce this last rule, also when the deploy uses only one of the two formats.
+They refuse one bucket with equal prefixes, or with one prefix below the other.
+An empty prefix is the whole bucket.
+They compare the names of the buckets and not the endpoints.
 
 A restored copy of the catalog can point at a live bucket.
 The newer files in that bucket are orphaned files for this older catalog.

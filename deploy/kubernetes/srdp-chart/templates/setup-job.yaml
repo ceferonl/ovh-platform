@@ -143,6 +143,20 @@ spec:
                   name: srdp-hr-source
                   key: password
             {{- end }}
+            {{- if .Values.lakekeeper.enabled }}
+            - name: LAKEKEEPER_AUTHZ_BACKEND
+              value: {{ include "srdp.lakekeeperAuthzBackend" . }}
+            - name: SETUP_PASSWORDS__LAKEKEEPER
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-lakekeeper
+                  key: db-password
+            - name: SETUP_PASSWORDS__OPENFGA
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-openfga
+                  key: db-password
+            {{- end }}
             {{- range .Values.setup.extraPasswords }}
             - name: SETUP_PASSWORDS__{{ .role | upper }}
               valueFrom:
@@ -184,6 +198,38 @@ spec:
                 secretKeyRef:
                   name: srdp-ducklake-s3-reader
                   key: secret
+            {{- if .Values.lakekeeper.enabled }}
+            - name: SETUP_GARAGE__ICEBERG_WRITER_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-iceberg-s3-writer
+                  key: key-id
+            - name: SETUP_GARAGE__ICEBERG_WRITER_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-iceberg-s3-writer
+                  key: secret
+            - name: SETUP_GARAGE__ICEBERG_READER_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-iceberg-s3-reader
+                  key: key-id
+            - name: SETUP_GARAGE__ICEBERG_READER_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-iceberg-s3-reader
+                  key: secret
+            - name: SETUP_GARAGE__LAKEKEEPER_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-lakekeeper
+                  key: s3-key-id
+            - name: SETUP_GARAGE__LAKEKEEPER_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-lakekeeper
+                  key: s3-secret
+            {{- end }}
             {{- end }}
           volumeMounts:
             - name: setup-config

@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from srdp.io.lake import LakeSettings, get_lake_catalog, table_ref
+from srdp.io.lake import LakeSettings, table_ref
 
 
 def test_lake_format_defaults_to_ducklake(monkeypatch):
@@ -25,9 +25,3 @@ def test_table_ref_uses_alias():
 def test_table_ref_defaults_to_main_schema():
     """A one-part key lands in the main schema."""
     assert table_ref(["orders"]) == "ducklake.main.orders"
-
-
-def test_factory_rejects_iceberg_for_now():
-    """The factory raises for iceberg instead of falling back to another format."""
-    with pytest.raises(NotImplementedError, match="iceberg"):
-        get_lake_catalog(LakeSettings(format="iceberg", _env_file=None))
