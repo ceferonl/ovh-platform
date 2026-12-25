@@ -17,6 +17,7 @@ from rt_backup import (
 )
 from rt_cluster import (
     ACCOUNTS_FILE,
+    BACKUP,
     NAMESPACE,
     PLATFORM,
     Context,
@@ -108,21 +109,23 @@ def _begin(ctx: Context, mode: Mode) -> None:
 
 
 def _restore_secrets(ctx: Context, platform: TofuState, mode: Mode) -> None:
-    """Apply the saved Secrets and the S3 keys of the new data bucket."""
+    """Apply the saved Secrets, the S3 keys of the new data bucket and the key that writes backups."""
     saved = load_saved((ctx.state_dir / SECRETS_FILE).read_text(encoding="utf-8"))
     omit = frozenset(S3_SECRETS) | (frozenset(ZITADEL_SECRETS) if mode != "full" else frozenset())
     create_namespace(ctx)
     apply_secrets(ctx, saved, omit)
-    apply_secrets(ctx, s3_secrets(platform))
+    apply_secrets(ctx, s3_secrets(platform, read_tofu(ctx, BACKUP)))
 
 
 def _restore_lake(ctx: Context, backup: Store, platform: TofuState) -> None:
-    """Copy the lake from the backup bucket to the new data bucket.
+    """Copy the lake from the folder of the backup to the new data bucket.
 
     Raises:
         CopyError: The copy differs from the backup bucket, or the new key does not start to work.
         StepError: The new bucket is not empty, or the copy has another size than at the time of the backup.
     """
+    state = ctx.store.load()
+    route = Route(source_prefix=f"{state.backup_folder}{LAKE_FOLDER}", target_prefix=SOURCE_FOLDER)
     lake = ctx.effects.open_store(lake_settings(platform, PLATFORM))
     present: dict[str, int] = {}
     copied: dict[str, int] = {}
@@ -131,14 +134,14 @@ def _restore_lake(ctx: Context, backup: Store, platform: TofuState) -> None:
         present.update(lake.sizes(""))
 
     def copy() -> None:
-        copied.update(copy_objects(backup, lake, Route(source_prefix=LAKE_FOLDER, target_prefix=SOURCE_FOLDER)))
+        copied.update(copy_objects(backup, lake, route))
 
     wait_for_key(look, ctx.effects.sleep)
     if present:
         msg = f"the new data bucket already holds {len(present)} objects"
         raise StepError(msg)
     wait_for_key(copy, ctx.effects.sleep)
-    require_lake_size(ctx.store.load(), copied)
+    require_lake_size(state, copied)
     logger.info("The new data bucket holds %d objects of the lake, %d bytes.", len(copied), sum(copied.values()))
 
 
@@ -207,7 +210,7 @@ def _restore_databases(ctx: Context, backup: Store) -> None:
     with cronjob_off(ctx):
         wait_for_nightly(ctx)
         _require_only_database(ctx)
-        _load_dump(ctx, read_dump(backup, ctx.store.load().dump_name))
+        _load_dump(ctx, read_dump(backup, ctx.store.load()))
 
 
 def _build(ctx: Context, mode: Mode) -> str:

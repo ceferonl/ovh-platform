@@ -28,13 +28,15 @@ local_domain_args := domain_args + " --set-json 'zitadel.login.customConfigmapCo
 # also covers a client project's own hostnames under the domain.
 domain_hosts := '"' + domain + '" "*.' + domain + '" "auth.' + domain + '" "marimo.' + domain + '" "dagster.' + domain + '" "streamlit.' + domain + '" "marquez.' + domain + '" "api.' + domain + '" "duckdb.' + domain + '"'
 # Compose files of the Beelink stack, in load order and relative to deploy/docker,
-# where the docker-* recipes run. The Beelink override loads after the platform, HR and integration overlays.
-beelink_default_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.platform.yml") == "true" { ":docker-compose.platform.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr.yml") == "true" { ":docker-compose.hr.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.integration.yml") == "true" { ":docker-compose.integration.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr-integration.yml") == "true" { ":docker-compose.hr-integration.yml" } else { "" }) + ":docker-compose.beelink.yml"
+# where the docker-* recipes run. The Beelink override loads last, after the platform, HR and integration overlays.
+# SRDP_STACK_PROFILE=lakehouse leaves out the integration layer, the default integratie keeps it.
+beelink_profile := env("SRDP_STACK_PROFILE", "integratie")
+beelink_default_files := if beelink_profile == "integratie" { "docker-compose.yml:docker-compose.override.yml:docker-compose.platform.yml:docker-compose.hr.yml:docker-compose.integration.yml:docker-compose.hr-integration.yml:docker-compose.beelink-integration.yml:docker-compose.beelink.yml" } else if beelink_profile == "lakehouse" { "docker-compose.yml:docker-compose.override.yml:docker-compose.platform.yml:docker-compose.hr.yml:docker-compose.beelink.yml" } else { error("unknown SRDP_STACK_PROFILE '" + beelink_profile + "', use integratie or lakehouse") }
 # The files for the owner recipes, with the extra file that scripts/beelink_stack.py passes from the lease.
 # Only the private _beelink-* recipes use this list. In a public recipe, the variable would come from the shell of the caller.
 beelink_compose_files := beelink_default_files + (if env("SRDP_EXTRA_COMPOSE_FILE", "") == "" { "" } else { ":" + env("SRDP_EXTRA_COMPOSE_FILE") })
 # Staged prod rollout: apps that every partial stage leaves off.
-prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false --set lakekeeper.enabled=false --set lake.format=ducklake"
+prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false --set offsiteBackup.enabled=false --set lakekeeper.enabled=false --set lake.format=ducklake"
 prod_traefik_only_args := "--set zitadel.enabled=false --set zitadel-db.enabled=false --set oauth2-proxy.enabled=false --set setup.enabled=false --set hub.enabled=false " + prod_apps_off
 # Traefik, the hub page and the auth stack (Zitadel, its database, OAuth2-Proxy).
 prod_auth_only_args := "--set zitadel.enabled=true --set oauth2-proxy.enabled=true " + prod_apps_off
@@ -429,11 +431,11 @@ kafka action service:
 		"stop kafka"|"start kafka"|"stop gold-event-listener"|"start gold-event-listener") ;;
 		*) echo "kafka: use stop or start on kafka or gold-event-listener" >&2; exit 2 ;;
 	esac
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} "$action" "$service"
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{integration_compose}} "$action" "$service"
 
 # Check that the subscriber cannot publish, that another consumer group is refused and that a wrong password is refused.
 check-kafka-access:
-	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{platform_compose}} exec -T gold-event-listener python -m srdp.events.access_check
+	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{integration_compose}} exec -T gold-event-listener python -m srdp.events.access_check
 
 # Run the demo script twice against the pad A or pad D stack: steps 0 to 5 on both, step 6 (CDC) on pad D only. It wipes the demo data, see docs/demo/beelink-runbook.md.
 platform-demo:
@@ -619,8 +621,9 @@ check-lake-access expected:
 stack_owner := env("SRDP_STACK_OWNER", home_directory() / "repositories" / "polder-stack")
 beelink_stack := "uv run --no-project python scripts/beelink_stack.py --owner " + quote(stack_owner)
 
-# Take the lease and start the shared Beelink stack from this worktree. Pass minutes to wait for a busy stack.
+# Pass minutes to wait for a busy stack.
 # After the minutes, `--env KEY=VALUE` and `--compose-file <name>` change this stack until the next beelink-up.
+# Take the lease and start the shared Beelink stack from this worktree, SRDP_STACK_PROFILE=lakehouse without the integration layer.
 [positional-arguments]
 beelink-up wait='0' *args:
 	{{beelink_stack}} up --wait {{quote(wait)}} "${@:2}"
@@ -4027,7 +4030,7 @@ kafka-profile-spike-access-check:
 restore-test-up version stop_after="":
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py up {{quote(version)}} {{quote(stop_after)}}
 
-# Recovery test (#383): stop the schedules and sensors of Dagster, make a backup in the backup bucket and in ~/.config/platform/restore-test, and start them again. After a failure, a second call makes the whole backup again.
+# Recovery test (#383, #422): prove that the key of the nightly backup cannot delete or read, stop the schedules and sensors of Dagster, wait up to 30 minutes for the next Job of the CronJob srdp-offsite-backup, check its folder in the backup bucket, save the Secrets in ~/.config/platform/restore-test, and start the schedules and sensors again. After a failure, a second call waits for a new Job.
 restore-test-backup:
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py backup
 
@@ -4649,6 +4652,10 @@ _padc-destroy env:
 # Provision the OVHcloud cluster with OpenTofu
 prod-apply:
 	cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -backend-config=backend.hcl && tofu apply -auto-approve
+
+# Create or update the off-site backup bucket; its state stays when the cluster goes
+prod-backup-bucket:
+	cd deploy/opentofu/ovhcloud/backup && source ../secrets.sh && tofu init -backend-config=../backend.hcl && tofu apply -auto-approve
 
 # List the resources in the OpenTofu state of the OVHcloud cluster. A state that does not exist yet gives no lines. Run tofu init first.
 prod-state-list:

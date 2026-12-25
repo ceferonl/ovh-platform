@@ -20,6 +20,7 @@ from tests.deploy.test_chart import (
     HR_LOCATION,
     ICEBERG_FILES,
     ICEBERG_VALUES,
+    OFFSITE,
     Manifest,
     containers,
     find,
@@ -29,6 +30,8 @@ from tests.deploy.test_chart import (
 )
 from tests.setup.test_lake_locations import OVERLAPPING, SEPARATE
 
+from srdp.backup.__main__ import build_plan
+from srdp.backup.settings import BackupSettings
 from srdp.io.iceberg import IcebergSettings
 from srdp.io.lake import LakeSettings
 from srdp.io.storage import IcebergS3Settings
@@ -41,6 +44,8 @@ PROJECT_ID = "405432919381773573"
 ISSUER = "https://auth.srdp.localhost"
 CA_FILE = "/etc/srdp/iceberg-ca/ca.pem"
 PLACE = ("bucket", "prefix")
+# DuckLake and the Iceberg warehouse of the test values share one bucket.
+SEPARATE_PREFIX = "ducklakeStorage.s3.prefix=ducklake"
 CODE_LOCATIONS = (CODE_LOCATION, HR_LOCATION)
 CLIENTS = {**dict.fromkeys(CATALOG_APPS, "reader"), **dict.fromkeys(CODE_LOCATIONS, "writer")}
 WAIT = "wait-for-lakekeeper-init"
@@ -195,6 +200,25 @@ def test_chart_allows_separate_places(monkeypatch: pytest.MonkeyPatch, case: tup
 
     assert locations.ducklake == case[:2]
     assert locations.iceberg == case[2:]
+
+
+def test_chart_refuses_offsite_backup() -> None:
+    """The off-site backup does not render on Iceberg, and the message names both values."""
+    error = render_error((*ICEBERG_VALUES, *OFFSITE, SEPARATE_PREFIX))
+    assert "offsiteBackup.enabled needs lake.format: ducklake" in error
+
+
+def test_offsite_backup_beside_lakekeeper(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With Lakekeeper on and `lake.format: ducklake`, the env of the job gives a plan for DuckLake."""
+    manifests = render_iceberg(*OFFSITE, SEPARATE_PREFIX, "lake.format=ducklake")
+    cronjob = find(manifests, "CronJob", "srdp-offsite-backup")
+    [backup, _dump] = containers(cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"])
+    env = container_env(manifests, backup)
+    assert env["LAKE_FORMAT"] == "ducklake"
+    use_env(monkeypatch, env)
+    plan = build_plan(BackupSettings())
+    assert plan.catalog.format == "ducklake"
+    assert plan.data_path == "s3://lake-example/ducklake/"
 
 
 @pytest.mark.parametrize("prefixes", [("2024", "2024"), ("null", "2024"), ("2024", "null"), ("null", "null")])

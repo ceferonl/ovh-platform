@@ -2,6 +2,7 @@
 
 De sensor `gold_event_sensor` publiceert na een geslaagde run één event per goudtabel op het topic `srdp.gold.materialized`.
 De dienst `srdp-gold-event-listener` leest het topic en toont elk event als één logregel.
+De demo vraagt de integratielaag, die start met `just integration-up -d` of `just beelink-up`.
 Het ontwerp staat in `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md`.
 
 ## Een logregel

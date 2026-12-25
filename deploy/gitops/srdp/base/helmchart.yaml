@@ -9,7 +9,7 @@ metadata:
   namespace: srdp
 spec:
   chart: srdp-chart
-  version: "0.1.0-rc.7" # pin; the leaf overrides it
+  version: "0.1.0-rc.9" # pin; the leaf overrides it
   interval: 30m
   sourceRef:
     kind: HelmRepository

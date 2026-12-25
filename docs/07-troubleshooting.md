@@ -118,6 +118,114 @@ icon: lucide/life-buoy
   Setup grants the rights and creates the catalog tables on every run.
 - With `setup.manageDatabases: false`, grant the rights yourself, as the deployment page describes.
 
+### The nightly backup fails with `LakeLockedError`
+
+- Symptom: The log of the container `backup` ends with `LakeLockedError` and `the file lock of catalog ducklake is still held after 0:30:00`.
+- Cause: Another session holds the file lock of DuckLake for more than 30 minutes.
+  That session is the DuckLake maintenance, another backup or a `psql` session with the lock.
+- Find the session that holds the lock.
+  Without replication, the pod is `db-postgresql-0`.
+
+  ```bash
+  kubectl exec -i db-postgresql-primary-0 -n srdp -c postgresql -- bash -c \
+    'PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")" psql -X -h 127.0.0.1 -U postgres -d ducklake' <<'SQL'
+  SELECT a.pid, a.usename, a.backend_start
+  FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+  WHERE l.locktype = 'advisory' AND l.objid = 450422 AND l.granted;
+  SQL
+  ```
+
+  The user `ducklake_writer` is the maintenance in Dagster, and `ducklake_reader` is a nightly backup.
+- Fix: Wait until that work is complete.
+  Then start a backup by hand, as [Turn on the nightly backup](06-deployment.md#turn-on-the-nightly-backup) shows.
+- If the same error comes back each night, change `offsiteBackup.schedule`, so that the backup and the maintenance do not overlap.
+
+### The nightly backup fails with `fill Secret srdp-backup-s3-writer`
+
+- Symptom: The log of the container `backup` shows `Invalid backup config (settings): Value error, fill Secret srdp-backup-s3-writer`.
+- Cause: The Secret still holds a value that starts with `CHANGE_ME_`.
+  The script `local_secrets.py` creates the Secret with these values.
+- Fix: Create the Secret from the OpenTofu outputs, with step 2 of [Turn on the nightly backup](06-deployment.md#turn-on-the-nightly-backup).
+  Then start a backup by hand.
+- If the Secret does not exist, the pod waits with `CreateContainerConfigError`.
+  The fix is the same.
+
+### The nightly backup fails because the dump failed
+
+- First read the log of the container `backup` with `kubectl logs job/<name> -n srdp -c backup`.
+  It holds the messages `the dump failed`, `no dump after` and `the dump has no closing line`.
+- Then read the log of the container `dump` with `kubectl logs job/<name> -n srdp -c dump`.
+  It holds the error of `pg_dumpall`.
+- `the dump failed, see the log of the dump container`: `pg_dumpall` stopped with an error.
+  With `password authentication failed`, compare the password of the user `postgres` with the key `password` in `srdp-postgres`.
+- The pod has the status `Evicted`: The dump or one data file was larger than the work volume.
+  Check the status with `kubectl get pods -n srdp -l job-name=<name>`.
+  If `offsiteBackup.workSize` is lower than the default of 10Gi, raise it.
+  A larger value does not help, because a file larger than 5 GiB makes the backup fail.
+- `no dump after 1800 seconds`: The dump took more than 30 minutes, or Kubernetes stopped the container `dump`.
+  Look for `OOMKilled` with `kubectl describe pod -n srdp -l job-name=<name>`.
+  If you find it, raise `offsiteBackup.dumpResources.limits.memory`.
+  The chart has no setting for the limit of 30 minutes.
+- `the dump has no closing line`: The dump is not complete.
+  Start a backup by hand, and read the log of the container `dump` if the error comes back.
+- `the backup ended, no dump` in the log of `dump` is a result of an earlier error.
+  Read the log of the container `backup` for the cause.
+- Each of these errors leaves no `manifest.json`, so the folder of that night is not a backup.
+
+### The dump on the volume fails with `No space left on device`
+
+- This is the CronJob that writes to a volume in the cluster.
+  Its name is `db-postgresql-primary-pgdumpall`, or `db-postgresql-pgdumpall` without replication.
+- Cause: The volume is full.
+  A Job deletes old dumps only after its own dump is complete, so each next dump fails too.
+- Fix: Delete old dumps by hand with the steps below.
+  Nobody has tested these steps on a cluster.
+
+1. Set the name of the CronJob, and list the dumps with the newest first.
+   The list shows for each dump if it is complete.
+
+   ```bash
+   cronjob=db-postgresql-primary-pgdumpall
+   script='cd "$PGDUMP_DIR" && df -h . && ls -lht
+   for dump in pg_dumpall-*; do
+     if tail -c 4096 "$dump" | grep -q "^-- PostgreSQL database cluster dump complete"; then
+       echo "complete: $dump"
+     else
+       echo "NOT complete: $dump"
+     fi
+   done'
+   kubectl create job pgdump-volume --from="cronjob/$cronjob" -n srdp --dry-run=client -o json \
+     | jq --arg script "$script" '.spec.template.spec.containers[0].command = ["/bin/bash", "-c", $script]' \
+     | kubectl create -f -
+   kubectl wait --for=condition=complete job/pgdump-volume -n srdp --timeout=5m
+   kubectl logs job/pgdump-volume -n srdp
+   kubectl delete job pgdump-volume -n srdp
+   ```
+
+2. Write down the name of the newest complete dump, and keep that dump.
+   All dumps on a full volume can be old, so do not delete by age.
+   If only one dump is complete, delete only the dumps that are not complete, or make the volume larger.
+3. Choose the names of the oldest dumps to delete.
+
+   **Warning:** The command below deletes these dumps permanently.
+   Make sure that the name from step 2 is not in the command.
+   Then run the commands of step 1 again, with the line below in place of the lines from `script=` to `done'`.
+
+   ```bash
+   script='cd "$PGDUMP_DIR" && rm -v -- "<name of an old dump>" "<name of an old dump>"'
+   ```
+
+4. Start a new dump.
+
+   ```bash
+   kubectl create job pgdump-manual --from="cronjob/$cronjob" -n srdp
+   ```
+
+5. Wait until the Job `pgdump-manual` is `Complete`, and then delete it.
+6. Lower `zitadel-db.backup.cronjob.retentionDays`, or make the volume larger.
+   [What the chart backs up](06-deployment.md#what-the-chart-backs-up) shows how to calculate the size.
+   Otherwise the volume becomes full again.
+
 ### A fresh install on Iceberg
 
 Lakekeeper needs service accounts, and only a running Zitadel can make them.

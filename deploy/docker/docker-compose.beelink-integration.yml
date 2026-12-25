@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: MPL-2.0
+# Beelink only, and only with the integration layer (SRDP_STACK_PROFILE=integratie).
+# docker-compose.beelink.yml loads after this file and explains the rootless Podman settings.
+services:
+  # Compose merges volumes by target, so these mounts join the ones of the Beelink override.
+  traefik:
+    volumes:
+      - "../../config/traefik/dynamic/gateway.yml:/etc/traefik/dynamic/gateway.yml:ro,z"
+  prometheus:
+    volumes:
+      - "../../config/prometheus/scrape.d/integration.yml:/etc/prometheus/scrape.d/integration.yml:ro,z"
+
+  # Pad D, see docker-compose.integration.yml.
+  gravitee-management-api:
+    volumes:
+      - "../../config/gravitee/management-api.yml:/opt/graviteeio-management-api/config/gravitee.yml:ro,z"
+  gravitee-gateway:
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
+  gravitee-setup:
+    volumes:
+      - "../../scripts/gravitee_setup.py:/opt/gravitee-setup/gravitee_setup.py:ro,z"
+  kafka-init:
+    volumes:
+      - "./kafka-init.sh:/usr/local/bin/kafka-init.sh:ro,z"
+  hr-source-cdc-init:
+    volumes:
+      - "./hr-cdc-source.sql:/etc/hr-source/hr-cdc-source.sql:ro,z"
+  # SOAP integration, see docker-compose.integration.yml.
+  soap-keys-init:
+    volumes:
+      - "./soap-keys-init.sh:/usr/local/bin/soap-keys-init.sh:ro,z"
+  # UC3, see docker-compose.integration.yml.
+  uc3-setup:
+    volumes:
+      - "./integration-setup.toml:/etc/srdp/srdp.toml:ro,z"
+  uc3-camel:
+    volumes:
+      - uc3-client-keys:/run/uc3-keys:ro
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
+  uc3-replay:
+    volumes:
+      - uc3-client-keys:/run/uc3-keys:ro
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"

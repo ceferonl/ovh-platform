@@ -506,7 +506,8 @@ class DuckLakeCatalog(LakeCatalog):
 
         Raises:
             LakeLockedError: If the lock is still held after ``timeout``.
-            psycopg2.OperationalError: If the catalog database cannot be reached.
+            psycopg2.OperationalError: If the catalog database cannot be reached,
+                or the session of the lock is lost when the block ends without error.
         """
         settings = self._settings
         connection = psycopg2.connect(
@@ -530,6 +531,8 @@ class DuckLakeCatalog(LakeCatalog):
                     msg = f"the file lock of catalog {settings.pg_db} is still held after {timeout}"
                     raise LakeLockedError(msg) from err
             yield
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
         finally:
             connection.close()
 
