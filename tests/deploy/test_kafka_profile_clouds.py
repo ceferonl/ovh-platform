@@ -1,19 +1,39 @@
-"""Check the Azure overlay of the Strimzi Kafka profile offline."""
+"""Check the cloud overlays of the Strimzi Kafka profile offline."""
 
 import re
+from pathlib import Path
 
 import pytest
 import yaml
 from tests.deploy.test_gitops import REPO_ROOT, kustomize_build
 
-OVERLAY = REPO_ROOT / "deploy" / "kubernetes" / "kafka-profile" / "overlays" / "azure"
+OVERLAYS = REPO_ROOT / "deploy" / "kubernetes" / "kafka-profile" / "overlays"
+OVERLAY = OVERLAYS / "azure"
+SCALEWAY = OVERLAYS / "scaleway"
 COMPONENT = REPO_ROOT / "deploy" / "kubernetes" / "kafka-profile" / "components" / "integration-layer"
 
 
+def build(overlay: Path) -> list[dict]:
+    """Return the documents of an overlay."""
+    return [d for d in yaml.safe_load_all(kustomize_build(overlay)) if isinstance(d, dict)]
+
+
+@pytest.fixture(scope="module", params=[OVERLAY, SCALEWAY], ids=lambda path: path.name)
+def docs(request: pytest.FixtureRequest) -> list[dict]:
+    """Return the documents of each cloud overlay."""
+    return build(request.param)
+
+
 @pytest.fixture(scope="module")
-def docs() -> list[dict]:
+def azure_docs() -> list[dict]:
     """Return the documents of the azure overlay."""
-    return [d for d in yaml.safe_load_all(kustomize_build(OVERLAY)) if isinstance(d, dict)]
+    return build(OVERLAY)
+
+
+@pytest.fixture(scope="module")
+def scaleway_docs() -> list[dict]:
+    """Return the documents of the scaleway overlay."""
+    return build(SCALEWAY)
 
 
 def one(docs: list[dict], kind: str, name: str) -> dict:
@@ -22,18 +42,32 @@ def one(docs: list[dict], kind: str, name: str) -> dict:
     return doc
 
 
-def test_overlay_uses_premium_disks(docs: list[dict]) -> None:
+def test_overlay_uses_premium_disks(azure_docs: list[dict]) -> None:
     """The brokers keep their data on premium disks."""
-    (volume,) = one(docs, "KafkaNodePool", "brokers")["spec"]["storage"]["volumes"]
+    (volume,) = one(azure_docs, "KafkaNodePool", "brokers")["spec"]["storage"]["volumes"]
     assert (volume["class"], volume["size"], volume["deleteClaim"]) == ("managed-csi-premium", "20Gi", False)
 
 
-def test_brokers_run_on_the_kafka_pool(docs: list[dict]) -> None:
+def test_brokers_run_on_the_kafka_pool(azure_docs: list[dict]) -> None:
     """The brokers require the kafka node label and stay spread."""
-    affinity = one(docs, "KafkaNodePool", "brokers")["spec"]["template"]["pod"]["affinity"]
+    affinity = one(azure_docs, "KafkaNodePool", "brokers")["spec"]["template"]["pod"]["affinity"]
     terms = affinity["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]["nodeSelectorTerms"]
     assert terms == [{"matchExpressions": [{"key": "workload", "operator": "In", "values": ["kafka"]}]}]
     assert affinity["podAntiAffinity"]  # the spread of the base stays
+
+
+def test_scaleway_uses_block_storage(scaleway_docs: list[dict]) -> None:
+    """The brokers keep their data on block storage."""
+    (volume,) = one(scaleway_docs, "KafkaNodePool", "brokers")["spec"]["storage"]["volumes"]
+    assert (volume["class"], volume["size"], volume["deleteClaim"]) == ("sbs-default", "20Gi", False)
+
+
+def test_scaleway_brokers_spread_over_nodes(scaleway_docs: list[dict]) -> None:
+    """The brokers stay spread over the nodes of the one pool."""
+    affinity = one(scaleway_docs, "KafkaNodePool", "brokers")["spec"]["template"]["pod"]["affinity"]
+    terms = affinity["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+    assert [term["topologyKey"] for term in terms] == ["kubernetes.io/hostname"]
+    assert "nodeAffinity" not in affinity
 
 
 def test_overlay_pins_kafka_4_4(docs: list[dict]) -> None:
