@@ -2,6 +2,7 @@
 
 import logging
 import stat
+import sys
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -12,8 +13,9 @@ import pytest
 from film import FilmMeta, FilmSegment
 from playwright.sync_api import Browser
 from playwright.sync_api import Error as PlaywrightError
+from record_session import run_tool
 from secret_guard import SecretGuard, SecretLeakError, read_env_file
-from stage_film import StageError, find_manifest
+from stage_film import StageError, find_manifest, save_manifest
 from stage_recorder import (
     PreparedStage,
     StagedVideo,
@@ -22,6 +24,7 @@ from stage_recorder import (
     Studio,
     film_stage,
     finish_video,
+    run_command,
     run_stages,
 )
 
@@ -122,6 +125,45 @@ def test_first_stage_starts_a_new_recording(tmp_path: Path) -> None:
 
     assert _files(old) == before
     assert find_manifest(tmp_path, NAME).directory != old
+
+
+def _start_again(root: Path, caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Move the only recording to an older folder, film the first stage again and return the warnings."""
+    manifest = find_manifest(root, NAME)
+    old = manifest.directory.rename(root / "20200101-000000")
+    save_manifest(manifest.model_copy(update={"directory": old}))
+    caplog.clear()
+    film_stage(_video(root), "first", retake=False)
+    assert f"A new recording starts in folder {find_manifest(root, NAME).directory.name}." in caplog.messages
+    return [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+
+
+def test_unfinished_recording_gives_a_warning(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The warning names the older recording by its folder name only."""
+    film_stage(_video(tmp_path), "first", retake=False)
+
+    [warning] = _start_again(tmp_path, caplog)
+
+    assert "Recording 20200101-000000 of video-test is not finished." in warning
+    assert str(tmp_path) not in warning
+
+
+def test_finished_recording_gives_no_warning(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A recording with its video is done, so a new recording needs no warning."""
+    film_stage(_video(tmp_path), "first", retake=False)
+    (find_manifest(tmp_path, NAME).directory / f"{NAME}.webm").touch()
+
+    assert _start_again(tmp_path, caplog) == []
+
+
+def test_bad_old_manifest_stops_nothing(tmp_path: Path) -> None:
+    """The first stage films when the manifest of an older recording cannot be read."""
+    (tmp_path / "20200101-000000").mkdir()
+    (tmp_path / "20200101-000000/manifest.json").write_text("{}")
+
+    film_stage(_video(tmp_path), "first", retake=False)
+
+    assert _shown(tmp_path, "first") == ["first"]
 
 
 def test_later_stage_joins_the_recording(tmp_path: Path) -> None:
@@ -378,6 +420,26 @@ def test_known_value_is_hidden_on_stderr(
     printed = capsys.readouterr().err
     assert "RuntimeError: login on auth.<hidden> failed" in printed
     assert DOMAIN not in printed
+
+
+def test_timeout_hides_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The traceback of a program that takes too long names the program and not its arguments."""
+    node_id = "synthetic-node-id"
+
+    def ask() -> None:
+        run_command([sys.executable, "-c", "import time; time.sleep(30)", node_id])
+
+    film_stage(_video(tmp_path), "first", retake=False)
+    monkeypatch.setattr("stage_recorder.run_tool", lambda argv, timeout: run_tool(argv, min(timeout, 0.1)))
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])
+
+    assert run_stages(["second"], lambda: _video(tmp_path, second=_film("second", ask))) == 1
+
+    printed = capsys.readouterr().err
+    assert f"RuntimeError: {Path(sys.executable).name} timed out after 0.1s" in printed
+    assert node_id not in printed
 
 
 def test_playwright_text_is_hidden(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:

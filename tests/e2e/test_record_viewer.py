@@ -5,9 +5,11 @@ import logging
 import os
 import re
 import shutil
+import ssl
 import string
 import subprocess
 import sys
+from collections.abc import Callable, Generator
 from pathlib import Path
 from unittest.mock import create_autospec
 
@@ -278,6 +280,53 @@ def test_secrets_folder_is_a_setting(
 
     assert ensure.call_args.args[1] == AUTH_URL
     assert ensure.call_args.args[3] == tmp_path / folder / VIEWER_FILE
+
+
+DOMAIN = "10.0.0.1.nip.io"
+
+
+@pytest.fixture
+def run_main(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> Generator[Callable[[Callable[[httpx.Request], httpx.Response]], tuple[int, str]]]:
+    """Run `main` on a fake Zitadel with fresh log settings, and give its exit code and everything it prints."""
+    token_file = tmp_path / "admin.pat"
+    token_file.write_text("synthetic")
+    monkeypatch.setenv("SRDP_DOMAIN", DOMAIN)
+    monkeypatch.setenv("SRDP_ADMIN_PAT_PATH", str(token_file))
+    monkeypatch.setenv("SRDP_SECRETS_DIR", str(tmp_path))
+    loggers = [logging.getLogger(name) for name in (None, "httpx", "httpcore")]
+    levels = [log.level for log in loggers]
+    client = httpx.Client
+
+    def run_once(answer: Callable[[httpx.Request], httpx.Response]) -> tuple[int, str]:
+        monkeypatch.setattr(loggers[0], "handlers", [])
+        for log in loggers:
+            log.setLevel(logging.NOTSET)
+        monkeypatch.setattr("record_viewer.httpx.Client", lambda: client(transport=httpx.MockTransport(answer)))
+        code = main()
+        printed = capsys.readouterr()
+        return code, printed.out + printed.err
+
+    yield run_once
+    for log, level in zip(loggers, levels, strict=True):
+        log.setLevel(level)
+
+
+def test_output_holds_no_domain(run_main: Callable[..., tuple[int, str]]) -> None:
+    """The domain can hold an IP address, so a run on a cluster prints only the name of the viewer."""
+    assert run_main(FakeZitadel()) == (0, "The viewer demo-viewer is ready.\n")
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.InvalidURL])
+def test_failed_call_hides_the_domain(run_main: Callable[..., tuple[int, str]], error: type[Exception]) -> None:
+    """An error that quotes the host, such as a wrong certificate, gives exit code 1 and only its types."""
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        text = f"certificate is not valid for '{request.url.host}'"
+        raise error(text) from ssl.SSLCertVerificationError(text)
+
+    assert run_main(refuse) == (1, f"Zitadel cannot be reached: {error.__name__}, SSLCertVerificationError\n")
 
 
 @pytest.mark.skipif(JUST is None, reason="just is not installed")

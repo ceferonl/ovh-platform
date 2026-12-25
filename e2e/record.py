@@ -23,6 +23,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from record_session import (
     LOG_FORMAT,
     LOG_NAME,
+    NOISY_LOGGERS,
     REPORT_NAME,
     SCENES_DIR_NAME,
     SHEET_NAME,
@@ -134,7 +135,6 @@ PASSWORD_FIELD = "input[name=password]"  # noqa: S105  # a CSS selector, not a p
 RUN_SUCCESS_TEXT = "Success"
 SCREEN_HOSTS = ("dagster", "duckdb", "marquez")
 TOKEN_NAME = f"token:{ROLE_ACCOUNT}"
-NOISY_LOGGERS = ("httpx", "httpcore")
 
 # Reads what the screen shows: the visible text and the value or placeholder of each field, also in open shadow roots.
 SCAN_SCRIPT = """() => {

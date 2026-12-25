@@ -150,9 +150,15 @@ def run_command(argv: Sequence[str]) -> str:
     """Run a program and return its standard output.
 
     Raises:
-        RuntimeError: The program failed. The message holds no output.
+        RuntimeError: The program failed or timed out. The error holds the name of the program, without its
+            arguments and its output.
     """
-    return run_tool(argv, TOOL_TIMEOUT_SECONDS).decode()
+    try:
+        output = run_tool(argv, TOOL_TIMEOUT_SECONDS)
+    except RuntimeError as err:
+        # The cause of a timeout quotes all arguments, and those can hold an ID.
+        raise RuntimeError(str(err)) from None
+    return output.decode()
 
 
 def open_stage(studio: Studio, context: BrowserContext) -> Stage:
@@ -270,6 +276,20 @@ def _new_manifest(video: StagedVideo) -> Manifest:
     )
 
 
+def _warn_unfinished(video: StagedVideo) -> None:
+    """Log a warning when the newest recording of the video has no finished video."""
+    try:
+        manifest = find_manifest(video.output_root.absolute(), video.name)
+    except (FileNotFoundError, ValidationError):
+        return
+    if not (manifest.directory / f"{video.name}.webm").exists():
+        logger.warning(
+            "Recording %s of %s is not finished. Later stages join the new recording and not this one.",
+            manifest.directory.name,
+            video.name,
+        )
+
+
 def _check_segments(segments: Sequence[FilmSegment], limit_seconds: float) -> None:
     """Check that every segment file can be read and is long enough for its subtitles.
 
@@ -321,7 +341,8 @@ def _remove_segments(segments: Sequence[FilmSegment]) -> None:
 def film_stage(video: StagedVideo, stage: str, *, retake: bool) -> None:
     """Film one stage and add it to the manifest.
 
-    The first stage starts a new recording. Every other stage and every retake continues the newest one.
+    The first stage starts a new recording, with a warning when the newest one is not finished.
+    Every other stage and every retake continues the newest one.
     An error removes only the files that this call made.
 
     Args:
@@ -336,7 +357,9 @@ def film_stage(video: StagedVideo, stage: str, *, retake: bool) -> None:
     """
     check_tools()
     if stage == next(iter(video.stages)) and not retake:
+        _warn_unfinished(video)
         manifest = _new_manifest(video)
+        logger.info("A new recording starts in folder %s.", manifest.directory.name)
         with removed_on_error(manifest.directory):
             (manifest.directory / SCENES_DIR_NAME).mkdir(mode=SCENES_DIR_MODE)
             _film_into(video, manifest, stage)

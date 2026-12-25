@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_serializer
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from record_session import VIEWER_FILE_MODE, VIEWER_LOGIN_KEY, VIEWER_PASSWORD_KEY, load_viewer
+from record_session import NOISY_LOGGERS, VIEWER_FILE_MODE, VIEWER_LOGIN_KEY, VIEWER_PASSWORD_KEY, load_viewer
 
 logger = logging.getLogger(__name__)
 
@@ -258,18 +258,33 @@ def ensure_viewer(client: httpx.Client, auth_url: str, admin_pat: SecretStr, sec
     logger.info("The viewer %s is ready.", VIEWER_USERNAME)
 
 
+def _error_types(err: Exception) -> str:
+    """Name the type of an error and of its first cause, without their texts."""
+    cause: BaseException = err
+    while cause.__cause__:
+        cause = cause.__cause__
+    return ", ".join(dict.fromkeys(type(each).__name__ for each in (err, cause)))
+
+
 def main() -> int:
-    """Create the viewer on the stack of `SRDP_DOMAIN`.
+    """Create the viewer on the stack of `SRDP_DOMAIN`. The output does not hold the domain.
 
     Returns:
         The exit code.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    for name in NOISY_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
     settings = ViewerSettings()
     pat = SecretStr(settings.admin_pat_path.read_text(encoding="utf-8").strip())
     secrets_file = settings.secrets_dir.expanduser() / VIEWER_FILE
-    with httpx.Client() as client:
-        ensure_viewer(client, f"https://auth.{settings.domain}", pat, secrets_file)
+    try:
+        with httpx.Client() as client:
+            ensure_viewer(client, f"https://auth.{settings.domain}", pat, secrets_file)
+    except (httpx.HTTPError, httpx.InvalidURL) as err:
+        # The text of these errors can quote the host.
+        logger.error("Zitadel cannot be reached: %s", _error_types(err))  # noqa: TRY400  # no text of the error
+        return 1
     return 0
 
 
