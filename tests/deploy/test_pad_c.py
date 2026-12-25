@@ -663,6 +663,29 @@ def test_padc_access_refuses_old_state(sandbox: Sandbox) -> None:
     assert not sandbox.log
 
 
+@pytest.mark.parametrize("args", [("prod-bootstrap", "platform-dev"), ("padc-bootstrap", "dev")])
+def test_bootstrap_refuses_old_state(sandbox: Sandbox, args: tuple[str, ...]) -> None:
+    """With only the bootstrap state under its old name, bootstrap stops before tofu and names the new file."""
+    secrets = sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
+    (sandbox.cfg / "ovhcloud-bootstrap-srdp-hhs-dev.tfstate").write_text("{}")
+    result = sandbox.just(*args)
+    assert result.returncode != 0
+    assert "ovhcloud-bootstrap-platform-dev.tfstate" in result.stderr
+    assert not sandbox.log
+    assert secrets.read_text() == KEYED_SECRETS
+
+
+def test_bootstrap_runs_next_to_old_state(sandbox: Sandbox) -> None:
+    """With the state under both names, bootstrap uses the new file."""
+    install_stub_uv(sandbox)
+    sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
+    for name in ("srdp-hhs", "platform"):
+        (sandbox.cfg / f"ovhcloud-bootstrap-{name}-dev.tfstate").write_text("{}")
+    result = sandbox.just("prod-bootstrap", "platform-dev")
+    assert result.returncode == 0, result.stderr
+    assert f"-backend-config=path={sandbox.cfg}/ovhcloud-bootstrap-platform-dev.tfstate" in sandbox.log
+
+
 @pytest.mark.parametrize("env", ENVS)
 def test_env_has_own_state_key(env: str) -> None:
     """The backend key of each root is lakehouse/<env>.tfstate."""

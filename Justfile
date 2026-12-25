@@ -1570,13 +1570,16 @@ prod-bootstrap project="":
 	  case "$project" in platform-dev|platform-stage|platform-prod) ;; *) echo "unknown project '$project', use platform-dev, platform-stage or platform-prod" >&2; exit 1;; esac
 	  env="${project#platform-}"
 	  retry="just padc-bootstrap $env"
+	  state="$cfg/ovhcloud-bootstrap-$project.tfstate"
+	  # An empty state under the new name creates a second state bucket.
+	  old_state="$cfg/ovhcloud-bootstrap-srdp-hhs-$env.tfstate"
+	  if [ -e "$old_state" ] && [ ! -e "$state" ]; then echo "refuse: rename $old_state to $state, then run $retry again" >&2; exit 1; fi
 	  unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
 	  f="$cfg/ovhcloud-$env.secrets"
 	  [ -f "$f" ] || { echo "$f not found" >&2; exit 1; }
 	  set -a; . "$f"; set +a
 	  export OVH_ENDPOINT=ovh-eu OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $f, run padc-access first}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $f, run padc-access first}"
 	  unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
-	  state="$cfg/ovhcloud-bootstrap-$project.tfstate"
 	fi
 	tofu init -reconfigure -input=false -backend-config="path=$state"
 	guarded_apply "$retry" "ovh_cloud_storage_object_bucket." "$PWD"

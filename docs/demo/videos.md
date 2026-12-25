@@ -182,7 +182,7 @@ De video knipt het invullen van het e-mailadres en het wachtwoord weg.
 
 ### Voorwaarden
 
-- Dev draait, en de job `hhs_hr_chain_job` had in de laatste 30 minuten een geslaagde run.
+- Dev draait, en de job `hr_chain_job` had in de laatste 30 minuten een geslaagde run.
 - De opname werkt alleen op `dev`, en het recept weigert elke andere omgeving.
   De ondertitels noemen `dev`, en stage en prod hebben nog geen beheeradres in de mesh.
 - `~/.config/platform/entra-user.secrets` bestaat met mode 600, zoals voor [`entra-check`](../reference/zitadel-entra.md).

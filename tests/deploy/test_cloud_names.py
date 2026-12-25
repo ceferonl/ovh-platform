@@ -4,6 +4,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ROOTS = ["deploy/opentofu", "deploy/gitops"]
 HOSTNAME = re.compile(r'\.hhs\b|"mesh\.hhs"|mesh\.hhs\.')
@@ -36,3 +38,11 @@ def test_only_dev_keeps_the_old_bucket_prefix() -> None:
     """The fixed prefix is in envs/dev alone, until #388."""
     envs = REPO_ROOT / "deploy/opentofu/ovhcloud/lakehouse/envs"
     assert [e for e in ("dev", "stage", "prod") if STORAGE_PREFIX in (envs / e / "main.tf").read_text()] == ["dev"]
+
+
+@pytest.mark.parametrize("env", ["dev", "stage", "prod"])
+def test_lakehouse_env_has_platform_name(env: str) -> None:
+    """The name of each lakehouse root, which every cloud resource gets, is platform-<env>."""
+    text = (REPO_ROOT / "deploy/opentofu/ovhcloud/lakehouse/envs" / env / "main.tf").read_text()
+    (name,) = re.findall(r"^locals \{\n  name\s*= (.*)$", text, re.MULTILINE)
+    assert name == f'"platform-{env}"'
