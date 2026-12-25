@@ -168,6 +168,7 @@ module "flux" {
   git_url        = var.git_url
   git_branch     = var.git_branch
   eso_okms_token = var.eso_okms_token
+  sync_interval  = "1m"
 
   kustomizations = [
     { name = "infra", path = "deploy/gitops/clusters/ovhcloud/dev/infra", wait = true },
