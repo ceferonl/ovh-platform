@@ -189,14 +189,17 @@ Measure until S3 refuses the leaked key.
 Do not skip step 6.
 With this file in place, the recipe does not save the key of a next leak.
 
-Only HTTP 403 with the code `SignatureDoesNotMatch` counts as a refusal.
-The recipe shows that answer as `refused key`.
+Only HTTP 403 with the code `SignatureDoesNotMatch` or `InvalidAccessKeyId` counts as a refusal.
+S3 gives both codes for the key of a deleted user.
+The recipe shows both answers as `refused key`.
 It shows HTTP 403 with the code `AccessDenied` as `denied`.
 After a replacement, S3 can answer `denied` for minutes.
 The recipe does not count `denied`.
+It shows every other failure as `error`, and logs the HTTP status and the S3 code.
+An `error` starts the 300 seconds again.
 The recipe needs refusals for 300 seconds without a break.
-In [a live run](07-troubleshooting.md#new-s3-keys-fail-with-signaturedoesnotmatch), valid keys also gave this answer for about two minutes.
-A wrong secret in the file gives the same answer.
+In [a live run](07-troubleshooting.md#new-s3-keys-fail-with-signaturedoesnotmatch), valid keys also gave `SignatureDoesNotMatch` for about two minutes.
+A wrong secret in the file gives the same code.
 Do not edit the file that the recipe wrote.
 
 To check the rights of all new keys, run `just padc-s3-key-check <env>` without a file.
