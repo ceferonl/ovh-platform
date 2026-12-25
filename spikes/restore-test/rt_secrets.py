@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter
 
 SECRETS_FILE = "secrets.json"
 ZITADEL_SECRETS = ("iam-admin", "iam-admin-pat", "login-client")
-S3_SECRETS = ("srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader")
+S3_SECRETS = ("srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader", "srdp-backup-s3-writer")
 REQUIRED_KEYS = (
     ("srdp-zitadel", "masterkey"),
     ("srdp-postgres", "replication-password"),
