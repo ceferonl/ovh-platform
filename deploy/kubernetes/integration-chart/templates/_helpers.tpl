@@ -111,6 +111,8 @@ containers:
   - name: {{ .name }}
     image: {{ include "integration.image" (list .root "uc3") }}
     {{- include "integration.containerSecurityContext" . | nindent 4 }}
+    resources:
+      {{- toYaml $values.uc3.resources | nindent 6 }}
     env:
       - name: CAMEL_MAIN_ROUTESINCLUDEPATTERN
         value: {{ join "," $routes | quote }}

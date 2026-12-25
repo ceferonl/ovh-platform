@@ -22,6 +22,8 @@ spec:
             - name: kafka-verify
               image: {{ include "integration.image" (list . "kafka-connect") }}
               {{- include "integration.containerSecurityContext" . | nindent 14 }}
+              resources:
+                {{- toYaml .Values.kafkaVerify.resources | nindent 16 }}
               # worker_config also writes the PEM keystore that the TLS lines name.
               # The log holds only timestamps, because a value holds the data of a person.
               command:

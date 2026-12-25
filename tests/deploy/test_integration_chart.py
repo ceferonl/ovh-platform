@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 import yaml
-from tests.deploy.test_chart import REPO_ROOT, containers, find, render
+from tests.deploy.test_chart import REPO_ROOT, containers, find, missing_resources, render
 from tests.deploy.test_pinning import ComposeLoader
 
 INTEGRATION_CHART = REPO_ROOT / "deploy" / "kubernetes" / "integration-chart"
@@ -43,6 +43,17 @@ ENV_READERS = {
     "soap-stub": "integration/soap-stub/src/main/java/org/example/integration/soap/stub/SenderSettings.java",
     "uc3-sftp-receiver": "deploy/docker/uc3-sftp-receiver/entrypoint.sh",
     "gravitee-setup": "scripts/gravitee_setup.py",
+}
+# The key in values.yaml that holds the resources and the heap of each workload.
+VALUES_KEYS = {
+    "kafka-connect": "kafkaConnect",
+    "kafka-verify": "kafkaVerify",
+    "uc3": "uc3",
+    "uc3-replay": "uc3",
+    "camel-soap": "camelSoap",
+    "soap-stub": "soapStub",
+    "uc3-sftp-receiver": "uc3SftpReceiver",
+    "gravitee-setup": "graviteeSetup",
 }
 # Read by the start scripts of Kafka, by Camel Main, or only by Kubernetes in $(PGHOST) and $(PGPORT).
 ENV_OF_THE_PLATFORM = {
@@ -159,6 +170,32 @@ def assert_hardened(manifests: list[Manifest]) -> None:
 
 def test_every_container_is_hardened(full: list[Manifest]) -> None:
     assert_hardened(full)
+
+
+def test_every_container_has_resources(full: list[Manifest]) -> None:
+    """Every container and init container sets CPU and memory requests and limits."""
+    specs = workloads(full)
+    assert set(specs) == set(VALUES_KEYS)
+    missing = {
+        f"{name}/{one['name']}": gaps
+        for name, spec in specs.items()
+        for one in containers(spec)
+        if (gaps := missing_resources(one))
+    }
+    assert missing == {}
+
+
+def test_resources_come_from_their_own_key(full: list[Manifest]) -> None:
+    """An environment changes one memory limit of a component and keeps its other three values."""
+    memory = {key: f"{2001 + index}Mi" for index, key in enumerate(sorted(set(VALUES_KEYS.values())))}
+    overrides = (f"{key}.resources.limits.memory={limit}" for key, limit in memory.items())
+    changed = render(chart=INTEGRATION_CHART, set_values=(*REQUIRED_VALUES, *SWITCHES, *overrides))
+    default = {name: container(full, name)["resources"] for name in VALUES_KEYS}
+    expected = {
+        name: {**default[name], "limits": {**default[name]["limits"], "memory": memory[key]}}
+        for name, key in VALUES_KEYS.items()
+    }
+    assert {name: container(changed, name)["resources"] for name in VALUES_KEYS} == expected
 
 
 def test_chart_renders_no_secret(full: list[Manifest]) -> None:
