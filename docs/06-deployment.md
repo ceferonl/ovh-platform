@@ -94,6 +94,9 @@ path.write_text(text)
 cd -
 ```
 
+The commands stop when `~/.config/platform/ovhcloud.secrets` has no `AWS_*` lines.
+Add the two `export AWS_*` lines from `secrets.sh.example` first.
+
 Do not print these values.
 Do not paste them in a chat, an issue or a log.
 
@@ -2931,6 +2934,28 @@ Public Cloud must show no instances, volumes, load balancers or gateways, becaus
 In the live run, MKS left the gateway and the private network of the load balancer behind.
 Both have the name `k8s-cluster-<cluster ID>`.
 Delete the gateway first, and then the private network.
+
+`tofu destroy` can stop with `timeout while waiting kube ... to be DELETED` when the OVHcloud API returns an error 500.
+The cluster can still have the status `DELETING`.
+Wait until the cluster is gone, and run `just prod-destroy` again.
+Then check that `just prod-state-list` shows nothing.
+
+### Remove the state bucket
+
+Keep the state bucket when you want to build the cluster again.
+Remove it only when `just prod-state-list` shows nothing.
+
+1. Compare the output `state_bucket` of the bootstrap stack with `bucket` in `~/.config/platform/ovhcloud-backend.hcl`.
+   Stop when the names differ.
+2. Delete every object version and every delete marker in that bucket with the S3 keys of the state user.
+   The bucket has versioning, so a normal delete leaves the old versions.
+3. In `deploy/opentofu/ovhcloud/bootstrap`, load `../secrets.sh`.
+   Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-bootstrap.tfstate"`.
+4. Run `tofu plan -destroy -out=<file>` with a file outside the repository.
+   The plan must show five resources to destroy, and nothing else.
+5. Run `tofu apply <file>`.
+6. Delete the plan file, `ovhcloud-bootstrap.tfstate`, `ovhcloud-bootstrap.tfstate.backup` and `ovhcloud-backend.hcl`.
+   These files hold keys or point to the removed bucket.
 
 If you prefer manual commands:
 
