@@ -496,6 +496,20 @@ demo-record-install stage retake="":
 	uv run "${extras[@]}" playwright install chromium
 	exec uv run --no-sync "${extras[@]}" python e2e/record_install.py "$stage" ${retake:+"$retake"}
 
+# Film one stage of a Kafka video, and then finish. The variant is managed (video 5: cluster, change, flow, upgrade, count) or strimzi (video 6: cluster, flow, broker, broker_count, node, node_count).
+# Give retake as third argument to film a stage again. The recorder only reads, so run each kafka-spike recipe yourself, as docs/demo/videos.md describes.
+demo-record-kafka variant stage retake="":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	variant={{quote(variant)}}
+	stage={{quote(stage)}}
+	retake={{quote(retake)}}
+	unset SSL_CERT_FILE
+	export PYTHONPATH=projects/hr/src:e2e
+	extras=(--group recording --extra api --extra ducklake --extra platform --extra openlineage)
+	uv run "${extras[@]}" playwright install chromium
+	exec uv run --no-sync "${extras[@]}" python e2e/record_kafka.py "$variant" "$stage" ${retake:+"$retake"}
+
 # Pack demo/presentatie with a recording into presentatie.zip next to the video. Pass the demo date as YYYY-MM-DD, or nothing.
 demo-presentation video date="":
 	PYTHONPATH=projects/hr/src:e2e uv run python e2e/presentation_package.py {{quote(video)}} {{quote(stack_owner / "deploy/docker/.env")}} {{quote(date)}}
@@ -3245,6 +3259,13 @@ kafka-spike-run target:
 		probe-start) run_probe_start 2>&1 | redact | tee "$log";;
 		probe-stop) run_probe_stop 2>&1 | redact | tee "$log";;
 	esac
+
+# Kafka spike (#165): print the counter of a running probe, which is probe_seq of employee 1 in the local source. demo-record-kafka reads it.
+_kafka-spike-probe-seq:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	docker compose -f docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml --env-file "$dir/spike.env" exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -At -c "SELECT probe_seq FROM employee WHERE id = 1"
 
 # Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-destroy, kafka-spike-build or kafka-profile-spike-up, -down, -upgrade, -fault) in its own user unit, outside the session
 [positional-arguments]

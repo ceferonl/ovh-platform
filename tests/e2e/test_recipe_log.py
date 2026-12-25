@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from recipe_log import RecipeRun, RecipeRunError, check_fresh, plain_text, read_newest_run, read_recipe_run
+from recipe_log import RecipeRun, RecipeRunError, check_fresh, has_result, plain_text, read_newest_run, read_recipe_run
 
 RECIPE = "prod-apply"
 START = datetime(2027, 1, 15, 8, 0, tzinfo=UTC)
@@ -54,6 +54,15 @@ def test_unusable_run_is_refused(tmp_path: Path, changes: dict[str, str | None],
         read_recipe_run(tmp_path, RECIPE)
 
     assert "10.0.0.1" not in str(caught.value)
+
+
+def test_result_shows_the_end(tmp_path: Path) -> None:
+    """The exit code comes last, so only that file shows that the recipe ended."""
+    _write_run(tmp_path, rc=None)
+    assert not has_result(tmp_path, RECIPE)
+
+    _write_run(tmp_path, rc="1")
+    assert has_result(tmp_path, RECIPE)
 
 
 def test_colors_are_removed() -> None:

@@ -62,6 +62,11 @@ def _read_moment(folder: Path, name: str) -> datetime:
         raise RecipeRunError(msg) from err
 
 
+def has_result(folder: Path, recipe: str) -> bool:
+    """Return whether a recipe in its own unit has ended, with success or not."""
+    return (folder / f"{recipe}.rc").is_file()
+
+
 def read_recipe_run(folder: Path, recipe: str) -> RecipeRun:
     """Read the result of a recipe from its files `.log`, `.start`, `.end` and `.rc`.
 
@@ -75,7 +80,7 @@ def read_recipe_run(folder: Path, recipe: str) -> RecipeRun:
     Raises:
         RecipeRunError: The recipe still runs or failed, or a file is missing or unusable.
     """
-    if not (folder / f"{recipe}.rc").is_file():
+    if not has_result(folder, recipe):
         msg = f"{recipe} has no result in {folder}, so it still runs or never started"
         raise RecipeRunError(msg)
     exit_code = _read_number(folder, f"{recipe}.rc")
