@@ -63,7 +63,8 @@ def compare_runs(route: str, ducklake: RouteRun, iceberg: RouteRun) -> RouteComp
 
     Returns:
         One entry per table that a run planned or left in its lake. The problems name each difference, and also
-        each table that is missing, empty or unknown to the route, each asset that did not run and each empty source.
+        each table that is missing, empty or unknown to the route, each asset that did not run, each empty source
+        and each bronze table with another number of rows on the other format.
         When the UTC date changed during the runs, one problem says so and replaces the differences.
     """
     names = sorted(ducklake.planned | iceberg.planned | set(ducklake.tables) | set(iceberg.tables))
@@ -81,8 +82,22 @@ def compare_runs(route: str, ducklake: RouteRun, iceberg: RouteRun) -> RouteComp
             diff.model_copy(update={"first_difference": NOT_COMPARABLE}) if diff.table in different else diff
             for diff in diffs
         ]
-    problems = [*differences, *_run_problems(ducklake, DUCKLAKE), *_run_problems(iceberg, ICEBERG)]
+    problems = [
+        *differences,
+        *_bronze_differences(ducklake.bronze_rows, iceberg.bronze_rows),
+        *_run_problems(ducklake, DUCKLAKE),
+        *_run_problems(iceberg, ICEBERG),
+    ]
     return RouteComparison(route=route, tables=diffs, problems=problems)
+
+
+def _bronze_differences(ducklake: Mapping[str, int], iceberg: Mapping[str, int]) -> list[str]:
+    """Name each bronze table whose number of rows differs. Silver removes duplicates, so gold can still be equal."""
+    return [
+        f"{name}: {ducklake.get(name, 0)} rows from the source on {DUCKLAKE}, {iceberg.get(name, 0)} on {ICEBERG}"
+        for name in sorted({*ducklake, *iceberg})
+        if ducklake.get(name, 0) != iceberg.get(name, 0)
+    ]
 
 
 def _date_problem(dates: frozenset[date]) -> str:

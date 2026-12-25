@@ -543,6 +543,7 @@ The ODS copy of Gold and the Gold events are not part of the run.
 The test compares the list of tables and the values of every row.
 Each format has its own types, so the test first casts timestamps, integers and decimals to shared types and rounds floats to 6 decimals.
 An empty source, an empty or missing table and a skipped asset each fail the test, so two empty lakes never count as equal.
+A bronze table with a different number of rows on the two formats also fails the test, because silver removes duplicates and can hide a double load.
 The assets use the date of today, so the report rejects a comparison when the UTC date changed during a route.
 The report lists the rows per route and table, and the recipe writes it to `.lighthouse/work/`.
 

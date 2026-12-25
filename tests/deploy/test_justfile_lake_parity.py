@@ -23,7 +23,7 @@ case "$*" in
   "ps "*network=srdp-lake-compare*) [ -f "$STUBS/on-network" ] || exit 1; cat "$STUBS/on-network" ;;
   "ps "*network=srdp-db*) [ -f "$STUBS/on-db" ] || exit 1; cat "$STUBS/on-db" ;;
   "inspect "*LAKE_FORMAT*" srdp-dagster-code-hr") [ -f "$STUBS/lake-format" ] || exit 1; cat "$STUBS/lake-format" ;;
-  *" run "*) exit "$(cat "$STUBS/run-code")" ;;
+  *" run "*) printf 'last line of the run'; exit "$(cat "$STUBS/run-code")" ;;
   "cp "*) for target; do :; done; cp "$STUBS/report.md" "$target" ;;
 esac
 """
@@ -94,7 +94,7 @@ def test_equal_lakes_give_a_report(checkout: Checkout) -> None:
     assert result.returncode == 0, result.stderr
     [report] = checkout.reports()
     assert report.read_text() == REPORT
-    assert REPORT in result.stdout
+    assert f"last line of the run\n{REPORT}" in result.stdout
     assert str(report) in result.stdout
     [run] = checkout.calls(" run ")
     assert "--no-deps" in run
@@ -186,6 +186,19 @@ def test_difference_keeps_the_report(checkout: Checkout) -> None:
     assert REPORT in result.stdout
     assert len(checkout.reports()) == 1
     assert len(checkout.calls("rm ")) == 1
+
+
+@pytest.mark.parametrize("report", ["written", "missing"])
+def test_code_2_of_the_run_becomes_1(checkout: Checkout, report: str) -> None:
+    """Code 2 of pytest can come after the lake is empty, and 2 of the recipe means that nothing was emptied."""
+    (checkout.stubs / "run-code").write_text("2\n")
+    if report == "missing":
+        (checkout.stubs / "report.md").unlink()
+
+    result = checkout.run()
+
+    assert result.returncode == 1
+    assert len(checkout.calls(" run ")) == 1
 
 
 @pytest.mark.parametrize("code", ["0", "3"])

@@ -228,3 +228,11 @@ def test_parity_image_has_the_runtime_extras() -> None:
 
     assert "ducklake" in runtime
     assert runtime <= venv_extras("parity")
+
+
+def test_default_image_is_the_code_server() -> None:
+    """The release workflow builds without a target, so the last stage is the runtime stage and adds nothing."""
+    instructions = [line for line in DOCKERFILE.read_text().splitlines() if line and not line.startswith("#")]
+
+    assert instructions[-1] == "FROM runtime"
+    assert "etl.definitions" in stage("runtime")

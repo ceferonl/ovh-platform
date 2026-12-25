@@ -839,7 +839,7 @@ Push niet tussen de commits van stap 3 en stap 6, zodat `authorization = false` 
 ### Terug naar DuckLake
 
 1. Pauzeer de schedule en wacht op de laatste run, zoals in [De keten met de hand draaien](#de-keten-met-de-hand-draaien).
-   Sla deze stap over als de laatste `just beelink-up` faalde, want `just beelink-run` weigert dan.
+   Sla deze stap over als `just beelink-run` weigert, zoals na een mislukte `just beelink-up`.
    Doe de stap in dat geval direct na stap 4.
 2. Start de stack zonder opties met `just beelink-up 9`.
 3. Controleer dat dit commando geen uitvoer geeft.
@@ -885,12 +885,17 @@ Dit volgt uit de code van `lakekeeper-init` en is niet gemeten.
 Geen commando in dit runbook toont die eerdere start.
 Weet je het niet zeker, doe dan eerst stap 1 tot en met 7 van die sectie en ga terug met [Terug naar DuckLake](#terug-naar-ducklake).
 
+De melding van zo'n mislukte start en de oorzaak staan onder [Lakekeeper is bootstrapped by another identity](../07-troubleshooting.md#lakekeeper-is-bootstrapped-by-another-identity).
+De herstelstappen daar gelden niet voor de Beelink, en voor de Beelink bestaat geen getest herstel.
+
 De vergelijking heeft het standaardprofiel `integratie` nodig, omdat de route over de CDC-topics Kafka leest.
 Draai `unset SRDP_STACK_PROFILE` en laat de variabele voor elke stap leeg.
 
 Doe deze stappen in een eigen worktree, in deze volgorde.
 Geeft een stap exitcode 75, rond dan eerst ander werk af en probeer de stap opnieuw.
-Faalt een van de stappen 5 tot en met 9 om een andere reden, ga dan direct naar stap 10.
+Faalt een van de stappen 5 tot en met 9 met een andere exitcode, ga dan direct naar stap 10.
+Dat geldt ook als stap 9 weigert.
+Begin voor een nieuwe poging na stap 11 weer bij stap 1.
 
 1. Start de gewone stack met `just beelink-up 9`.
    `just beelink-run` werkt pas na een geslaagde start vanuit je worktree.
@@ -921,10 +926,15 @@ De uitkomsten van stap 9 betekenen het volgende.
 | Exitcode | Betekenis |
 |---|---|
 | 0 | Beide formaten geven dezelfde tabellen. |
-| 1 met `no lease`, `no successful beelink-up` of `containers outside the owner` in de melding | `just beelink-run` weigert, en er is niets gedraaid. Doe stap 6 opnieuw. |
+| 1 met `no lease`, `no successful beelink-up` of `containers outside the owner` in de melding | `just beelink-run` weigert, en er is niets gedraaid. |
 | 2 | Het recept weigert de stack en leegt niets. De melding noemt de oorzaak. |
-| 75 | Een andere worktree houdt de stack, en er is niets gedraaid. Probeer de stap later opnieuw. |
-| Een andere waarde, ook 1 zonder die melding | De vergelijking faalde, of de run stopte. |
+| 75 | Een andere worktree houdt de stack, en er is niets gedraaid. |
+| Een andere waarde, ook 1 zonder die melding | De vergelijking faalde, of de run stopte. Het lakehouse kan al leeg zijn. |
+
+Noemt de melding `containers outside the owner`, dan bestaat er een container van de stack uit een andere map dan de eigenaar-clone.
+`just beelink-status` toont zo'n container als `foreign container`.
+`just beelink-up` in stap 11 maakt de containers van de actieve diensten opnieuw vanuit de eigenaar-clone, maar controleert niet of er daarna nog zo'n container staat.
+Controleer dat na `just beelink-up` zelf met `just beelink-status`, want `just beelink-run` weigert zolang die er staat.
 
 Het recept toont het rapport en bewaart het in `.lighthouse/work/parity-<stempel>.md` van de eigenaar-clone.
 Het rapport noemt per route en per tabel het aantal rijen en het eerste verschil.

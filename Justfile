@@ -616,7 +616,8 @@ check-lake-access expected:
 	exit $result
 
 # Run the HR chain on DuckLake and on Iceberg and compare gold and platinum. This EMPTIES the lake of the stack and the dlt state in it.
-# The stack must run on DuckLake with docker-compose.lake-compare.yml. The report goes to .lighthouse/work/. Exit code 0 means that both lakes are equal.
+# The stack must run on DuckLake with the integration layer and docker-compose.lake-compare.yml, and chain_schedule must be paused, because its runs write to the same lake.
+# The recipe does not check the schedule. The report goes to .lighthouse/work/. Exit code 0 means that both lakes are equal, and 2 that the recipe refused and emptied nothing.
 lake-parity:
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -658,8 +659,12 @@ lake-parity:
 	trap 'code=$?; docker rm --force --volumes "$container" >/dev/null || true; exit $code' EXIT
 	code=0
 	DOCKER_BUILDKIT=0 COMPOSE_BAKE=false $compose --profile parity run --build --no-deps -T --name "$container" parity || code=$?
+	# Pytest can end with 2 after the lake is empty, and 2 of this recipe means that nothing was emptied.
+	if [ "$code" -eq 2 ]; then code=1; fi
 	mkdir -p "$(dirname "$report")"
 	if docker cp "$container:/var/lib/parity/report.md" "$report"; then
+		# The output of the run can end without a newline.
+		echo
 		cat "$report"
 		echo "lake-parity: the comparison ended with exit code $code, the report is in $report"
 	else

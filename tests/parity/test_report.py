@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 
 import polars as pl
@@ -77,6 +78,16 @@ def test_incomplete_run_is_a_problem(ducklake: RouteRun, iceberg: RouteRun, prob
     assert problem in compare_runs("source", ducklake, iceberg).problems
 
 
+def test_other_number_of_bronze_rows_is_a_problem() -> None:
+    """Silver removes duplicates, so a partial or double load can leave gold and platinum equal."""
+    ducklake = RUN._replace(bronze_rows={"bronze.hr_contract": 7, "bronze.hr_employee": 10})
+    iceberg = RUN._replace(bronze_rows={"bronze.hr_contract": 7, "bronze.hr_employee": 5})
+
+    comparison = compare_runs("source", ducklake, iceberg)
+
+    assert comparison.problems == ["bronze.hr_employee: 10 rows from the source on DuckLake, 5 on Iceberg"]
+
+
 def test_empty_on_both_sides_is_a_problem() -> None:
     """Two empty tables are equal, but they prove nothing."""
     empty = RUN._replace(tables={**TABLES, "gold.hr_employee": EMPLOYEES.clear()})
@@ -147,7 +158,9 @@ def _crash() -> RouteRun:
         ((lambda: RUN, _crash), ["the run on Iceberg did not finish"]),
     ],
 )
-def test_crash_keeps_the_finished_route(second_route, unfinished: list[str]) -> None:
+def test_crash_keeps_the_finished_route(
+    second_route: tuple[Callable[[], RouteRun], Callable[[], RouteRun]], unfinished: list[str]
+) -> None:
     """The last report before a crash has the finished route, and names each run that did not finish."""
     written: list[list[RouteComparison]] = []
 
