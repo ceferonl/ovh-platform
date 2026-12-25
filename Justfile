@@ -29,7 +29,9 @@ local_domain_args := domain_args + " --set-json 'zitadel.login.customConfigmapCo
 domain_hosts := '"' + domain + '" "*.' + domain + '" "auth.' + domain + '" "marimo.' + domain + '" "dagster.' + domain + '" "streamlit.' + domain + '" "marquez.' + domain + '" "api.' + domain + '" "duckdb.' + domain + '"'
 # Compose files of the Beelink stack, in load order and relative to deploy/docker,
 # where the docker-* recipes run. The Beelink override loads last, after the platform, HR and integration overlays.
-beelink_compose_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.platform.yml") == "true" { ":docker-compose.platform.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr.yml") == "true" { ":docker-compose.hr.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.integration.yml") == "true" { ":docker-compose.integration.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr-integration.yml") == "true" { ":docker-compose.hr-integration.yml" } else { "" }) + ":docker-compose.beelink.yml"
+# SRDP_STACK_PROFILE=lakehouse leaves out the integration layer, the default integratie keeps it.
+beelink_profile := env("SRDP_STACK_PROFILE", "integratie")
+beelink_compose_files := if beelink_profile == "integratie" { "docker-compose.yml:docker-compose.override.yml:docker-compose.platform.yml:docker-compose.hr.yml:docker-compose.integration.yml:docker-compose.hr-integration.yml:docker-compose.beelink-integration.yml:docker-compose.beelink.yml" } else if beelink_profile == "lakehouse" { "docker-compose.yml:docker-compose.override.yml:docker-compose.platform.yml:docker-compose.hr.yml:docker-compose.beelink.yml" } else { error("unknown SRDP_STACK_PROFILE '" + beelink_profile + "', use integratie or lakehouse") }
 # Staged prod rollout: apps that every partial stage leaves off.
 prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false"
 prod_traefik_only_args := "--set zitadel.enabled=false --set zitadel-db.enabled=false --set oauth2-proxy.enabled=false --set setup.enabled=false --set hub.enabled=false " + prod_apps_off
@@ -551,6 +553,7 @@ stack_owner := env("SRDP_STACK_OWNER", home_directory() / "repositories" / "pold
 beelink_stack := "uv run --no-project python scripts/beelink_stack.py --owner " + quote(stack_owner)
 
 # Take the lease and start the shared Beelink stack from this worktree. Pass minutes to wait for a busy stack.
+# SRDP_STACK_PROFILE=lakehouse starts it without the integration layer.
 beelink-up wait='0':
 	{{beelink_stack}} up --wait {{quote(wait)}}
 

@@ -386,7 +386,7 @@ services:
     volumes:
       - soap-sender-keys:/etc/soap/keys:ro
 
-  # UC3 (#98): Camel reaches Kafka and Postgres on the integration network, and the gateway too.
+  # UC3 (#98): Postgres joins the integration network, so that Camel reaches it there.
   postgres:
     networks:
       - integration

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Check the Beelink Compose override: Traefik binds only to SRDP_BIND_ADDRESS, loopback by default."""
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -10,17 +11,22 @@ import pytest
 import yaml
 from tests.deploy.test_compose import COMPOSE_FILE, DEV_OVERRIDE_FILE, render_project
 from tests.deploy.test_compose_monitoring import MONITORING_SERVICES
+from tests.deploy.test_pinning import ComposeLoader
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCKER_DIR = REPO_ROOT / "deploy" / "docker"
 BEELINK_FILE = DOCKER_DIR / "docker-compose.beelink.yml"
+BEELINK_INTEGRATION_FILE = DOCKER_DIR / "docker-compose.beelink-integration.yml"
+INTEGRATION_FILE = DOCKER_DIR / "docker-compose.integration.yml"
 DOCKER = shutil.which("docker")
 JUSTFILE = REPO_ROOT / "Justfile"
 JUST = shutil.which("just")
 BIND_PREFIX = "${SRDP_BIND_ADDRESS:-127.0.0.1}:"
 RECIPES = ("_beelink-up", "_beelink-oidc", "_beelink-zitadel", "_beelink-down", "_beelink-fail-orphaned-runs")
 # The overlays between the development override and the Beelink override, in load order.
-OVERLAYS = ("platform", "hr", "integration", "hr-integration")
+LAKEHOUSE_OVERLAYS = ("platform", "hr")
+OVERLAYS = (*LAKEHOUSE_OVERLAYS, "integration", "hr-integration", "beelink-integration")
+PROFILE_OVERLAYS = {"integratie": OVERLAYS, "lakehouse": LAKEHOUSE_OVERLAYS}
 # Services that read the 0600 mkcert key or the Zitadel admin token of the host user.
 HOST_FILE_USERS = ("traefik", "zitadel", "zitadel-trusted-domain")
 # The platform, HR and integration overlays require these variables; synthetic test values.
@@ -54,21 +60,25 @@ PLATFORM_REQUIRED_ENV = {
 }
 
 
-def beelink_files() -> list[Path]:
-    """Return the Compose files that the Beelink recipes load, in order."""
-    overlays = [DOCKER_DIR / f"docker-compose.{name}.yml" for name in OVERLAYS]
-    return [COMPOSE_FILE, DEV_OVERRIDE_FILE, *(path for path in overlays if path.exists()), BEELINK_FILE]
+def beelink_files(profile: str = "integratie") -> list[Path]:
+    """Return the Compose files that the Beelink recipes load for a stack profile, in order."""
+    overlays = [DOCKER_DIR / f"docker-compose.{name}.yml" for name in PROFILE_OVERLAYS[profile]]
+    return [COMPOSE_FILE, DEV_OVERRIDE_FILE, *overlays, BEELINK_FILE]
 
 
-def run_just(*args: str) -> subprocess.CompletedProcess[str]:
-    """Run just on the repo Justfile with fixed arguments and return the result."""
+def run_just(*args: str, profile: str | None = None) -> subprocess.CompletedProcess[str]:
+    """Run just on the repo Justfile with fixed arguments, with or without SRDP_STACK_PROFILE."""
     assert JUST is not None
+    env = {name: value for name, value in os.environ.items() if name != "SRDP_STACK_PROFILE"}
+    if profile is not None:
+        env["SRDP_STACK_PROFILE"] = profile
     # Fixed argv, no shell: every argument comes from this test module.
     return subprocess.run(  # noqa: S603
         [JUST, "--justfile", str(JUSTFILE), *args],
         capture_output=True,
         text=True,
         check=True,
+        env=env,
     )
 
 
@@ -135,6 +145,36 @@ def test_beelink_set_has_every_overlay() -> None:
     files = run_just("--evaluate", "beelink_compose_files").stdout.strip().split(":")
     assert {f"docker-compose.{name}.yml" for name in OVERLAYS} <= set(files)
     assert files[-1] == "docker-compose.beelink.yml"
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+@pytest.mark.parametrize("profile", ["integratie", "lakehouse"])
+def test_profile_selects_beelink_files(profile: str) -> None:
+    """SRDP_STACK_PROFILE selects the file list of the Beelink recipes."""
+    files = run_just("--evaluate", "beelink_compose_files", profile=profile).stdout.strip().split(":")
+    assert files == [path.name for path in beelink_files(profile)]
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+def test_unknown_profile_is_refused() -> None:
+    """An unknown profile stops before a recipe runs, and the message names the value."""
+    with pytest.raises(subprocess.CalledProcessError) as caught:
+        run_just("--dry-run", "_beelink-up", profile="lakehuis")
+    assert "lakehuis" in caught.value.stderr
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_lakehouse_has_no_integration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lakehouse profile renders without a service, route or scrape file of the integration layer."""
+    for name in PLATFORM_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, PLATFORM_REQUIRED_ENV, files=tuple(beelink_files("lakehouse")))["services"]
+    layer = yaml.load(INTEGRATION_FILE.read_text(), Loader=ComposeLoader)["services"]  # noqa: S506
+    shared = {"traefik", "prometheus", "postgres"}
+    assert not (set(layer) - shared) & set(services)
+    targets = {mount["target"] for name in shared for mount in services[name].get("volumes", [])}
+    assert not {"/etc/traefik/dynamic/gateway.yml", "/etc/prometheus/scrape.d/integration.yml"} & targets
+    assert not unlabelled_mounts(services)
 
 
 @pytest.mark.skipif(JUST is None, reason="needs just")
