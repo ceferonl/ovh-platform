@@ -799,7 +799,7 @@ iceberg_probe_secrets := home_directory() / ".config" / "platform" / "iceberg-pr
 # The own CA of the probe, its server certificate and the admin token of the probe Zitadel.
 iceberg_probe_dir := home_directory() / ".config" / "platform" / "iceberg-probe"
 _iceberg_probe_compose := 'docker compose --env-file ' + quote(iceberg_probe_secrets) + ' -p srdp-iceberg-probe -f deploy/docker/docker-compose.iceberg-probe.yml'
-_iceberg_probe_python := "uv run --extra ducklake --extra dlt --with 'dlt[pyiceberg,s3]==1.33.0' --with 'pyiceberg==0.12.0' python projects/hr/probes"
+_iceberg_probe_python := "uv run --extra ducklake --extra dlt python projects/hr/probes"
 
 # Create the secret file with mode 600, the CA and the server certificate of the probe when they are missing.
 _iceberg-probe-secret:

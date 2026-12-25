@@ -14,12 +14,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from srdp.io.extensions import configure_extension_directory, load_extension
 from srdp.io.lake import (
     LAKE_ALIAS,
+    DltDuckLakeTarget,
     DltLakeStorage,
-    DltLakeTarget,
-    DltS3Access,
     LakeCatalog,
     LakeFormat,
     TableVersion,
+    dlt_s3_access,
 )
 from srdp.io.storage import (
     S3StorageBackend,
@@ -353,7 +353,7 @@ class DuckLakeCatalog(LakeCatalog):
         for schema in schemas:
             conn.execute(f"DROP SCHEMA IF EXISTS {LAKE_ALIAS}.{schema} CASCADE")
 
-    def dlt_credentials(self) -> DltLakeTarget:
+    def dlt_credentials(self) -> DltDuckLakeTarget:
         """Return the Postgres catalog URL, the attach statements, the data location and the extension directory.
 
         The catalog URL carries the percent-encoded user and no password, because DuckDB repeats it in its errors.
@@ -362,8 +362,7 @@ class DuckLakeCatalog(LakeCatalog):
         settings = self._settings
         user = quote(settings.pg_user, safe="")
         catalog_url = f"postgresql://{user}@{settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
-        return DltLakeTarget(
-            kind="ducklake",
+        return DltDuckLakeTarget(
             catalog_url=catalog_url,
             attach_statements=[_catalog_secret_sql(settings), _attach_sql(settings, self._storage)],
             storage=_dlt_storage(self._storage),
@@ -398,17 +397,7 @@ def _dlt_storage(storage: StorageBackend) -> DltLakeStorage:
     """Describe ``storage`` for dlt: the bucket URL and key for S3, the path otherwise."""
     if not isinstance(storage, S3StorageBackend):
         return DltLakeStorage(bucket_url=storage.get_base_path())
-    s3 = storage.settings
-    scheme = "https" if s3.use_ssl else "http"
-    return DltLakeStorage(
-        bucket_url=storage.get_base_path().rstrip("/"),
-        s3=DltS3Access(
-            key_id=s3.key_id,
-            secret=s3.secret,
-            endpoint_url=f"{scheme}://{s3.endpoint}",
-            region=s3.region,
-        ),
-    )
+    return DltLakeStorage(bucket_url=storage.get_base_path().rstrip("/"), s3=dlt_s3_access(storage.settings))
 
 
 def ducklake_catalog_from_env() -> DuckLakeCatalog:

@@ -17,10 +17,13 @@ from srdp.io.extensions import configure_extension_directory, load_extension
 from srdp.io.lake import (
     LAKE_ALIAS,
     TECHNICAL_SCHEMA,
-    DltLakeTarget,
+    DltIcebergTarget,
+    IcebergLogin,
+    IcebergRestCatalog,
     LakeCatalog,
     LakeFormat,
     TableVersion,
+    dlt_s3_access,
 )
 from srdp.io.storage import (
     IcebergS3Settings,
@@ -445,17 +448,33 @@ class IcebergCatalog(LakeCatalog):
             with contextlib.suppress(FileNotFoundError):
                 filesystem.delete_dir(directory)
 
-    def dlt_credentials(self) -> DltLakeTarget:
-        """Not built yet.
-
-        Raises:
-            NotImplementedError: Always.
-        """
-        msg = "IcebergCatalog.dlt_credentials is not built yet, see #382"
-        raise NotImplementedError(msg)
+    def dlt_credentials(self) -> DltIcebergTarget:
+        """Return the REST catalog with its login, and the root of the warehouse with the S3 key."""
+        return DltIcebergTarget(
+            catalog=_rest_catalog(self._settings),
+            bucket_url=S3StorageBackend(self._s3).get_base_path().rstrip("/"),
+            s3=dlt_s3_access(self._s3),
+        )
 
     def initialize(self) -> None:
         """Do nothing, because a client has nothing to prepare. The deploy creates the warehouse in Lakekeeper."""
+
+
+def _rest_catalog(settings: IcebergSettings) -> IcebergRestCatalog:
+    """Describe the catalog of ``settings`` for a client other than DuckDB."""
+    login = None
+    if settings.authorization:
+        login = IcebergLogin.model_validate(
+            {
+                "client_id": settings.client_id,
+                "client_secret": settings.client_secret,
+                "token_url": settings.oauth2_token_url,
+                "scope": settings.oauth2_scope,
+            }
+        )
+    return IcebergRestCatalog(
+        url=settings.catalog_url, warehouse=settings.warehouse, login=login, ca_cert_file=settings.ca_cert_file
+    )
 
 
 # ---------------------------------------------------------------------------

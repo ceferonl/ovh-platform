@@ -370,9 +370,23 @@ DuckDB cannot add a nested column to an existing Iceberg table.
 An asset with a new or changed struct or list column therefore fails, and the old version stays.
 Drop the table to continue, which also ends its history.
 
+#### dlt and dbt on Iceberg
+
+On Iceberg, `dlt_destination` returns a destination of its own, `IcebergRestDestination`, and the table format `iceberg` to pass to `pipeline.run`.
+It is the `filesystem` destination of dlt with one change, which is that the destination carries the REST catalog with its login.
+dlt normally reads that catalog from its process-wide configuration, and then writes the client secret and the S3 secret in plain text to `trace.pickle` in its working directory.
+
+dlt writes each table to the fixed path `<warehouse>/<schema>/<table>/`, and keeps its state files next to the tables.
+PyIceberg writes the tables with PyArrow, and dlt writes its state files with s3fs.
+On OVHcloud the process therefore needs `AWS_RESPONSE_CHECKSUM_VALIDATION=when_required`, because PyIceberg with PyArrow cannot read there without it.
+No deploy sets this variable yet.
+`ICEBERG_CA_CERT_FILE` applies to the catalog and the token endpoint in dlt, and not to the bucket.
+
+dbt runs on DuckLake only.
+With `LAKE_FORMAT=iceberg` the dbt plugin raises `NotImplementedError`, because dbt-duckdb builds a table with a temporary table, a rename and a drop.
+
 #### Not built yet
 
-- `LAKE_FORMAT=iceberg` builds an `IcebergCatalog`, which attaches a warehouse, writes tables, lists their versions and drops schemas. Only the dlt destination still raises `NotImplementedError` (issue #382 of this demo).
 - Neither Docker Compose nor the Helm chart runs Lakekeeper.
 - Neither Docker Compose nor the Helm chart passes `LAKE_FORMAT` to a container.
 

@@ -339,6 +339,11 @@ In de probe stonden na `DROP TABLE` en een nieuwe `append` de oude en de nieuwe 
 Met `PURGE_REQUESTED true` en een pauze van 30 seconden bleef alleen de nieuwe rij over.
 Een append binnen de seconden van de purge is niet getest.
 
+**dlt bewaart de secrets van de catalogus leesbaar in `trace.pickle`.**
+Staat `iceberg_catalog_config` in de configuratie van dlt, zoals in de probe, dan komen het client-secret en het S3-secret zo in de lokale werkmap van de pipeline.
+In de bucket en in de logs staan ze niet.
+`srdp.io.lake_dlt` geeft de catalogus daarom mee aan de destination, en dan staan ze ook niet in die werkmap.
+
 dlt bewaart zijn status in `_dlt_loads`, `_dlt_pipeline_state` en `_dlt_version` als bestanden in de bucket, buiten de catalogus.
 Een `DROP TABLE` of `DROP SCHEMA` raakt die bestanden niet, dus een cursor van `incremental` blijft dan staan.
 
@@ -365,6 +370,7 @@ Deze uitkomsten zijn één keer gemeten, buiten `iceberg_lakekeeper.py`.
 - Een tabel van een miljoen rijen schrijven en lezen met `httplib` in de container.
 - De lezer die zichzelf `modify` geeft.
 - dlt met `replace`, en dlt zonder `s3.endpoint`, `s3.region` of `s3.force-virtual-addressing`.
+- Het secret in `trace.pickle` van dlt, gemeten bij de bouw van `dlt_destination`.
 - DuckDB 2.0.1.
 - De laatste kolom verwijderen, `ADD COLUMN` met een genest type, en `CREATE TABLE ... AS` zonder rijen.
 

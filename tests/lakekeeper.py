@@ -59,6 +59,11 @@ class IcebergLake:
             with self.bucket.open_output_stream(f"{self.root}/{key}") as stream:
                 stream.write(b"synthetic")
 
+    def read(self, key: str) -> bytes:
+        """Return the content of the object at a key below the root of the warehouse."""
+        with self.bucket.open_input_stream(f"{self.root}/{key}") as stream:
+            return stream.read()
+
     def keys(self, directory: str) -> list[str]:
         """Return the sorted keys of the objects below a directory of the warehouse."""
         selector = FileSelector(f"{self.root}/{directory}", recursive=True, allow_not_found=True)

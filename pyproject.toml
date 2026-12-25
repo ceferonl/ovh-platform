@@ -33,7 +33,8 @@ ducklake = [
     "pyarrow>=23.0.0",
 ]
 dlt = [
-    "dlt[ducklake]",
+    "dlt[ducklake,pyiceberg,s3]",
+    "pyiceberg>=0.12.0",
 ]
 openlineage = [
     "openlineage-python>=1.53.0",
@@ -54,8 +55,8 @@ dbt = [
 ]
 platform = [
     "confluent-kafka>=2.16.2",
-    "dlt[ducklake]",
     "faker>=40.83.0",
+    "srdp[dlt]",
 ]
 
 [project.urls]

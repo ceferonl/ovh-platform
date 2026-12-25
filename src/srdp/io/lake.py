@@ -9,6 +9,8 @@ import duckdb
 from pydantic import BaseModel, Secret
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from srdp.io.storage import S3StorageSettings
+
 LakeFormat = Literal["ducklake", "iceberg"]
 
 LAKE_ALIAS = "ducklake"
@@ -44,6 +46,7 @@ class DltS3Access(BaseModel):
     secret: Secret[str]
     endpoint_url: str
     region: str
+    url_style: Literal["path", "vhost"]
 
 
 class DltLakeStorage(BaseModel):
@@ -53,18 +56,64 @@ class DltLakeStorage(BaseModel):
     s3: DltS3Access | None = None
 
 
-class DltLakeTarget(BaseModel):
-    """What a dlt destination needs to write into the lake.
+class DltDuckLakeTarget(BaseModel):
+    """What the dlt destination ``ducklake`` needs to write into the lake.
 
-    ``kind`` names the dlt destination: ``ducklake`` or ``filesystem``.
     ``attach_statements`` is the SQL that attaches the catalog on each connection that dlt opens.
     """
 
-    kind: Literal["ducklake", "filesystem"]
     catalog_url: Secret[str]
     attach_statements: list[Secret[str]] = []
     storage: DltLakeStorage
     extension_directory: str | None = None
+
+
+class IcebergLogin(BaseModel):
+    """The OAuth2 client credentials for an Iceberg REST catalog."""
+
+    client_id: str
+    client_secret: Secret[str]
+    token_url: str
+    scope: str
+
+
+class IcebergRestCatalog(BaseModel):
+    """Where an Iceberg REST catalog is, and how to log in to it.
+
+    ``login`` is None for a catalog that asks for no token.
+    ``ca_cert_file`` holds the CAs to trust instead of the public ones.
+    """
+
+    url: str
+    warehouse: str
+    login: IcebergLogin | None
+    ca_cert_file: str | None
+
+
+class DltIcebergTarget(BaseModel):
+    """What the dlt destination ``filesystem`` needs to write Iceberg tables.
+
+    ``bucket_url`` is the root of the warehouse, below which dlt gives each schema a directory.
+    """
+
+    catalog: IcebergRestCatalog
+    bucket_url: str
+    s3: DltS3Access
+
+
+DltLakeTarget = DltDuckLakeTarget | DltIcebergTarget
+
+
+def dlt_s3_access(s3: S3StorageSettings) -> DltS3Access:
+    """Describe the access to the bucket of ``s3`` for dlt."""
+    scheme = "https" if s3.use_ssl else "http"
+    return DltS3Access(
+        key_id=s3.key_id,
+        secret=s3.secret,
+        endpoint_url=f"{scheme}://{s3.endpoint}",
+        region=s3.region,
+        url_style=s3.url_style,
+    )
 
 
 def table_ref(asset_key_path: list[str]) -> str:

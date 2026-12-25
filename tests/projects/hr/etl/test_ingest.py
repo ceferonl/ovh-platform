@@ -2,17 +2,32 @@ import traceback
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import MagicMock
 
+import dagster as dg
+import dlt
 import psycopg2
 import pytest
+from dlt.common.schema.typing import TTableSchema
 from dlt.pipeline.exceptions import PipelineStepFailed
 from tests.lake_connection import connect_lake
 
-from etl.ingest import bronze_column_schema, ingest, make_pipeline, make_resource, select_newer
+from etl.ingest import (
+    BRONZE_IO_MANAGER_KEY,
+    DltBronzeIOManager,
+    bronze_column_schema,
+    ingest,
+    make_hr_assets,
+    make_pipeline,
+    make_resource,
+    select_newer,
+)
 from seed import source
 from seed.generate import MUTATION_CONTRACT_ID
+from seed.settings import SourceSettings
 from srdp.io.ducklake import ducklake_catalog_from_env
-from srdp.io.lake_dlt import dlt_destination
+from srdp.io.lake import LakeCatalog
+from srdp.io.lake_dlt import DltWriteTarget, dlt_destination
 
 
 def _destination():
@@ -177,3 +192,20 @@ def test_bronze_schema_lists_loaded_columns(source_dsn, ducklake_settings):
     schema = bronze_column_schema(pipeline, "contract")
 
     assert {"contract_id", "fte", "mutatiedatum", "_dlt_load_id"} <= {col.name for col in schema.columns}
+
+
+def test_bronze_uses_the_table_format(source_dsn, monkeypatch):
+    """The bronze asset passes the table format of the destination to dlt, for each table."""
+    formats = {}
+
+    @dlt.destination
+    def sink(_items: str, table: TTableSchema) -> None:
+        formats[table["name"]] = table.get("table_format")
+
+    target = DltWriteTarget(destination=sink(), table_format="iceberg")
+    monkeypatch.setattr("etl.ingest.dlt_destination", lambda _catalog: target)
+    asset = make_hr_assets(SourceSettings(dsn=source_dsn), MagicMock(spec=LakeCatalog))
+
+    dg.materialize([asset], resources={BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()})
+
+    assert formats == {f"hr_{table}": "iceberg" for table in source.TABLES}
