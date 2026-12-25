@@ -88,6 +88,12 @@ def list_databases(settings: AnalystSettings) -> list[str]:
         return [name for (name,) in cur.fetchall()]
 
 
+def judge_reachable() -> tuple[bool, object]:
+    """Judge whether every service that must stay closed for the analyst answers here, in the runner."""
+    found = {host: _dial(host, port) for host, port in _CLOSED_HOSTS.items()}
+    return set(found.values()) == {_OPEN}, found
+
+
 def run_analyst(settings: AnalystSettings) -> bool:
     """Try every way to a person that the analyst has.
 

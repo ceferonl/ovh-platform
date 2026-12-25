@@ -6,6 +6,7 @@ import functools
 import hashlib
 import hmac
 import importlib
+import importlib.util
 import json
 import logging
 import os
@@ -13,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -37,6 +39,7 @@ from srdp.io.ducklake import CatalogPath
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SPIKE = REPO_ROOT / "spikes" / "openbao-pseudonimisering"
 RUNNER = SPIKE / "runner"
+JUSTFILE = REPO_ROOT / "Justfile"
 
 
 def load(name: str) -> ModuleType:
@@ -60,6 +63,23 @@ loading = load("ps_split_load")
 split_checks = load("ps_split_checks")
 analyst = load("ps_split_analyst")
 write_tables = load("ps_load").write_tables
+
+
+def load_entry() -> ModuleType:
+    """Import the entry point under its own name, with the modules of the runner on the path."""
+    spec = importlib.util.spec_from_file_location("openbao_split", RUNNER / "split.py")
+    assert spec
+    assert spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(RUNNER))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(RUNNER))
+    return module
+
+
+entry = load_entry()
 
 Tables = dict[str, pl.DataFrame]
 DATED = ["valid_from", "valid_to", "is_current"]
@@ -827,6 +847,22 @@ def test_rotation_finds_each_fault(
     assert not re.search(r"(persnr|contract|verzuim)_[0-9a-f]", caplog.text)
 
 
+def test_rotation_needs_every_directory(local_run: LocalRun, caplog: pytest.LogCaptureFixture) -> None:
+    """A directory that cannot be read can hold an old key, although every other file is clean."""
+    if os.geteuid() == 0:
+        pytest.skip("root can read every directory")
+    load_local(local_run, "batch")
+    local_run.loader.build("batch", loading.BaoHmac(local_run.vault.client("kluis"), "pipeline"))
+    closed = local_run.root / "batch_gold" / "closed"
+    closed.mkdir(mode=0)
+    try:
+        with caplog.at_level(logging.INFO):
+            assert loading.rotate(local_run.loader, local_run.spike) is False
+    finally:
+        closed.chmod(0o700)
+    assert failed(caplog) == {"rotate-control", "rotate-no-old-key"}
+
+
 def test_rotation_of_nothing_fails(local_run: LocalRun, caplog: pytest.LogCaptureFixture) -> None:
     """Empty tables, no files and an empty catalog prove nothing."""
     empty = split.SplitGold(*({name: rows.clear() for name, rows in tables.items()} for tables in split_batch()))
@@ -1379,3 +1415,327 @@ def test_analyst_loads_without_other_secrets() -> None:
     code = "import ps_split_analyst as a; print(a.AnalystSettings().analyst_password.get_secret_value())"
     found = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=False)  # noqa: S603 - our own code
     assert (found.returncode, found.stdout) == (0, "x\n"), found.stderr
+
+
+@pytest.mark.parametrize(
+    ("down", "passed"), [(None, True), ("kluis", False), ("klantkluis", False), ("hr-source", False)]
+)
+def test_runner_reaches_the_closed_hosts(monkeypatch: pytest.MonkeyPatch, down: str | None, *, passed: bool) -> None:
+    """The control of ``analyst-network``: a service that is down proves nothing about the network."""
+
+    def dial(address: tuple[str, int], timeout: float) -> SimpleNamespace:
+        if address[0] == down or address not in {("kluis", 8200), ("klantkluis", 8200), ("hr-source", 5432)}:
+            raise ConnectionRefusedError
+        return SimpleNamespace(close=lambda: None)
+
+    monkeypatch.setattr(analyst.socket, "create_connection", dial)
+    outcomes = {"kluis": "open", "klantkluis": "open", "hr-source": "open"}
+    expected = outcomes | ({down: "ConnectionRefusedError"} if down else {})
+    assert analyst.judge_reachable() == (passed, expected)
+
+
+@pytest.fixture
+def split_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Set only made-up secrets."""
+    for name in [name for name in os.environ if name.startswith(("OPENBAO_SPIKE_", "SPLIT_SPIKE_"))]:
+        monkeypatch.delenv(name)
+    for name in ("OPENBAO_SPIKE_PG_PASSWORD", "OPENBAO_SPIKE_PIPELINE_TOKEN"):
+        monkeypatch.setenv(name, "test")
+    for role in ("WRITER", "READER", "ANALYST"):
+        monkeypatch.setenv(f"SPLIT_SPIKE_{role}_PASSWORD", "test")
+
+
+@pytest.fixture
+def phase_calls(split_secrets: None, monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
+    """Replace the work of the phases, and return the calls that they make."""
+    calls: list[tuple] = []
+    loader = SimpleNamespace(
+        load_batch=lambda: calls.append(("load_batch",)),
+        load_cdc=lambda: calls.append(("load_cdc",)),
+        build_silver=lambda route: calls.append(("build_silver", route)),
+    )
+
+    def measure_builds(used: SimpleNamespace, route: str, hmac_batch: object) -> bool:
+        calls.append(("measure_builds", used is loader, route, type(hmac_batch).__name__))
+        return route == "batch"
+
+    monkeypatch.setattr(entry, "SplitLoader", lambda _spike, _split: loader)
+    monkeypatch.setattr(entry, "measure_builds", measure_builds)
+    monkeypatch.setattr(entry, "prepare_storage", lambda _spike, _split: calls.append(("prepare_storage",)))
+    monkeypatch.setattr(entry, "rotate", lambda used, _spike: calls.append(("rotate", used is loader)))
+    monkeypatch.setattr(entry.psycopg2, "connect", lambda _dsn: SimpleNamespace(close=lambda: None))
+    for name in ("load_source", "apply_changes"):
+        monkeypatch.setattr(
+            entry, name, lambda _conn, rows, name=name: calls.append((name, rows.absences["startdatum"].min().year))
+        )
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("argv", "code", "call"),
+    [
+        (["prepare"], 0, ("prepare_storage",)),
+        (["bronze", "batch"], 0, ("load_batch",)),
+        (["bronze", "cdc"], 0, ("load_cdc",)),
+        (["silver", "cdc"], 0, ("build_silver", "cdc")),
+        (["build", "batch"], 0, ("measure_builds", True, "batch", "BaoHmac")),
+        (["build", "cdc"], 1, ("measure_builds", True, "cdc", "BaoHmac")),
+        (["rotate"], 1, ("rotate", True)),
+    ],
+    ids=["prepare", "bronze-batch", "bronze-cdc", "silver", "build-batch", "build-cdc", "rotate"],
+)
+def test_phase_does_its_work(phase_calls: list[tuple], argv: list[str], code: int, call: tuple) -> None:
+    """The exit code follows the outcome of the phase."""
+    assert entry.main(argv) == code
+    assert phase_calls == [call]
+
+
+@pytest.mark.parametrize(("phase", "function"), [("source", "load_source"), ("change", "apply_changes")])
+def test_source_has_the_shifted_dates(phase_calls: list[tuple], phase: str, function: str) -> None:
+    """The absences start 5200 weeks later, so that their dates occur nowhere else."""
+    assert entry.main([phase]) == 0
+    ((called, first_year),) = phase_calls
+    assert called == function
+    assert first_year > 2100
+
+
+@pytest.mark.parametrize("argv", [["build"], ["build", "all"], ["check", "batch"], ["unknown"]], ids=" ".join)
+def test_unknown_phase_or_target_stops(phase_calls: list[tuple], argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        entry.main(argv)
+    assert stopped.value.code == 2
+    assert phase_calls == []
+
+
+@pytest.mark.usefixtures("split_secrets")
+@pytest.mark.parametrize("name", sorted(entry.PHASES.keys() - {"analist"}))
+def test_other_phases_need_every_secret(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the password of the writers, no phase starts its work."""
+    phase = entry.PHASES[name]
+    monkeypatch.delenv("SPLIT_SPIKE_WRITER_PASSWORD")
+    with pytest.raises(ValidationError):
+        phase.run(phase.targets[0])
+
+
+def test_analyst_phase_needs_no_other_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in [name for name in os.environ if name.startswith(("OPENBAO_SPIKE_", "SPLIT_SPIKE_"))]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("SPLIT_SPIKE_ANALYST_PASSWORD", "test")
+    monkeypatch.setattr(entry, "run_analyst", lambda _settings: True)
+    assert entry.main(["analist"]) == 0
+
+
+@pytest.mark.parametrize("error", [psycopg2.DataError, duckdb.ConversionException, RuntimeError])
+def test_error_hides_its_message(
+    phase_calls: list[tuple],
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    error: type[Exception],
+) -> None:
+    """The message, and that of the cause, can hold a row value. The type and the place cannot."""
+
+    def stop(_spike: object, _split: object) -> None:
+        message, cause = "row of Zorvik", ValueError("bsn 12345678")
+        raise error(message) from cause
+
+    monkeypatch.setattr(entry, "prepare_storage", stop)
+    assert entry.main(["prepare"]) == 1
+    shown = caplog.text + "".join(capfd.readouterr())
+    assert re.search(rf"prepare: {error.__name__} at split\.py:\d+", shown)
+    assert "Zorvik" not in shown
+    assert "12345678" not in shown
+    assert phase_calls == []
+
+
+@pytest.mark.usefixtures("split_secrets")
+@pytest.mark.parametrize(("split_passes", "reachable"), [(True, True), (True, False), (False, True)])
+def test_check_needs_both_judgements(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, *, split_passes: bool, reachable: bool
+) -> None:
+    monkeypatch.setattr(entry, "check_split", lambda _spike, _loader: split_passes)
+    monkeypatch.setattr(entry, "judge_reachable", lambda: (reachable, {}))
+    with caplog.at_level(logging.INFO):
+        assert entry.main(["check"]) == (0 if split_passes and reachable else 1)
+    assert result_lines(caplog)["closed-hosts-reachable"]["phase"] == "check"
+    assert failed(caplog) == (set() if reachable else {"closed-hosts-reachable"})
+
+
+AUDIT_ENTRY = {
+    "type": "request",
+    "request": {
+        "path": "transit/hmac/hr-pseudoniem",
+        "data": {"batch_input": [{"input": f"hmac-sha256:{'0' * 64}"}]},
+    },
+}
+READABLE_ENTRY = {
+    "type": "request",
+    "request": {
+        "path": "transit/hmac/hr-pseudoniem",
+        "data": {"batch_input": [{"input": base64.b64encode(b"persnr:100042").decode()}]},
+    },
+}
+
+
+@pytest.mark.usefixtures("split_secrets")
+@pytest.mark.parametrize(
+    ("change", "failures"),
+    [
+        (lambda _root: None, set()),
+        (lambda root: (root / "logs" / "analist.log").unlink(), {"required-logs"}),
+        (lambda root: (root / "logs" / "openbao.log").write_text(""), {"required-logs", "openbao.log"}),
+        (lambda root: (root / "logs" / "split.log").write_text(min(SECRETS.reasons)), {"split.log"}),
+        (lambda root: (root / "audit.log").write_text(json.dumps(READABLE_ENTRY)), {"audit-log"}),
+        (
+            lambda root: [path.unlink() for path in (*(root / "logs").iterdir(), root / "audit.log")],
+            {"required-logs", "openbao-audit.log", "audit-log"},
+        ),
+    ],
+    ids=["nothing", "no-analyst-log", "empty-vault-log", "leak", "readable-audit", "no-files"],
+)
+def test_scan_logs_runs_every_check(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    change: Callable[[Path], object],
+    failures: set[str],
+) -> None:
+    """One failure hides no other. The input in the audit log is base64, which the scan for values cannot read."""
+    (tmp_path / "logs").mkdir()
+    for name in ("setup", "split", "analist", "openbao"):
+        (tmp_path / "logs" / f"{name}.log").write_text("schoon")
+    (tmp_path / "audit.log").write_text(json.dumps(AUDIT_ENTRY))
+    change(tmp_path)
+    monkeypatch.setattr(entry, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(entry, "AUDIT_LOG", tmp_path / "audit.log")
+    with caplog.at_level(logging.INFO):
+        assert entry.main(["scan-logs"]) == (1 if failures else 0)
+    assert {"required-logs", "openbao-audit.log", "audit-log"} <= set(result_lines(caplog))
+    assert failed(caplog) == failures
+
+
+def recipe(name: str) -> str:
+    """Return the text of a just recipe, from its header to the first empty line."""
+    match = re.search(rf"^{re.escape(name)}[ :].*?(?=\n\s*\n|\Z)", JUSTFILE.read_text(), re.MULTILINE | re.DOTALL)
+    assert match, f"recipe {name} not found"
+    return match[0]
+
+
+def test_split_run_starts_from_empty_volumes() -> None:
+    body = recipe("spike-pseudo-split-run")
+    assert body.index("down -v --remove-orphans") < body.index("up -d")
+    assert body.index('chmod 600 "$secrets"') < body.index("OPENBAO_SPIKE_SPLIT_")
+
+
+def test_split_run_uses_every_phase() -> None:
+    body = recipe("spike-pseudo-split-run")
+    assert {name for name in entry.PHASES if not re.search(rf"^\s*run\w* {name}\b", body, re.MULTILINE)} == set()
+
+
+def test_split_run_returns_the_failure() -> None:
+    body = recipe("spike-pseudo-split-run")
+    assert "set -euo pipefail" in body
+    assert body.rstrip().endswith('exit "$rc"')
+    later = [line.strip() for line in body[body.index("rc=0") :].splitlines() if re.match(r"\s*run\w* ", line)]
+    assert later
+    assert [line for line in later if not line.endswith("|| rc=1")] == []
+
+
+FAKE_DOCKER = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$CALLS"
+case "$*" in
+  *init-klant) echo OPENBAO_SPIKE_KLANT_TOKEN=klant-geheim ;;
+  *init-kluis) echo OPENBAO_SPIKE_PIPELINE_TOKEN=kluis-geheim ;;
+  *) echo "output of ${*: -1}" ;;
+esac
+case "$*" in *"$FAILS") exit 1 ;; esac
+"""
+SPLIT_PHASES = [
+    "prepare", "source", "bronze batch", "change", "bronze batch", "bronze cdc", "silver batch", "silver cdc",
+    "build batch", "build cdc", "check", "analist", "rotate", "scan-logs",
+]  # fmt: skip
+
+
+class RecipeRun(SimpleNamespace):
+    """The result of a recipe with a fake ``docker``: its exit code, output, calls, logs and secret file."""
+
+    code: int
+    output: str
+    calls: list[str]
+    logs: Path
+    secrets: Path
+
+
+def run_split_recipe(root: Path, fails: str) -> RecipeRun:
+    """Run the recipe, with a ``docker`` that fails for the call that ends with ``fails``."""
+    (root / "bin").mkdir()
+    (root / "spikes" / "openbao-pseudonimisering").mkdir(parents=True)
+    docker, secrets, logs, calls = root / "bin" / "docker", root / "spike.secrets", root / "logs", root / "calls"
+    docker.write_text(FAKE_DOCKER)
+    docker.chmod(0o755)
+    secrets.write_text("OPENBAO_SPIKE_PG_PASSWORD=pg-geheim\nOPENBAO_SPIKE_SPLIT_WRITER_PASSWORD=oud-geheim\n")
+    secrets.chmod(0o644)
+    script = textwrap.dedent(recipe("spike-pseudo-split-run").partition("\n")[2])
+    values = {
+        "{{_spike_cube_docker}}": ":",
+        "{{quote(spike_openbao_secrets)}}": str(secrets),
+        '{{quote(justfile_directory() / ".data" / "openbao-spike")}}': str(logs),
+    }
+    for expression, value in values.items():
+        assert expression in script
+        script = script.replace(expression, value)
+    assert "{{" not in script
+    env = {"PATH": f"{root / 'bin'}:{os.environ['PATH']}", "CALLS": str(calls), "FAILS": fails}
+    found = subprocess.run(  # noqa: S603 - our own recipe
+        ["bash", "-c", script],  # noqa: S607 - bash of the machine
+        cwd=root, env=env, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    output = found.stdout + found.stderr
+    lines = calls.read_text().splitlines()
+    return RecipeRun(code=found.returncode, output=output, calls=lines, logs=logs, secrets=secrets)
+
+
+def called_phases(run: RecipeRun) -> list[str]:
+    """Return the phases of ``split.py`` that the recipe ran, in order."""
+    found = [re.search(r"(?:SPIKE_SCRIPT=split\.py runner|--no-deps -T analist) (.+)$", call) for call in run.calls]
+    return [match[1] for match in found if match]
+
+
+def test_split_recipe_runs_in_order(tmp_path: Path) -> None:
+    """The logs of the vaults are written after the last phase that uses them, and before the scan."""
+    run = run_split_recipe(tmp_path, "no call")
+    assert run.code == 0, run.output
+    assert called_phases(run) == SPLIT_PHASES
+    ends = [call.split()[-1] for call in run.calls]
+    assert ends.index("rotate") < ends.index("klantkluis", ends.index("rotate")) < ends.index("scan-logs")
+    assert {path.name for path in run.logs.iterdir()} == {"setup.log", "split.log", "analist.log", "openbao.log"}
+    assert (run.logs / "analist.log").read_text() == "output of analist\n"
+    assert "output of rotate" in (run.logs / "split.log").read_text()
+
+
+def test_split_recipe_hides_its_secrets(tmp_path: Path) -> None:
+    run = run_split_recipe(tmp_path, "no call")
+    secrets = dict(line.split("=", 1) for line in run.secrets.read_text().splitlines())
+    split_names = {f"OPENBAO_SPIKE_SPLIT_{role}_PASSWORD" for role in ("WRITER", "READER", "ANALYST")}
+    assert secrets.keys() == split_names | {
+        "OPENBAO_SPIKE_PG_PASSWORD", "OPENBAO_SPIKE_KLANT_TOKEN", "OPENBAO_SPIKE_PIPELINE_TOKEN"
+    }  # fmt: skip
+    assert len({secrets[name] for name in split_names}) == 3
+    assert all(re.fullmatch("[0-9a-f]{48}", secrets[name]) for name in split_names)
+    assert run.secrets.stat().st_mode & 0o777 == 0o600
+    shown = run.output + "\n".join(run.calls) + "".join(path.read_text() for path in run.logs.iterdir())
+    assert [name for name, value in secrets.items() if value in shown] == []
+
+
+@pytest.mark.parametrize("fails", ["build batch", "build cdc", "check", "analist", "rotate", "scan-logs"])
+def test_split_recipe_goes_on_after_a_check(tmp_path: Path, fails: str) -> None:
+    """A failed check does not hide a later one, and the recipe fails."""
+    run = run_split_recipe(tmp_path, fails)
+    assert run.code == 1
+    assert called_phases(run) == SPLIT_PHASES
+
+
+def test_split_recipe_stops_without_data(tmp_path: Path) -> None:
+    run = run_split_recipe(tmp_path, "silver batch")
+    assert run.code == 1
+    assert called_phases(run)[-1] == "silver batch"

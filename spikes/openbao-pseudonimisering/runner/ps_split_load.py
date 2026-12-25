@@ -4,6 +4,7 @@
 import statistics
 import time
 from contextlib import closing
+from functools import partial
 from http import HTTPStatus
 from pathlib import Path
 from typing import NamedTuple
@@ -15,13 +16,13 @@ from ps_bao import KEY_NAME, BaoHmac
 from ps_chain import ODS_TABLES, Tables, build_gold, build_quarantine, build_silver, ods_rows, project_rows
 from ps_ingest import ingest, keep_page, make_pipeline, postgres_pages
 from ps_load import table_names, write_tables
-from ps_places import postgres_tables, workdir_content
+from ps_places import Content, postgres_tables, read_place
 from ps_results import record
 from ps_scan import frame_text, to_text
 from ps_settings import SpikeSettings
 from ps_split import SplitGold, build_keys, build_platinum, join_ods, split_gold
 from ps_split_cdc import bronze_changes, build_cdc_silver, change_messages, split_sources
-from ps_split_storage import CATALOGS, SplitSettings, catalog_db, ods, storage
+from ps_split_storage import CATALOGS, SplitSettings, catalog_db, list_files, ods, storage
 from ps_treatment import HmacBatch
 from ps_vault import VaultError, call, vault_client
 
@@ -166,6 +167,20 @@ class SplitLoader:
             project_rows(conn, rows)
 
 
+def files_content(root: Path) -> Content:
+    """Return the text of every file below ``root``, also of files that only an older snapshot uses.
+
+    Raises:
+        OSError: If ``root`` or a directory or file below it cannot be read.
+        polars.exceptions.PolarsError: If a Parquet file is broken.
+    """
+    texts = [
+        frame_text(pl.read_parquet(path)) if path.suffix == ".parquet" else to_text(path.read_bytes())
+        for path in list_files(root)
+    ]
+    return Content("\n".join(texts))
+
+
 def measure_builds(loader: SplitLoader, route: str, hmac: HmacBatch) -> bool:
     """Build a route ``BUILDS`` times, and record the median time per step and whether platinum is equal.
 
@@ -281,8 +296,8 @@ def _check_no_old_key(loader: SplitLoader, spike: SpikeSettings, old: frozenset[
 
 
 def _gold_files() -> str:
-    """Return the text of every file of the ``gold`` catalog, also of files that only an old snapshot uses."""
-    return workdir_content(storage(_ROTATED_ROUTE, _GOLD).data_path).text
+    """Return the text of every file of the ``gold`` catalog, or no text if one of them cannot be read."""
+    return read_place("rotate-gold-files", partial(files_content, storage(_ROTATED_ROUTE, _GOLD).data_path)).text
 
 
 def _count(text: str, keys: frozenset[str]) -> int:

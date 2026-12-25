@@ -24,7 +24,7 @@ from ps_settings import SpikeSettings
 from ps_source import SecretValues, secret_values
 from ps_split import SplitGold
 from ps_split_cdc import split_sources
-from ps_split_load import SplitLoader
+from ps_split_load import SplitLoader, files_content
 from ps_split_storage import CATALOGS, ROUTES, catalog_db, list_files, ods, storage
 from ps_treatment import ColumnRule, HmacBatch
 from ps_vault import call, vault_client
@@ -294,7 +294,7 @@ def _read_catalog(spike: SpikeSettings, loader: SplitLoader, route: str, catalog
     """Return the text of the tables, the files and the database of a catalog. An unreadable place has no text."""
     readers = {
         "tabellen": partial(_tables_content, loader, route, catalog),
-        "bestanden": partial(_files_content, storage(route, catalog).data_path),
+        "bestanden": partial(files_content, storage(route, catalog).data_path),
         "catalogus": partial(_database_content, spike, route, catalog),
     }
     return {place: read_place(f"{route}-{catalog}-{place}", read).text for place, read in readers.items()}
@@ -310,15 +310,6 @@ def _tables_content(loader: SplitLoader, route: str, catalog: str) -> Content:
     if catalog != _WERK and any(rows.is_empty() for rows in frames):
         return Content("")
     return Content("\n".join(map(frame_text, frames)))
-
-
-def _files_content(root: Path) -> Content:
-    """Return the text of every file below ``root``, also of files that only an older snapshot uses."""
-    texts = [
-        frame_text(pl.read_parquet(path)) if path.suffix == ".parquet" else to_text(path.read_bytes())
-        for path in list_files(root)
-    ]
-    return Content("\n".join(texts))
 
 
 def _database_content(spike: SpikeSettings, route: str, catalog: str) -> Content:
