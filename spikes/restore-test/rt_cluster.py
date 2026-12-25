@@ -596,7 +596,11 @@ def find_half_cluster(ctx: Context) -> str:
     listed = ", ".join(f"{item.id} ({item.name} {item.region} {item.status})" for item in new)
     ids = {item.id for item in new}
     if ids < set(state.refused_ids) and state.created_id not in ids:
-        logger.warning("Refused before and not deleted, because they can be of somebody else: %s", listed)
+        logger.warning(
+            "Refused before and not deleted, because they can be of somebody else: %s. "
+            "Delete a cluster of this run by hand, because it costs money.",
+            listed,
+        )
         return ""
     name = cluster_name(ctx.repo_root)
     allowed = {state.created_id} if state.created_id or state.refused_ids else ids

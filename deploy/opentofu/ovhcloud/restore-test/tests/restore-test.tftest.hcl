@@ -32,6 +32,13 @@ run "bucket_is_own_only" {
     ])
     error_message = "The S3 policy must name only the own bucket."
   }
+
+  assert {
+    condition = alltrue([
+      for a in flatten([for s in jsondecode(ovh_cloud_project_user_s3_policy.restore_test.policy).Statement : s.Action]) : !strcontains(a, "*")
+    ])
+    error_message = "The S3 policy must not hold a wildcard action."
+  }
 }
 
 run "region_with_compute_is_refused" {

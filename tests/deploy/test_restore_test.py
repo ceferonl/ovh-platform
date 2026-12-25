@@ -2797,7 +2797,9 @@ def test_unclear_half_cluster_is_refused(
 
 
 @pytest.mark.parametrize("named", ["", "c2"], ids=["unnamed", "named"])
-def test_refused_cluster_is_never_adopted(ctx: "rt_cluster.Context", world: World, named: str) -> None:
+def test_refused_cluster_is_never_adopted(
+    ctx: "rt_cluster.Context", world: World, named: str, caplog: pytest.LogCaptureFixture
+) -> None:
     """When c1 of two refused clusters is gone, `down` only deletes c2 when the provider named it."""
     world.failures["tofu platform apply"] = 1
     world.named = named
@@ -2822,6 +2824,10 @@ def test_refused_cluster_is_never_adopted(ctx: "rt_cluster.Context", world: Worl
         rt_phases.down(ctx)
     assert world.clusters["c2"]["status"] == "INSTALLING"
     assert world.count(f"DELETE {DEMO_CLOUD}/kube") == 0
+    (warning,) = [text for text in caplog.messages if "Refused before" in text]
+    assert "c2" in warning
+    assert "by hand" in warning
+    assert "costs money" in warning
     # The own resources in the tofu state still go.
     assert world.count("tofu platform destroy") == 1
 

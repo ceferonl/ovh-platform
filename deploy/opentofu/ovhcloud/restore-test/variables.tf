@@ -5,7 +5,7 @@ variable "service_name" {
 }
 
 variable "storage_region" {
-  description = "Object Storage region in upper case, without compute quota requirements."
+  description = "Object Storage region of the backup bucket, in upper case and outside GRA, where the cluster runs. It needs no compute quota."
   type        = string
   default     = "DE"
 
