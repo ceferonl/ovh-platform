@@ -86,6 +86,7 @@ Active Dagster runs of `hr` or `cbs-example` fail when you replace the user of t
 5. Wait until the recipe prints a command with `just padc-s3-key-check`.
 6. For `hr` or `cbs-example`, start the failed Dagster runs again.
 7. Go to [Measure the refusal](#measure-the-refusal).
+8. If you moved a key file in step 2, follow [Measure the key of an earlier leak](#measure-the-key-of-an-earlier-leak) for that file.
 
 The recipe does these steps.
 
@@ -133,6 +134,7 @@ Do these steps if the apply already started.
 
 If you do not have the leaked secret, you cannot measure the refusal.
 Check then in the OVHcloud console that no user has the leaked `key-id`.
+Then do step 7.
 
 ### Measure the key of an earlier leak
 

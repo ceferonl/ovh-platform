@@ -457,15 +457,14 @@ Do not leave it out when a change renames the DNS policy, such as the change to 
 Then run `just padc-hub-plan` without `-exclude`, with a hub account that has `iam/policy/edit`.
 You can run the recipe again after each failure.
 
-Two changes must come before the first `just padc-up stage` or `just padc-up prod`.
+Do this change before the first `just padc-up stage` or `just padc-up prod`.
 
-1. Pin the leaf of the environment to a chart version that knows `ducklakeStorage.s3.keySecrets`.
-   Version `0.1.0-rc.9` does not know it.
-2. Remove the ExternalSecrets `srdp-ducklake-s3-writer` and `srdp-ducklake-s3-reader` from `deploy/gitops/srdp/ovhcloud/externalsecrets.yaml`.
-   Dev shares this file and needs both until its bucket switch (#388).
+- Remove the ExternalSecrets `srdp-ducklake-s3-writer` and `srdp-ducklake-s3-reader` from `deploy/gitops/srdp/ovhcloud/externalsecrets.yaml`.
 
+Dev shares this file and needs both until its bucket switch (#388).
 The recipe waits until every ExternalSecret is ready.
-Stage and prod do not have the two paths of the shared keys, so without the second change the recipe fails at this wait.
+Stage and prod do not have the two paths of the shared keys.
+Without this change, the recipe fails at this wait.
 
 Do not run `just padc-up <env>` or `just padc-apply <env>` after a change of a resource name.
 The plan guard stops a plan that replaces a protected object, but these recipes can still apply false replacements of other types.
@@ -1852,7 +1851,7 @@ The code for monitoring on dev is ready ([#378](https://github.com/ceferonl/pold
 No cluster runs it yet.
 No leaf lists the component, and no Flux Kustomization applies the folder of `integration-dev`.
 The rollout waits for [#356](https://github.com/ceferonl/polder/issues/356) and [#105](https://github.com/ceferonl/polder/issues/105).
-Dev pins chart `0.1.0-rc.9`, which has the monitoring, and no leaf turns it on.
+Dev pins chart `0.1.0-rc.11`, which has the monitoring, and no leaf turns it on.
 Part 1 of #105 is merged, with the code of the integration layer.
 The live rollout of that layer on `integration-dev` is still open.
 Only offline tests cover this section.
@@ -2113,7 +2112,7 @@ You can run the recipe again.
 
 After three failed logins, OpenMetadata blocks the admin account for ten minutes.
 The recipe keeps trying, and the block ends by itself.
-Dev pins chart `0.1.0-rc.9`, whose image reads `OPENMETADATA_SENSOR_AUTOSTART` and starts the sensor stopped.
+Dev pins chart `0.1.0-rc.11`, whose image reads `OPENMETADATA_SENSOR_AUTOSTART` and starts the sensor stopped.
 The image of chart `0.1.0-rc.7` ignores that setting, so its sensor can cause this block before the setup.
 
 The upgrade from chart `0.1.0-rc.5` renames the code location and therefore the sensor.

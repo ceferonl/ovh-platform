@@ -12,6 +12,7 @@ from hashlib import sha256
 from typing import Protocol, TypedDict, cast
 
 from srdp.setup.padc_lake import ENV_PREFIX, LakeSettings, S3Bucket, S3Client, make_client, read_settings
+from srdp.setup.padc_s3_keys import describe
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +102,8 @@ def copy_all(source: ObjectStore, target: ObjectStore) -> CopyReport:
 
     Raises:
         ValueError: ``target`` holds a key that ``source`` does not have. Nothing is written then.
-        RuntimeError: A copy reads back with another sha256, or the key lists differ afterwards.
+        RuntimeError: A get or put of an object fails, a copy reads back with another sha256, or the key lists differ
+            afterwards.
     """
     keys = source.keys()
     extra = sorted(set(target.keys()) - set(keys))
@@ -110,9 +112,14 @@ def copy_all(source: ObjectStore, target: ObjectStore) -> CopyReport:
         raise ValueError(msg)
     size = 0
     for key in keys:
-        body = source.read(key)
-        target.write(key, body)
-        stored = target.read(key)
+        try:
+            body = source.read(key)
+            target.write(key, body)
+            stored = target.read(key)
+        except Exception as err:  # noqa: BLE001  # raised again below, without the foreign text
+            # The text of a foreign exception can hold a key.
+            msg = f"copy of {key!r} failed: {describe(err)}"
+            raise RuntimeError(msg) from None
         if sha256(stored).digest() != sha256(body).digest():
             msg = f"checksum of {key!r} differs after the copy"
             raise RuntimeError(msg)

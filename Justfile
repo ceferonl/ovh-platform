@@ -2213,7 +2213,8 @@ padc-s3-key-check env old_key_file="":
 	export PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key" PADC_LAKE_SERVICES="$services" PADC_LAKE_SERVICE_SECRETS="$service_secrets"
 	PYTHONPATH=src exec uv run --no-project --with 'boto3==1.44.21' python -m srdp.setup.padc_s3_keys "${command[@]}"
 
-# TODO(#388): temporary, goes in the next PR. Pad C: copy every object of the old lake bucket of dev to the new one and verify each copy (plan account for the outputs). It reads with the reader key and writes with the owner key.
+# TODO(#388): temporary, goes in the next PR.
+# Pad C: copy every object of the old lake bucket of dev to the new one and verify each copy (plan account for the outputs). It reads with the reader key and writes with the owner key.
 padc-lake-switch-copy env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
