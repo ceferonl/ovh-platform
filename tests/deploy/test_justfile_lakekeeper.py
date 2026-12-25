@@ -30,6 +30,7 @@ case "$*" in
   *config_files*) echo "$CONFIG_FILES" ;;
   *Config.Image*) echo "ghcr.io/srdp-hub/srdp-setup:1.2.3" ;;
   "compose config --format json") cat "$STUBS/config.json" ;;
+  "compose config --services") cat "$STUBS/services" ;;
   "compose ps -aq lakekeeper-init") echo init-id ;;
   "wait init-id") cat "$STUBS/exit-code" ;;
 esac
@@ -48,9 +49,14 @@ class Stack(NamedTuple):
     stubs: Path
     env: dict[str, str]
 
-    def run(self, **extra: str) -> subprocess.CompletedProcess[str]:
+    def set_services(self, services: dict[str, dict]) -> None:
+        """Give the Compose files these services."""
+        (self.stubs / "config.json").write_text(json.dumps({"services": services}))
+        (self.stubs / "services").write_text("".join(f"{name}\n" for name in services))
+
+    def run(self, recipe: str = "docker-lakekeeper", **extra: str) -> subprocess.CompletedProcess[str]:
         """Run the recipe."""
-        command = [str(JUST), "--justfile", str(REPO_ROOT / "Justfile"), "docker-lakekeeper"]
+        command = [str(JUST), "--justfile", str(REPO_ROOT / "Justfile"), recipe]
         return subprocess.run(  # noqa: S603  # fixed command with stub tools
             command, env={**self.env, **extra}, capture_output=True, text=True, check=False, timeout=60
         )
@@ -69,7 +75,6 @@ def stack(tmp_path: Path) -> Stack:
         stub.chmod(0o755)
     (tmp_path / "containers").write_text("lakekeeper-id\n")
     (tmp_path / "exit-code").write_text("0\n")
-    (tmp_path / "config.json").write_text(json.dumps({"services": SERVICES}))
     ambient = {key: value for key, value in os.environ.items() if not key.startswith(("COMPOSE_", "SRDP_"))}
     env = {
         **ambient,
@@ -78,7 +83,9 @@ def stack(tmp_path: Path) -> Stack:
         "REAL_UV": str(UV),
         "CONFIG_FILES": CONFIG_FILES,
     }
-    return Stack(tmp_path, env)
+    stack = Stack(tmp_path, env)
+    stack.set_services(SERVICES)
+    return stack
 
 
 def test_accounts_come_before_the_restart(stack: Stack) -> None:
@@ -125,12 +132,43 @@ def test_no_lakekeeper_means_no_restart(stack: Stack) -> None:
 
 def test_profile_off_means_no_restart(stack: Stack) -> None:
     """An old container of Lakekeeper does not bring the profile back."""
-    (stack.stubs / "config.json").write_text(json.dumps({"services": {"postgres": {}}}))
+    stack.set_services({"postgres": {}, "dagster-code": SERVICES["dagster-code"]})
 
     result = stack.run()
 
     assert result.returncode == 0, result.stderr
+    assert "profile iceberg is off" in result.stdout
     assert not stack.calls("compose up")
+
+
+def test_no_clients_still_restarts_lakekeeper(stack: Stack) -> None:
+    """Lakekeeper next to DuckLake has no clients, and still starts again with the new accounts."""
+    stack.set_services({name: SERVICES[name] for name in ("lakekeeper", "lakekeeper-init", "postgres")})
+
+    result = stack.run()
+
+    assert result.returncode == 0, result.stderr
+    assert "profile iceberg is off" not in result.stdout
+    assert [call.split(" [")[0].split()[-1] for call in stack.calls("compose up")] == ["lakekeeper", "lakekeeper-init"]
+
+
+def test_beelink_fails_orphaned_runs_last(stack: Stack) -> None:
+    """The Beelink recipe marks the runs that lost their process, after the code servers restarted."""
+    result = stack.run("_beelink-lakekeeper")
+
+    assert result.returncode == 0, result.stderr
+    log = (stack.stubs / "log").read_text().splitlines()
+    clients = next(i for i, line in enumerate(log) if line.startswith("compose up") and "dagster-code" in line)
+    assert [i for i, line in enumerate(log) if line.startswith("exec -i")] == [len(log) - 1]
+    assert clients < len(log) - 1
+
+
+def test_beelink_failed_restart_keeps_runs(stack: Stack) -> None:
+    """A restart that fails is reported, and no run is marked."""
+    (stack.stubs / "exit-code").write_text("1\n")
+
+    assert stack.run("_beelink-lakekeeper").returncode != 0
+    assert not stack.calls("exec -i")
 
 
 def test_failed_init_stops_the_clients(stack: Stack) -> None:

@@ -1,5 +1,6 @@
 """Tests for the Lakekeeper part of setup: the config checks and the step ``lakekeeper-init``."""
 
+import http.client
 import io
 import json
 import logging
@@ -36,8 +37,11 @@ TOKEN_URL = "https://auth.example.test/oauth/v2/token"  # noqa: S105  # an addre
 WRITER = "oidc~100"
 READER = "oidc~200"
 S3_SECRET = "s3-secret-9f2c"  # noqa: S105  # synthetic
+NEW_S3_SECRET = "s3-secret-new-9f2c"  # noqa: S105  # synthetic
+HALF_ANSWER = http.client.IncompleteRead(b"par", 10)
 CLIENT_SECRET = "client-secret-9f2c"  # noqa: S105  # synthetic
 ACCESS_TOKEN = "access-token-9f2c"  # noqa: S105  # synthetic
+CREDENTIAL_PATH = "/management/v1/warehouse/w1/storage-credential"
 GRANTED = {(WRITER, "create"), (WRITER, "modify"), (READER, "select")}
 
 ICEBERG = LakeSettings.model_validate({"format": "iceberg"})
@@ -270,6 +274,8 @@ class FakeLakekeeper:
         self.starting: list[Exception] = []
         self.fail_on = ""
         self.warehouse_body: dict = {}
+        self.credential: dict = {}
+        self.broken: dict[str, bytes] = {}
 
     def urlopen(
         self, request: urllib.request.Request, timeout: float, context: ssl.SSLContext | None = None
@@ -278,10 +284,12 @@ class FakeLakekeeper:
         assert timeout > 0
         self.contexts.append(context)
         data = request.data if isinstance(request.data, bytes) else b""
+        path = request.full_url.removeprefix(URL)
+        if path in self.broken:
+            return io.BytesIO(self.broken[path])
         if request.full_url == TOKEN_URL:
             self.tokens.append(parse_qs(data.decode()))
             return io.BytesIO(json.dumps({"access_token": ACCESS_TOKEN}).encode())
-        path = request.full_url.removeprefix(URL)
         if path == "/health":
             if self.starting:
                 raise self.starting.pop(0)
@@ -309,10 +317,14 @@ class FakeLakekeeper:
                 return {"warehouses": self.warehouses}
             case "POST", "/management/v1/warehouse":
                 self.warehouse_body = body
-                self.warehouses.append(
-                    {"id": "w1", "name": body["warehouse-name"], "storage-profile": body["storage-profile"]}
-                )
+                self.credential = body["storage-credential"]
+                # Lakekeeper answers with the endpoint as a URL with a path.
+                profile = {**body["storage-profile"], "endpoint": f"{body['storage-profile']['endpoint']}/"}
+                self.warehouses.append({"id": "w1", "name": body["warehouse-name"], "storage-profile": profile})
                 return {"warehouse-id": "w1"}
+            case "POST", "/management/v1/warehouse/w1/storage-credential":
+                self.credential = body["new-storage-credential"]
+                return self.warehouses[0]
             case "GET", "/management/v1/permissions/warehouse/w1/assignments":
                 users = [{"type": relation, "user": user} for user, relation in sorted(self.grants)]
                 return {"assignments": [*users, *self.role_grants]}
@@ -372,14 +384,42 @@ def test_lakekeeper_init_prepares_empty_server(server: FakeLakekeeper) -> None:
     ]
 
 
-def test_lakekeeper_init_rerun_writes_nothing(server: FakeLakekeeper) -> None:
-    """A second run passes and changes nothing."""
+def test_lakekeeper_init_rerun_only_sends_the_key(server: FakeLakekeeper) -> None:
+    """A second run sends the S3 key again, because Lakekeeper does not tell which one it has."""
     run_lakekeeper_init(init_settings(), iceberg_settings(), s3_settings())
     server.writes.clear()
 
     run_lakekeeper_init(init_settings(), iceberg_settings(), s3_settings())
 
-    assert server.writes == []
+    assert server.writes == [CREDENTIAL_PATH]
+
+
+def test_lakekeeper_init_rotates_the_s3_key(server: FakeLakekeeper) -> None:
+    """A new key of Lakekeeper replaces the one of the existing warehouse."""
+    run_lakekeeper_init(init_settings(), iceberg_settings(), s3_settings())
+
+    run_lakekeeper_init(init_settings(), iceberg_settings(), s3_settings(key_id="GK-new", secret=NEW_S3_SECRET))
+
+    assert server.credential == {
+        "type": "s3",
+        "credential-type": "access-key",
+        "aws-access-key-id": "GK-new",
+        "aws-secret-access-key": NEW_S3_SECRET,
+    }
+
+
+def test_lakekeeper_init_fails_on_refused_key(server: FakeLakekeeper, caplog: pytest.LogCaptureFixture) -> None:
+    """A key that Lakekeeper refuses stops the step, and the answer that repeats it shows no secret."""
+    caplog.set_level(logging.DEBUG)
+    run_lakekeeper_init(init_settings(), iceberg_settings(), s3_settings())
+    caplog.clear()
+    server.fail_on = CREDENTIAL_PATH
+
+    with pytest.raises(LakekeeperSetupError, match="storage-credential: HTTP 400") as err:
+        run_lakekeeper_init(init_settings(), iceberg_settings(), s3_settings())
+
+    assert S3_SECRET not in str(err.value) + caplog.text
+    assert "is ready" not in caplog.text
 
 
 @pytest.mark.parametrize("path", ["/management/v1/warehouse", "/management/v1/permissions/warehouse/w1/assignments"])
@@ -405,16 +445,48 @@ def test_lakekeeper_init_removes_surplus_grants(server: FakeLakekeeper) -> None:
     assert server.grants == GRANTED | {("oidc~300", "modify")}
 
 
-@pytest.mark.parametrize("changes", [{"bucket": "other"}, {"prefix": "other"}, {"prefix": ""}])
-def test_lakekeeper_init_refuses_moved_warehouse(server: FakeLakekeeper, changes: dict[str, str]) -> None:
-    """A warehouse at another place stays as it is, and the error names both places."""
+@pytest.mark.parametrize(
+    ("changes", "difference"),
+    [
+        ({"bucket": "other"}, "ICEBERG_S3_BUCKET is 'other', the warehouse has 'iceberg'"),
+        ({"prefix": "other"}, "ICEBERG_S3_PREFIX is 'other', the warehouse has 'compose'"),
+        ({"prefix": ""}, "ICEBERG_S3_PREFIX is '', the warehouse has 'compose'"),
+        (
+            {"endpoint": "s3.test"},
+            "(with ICEBERG_S3_USE_SSL) is 'http://s3.test', the warehouse has 'http://garage:3900'",
+        ),
+        (
+            {"use_ssl": True},
+            "(with ICEBERG_S3_USE_SSL) is 'https://garage:3900', the warehouse has 'http://garage:3900'",
+        ),
+        ({"region": "nl-ams"}, "ICEBERG_S3_REGION is 'nl-ams', the warehouse has 'garage'"),
+        ({"url_style": "vhost"}, "ICEBERG_S3_URL_STYLE is 'vhost', the warehouse has 'path'"),
+    ],
+)
+def test_lakekeeper_init_refuses_moved_warehouse(
+    server: FakeLakekeeper, changes: dict[str, object], difference: str
+) -> None:
+    """A warehouse at another place stays as it is and keeps its key, and the error names both places."""
     run_lakekeeper_init(init_settings(), iceberg_settings(), s3_settings())
     server.writes.clear()
 
-    with pytest.raises(LakekeeperSetupError, match=r"s3://iceberg/compose/.*ICEBERG_S3_BUCKET"):
+    with pytest.raises(LakekeeperSetupError) as err:
         run_lakekeeper_init(init_settings(), iceberg_settings(), s3_settings(**changes))
 
+    assert difference in str(err.value)
     assert server.writes == []
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "stored"),
+    [("GARAGE:3900", "http://garage:3900/"), ("garage:80", "http://garage/"), ("garage", "http://garage/")],
+)
+def test_lakekeeper_init_reads_endpoint_as_url(server: FakeLakekeeper, endpoint: str, stored: str) -> None:
+    """Upper case, the default port and the slash at the end make no other endpoint."""
+    run_lakekeeper_init(init_settings(), iceberg_settings(), s3_settings(endpoint=endpoint))
+    server.warehouses[0]["storage-profile"]["endpoint"] = stored
+
+    run_lakekeeper_init(init_settings(), iceberg_settings(), s3_settings(endpoint=endpoint))
 
 
 def test_lakekeeper_init_accepts_slashes_in_prefix(server: FakeLakekeeper) -> None:
@@ -539,7 +611,13 @@ def test_lakekeeper_init_needs_url(server: FakeLakekeeper) -> None:
 def test_lakekeeper_init_waits_for_start(server: FakeLakekeeper) -> None:
     """A server that still starts is asked again."""
     unhealthy = urllib.error.HTTPError(f"{URL}/health", 503, "Unavailable", Message(), None)
-    server.starting = [urllib.error.URLError(ConnectionRefusedError("refused")), unhealthy, TimeoutError()]
+    server.starting = [
+        urllib.error.URLError(ConnectionRefusedError("refused")),
+        unhealthy,
+        TimeoutError(),
+        http.client.RemoteDisconnected("closed"),
+        HALF_ANSWER,
+    ]
 
     run_lakekeeper_init(init_settings(), iceberg_settings(), s3_settings())
 
@@ -554,6 +632,44 @@ def test_lakekeeper_init_gives_up_waiting(server: FakeLakekeeper) -> None:
         run_lakekeeper_init(init_settings(), iceberg_settings(), s3_settings())
 
     assert server.writes == []
+
+
+class HalfBody(io.BytesIO):
+    """An error answer whose connection breaks halfway."""
+
+    def read(self, *_args: object) -> bytes:  # noqa: D102
+        raise HALF_ANSWER
+
+
+def test_lakekeeper_init_survives_half_error(server: FakeLakekeeper) -> None:
+    """An error status with a body that breaks off is a failed attempt too."""
+    server.starting = [urllib.error.HTTPError(f"{URL}/health", 503, "Unavailable", Message(), HalfBody())]
+
+    run_lakekeeper_init(init_settings(), iceberg_settings(), s3_settings())
+
+    assert server.grants == GRANTED
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        (TOKEN_URL, b'{"token": "' + ACCESS_TOKEN.encode() + b'"}'),
+        (TOKEN_URL, b'{"access_token": ["' + ACCESS_TOKEN.encode() + b'"]}'),
+        ("/management/v1/info", b"<html>proxy</html>"),
+        ("/management/v1/warehouse", b"{}"),
+        ("/management/v1/permissions/warehouse/w1/assignments", b"[]"),
+    ],
+)
+def test_malformed_answer_is_no_config_error(server: FakeLakekeeper, path: str, body: bytes) -> None:
+    """An answer in another form fails the step with its address, and does not show the answer."""
+    run_lakekeeper_init(init_settings(), iceberg_settings(), s3_settings())
+    server.broken[path] = body
+
+    with pytest.raises(LakekeeperSetupError, match="unexpected answer") as err:
+        run_lakekeeper_init(init_settings(), iceberg_settings(), s3_settings())
+
+    assert path in str(err.value)
+    assert ACCESS_TOKEN not in str(err.value) + str(err.value.__cause__)
 
 
 def test_calls_trust_the_ca_file(server: FakeLakekeeper, monkeypatch: pytest.MonkeyPatch) -> None:

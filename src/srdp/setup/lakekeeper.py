@@ -2,9 +2,10 @@
 
 ``python -m srdp.setup.lakekeeper`` runs the step when Lakekeeper is up. It bootstraps the server as
 ``lakekeeper-admin``, creates the warehouse, and gives the writer and the reader their privileges.
-Each run changes only what is missing or too much, so it is safe to repeat.
+Each run sends the S3 key of Lakekeeper, and further changes only what is missing or too much, so it is safe to repeat.
 """
 
+import http.client
 import json
 import logging
 import ssl
@@ -15,12 +16,12 @@ import urllib.parse
 import urllib.request
 from collections.abc import Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, Secret
+from pydantic import BaseModel, ConfigDict, Field, Secret, ValidationError
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from srdp.io.iceberg import IcebergSettings
 from srdp.io.lake import LakeSettings
-from srdp.io.storage import IcebergS3Settings, S3StorageBackend
+from srdp.io.storage import IcebergS3Settings
 from srdp.setup.config import CONFIG_PATH, log_config_error, setup_sources
 from srdp.setup.garage import GarageTarget
 
@@ -38,6 +39,7 @@ REQUEST_TIMEOUT_SECONDS = 30
 HEALTH_ATTEMPTS = 30
 HEALTH_RETRY_DELAY_SECONDS = 2.0
 _PLACEHOLDER = "CHANGE_ME_"
+_DEFAULT_PORTS = {"http": ":80", "https": ":443"}
 
 
 class LakekeeperSetupError(RuntimeError):
@@ -220,33 +222,59 @@ def _need_account(name: str, value: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-class _Token(BaseModel):
+class _Answer(BaseModel):
+    """An answer of a server. An error about it does not show its content."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+
+class _Token(_Answer):
     """The answer of the token endpoint."""
 
     access_token: Secret[str]
 
 
-class _ServerInfo(BaseModel):
+class _ServerInfo(_Answer):
     """The state of the server."""
 
     bootstrapped: bool
     authz_backend: str = Field(alias="authz-backend")
 
 
-class _ServerAccess(BaseModel):
+class _ServerAccess(_Answer):
     """What the caller may do on the server."""
 
     allowed_actions: list[str] = Field(alias="allowed-actions")
 
 
-class _StorageProfile(BaseModel):
+class _StorageProfile(_Answer):
     """The place of a warehouse."""
 
     bucket: str
     key_prefix: str | None = Field(default=None, alias="key-prefix")
+    endpoint: str | None = None
+    region: str | None = None
+    path_style_access: bool | None = Field(default=None, alias="path-style-access")
+
+    def settings(self) -> dict[str, str]:
+        """Return the place by the variables that set it, in one form for each way to write it."""
+        return {
+            "ICEBERG_S3_BUCKET": self.bucket,
+            "ICEBERG_S3_PREFIX": (self.key_prefix or "").strip("/"),
+            "ICEBERG_S3_ENDPOINT (with ICEBERG_S3_USE_SSL)": _plain_url(self.endpoint or ""),
+            "ICEBERG_S3_REGION": self.region or "",
+            "ICEBERG_S3_URL_STYLE": "path" if self.path_style_access else "vhost",
+        }
 
 
-class _Warehouse(BaseModel):
+def _plain_url(address: str) -> str:
+    """Return a URL with a lower case host, and without its default port and the slash at the end."""
+    url = urllib.parse.urlsplit(address)
+    host = url.netloc.lower().removesuffix(_DEFAULT_PORTS.get(url.scheme, ""))
+    return urllib.parse.urlunsplit((url.scheme, host, url.path.rstrip("/"), "", ""))
+
+
+class _Warehouse(_Answer):
     """One warehouse."""
 
     id: str
@@ -254,20 +282,20 @@ class _Warehouse(BaseModel):
     storage_profile: _StorageProfile = Field(alias="storage-profile")
 
 
-class _Warehouses(BaseModel):
+class _Warehouses(_Answer):
     """The warehouses of the default project."""
 
     warehouses: list[_Warehouse]
 
 
-class _Assignment(BaseModel):
+class _Assignment(_Answer):
     """One privilege of a user or of a role."""
 
     type: str
     user: str | None = None
 
 
-class _Assignments(BaseModel):
+class _Assignments(_Answer):
     """The privileges that are given on one object itself."""
 
     assignments: list[_Assignment]
@@ -286,16 +314,34 @@ def _open(request: urllib.request.Request, context: ssl.SSLContext | None, hidde
     """
     call = f"{request.get_method()} {request.full_url}"
     try:
-        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS, context=context) as response:  # noqa: S310 -- the address is deployment config, not user input
-            return response.read()
-    except urllib.error.HTTPError as err:
-        detail = err.read().decode(errors="replace")
-        for value in hidden:
-            detail = detail.replace(value.get_secret_value(), "***")
-        msg = f"{call}: HTTP {err.code} {detail}"
-        raise LakekeeperSetupError(msg) from err
-    except OSError as err:
+        try:
+            with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS, context=context) as response:  # noqa: S310 -- the address is deployment config, not user input
+                return response.read()
+        except urllib.error.HTTPError as err:
+            detail = err.read().decode(errors="replace")
+            for value in hidden:
+                detail = detail.replace(value.get_secret_value(), "***")
+            msg = f"{call}: HTTP {err.code} {detail}"
+            raise LakekeeperSetupError(msg) from err
+    except (OSError, http.client.HTTPException) as err:
         msg = f"{call}: {err}"
+        raise LakekeeperSetupError(msg) from err
+
+
+def _parse[Answer: _Answer](model: type[Answer], url: str, body: bytes) -> Answer:
+    """Read the body of an answer into its model.
+
+    Raises:
+        LakekeeperSetupError: If the body has another form. The error does not show the body.
+    """
+    try:
+        return model.model_validate_json(body)
+    except ValidationError as err:
+        problems = "; ".join(
+            f"{'.'.join(map(str, error['loc'])) or 'body'}: {error['msg']}"
+            for error in err.errors(include_input=False, include_url=False)
+        )
+        msg = f"{url} gave an unexpected answer. {problems}"
         raise LakekeeperSetupError(msg) from err
 
 
@@ -323,10 +369,9 @@ def _login(iceberg: IcebergSettings, context: ssl.SSLContext | None) -> Secret[s
         "client_secret": client_secret,
         "scope": iceberg.oauth2_scope or "",
     }
-    request = urllib.request.Request(  # noqa: S310 -- the address is deployment config, not user input
-        iceberg.oauth2_token_url or "", data=urllib.parse.urlencode(form).encode()
-    )
-    return _Token.model_validate_json(_open(request, context, [Secret(client_secret)])).access_token
+    url = iceberg.oauth2_token_url or ""
+    request = urllib.request.Request(url, data=urllib.parse.urlencode(form).encode())  # noqa: S310 -- the address is deployment config, not user input
+    return _parse(_Token, url, _open(request, context, [Secret(client_secret)])).access_token
 
 
 class ManagementApi:
@@ -340,13 +385,13 @@ class ManagementApi:
 
     def __init__(self, url: str, token: Secret[str] | None, context: ssl.SSLContext | None) -> None:
         """See class docstring for the arguments."""
-        self._url = url.rstrip("/")
+        self._url = f"{url.rstrip('/')}/management/v1"
         self._token = token
         self._context = context
 
-    def get(self, path: str) -> bytes:
-        """Return the body of ``GET /management/v1/<path>``."""
-        return self._send(path, None)
+    def get[Answer: _Answer](self, path: str, model: type[Answer]) -> Answer:
+        """Return the answer of ``GET /management/v1/<path>`` as this model."""
+        return _parse(model, f"{self._url}/{path}", self._send(path, None))
 
     def post(self, path: str, body: dict[str, object], hidden: Sequence[Secret[str]] = ()) -> None:
         """Send ``POST /management/v1/<path>``. An error does not show the ``hidden`` values."""
@@ -358,7 +403,7 @@ class ManagementApi:
         if self._token is not None:
             headers["Authorization"] = f"Bearer {self._token.get_secret_value()}"
             secrets.append(self._token)
-        request = urllib.request.Request(f"{self._url}/management/v1/{path}", data=data, headers=headers)  # noqa: S310 -- the address is deployment config, not user input
+        request = urllib.request.Request(f"{self._url}/{path}", data=data, headers=headers)  # noqa: S310 -- the address is deployment config, not user input
         return _open(request, self._context, secrets)
 
 
@@ -445,7 +490,7 @@ def _ensure_bootstrap(api: ManagementApi, info: _ServerInfo, *, has_admin: bool)
         return
     if not has_admin:
         return
-    access = _ServerAccess.model_validate_json(api.get("permissions/server/access"))
+    access = api.get("permissions/server/access", _ServerAccess)
     if "grant_admin" not in access.allowed_actions:
         msg = (
             "Lakekeeper is bootstrapped by another identity than the one in ICEBERG_CLIENT_ID, which is no administrator. "
@@ -456,42 +501,60 @@ def _ensure_bootstrap(api: ManagementApi, info: _ServerInfo, *, has_admin: bool)
 
 def _find_warehouse(api: ManagementApi, name: str) -> _Warehouse | None:
     """Return the warehouse with this name, or None when it does not exist."""
-    found = _Warehouses.model_validate_json(api.get("warehouse")).warehouses
+    found = api.get("warehouse", _Warehouses).warehouses
     return next((warehouse for warehouse in found if warehouse.name == name), None)
 
 
 def _ensure_warehouse(api: ManagementApi, setup: LakekeeperSetup, s3: IcebergS3Settings) -> str:
-    """Create the warehouse when it is missing, and return its ID.
+    """Create the warehouse, or give the existing one the S3 key of the settings, and return its ID.
+
+    Each run sends the key, also when it did not change. Lakekeeper stores it only when it can write with it.
 
     Raises:
-        LakekeeperSetupError: If it exists at another place than the settings say.
+        LakekeeperSetupError: If it exists at another place than the settings say, or if Lakekeeper refuses the key.
     """
+    body = warehouse_request(setup, s3)
+    hidden = [Secret(s3.secret.get_secret_value())]
     warehouse = _find_warehouse(api, setup.warehouse)
-    if warehouse is None:
-        api.post("warehouse", warehouse_request(setup, s3), [Secret(s3.secret.get_secret_value())])
-        logger.info("Created warehouse '%s'.", setup.warehouse)
-        warehouse = _find_warehouse(api, setup.warehouse)
+    if warehouse is not None:
+        _check_place(warehouse, _StorageProfile.model_validate(body["storage-profile"]))
+        path = f"warehouse/{warehouse.id}/storage-credential"
+        api.post(path, {"new-storage-credential": body["storage-credential"]}, hidden)
+        return warehouse.id
+    api.post("warehouse", body, hidden)
+    logger.info("Created warehouse '%s'.", setup.warehouse)
+    warehouse = _find_warehouse(api, setup.warehouse)
     if warehouse is None:
         msg = f"Lakekeeper does not list the warehouse '{setup.warehouse}' that it just created."
         raise LakekeeperSetupError(msg)
-    profile = warehouse.storage_profile
-    prefix = (profile.key_prefix or "").strip("/")
-    current = f"s3://{profile.bucket}/{prefix}/" if prefix else f"s3://{profile.bucket}/"
-    wanted = S3StorageBackend(s3).get_base_path()
-    if current != wanted:
+    return warehouse.id
+
+
+def _check_place(warehouse: _Warehouse, wanted: _StorageProfile) -> None:
+    """Refuse a warehouse at another place than the clients use.
+
+    Raises:
+        LakekeeperSetupError: If the bucket, prefix, endpoint, region or URL style differs.
+    """
+    current = warehouse.storage_profile.settings()
+    differences = [
+        f"{name} is '{value}', the warehouse has '{current[name]}'."
+        for name, value in wanted.settings().items()
+        if value != current[name]
+    ]
+    if differences:
         msg = (
-            f"Warehouse '{setup.warehouse}' is at {current}, but ICEBERG_S3_BUCKET and ICEBERG_S3_PREFIX say {wanted}. "
+            f"Warehouse '{warehouse.name}' is at another place than the settings say. {' '.join(differences)} "
             "Setup does not move a warehouse. Restore the settings, or give the new place its own warehouse name."
         )
         raise LakekeeperSetupError(msg)
-    return warehouse.id
 
 
 def _set_grants(api: ManagementApi, warehouse_id: str, user_id: str, wanted: frozenset[str]) -> None:
     """Give a user of Zitadel exactly these privileges on the warehouse itself, and take away any other."""
     user = f"oidc~{user_id}"
     path = f"permissions/warehouse/{warehouse_id}/assignments"
-    assignments = _Assignments.model_validate_json(api.get(path)).assignments
+    assignments = api.get(path, _Assignments).assignments
     current = {entry.type for entry in assignments if entry.user == user}
     missing, surplus = sorted(wanted - current), sorted(current - wanted)
     if not missing and not surplus:
@@ -525,7 +588,7 @@ def run_lakekeeper_init(settings: LakekeeperInitSettings, iceberg: IcebergSettin
     context = _tls_context(iceberg.ca_cert_file)
     _wait_until_healthy(setup.url, context)
     api = ManagementApi(setup.url, _login(iceberg, context) if iceberg.authorization else None, context)
-    info = _ServerInfo.model_validate_json(api.get("info"))
+    info = api.get("info", _ServerInfo)
     _check_running_backend(settings, info)
     has_grants = settings.authz_backend == OPENFGA
     _ensure_bootstrap(api, info, has_admin=has_grants)

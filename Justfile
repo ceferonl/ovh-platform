@@ -205,11 +205,13 @@ _lakekeeper-restart:
 	export COMPOSE_FILE="${COMPOSE_FILE:-${files//,/:}}" SRDP_VERSION="${image##*:}" SRDP_REGISTRY='{{registry}}'
 	export SRDP_UID="$(id -u)" SRDP_GID="$(id -g)" SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}'
 	cd deploy/docker
-	clients=$(docker compose config --format json | uv run --no-project python -c 'import json, sys; services = json.load(sys.stdin)["services"]; names = [n for n, s in services.items() if "ICEBERG_CATALOG_URL" in (s.get("environment") or {}) and n != "lakekeeper-init"]; print(*(sorted(names) if "lakekeeper" in services else ()))')
-	if [ -z "$clients" ]; then echo "The profile iceberg is off, so nothing restarts."; exit 0; fi
+	services=$(docker compose config --services)
+	if ! grep -qx lakekeeper <<< "$services"; then echo "The profile iceberg is off, so nothing restarts."; exit 0; fi
+	clients=$(docker compose config --format json | uv run --no-project python -c 'import json, sys; services = json.load(sys.stdin)["services"]; print(*sorted(n for n, s in services.items() if "ICEBERG_CATALOG_URL" in (s.get("environment") or {}) and n != "lakekeeper-init"))')
 	docker compose up -d --no-deps --no-build --wait lakekeeper
 	docker compose up -d --no-deps --no-build lakekeeper-init
 	if [ "$(docker wait "$(docker compose ps -aq lakekeeper-init)")" != 0 ]; then docker compose logs --tail 20 lakekeeper-init >&2; echo "lakekeeper-init failed, so the clients did not restart." >&2; exit 1; fi
+	if [ -z "$clients" ]; then echo "No service uses the catalog of Lakekeeper, so no client restarts."; exit 0; fi
 	docker compose up -d --no-deps --no-build $clients
 
 # Stop the Docker Compose stack
@@ -551,7 +553,8 @@ _beelink-fail-orphaned-runs:
 _beelink-oidc:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just docker-oidc
 
-_beelink-lakekeeper:
+# Owner recipe for beelink-lakekeeper. The restart can recreate a code server, so mark its runs as failed afterwards.
+_beelink-lakekeeper: && _beelink-fail-orphaned-runs
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just docker-lakekeeper
 
 # Owner recipe for beelink-zitadel. Set the Zitadel settings of the platform in the Beelink stack, see demo-accounts.

@@ -119,6 +119,7 @@ class SetupSettings(BaseSettings):
         """Read init kwargs, then env vars, then the TOML config file."""
         return setup_sources(settings_cls, init_settings)
 
+    # Stands before _check_targets, because validators run in this order and that one checks the databases turned on here.
     @model_validator(mode="after")
     def _turn_on_lakekeeper(self) -> "SetupSettings":
         """Turn on Lakekeeper with its Compose profile, and its databases and Garage keys with Lakekeeper."""

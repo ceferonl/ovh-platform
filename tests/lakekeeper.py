@@ -119,23 +119,33 @@ def temporary_warehouse(settings: ProbeSettings) -> Generator[IcebergLake]:
             IcebergCatalog(iceberg_settings(settings, account, name), s3_settings(settings, account, name))
             for account in ("writer", "reader")
         )
-        bucket = S3FileSystem(
-            access_key=settings.s3_writer_key_id,
-            secret_key=settings.s3_writer_secret.get_secret_value(),
-            endpoint_override=settings.s3_endpoint,
-            scheme="http",
-            region=S3_REGION,
-        )
+        bucket = probe_bucket(settings)
         yield IcebergLake(writer=writer, reader=reader, root=f"{BUCKET}/{name}", bucket=bucket)
         with writer.connect() as conn:
-            _drop_everything(conn)
-        bucket.create_dir(f"{BUCKET}/{name}")
-        bucket.delete_dir(f"{BUCKET}/{name}")
+            drop_everything(conn)
+        delete_files(bucket, name)
     finally:
         admin.call("DELETE", f"/management/v1/warehouse/{warehouse_id(admin, name)}")
 
 
-def _drop_everything(conn: duckdb.DuckDBPyConnection) -> None:
+def probe_bucket(settings: ProbeSettings) -> S3FileSystem:
+    """Return the Garage of the probe with the key of the writer."""
+    return S3FileSystem(
+        access_key=settings.s3_writer_key_id,
+        secret_key=settings.s3_writer_secret.get_secret_value(),
+        endpoint_override=settings.s3_endpoint,
+        scheme="http",
+        region=S3_REGION,
+    )
+
+
+def delete_files(bucket: S3FileSystem, prefix: str) -> None:
+    """Delete each file below a key prefix of the bucket."""
+    bucket.create_dir(f"{BUCKET}/{prefix}")
+    bucket.delete_dir(f"{BUCKET}/{prefix}")
+
+
+def drop_everything(conn: duckdb.DuckDBPyConnection) -> None:
     """Drop each table and each schema of the attached warehouse."""
     tables = conn.execute("SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = ?", [LAKE_ALIAS])
     for schema, table in tables.fetchall():
