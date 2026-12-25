@@ -63,6 +63,8 @@ KAFKA_DOWN_MAX_S = 28
 RECOVERY_WINDOW_S = 120
 RECOVERY_POLL_S = 5
 
+# The recipes of the stack tests use the containers of the running stack.
+pytestmark = pytest.mark.host_tools("docker")
 stack_only = pytest.mark.skipif(
     os.environ.get("SRDP_INTEGRATION_SOAP") != "1" or shutil.which("docker") is None or shutil.which("just") is None,
     reason="set SRDP_INTEGRATION_SOAP=1 and install docker and just, see docs/demo/",

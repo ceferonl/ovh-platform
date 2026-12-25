@@ -31,7 +31,7 @@ KAFKA_ID = "11111111-2222-3333-4444-555555555555"
 KNOWN = {"TF_VAR_service_name": PROJECT, "KAFKA_SPIKE_KAFKA_ID": KAFKA_ID}
 SERVICE_PATH = f"/cloud/project/{PROJECT}/database/kafka/{KAFKA_ID}"
 NODES = [f"{number}1111111-2222-3333-4444-555555555555" for number in range(3)]
-APPLY, FAULT = "kafka-spike-apply", "kafka-profile-spike-fault"
+APPLY, SETTLE, FAULT = "kafka-spike-apply", "kafka-spike-settle", "kafka-profile-spike-fault"
 APPLY_LOG = (
     'OK\n  ~ resource "ovh_cloud_project_database" "kafka" {\n'
     f'        id = "{KAFKA_ID}"\n      ~ version = "4.2" -> "4.3"\n    }}\ntotal: EUR 1.11\n'
@@ -138,11 +138,22 @@ def _strimzi(logs: Path, programs: FakePrograms, clock: FakeClock | None = None)
     return StrimziFilm(Spike(logs, programs, clock), programs, clock, Path("/k/config"))
 
 
-def _write_recipe(logs: Path, recipe: str, log: str, start: datetime = CHANGE) -> None:
-    end = start + timedelta(minutes=24)
+def _write_recipe(
+    logs: Path, recipe: str, log: str, start: datetime = CHANGE, length: timedelta = timedelta(minutes=24)
+) -> None:
+    end = start + length
     files = {"log": log, "start": f"{start.timestamp():.0f}", "end": f"{end.timestamp():.0f}", "rc": "0"}
     for suffix, text in files.items():
         (logs / f"{recipe}.{suffix}").write_text(text, encoding="utf-8")
+
+
+APPLY_LENGTH = timedelta(seconds=41)
+
+
+def _write_upgrade(logs: Path, start: datetime = CHANGE, settled: str = "settled on 4.3\n") -> None:
+    """Write an apply of 41 s, and a wait that ends 24 minutes after the start of the apply."""
+    _write_recipe(logs, APPLY, APPLY_LOG, start, APPLY_LENGTH)
+    _write_recipe(logs, SETTLE, settled, start + APPLY_LENGTH, timedelta(minutes=24) - APPLY_LENGTH)
 
 
 def _write_run(logs: Path, target: str, log: str, moments: tuple[datetime, datetime]) -> None:
@@ -251,7 +262,7 @@ def test_flow_needs_a_running_probe(
 
 def test_upgrade_shows_both_versions(tmp_path: Path, filmed: list[Filmed], studio: Studio) -> None:
     """The versions come from the log and the API, and the cut names the real duration."""
-    _write_recipe(tmp_path, APPLY, APPLY_LOG)
+    _write_upgrade(tmp_path)
 
     _managed(tmp_path, _api("4.3")).upgrade(studio)
 
@@ -276,10 +287,32 @@ def test_other_upgrade_is_not_filmed(
     version: str,
 ) -> None:
     """The service must run the version of the log, and the log must be of this recording."""
-    _write_recipe(tmp_path, APPLY, APPLY_LOG, start)
+    _write_upgrade(tmp_path, start)
 
     with pytest.raises((PlatformCheckError, RecipeRunError), match=r"runs version 4\.2|before this recording"):
         _managed(tmp_path, _api(version)).upgrade(studio)
+
+    assert filmed == []
+
+
+@pytest.mark.parametrize("settled", ["still waiting\n", "settled on 4.2\n"], ids=["not-settled", "other-version"])
+def test_unsettled_upgrade_is_not_filmed(tmp_path: Path, filmed: list[Filmed], studio: Studio, settled: str) -> None:
+    """The API can report the new version while every broker still runs the old one."""
+    _write_upgrade(tmp_path, settled=settled)
+
+    with pytest.raises(PlatformCheckError, match="kafka-spike-settle"):
+        _managed(tmp_path, _api("4.3")).upgrade(studio)
+
+    assert filmed == []
+
+
+def test_settle_before_the_apply_is_refused(tmp_path: Path, filmed: list[Filmed], studio: Studio) -> None:
+    """A wait that started before the end of the apply belongs to another upgrade."""
+    _write_upgrade(tmp_path)
+    _write_recipe(tmp_path, SETTLE, "settled on 4.3\n", CHANGE)
+
+    with pytest.raises(PlatformCheckError, match="kafka-spike-settle"):
+        _managed(tmp_path, _api("4.3")).upgrade(studio)
 
     assert filmed == []
 
@@ -297,7 +330,7 @@ AFTER_CHANGE = CHANGE + timedelta(minutes=25)
 
 def test_count_ends_the_managed_video(tmp_path: Path, filmed: list[Filmed], studio: Studio) -> None:
     """The counts show with Dutch labels, and the closing page names both versions."""
-    _write_recipe(tmp_path, APPLY, APPLY_LOG)
+    _write_upgrade(tmp_path)
     _write_probe(tmp_path, AFTER_CHANGE)
 
     _managed(tmp_path, FakePrograms({})).count(studio)
@@ -309,7 +342,7 @@ def test_count_ends_the_managed_video(tmp_path: Path, filmed: list[Filmed], stud
 
 def test_probe_that_stopped_early_is_refused(tmp_path: Path, filmed: list[Filmed], studio: Studio) -> None:
     """The producer stopped before the end of the upgrade, and the log was complete only after it."""
-    _write_recipe(tmp_path, APPLY, APPLY_LOG)
+    _write_upgrade(tmp_path)
     _write_probe(tmp_path, CHANGE + timedelta(minutes=23, seconds=30))
 
     with pytest.raises(PlatformCheckError, match="whole change"):
@@ -320,7 +353,7 @@ def test_probe_that_stopped_early_is_refused(tmp_path: Path, filmed: list[Filmed
 
 def test_probe_that_started_late_is_refused(tmp_path: Path, filmed: list[Filmed], studio: Studio) -> None:
     """The run ID is from before the upgrade, and the probe ran only after its start."""
-    _write_recipe(tmp_path, APPLY, APPLY_LOG)
+    _write_upgrade(tmp_path)
     _write_probe(tmp_path, AFTER_CHANGE)
     late = CHANGE + timedelta(seconds=30)
     _write_run(tmp_path, "probe-start", "started\n", (CHANGE - timedelta(minutes=3), late))
@@ -332,7 +365,7 @@ def test_probe_that_started_late_is_refused(tmp_path: Path, filmed: list[Filmed]
 
 
 def test_probe_without_start_log_is_refused(tmp_path: Path, filmed: list[Filmed], studio: Studio) -> None:
-    _write_recipe(tmp_path, APPLY, APPLY_LOG)
+    _write_upgrade(tmp_path)
     _write_probe(tmp_path, AFTER_CHANGE)
     next(tmp_path.glob("run-probe-start-*.log")).unlink()
 

@@ -2224,28 +2224,6 @@ padc-s3-key-check env old_key_file="":
 	export PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key" PADC_LAKE_SERVICES="$services" PADC_LAKE_SERVICE_SECRETS="$service_secrets"
 	PYTHONPATH=src exec uv run --no-project --with 'boto3==1.44.21' python -m srdp.setup.padc_s3_keys "${command[@]}"
 
-# TODO(#388): temporary, goes in the next PR.
-# Pad C: copy every object of the old lake bucket of dev to the new one and verify each copy (plan account for the outputs). It reads with the reader key and writes with the owner key.
-padc-lake-switch-copy env:
-	#!/usr/bin/env bash
-	env={{quote(env)}}
-	umask 077
-	{{_padc_prelude}}
-	[ "$env" = dev ] || { echo "only dev has an old lake bucket, not $env" >&2; exit 1; }
-	s3_host=$(just _padc-tofu "$env" PLAN output -raw s3_host)
-	region=$(just _padc-tofu "$env" PLAN output -raw s3_region)
-	old_bucket=$(just _padc-tofu "$env" PLAN output -raw ducklake_bucket)
-	old_key_id=$(just _padc-tofu "$env" PLAN output -raw ducklake_reader_access_key_id)
-	old_secret_key=$(just _padc-tofu "$env" PLAN output -raw ducklake_reader_secret_access_key)
-	bucket=$(just _padc-tofu "$env" PLAN output -raw lake_bucket)
-	key_id=$(just _padc-tofu "$env" PLAN output -raw lake_owner_access_key_id)
-	secret_key=$(just _padc-tofu "$env" PLAN output -raw lake_owner_secret_access_key)
-	export PADC_OLD_LAKE_BUCKET="$old_bucket" PADC_OLD_LAKE_ENDPOINT="https://$s3_host" PADC_OLD_LAKE_REGION="$region"
-	export PADC_OLD_LAKE_ACCESS_KEY_ID="$old_key_id" PADC_OLD_LAKE_SECRET_ACCESS_KEY="$old_secret_key"
-	export PADC_LAKE_BUCKET="$bucket" PADC_LAKE_ENDPOINT="https://$s3_host" PADC_LAKE_REGION="$region"
-	export PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key"
-	PYTHONPATH=src exec uv run --no-project --with 'boto3==1.44.21' python -m srdp.setup.padc_lake_switch
-
 # Pad C (#388): replace the S3 user of one service after its key leaked, with the apply account. The leaked key goes to ~/.config/platform/s3-old-key-<env>-<service>.json. From the apply until the restart the service has no valid key. It runs padc-secrets before the apply too, so a missing file or login stops it before it changes the S3 user. After a stop, run the recipe again. Needs the mesh or the break-glass address. Env PADC_SYNC_TIMEOUT (seconds) overrides the wait for the Secret.
 padc-s3-key-replace env service:
 	#!/usr/bin/env bash
@@ -3325,6 +3303,33 @@ kafka-spike-apply *changes:
 		just kafka-spike-cost
 	} 2>&1 | redact | tee "$log"
 
+# Kafka spike (#165): wait until an upgrade is really over: the service and its three nodes are READY, and a broker supports the version. The API can say READY before the first node is replaced. Needs a running probe, whose Connect container asks the broker.
+kafka-spike-settle version:
+	#!/usr/bin/env bash
+	umask 077
+	version={{quote(version)}}
+	[[ "$version" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "bad version '$version'" >&2; exit 1; }
+	{{_kafka_spike_prelude}}
+	id=$(sed -n "s/^KAFKA_SPIKE_KAFKA_ID='\(.*\)'\$/\1/p" "$dir/spike.env")
+	[ -n "$id" ] || { echo "KAFKA_SPIKE_KAFKA_ID missing in spike.env, run kafka-spike-apply" >&2; exit 1; }
+	path="/cloud/project/$TF_VAR_service_name/database/kafka/$id"
+	# Print the highest metadata.version that a broker supports, such as 4.3-IV0.
+	broker_version() { docker compose -f docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml --env-file "$dir/spike.env" exec -T connect bash -c 'c=$(mktemp); grep -E "^(security|ssl)" /secrets/connect-worker.properties > "$c"; /opt/kafka/bin/kafka-features.sh --bootstrap-server "$(sed -n "s/^bootstrap.servers=//p" /secrets/connect-worker.properties)" --command-config "$c" describe; rm -f "$c"' 2>/dev/null | sed -n 's/^Feature: metadata.version.*SupportedMaxVersion: \([^[:space:]]*\).*/\1/p'; }
+	last=""
+	for ((i = 0; i < ${KAFKA_SPIKE_SETTLE_POLLS:-180}; i++)); do
+		[ "$i" = 0 ] || sleep 20
+		# A token can expire during the wait, and one failed call must not end it.
+		service=$(login "$KAFKA_SPIKE_CLIENT_ID" "$KAFKA_SPIKE_CLIENT_SECRET" 2>/dev/null && api GET "$path" 2>/dev/null | jq -r '"\(.version) \(.status)"') || service=unknown
+		nodes=$(api GET "$path/node" 2>/dev/null | jq -r '.[]' | while read -r node; do api GET "$path/node/$node" 2>/dev/null </dev/null | jq -r .status; done | sort | uniq -c | xargs) || nodes=unknown
+		broker=$(broker_version) || broker=unknown
+		line="service $service, nodes $nodes, broker $broker"
+		[ "$line" = "$last" ] || echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $line"
+		last=$line
+		if [ "$service" = "$version READY" ] && [ "$nodes" = "3 READY" ] && [[ "$broker" == "$version"-* ]]; then echo "settled on $version"; exit 0; fi
+	done
+	echo "not settled on $version" >&2
+	exit 1
+
 # Kafka spike (#165): stop the local Compose project, destroy the spike resources and check with the API that nothing is left. Files stay when something is left.
 kafka-spike-destroy:
 	#!/usr/bin/env bash
@@ -3707,22 +3712,22 @@ _kafka-spike-probe-seq:
 	{{_kafka_spike_prelude}}
 	docker compose -f docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml --env-file "$dir/spike.env" exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -At -c "SELECT probe_seq FROM employee WHERE id = 1"
 
-# Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-destroy, kafka-spike-build or kafka-profile-spike-up, -down, -upgrade, -fault) in its own user unit, outside the session
+# Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-settle, kafka-spike-destroy, kafka-spike-build or kafka-profile-spike-up, -down, -upgrade, -fault) in its own user unit, outside the session
 [positional-arguments]
 kafka-spike-bg recipe *args:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	umask 077
 	recipe=$1; shift
-	case "$recipe" in kafka-spike-apply|kafka-spike-destroy|kafka-spike-build|kafka-profile-spike-up|kafka-profile-spike-down|kafka-profile-spike-upgrade|kafka-profile-spike-fault) ;; *) echo "kafka-spike-bg: '$recipe' is not a spike recipe" >&2; exit 1;; esac
+	case "$recipe" in kafka-spike-apply|kafka-spike-settle|kafka-spike-destroy|kafka-spike-build|kafka-profile-spike-up|kafka-profile-spike-down|kafka-profile-spike-upgrade|kafka-profile-spike-fault) ;; *) echo "kafka-spike-bg: '$recipe' is not a spike recipe" >&2; exit 1;; esac
 	logs="$HOME/.config/platform/kafka-spike-logs"
 	mkdir -p "$logs" && chmod 700 "$logs"
 	if [ -f "$logs/$recipe.start" ] && [ ! -f "$logs/$recipe.rc" ]; then echo "$recipe is still running" >&2; exit 1; fi
 	rm -f "$logs/$recipe".{start,end,rc,log}
 	epoch=$(date +%s)
 	echo "$epoch" > "$logs/$recipe.start"
-	# The unit does not inherit the environment of this shell. DOCKER_HOST points the docker CLI to rootless Podman, KAFKA_SPIKE_HIDE_COST keeps amounts out of the log.
-	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" ${DOCKER_HOST:+"--setenv=DOCKER_HOST=$DOCKER_HOST"} ${KAFKA_SPIKE_HIDE_COST:+"--setenv=KAFKA_SPIKE_HIDE_COST=$KAFKA_SPIKE_HIDE_COST"} -p WorkingDirectory="$PWD" \
+	# The unit does not inherit the environment of this shell. DOCKER_HOST points the docker CLI to rootless Podman, KAFKA_SPIKE_HIDE_COST keeps amounts out of the log, COMPOSE_PROJECT_NAME selects the Compose project.
+	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" ${DOCKER_HOST:+"--setenv=DOCKER_HOST=$DOCKER_HOST"} ${KAFKA_SPIKE_HIDE_COST:+"--setenv=KAFKA_SPIKE_HIDE_COST=$KAFKA_SPIKE_HIDE_COST"} ${COMPOSE_PROJECT_NAME:+"--setenv=COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME"} -p WorkingDirectory="$PWD" \
 		bash -c 'umask 077; logs=$1; recipe=$2; shift 2; rc=0; just "$recipe" "$@" > "$logs/$recipe.log" 2>&1 || rc=$?; date +%s > "$logs/$recipe.end"; echo "$rc" > "$logs/$recipe.rc.tmp"; mv "$logs/$recipe.rc.tmp" "$logs/$recipe.rc"' bash "$logs" "$recipe" "$@"; then
 		rm -f "$logs/$recipe.start"
 		exit 1
@@ -4849,7 +4854,6 @@ padc-down env:
 
 # Owner recipe of padc-down: open the destroy PR of lakehouse/envs/<env> for Atlantis (#337).
 # Step 1 stops when a destroy of the env is not finished, or its branch is on origin. Step 2 copies the lake bucket to ~/.local/share/platform with the key of its owner. Step 3 empties the bucket. Step 4 opens the PR as the agent App.
-# On dev, steps 2 and 3 run again for the old bucket with the writer key, before step 4.
 # Atlantis plans and applies after a comment in the PR. The recipe prints those commands.
 _padc-destroy env:
 	#!/usr/bin/env bash
@@ -4866,21 +4870,13 @@ _padc-destroy env:
 	copy="$HOME/.local/share/platform/lake-$env-$(date -u +%Y%m%dT%H%M%SZ)"
 	s3_host=$(just _padc-tofu "$env" PLAN output -raw s3_host) || fail 2 copy ""
 	region=$(just _padc-tofu "$env" PLAN output -raw s3_region) || fail 2 copy ""
-	# Each pair is the output with the bucket name and the prefix of the outputs with its key.
-	pairs="lake_bucket:lake_owner"
-	# TODO(#388): the old bucket of dev goes with module.storage.
-	[ "$env" != dev ] || pairs="$pairs ducklake_bucket:ducklake_writer"
-	copied="" kept=""
-	for pair in $pairs; do
-	  bucket=$(just _padc-tofu "$env" PLAN output -raw "${pair%:*}") || fail 2 copy "$kept"
-	  key_id=$(just _padc-tofu "$env" PLAN output -raw "${pair#*:}_access_key_id") || fail 2 copy "$kept"
-	  secret_key=$(just _padc-tofu "$env" PLAN output -raw "${pair#*:}_secret_access_key") || fail 2 copy "$kept"
-	  export PADC_LAKE_BUCKET="$bucket" PADC_LAKE_ENDPOINT="https://$s3_host" PADC_LAKE_REGION="$region" PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key"
-	  lake copy "$copy/$bucket" || fail 2 copy "$kept"
-	  copied="$copied $bucket"
-	  kept="; complete copy of:$copied, in $copy"
-	  lake empty || fail 3 empty "$kept"
-	done
+	bucket=$(just _padc-tofu "$env" PLAN output -raw lake_bucket) || fail 2 copy ""
+	key_id=$(just _padc-tofu "$env" PLAN output -raw lake_owner_access_key_id) || fail 2 copy ""
+	secret_key=$(just _padc-tofu "$env" PLAN output -raw lake_owner_secret_access_key) || fail 2 copy ""
+	export PADC_LAKE_BUCKET="$bucket" PADC_LAKE_ENDPOINT="https://$s3_host" PADC_LAKE_REGION="$region" PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key"
+	lake copy "$copy/$bucket" || fail 2 copy ""
+	kept="; complete copy of: $bucket, in $copy"
+	lake empty || fail 3 empty "$kept"
 	unset bucket s3_host region key_id secret_key PADC_LAKE_BUCKET PADC_LAKE_ENDPOINT PADC_LAKE_REGION PADC_LAKE_ACCESS_KEY_ID PADC_LAKE_SECRET_ACCESS_KEY
 	url=$(destroy_pr open "$env" "$origin" "$cfg") || fail 4 open "$kept"
 	case "$env" in prod) atlantis=atlantis-prod;; *) atlantis=atlantis;; esac

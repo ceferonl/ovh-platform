@@ -1,0 +1,95 @@
+# Flux replaces the two CIDRs from the Secret integration-network (postBuild.substituteFrom).
+# A missing variable leaves an invalid CIDR, so the API server rejects the policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-egress
+  namespace: gateway-edge
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: gateway-edge
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gravitee
+  namespace: gateway-edge
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: integration
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: gravitee
+              app.kubernetes.io/component: gateway
+      ports:
+        - protocol: TCP
+          port: 8082
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: integration
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: gravitee
+              app.kubernetes.io/component: api
+      ports:
+        - protocol: TCP
+          port: 8083
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: integration
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: gravitee
+              app.kubernetes.io/component: portal
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+# Only the nodes of the data cluster call the edge. The integration range is a part of the data range.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-data-cluster
+  namespace: gateway-edge
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: ${DATA_SUBNET_CIDR}
+            except:
+              - ${INTEGRATION_SUBNET_CIDR}
+      ports:
+        - protocol: TCP
+          port: 8443

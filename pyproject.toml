@@ -254,6 +254,7 @@ tmp_path_retention_policy = "failed"
 tmp_path_retention_count = 1
 filterwarnings = ["error"]
 markers = [
+    "host_tools(*tools): the recipes of this test may use these tools of the host, see tests/host_tools.py",
     "integration: check of the integration layer, run by just testset <domain> integratie",
     "lakekeeper: needs the Iceberg probe stack, run by just iceberg-probe-test",
     "parity: empties the lake of the stack and the comparison warehouse, run by just lake-parity",

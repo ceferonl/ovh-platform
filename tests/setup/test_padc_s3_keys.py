@@ -724,6 +724,7 @@ def test_no_secret_in_the_output(
 
 BOTO3_STUB = '''
 """A boto3 that stores each object as a file in $STORE and lets every key do everything."""
+import io
 import os
 from pathlib import Path
 
@@ -733,7 +734,8 @@ class Client:
     def put_object(self, *, Bucket, Key, Body):
         (store / Key.replace("/", "@")).write_bytes(Body)
     def get_object(self, *, Bucket, Key):
-        return {"Body": (store / Key.replace("/", "@")).open("rb")}
+        # Python drops a KeyboardInterrupt in the finalizer of an open file, so the body is not a file.
+        return {"Body": io.BytesIO((store / Key.replace("/", "@")).read_bytes())}
     def list_objects_v2(self, *, Bucket, Prefix):
         keys = [path.name.replace("@", "/") for path in store.iterdir()]
         return {"Contents": [{"Key": key} for key in keys if key.startswith(Prefix)]}
@@ -758,19 +760,18 @@ def running(tmp_path: Path) -> Iterator[subprocess.Popen[str]]:
     store = tmp_path / "store"
     store.mkdir()
     # Fixed argv, no shell: the interpreter of this test run and a module of this repository.
-    process = subprocess.Popen(
+    with subprocess.Popen(
         [sys.executable, "-m", "srdp.setup.padc_s3_keys", "check"],
         env={**os.environ, "PYTHONPATH": f"{stubs}{os.pathsep}{SRC}", "STORE": str(store)},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-    )
-    deadline = time.monotonic() + 30
-    while not any(store.iterdir()) and process.poll() is None and time.monotonic() < deadline:
-        time.sleep(0.02)
-    yield process
-    process.kill()
-    process.wait()
+    ) as process:
+        deadline = time.monotonic() + 30
+        while not any(store.iterdir()) and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        yield process
+        process.kill()
 
 
 @pytest.mark.usefixtures("environ")

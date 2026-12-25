@@ -7,6 +7,7 @@ resources:
   - ops
 components:
   - ../../../../openmetadata/base
+  - integration-gateway
 patches:
   - path: srdp-values.yaml
   - path: external-dns-values.yaml

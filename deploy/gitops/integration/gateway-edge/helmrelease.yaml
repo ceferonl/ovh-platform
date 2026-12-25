@@ -1,0 +1,145 @@
+# The edge proxy of the gateway and the portal (#444). The public Traefik of the data cluster calls it with mTLS.
+# Its routes come from a file, so it reads no Kubernetes objects. The leaf sets the env variable SRDP_DOMAIN.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: gateway-edge
+  namespace: gateway-edge
+spec:
+  releaseName: gateway-edge
+  interval: 30m
+  install:
+    crds: Skip
+    remediation:
+      retries: 3
+  upgrade:
+    crds: Skip
+  chart:
+    spec:
+      chart: traefik
+      version: "37.4.0" # same as the subchart in deploy/kubernetes/srdp-chart/Chart.yaml
+      sourceRef:
+        kind: HelmRepository
+        name: traefik
+  # The chart has no value that stops the token mount, and the edge calls no Kubernetes API.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: DaemonSet
+              name: gateway-edge-traefik
+            patch: |
+              apiVersion: apps/v1
+              kind: DaemonSet
+              metadata:
+                name: gateway-edge-traefik
+              spec:
+                template:
+                  spec:
+                    automountServiceAccountToken: false
+  values:
+    # Same image as the subchart in deploy/kubernetes/srdp-chart/values.yaml.
+    image:
+      tag: "v3.6.2@sha256:aaf0f6185419a50c74651448c1a5bf4606bd2d2ddb7b8749eed505d55bf8b8ea"
+    global:
+      checkNewVersion: false
+      sendAnonymousUsage: false
+    deployment:
+      kind: DaemonSet
+    rbac:
+      enabled: false
+    api:
+      dashboard: false
+    ingressClass:
+      enabled: false
+    providers:
+      kubernetesCRD:
+        enabled: false
+      kubernetesIngress:
+        enabled: false
+      file:
+        enabled: true
+        # Traefik renders the env calls. Authorization and Cookie never reach the portal, and Cookie never the gateway.
+        content: |
+          http:
+            routers:
+              gateway:
+                entryPoints: [websecure]
+                rule: 'Host(`gateway.{{ env "SRDP_DOMAIN" }}`)'
+                middlewares: [no-cookie]
+                service: gateway
+              portal-api:
+                entryPoints: [websecure]
+                rule: 'Host(`portal.{{ env "SRDP_DOMAIN" }}`) && PathPrefix(`/portal/`)'
+                middlewares: [anonymous]
+                service: portal-api
+              portal:
+                entryPoints: [websecure]
+                rule: 'Host(`portal.{{ env "SRDP_DOMAIN" }}`) && !PathPrefix(`/portal`) && !PathPrefix(`/management`) && !PathPrefix(`/_node`)'
+                middlewares: [anonymous]
+                service: portal
+            middlewares:
+              no-cookie:
+                headers:
+                  customRequestHeaders:
+                    Cookie: ""
+              anonymous:
+                headers:
+                  customRequestHeaders:
+                    Authorization: ""
+                    Cookie: ""
+            services:
+              gateway:
+                loadBalancer:
+                  servers:
+                    - url: http://gravitee-apim-gateway.integration.svc:82
+              portal-api:
+                loadBalancer:
+                  servers:
+                    - url: http://gravitee-apim-api.integration.svc:83
+              portal:
+                loadBalancer:
+                  servers:
+                    - url: http://gravitee-apim-portal.integration.svc:8003
+          tls:
+            options:
+              default:
+                minVersion: VersionTLS13
+                clientAuth:
+                  clientAuthType: RequireAndVerifyClientCert
+                  caFiles:
+                    - /etc/edge-tls/ca.crt
+            stores:
+              default:
+                defaultCertificate:
+                  certFile: /etc/edge-tls/tls.crt
+                  keyFile: /etc/edge-tls/tls.key
+    volumes:
+      - name: gateway-edge-tls
+        mountPath: /etc/edge-tls
+        type: secret
+    # Local keeps the client address, which the NetworkPolicy matches, so each node runs a pod.
+    service:
+      type: NodePort
+      spec:
+        externalTrafficPolicy: Local
+    ports:
+      web:
+        expose:
+          default: false
+      websecure:
+        nodePort: 30445
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: "1"
+        memory: 256Mi
+    podSecurityContext:
+      fsGroup: 65532
+      runAsGroup: 65532
+      runAsUser: 65532
+      runAsNonRoot: true
+      seccompProfile:
+        type: RuntimeDefault
