@@ -227,6 +227,16 @@ spec:
             secretKeyRef:
               name: integration-gravitee
               key: properties-encryption-secret
+        - name: gravitee_services_metrics_enabled
+          value: "true"
+        - name: gravitee_services_metrics_prometheus_enabled
+          value: "true"
+        - name: gravitee_services_metrics_labels_0
+          value: http_method
+        - name: gravitee_services_metrics_labels_1
+          value: http_code
+        - name: gravitee_services_metrics_labels_2
+          value: http_path
       extraVolumes: |
         - name: postgres-ca
           secret:
