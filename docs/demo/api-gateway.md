@@ -31,7 +31,9 @@ Het commando `just --evaluate domain` toont het domein.
    Ten slotte zet de dienst de gateway als Access URL van elke API in de portal.
    De knop "Explore APIs" opent dan de lijst met alle API's, want de portal gebruikt geen categorieën.
 
-`just docker-secrets` maakt `GRAVITEE_DB_PASSWORD`, `GRAVITEE_ADMIN_PASSWORD` en `GRAVITEE_JWT_SECRET` in `deploy/docker/.env`.
+`just docker-secrets` maakt `GRAVITEE_DB_PASSWORD`, `GRAVITEE_ADMIN_PASSWORD`, `GRAVITEE_JWT_SECRET`, `GRAVITEE_NODE_PASSWORD` en `GRAVITEE_PROPERTIES_ENCRYPTION_SECRET` in `deploy/docker/.env`.
+De beheer-API en de gateway gebruiken `GRAVITEE_PROPERTIES_ENCRYPTION_SECRET` voor versleutelde API-eigenschappen.
+Verander die waarde niet, want Gravitee kan bestaande versleutelde eigenschappen dan niet meer lezen.
 
 ## Een aanroep via de gateway
 

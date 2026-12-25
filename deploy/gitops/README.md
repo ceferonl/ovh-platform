@@ -106,7 +106,7 @@ The leaf folder `clusters/ovhcloud/integration-dev/apps` has these files.
 | `integration-values.yaml` | The patch with the chart version, the domain, the URLs of Gravitee and the parts that only dev runs |
 | `externalsecret-db.yaml` | `integration-db` with the Postgres address, its CA and the passwords of the database roles |
 | `externalsecret-kafka.yaml` | `kafka-cdc-connect`, `kafka-uc3`, `kafka-camel-soap` and `kafka-verify`, each with a client certificate |
-| `externalsecret-gravitee.yaml` | `integration-gravitee` with the admin password, the JWT secret and the node password |
+| `externalsecret-gravitee.yaml` | `integration-gravitee` with the admin password, the JWT secret, the node password and the encryption secret for API properties |
 | `externalsecret-uc3.yaml` | `integration-uc3` with the Zitadel client and the SFTP keys of UC3 |
 | `externalsecret-soap.yaml` | `integration-soap` with the keystores of the SOAP integration and their passwords |
 
