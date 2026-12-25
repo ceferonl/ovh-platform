@@ -21,6 +21,8 @@ scrape_configs:
         target_label: instance
 
   # The node role gives the kubelet address and port, and sets instance to the node name.
+  # The kubelet of MKS has a self-signed certificate, which the CA of the ServiceAccount does not verify.
+  # The jobs kubelet and cadvisor therefore skip the certificate check.
   - job_name: kubelet
     scrape_interval: 30s
     scheme: https
@@ -29,7 +31,7 @@ scrape_configs:
     authorization:
       credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
     tls_config:
-      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      insecure_skip_verify: true
     metric_relabel_configs:
       - source_labels: [__name__]
         regex: kubelet_running_pods|kubelet_volume_stats_(available|capacity)_bytes|kubelet_node_name
@@ -44,7 +46,7 @@ scrape_configs:
     authorization:
       credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
     tls_config:
-      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      insecure_skip_verify: true
     metric_relabel_configs:
       - source_labels: [__name__]
         regex: container_cpu_usage_seconds_total|container_memory_working_set_bytes|container_network_(receive|transmit)_bytes_total|container_spec_memory_limit_bytes

@@ -326,6 +326,12 @@ def test_api_reads_read_write_dagster(local: list[Manifest]) -> None:
     assert env["DAGSTER_GRAPHQL_URL"]["value"] == "http://srdp-dagster-webserver.srdp.svc.cluster.local:80/graphql"
 
 
+def test_api_gets_the_domain() -> None:
+    """The API gets the domain of its own environment, for the example on its token page."""
+    manifests = render("values.yaml", "values-local.yaml", set_values=("global.domain=dev.example.test",))
+    assert pod_env(manifests, "Deployment", "api")["SRDP_DOMAIN"]["value"] == "dev.example.test"
+
+
 def test_padc_api_reads_read_only_dagster() -> None:
     """The pad C layer points the API at the read-only webserver."""
     manifests = render(*PADC_FILES, set_values=PADC_SCALARS)
@@ -1156,12 +1162,29 @@ def test_monitoring_memory_equals_compose(padc_exporter: list[Manifest], name: s
     assert container["resources"]["limits"]["memory"] == f"{limit.removesuffix('m')}Mi"
 
 
+def test_postgres_exporter_uses_pg_monitor(padc_exporter: list[Manifest]) -> None:
+    """By default setup grants pg_monitor and the exporter runs every default collector."""
+    assert setup_table(padc_exporter)["monitoring_pg_monitor"] is True
+    spec = find(padc_exporter, "Deployment", "monitoring-postgres-exporter")["spec"]["template"]["spec"]
+    assert "args" not in spec["containers"][0]
+
+
+def test_postgres_exporter_without_pg_monitor() -> None:
+    """Without pg_monitor setup skips the grant and the exporter skips the collectors that need it."""
+    manifests = render(*PADC_FILES, set_values=(*PADC_EXPORTER, "monitoring.postgresExporter.pgMonitor=false"))
+    assert setup_table(manifests)["monitoring_role"] == "monitoring"
+    assert setup_table(manifests)["monitoring_pg_monitor"] is False
+    spec = find(manifests, "Deployment", "monitoring-postgres-exporter")["spec"]["template"]["spec"]
+    assert spec["containers"][0]["args"] == ["--no-collector.database", "--no-collector.wal"]
+
+
 def test_postgres_exporter_off_by_default() -> None:
     """Without the exporter the chart adds no role, no job and no workload."""
     manifests = render(*PADC_FILES, set_values=PADC_MONITORING)
     assert "monitoring-postgres-exporter" not in {m["metadata"]["name"] for m in manifests}
     assert "postgres" not in {job["job_name"] for job in scrape_targets(manifests).values()}
     assert "monitoring_role" not in setup_table(manifests)
+    assert "monitoring_pg_monitor" not in setup_table(manifests)
 
 
 def test_postgres_exporter_needs_external_db() -> None:

@@ -174,6 +174,12 @@ def test_self_registration_is_off(tmp_path: Path, service: str, files: tuple[Pat
     assert environment["ZITADEL_DEFAULTINSTANCE_LOGINPOLICY_ALLOWREGISTER"] == "false"
 
 
+def test_api_gets_the_domain(tmp_path: Path) -> None:
+    """The API gets the domain of its own environment, for the example on its token page."""
+    services = render(tmp_path, {"SRDP_DOMAIN": "dev.example.test"})
+    assert services["api"]["environment"]["SRDP_DOMAIN"] == "dev.example.test"
+
+
 def test_built_images_follow_the_version(tmp_path: Path) -> None:
     """Every service Compose builds names its image with SRDP_VERSION, so a pull gets one release for all of them."""
     services = render(tmp_path, {"SRDP_VERSION": "9.9.9"})

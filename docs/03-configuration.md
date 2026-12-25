@@ -20,6 +20,7 @@ The base domain of every hostname is `domain` in the `[deploy]` table of `srdp.t
 To use another one, change it there before the first start, then run the TLS recipe of your option and start the stack.
 The `just` recipes pass it to Docker Compose and to the local Helm deploy, so every hostname from `auth.<domain>` to `dagster.<domain>` follows it.
 Docker Compose gets it as `SRDP_DOMAIN` and won't start without it, so `docker compose up` without `just` needs it too, for example `SRDP_DOMAIN=srdp.localhost docker compose up`.
+The example on the token page of the API, `https://api.<domain>/token`, also follows it.
 Zitadel records its domain when it starts for the first time.
 A domain outside `.localhost` also needs DNS records that point its hostnames at your machine.
 

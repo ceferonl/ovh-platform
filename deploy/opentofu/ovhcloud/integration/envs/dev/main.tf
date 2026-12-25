@@ -108,6 +108,8 @@ module "flux" {
     { name = "network", path = "deploy/gitops/clusters/ovhcloud/integration-dev/network", depends_on = ["config"],
     substitute_from = [{ kind = "Secret", name = "integration-network" }] },
     { name = "apps", path = "deploy/gitops/clusters/ovhcloud/integration-dev/apps", depends_on = ["network"] },
+    { name = "monitoring", path = "deploy/gitops/clusters/ovhcloud/integration-dev/monitoring", depends_on = ["config"],
+    substitute_from = [{ kind = "Secret", name = "integration-network" }] },
   ]
 
   # The controllers need a node to run on.

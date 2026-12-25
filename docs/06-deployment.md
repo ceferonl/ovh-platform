@@ -809,7 +809,8 @@ For dev it also makes the network.
 It writes the secrets `integration/network`, `integration/postgres` and `integration/api-address` in Secret Manager.
 For dev, it also writes `integration/gateway-edge` and `integration/gateway-entry` for [the public entry of the gateway](#public-entry-of-the-gateway-on-dev).
 For dev, `integration/network` also has the key `ops-lb-ip`, which [the monitoring of dev](#pad-c-monitoring-on-dev) needs.
-No Kustomization reads that key yet.
+The ExternalSecret `integration-network` reads that key as `OPS_LB_IP`.
+The Flux Kustomization `monitoring` of `integration-dev` uses this variable.
 The Postgres CA has the key `ca-crt`, because the OVHcloud provider of External Secrets reads a dot in a key name as a path.
 Flux then syncs the leaf `deploy/gitops/clusters/ovhcloud/integration-<env>`.
 The ClusterSecretStore in the leaves for stage and prod has the ID `CHANGE_ME_OKMS_ID` until you set the ID of the integration domain in it.
@@ -1754,7 +1755,8 @@ The nodes of `integration-dev` have their addresses in `integration_range`, and 
 Therefore these nodes can connect to every host on the private Traefik, such as `dagster.ops.<domain>` and `openmetadata.ops.<domain>`.
 Each host keeps its own login or basic auth.
 The NetworkPolicies of the namespace `integration` still block this address for the pods there, so `padd-netcheck` expects a time-out.
-The range is in the code since #378, and the load balancer gets it at the next `just ops-lb-apply dev`.
+The range is in the code since #378, and the listener of dev already allows it.
+A plan on 2026-12-25 showed no changes.
 The pool uses TCP with ROUND_ROBIN, and its members are the nodes of dev.
 The Service uses `externalTrafficPolicy: Local`.
 Therefore only the node with the Traefik pod is `ONLINE`.
@@ -2119,12 +2121,37 @@ Without them, the provider gives a 404 `Service not found`.
 
 ## Pad C: monitoring on dev
 
-The code for monitoring on dev is ready ([#378](https://github.com/ceferonl/polder/issues/378)).
-No cluster runs it yet.
-No leaf lists the component, and no Flux Kustomization applies the folder of `integration-dev`.
-Dev pins chart `0.1.0-rc.12`, which has the monitoring, and no leaf turns it on.
-The integration layer of [#105](https://github.com/ceferonl/polder/issues/105) is verified on `integration-dev`.
-Only offline tests cover this section.
+Dev runs the monitoring ([#378](https://github.com/ceferonl/polder/issues/378)).
+The dev leaf lists the component, and the Flux Kustomization `monitoring` applies the folder of `integration-dev`.
+
+This state was measured on 2026-12-25.
+
+- Both clusters ran Kubernetes v1.35.11.
+- Dev ran `srdp-chart` `0.1.0-rc.12`, and `integration-dev` ran `integration-chart` `0.1.0-rc.9`.
+- The monitoring was a fresh install, and the release `srdp` was an upgrade.
+- All 15 targets had `up` = 1, also after the restart of Prometheus, Loki, Alloy and Grafana at 17:06 UTC.
+- All ExternalSecrets of the monitoring were synced, 5 on dev and 3 on `integration-dev`.
+- Loki had the logs of each running pod of `srdp`.
+- `/grafana/` without a cookie answered HTTP 302 to the login.
+- From a pod on `integration-dev`, remote write without a password answered HTTP 401.
+- From that pod, `/api/v1/query` on the metrics host answered HTTP 404.
+- A pod in the namespace `default` got a time-out on Prometheus and on Loki.
+
+Memory was measured from 17:08 to 18:15 UTC, with a sample every 30 seconds.
+Each node has 5912Mi for pods, and the limit is 85% of it (5025Mi).
+
+| Node | Median memory | Share |
+|:---|:---|:---|
+| dev, with the search index | 4233Mi | 72% |
+| dev, with the monitoring pods and the OpenMetadata server | 4755Mi | 80% |
+| `integration-dev` | 3135Mi | 53% |
+
+The memory of the node with the search index passes 85% for a short time when Dagster runs overlap.
+This happened in 2 of 135 samples, at 17:12 UTC (5065Mi) and 18:12 UTC (5048Mi), and it can happen again each hour.
+The other dev node had a maximum of 4887Mi (83%).
+No node had memory pressure or disk pressure, and no pod was evicted or `Pending`.
+
+[Some panels have no data](#panels-without-data).
 
 ### Parts
 
@@ -2135,9 +2162,15 @@ The operator part runs in the namespace `monitoring` and reads the nodes.
 | Part | Source | Cluster |
 |:---|:---|:---|
 | Prometheus, Loki, Alloy and Grafana | the chart, with `monitoring.enabled` | dev |
-| `monitoring-postgres-exporter` | the chart, with `monitoring.postgresExporter.enabled` | dev |
+| `monitoring-postgres-exporter` | the chart, with `monitoring.postgresExporter.enabled` | none |
 | `monitoring-agent`, a Prometheus in agent mode | `deploy/gitops/monitoring/base` | dev and `integration-dev` |
 | `node-exporter`, one pod on each node | `deploy/gitops/monitoring/base` | dev and `integration-dev` |
+
+Prometheus, Loki, Alloy and Grafana prefer a node without the search index of OpenMetadata.
+The node of the search index has little free memory.
+When there is no other node, the four pods start on the same node as the search index.
+On 2026-12-25, the four pods ran on the node without the search index.
+OpenMetadata was Ready at that time.
 
 The Kustomize component `deploy/gitops/clusters/ovhcloud/dev/apps/monitoring` sets the chart values of dev.
 It also adds the secrets, the write route, the NetworkPolicies and the agent of dev.
@@ -2151,15 +2184,38 @@ The chart has these values for monitoring.
 | `monitoring.prometheus.remoteWriteReceiver` | `false` | Lets Prometheus accept metrics on `/api/v1/write`. |
 | `monitoring.prometheus.alertGroups` | `[]` | Gives Prometheus rule groups with [alerts](#alerts). |
 | `monitoring.postgresExporter.enabled` | `false` | Runs postgres-exporter for an external Postgres. |
+| `monitoring.postgresExporter.pgMonitor` | `true` | Makes the role `monitoring` a member of `pg_monitor`. |
+
+Dev raises the memory limit of Alloy to 256Mi and of Grafana to 512Mi.
+Each of the two used more than 80% of the limit of the chart.
+Dev first gave Alloy 192Mi.
+Alloy then used 147 to 183Mi for more than an hour.
+The limit of 256Mi was not measured yet.
 
 The chart refuses `monitoring.postgresExporter.enabled` together with `zitadel-db.enabled`.
 For the bundled Postgres, set `zitadel-db.metrics.enabled` instead.
-With the exporter on, `srdp-setup` creates the role `monitoring` and makes it a member of `pg_monitor`.
+With the exporter on, `srdp-setup` creates the role `monitoring`.
+With `pgMonitor` on `true`, it also makes this role a member of `pg_monitor`.
 Restart the Deployment `monitoring-prometheus` after you turn on the exporter in a running installation.
 Prometheus does not reload its configuration by itself.
 
 Grafana has the three dashboards of Compose and the dashboard "SRDP logs per pod".
 It runs on `/grafana` of the platform domain, behind the login of the platform.
+
+### Postgres metrics on OVHcloud
+
+On the managed Postgres of OVHcloud, `avnadmin` cannot give `pg_monitor` to another role.
+With `monitoring.postgresExporter.pgMonitor` on `false`, `srdp-setup` creates the role `monitoring` without that membership.
+The exporter then skips the collectors `database` and `wal`.
+The metrics therefore miss the size of the databases and of the WAL.
+The role can read the statistics views.
+Postgres hides the details of the sessions of other roles, such as the query text.
+The role cannot connect to a database of the platform.
+`srdp-setup` does not remove a membership that already exists.
+This setup is measured with PostgreSQL 18.7 in a container and not yet on dev.
+
+Dev keeps the exporter off until a chart release has the value `pgMonitor`.
+Dev therefore has no `postgres` target, and the panel "Postgres connections" is empty there ([#564](https://github.com/ceferonl/polder/issues/564)).
 
 ### Storage and retention
 
@@ -2168,6 +2224,7 @@ The chart sets no storage class, so the volumes get the default class `csi-cinde
 The retention is 7 days, which Loki gets as `168h`.
 Prometheus also removes its oldest data above 2 GB.
 Grafana and the agents keep no data after a restart of the pod.
+On 2026-12-25, both volumes were `Bound`.
 
 ### Scrape targets
 
@@ -2176,7 +2233,7 @@ Grafana and the agents keep no data after a restart of the pod.
 | `prometheus` | Prometheus | itself |
 | `traefik` | Prometheus | `srdp-traefik-metrics:9100` |
 | `zitadel` | Prometheus | `srdp-zitadel:8080`, path `/debug/metrics` |
-| `postgres` | Prometheus | `monitoring-postgres-exporter:9187` |
+| `postgres` | Prometheus | `monitoring-postgres-exporter:9187`, only with the exporter on, so not on dev |
 | `monitoring-agent` | each agent | itself |
 | `node` | each agent | `node-exporter` on each node, port 9100 |
 | `kubelet` | each agent | the kubelet of each node, port 10250 |
@@ -2187,8 +2244,12 @@ Grafana and the agents keep no data after a restart of the pod.
 
 Each agent adds the label `cluster`, with the value `dev` or `integration-dev`.
 The agents keep only the kubelet and cAdvisor metrics that `scrape-config.yaml` names.
+The kubelet of MKS has a self-signed certificate on port 10250, which the CA of the ServiceAccount does not verify.
+The jobs `kubelet` and `cadvisor` therefore set `insecure_skip_verify`.
 The base of the integration layer turns on the metrics of the gateway, as Compose does.
 They have the labels `method`, `code` and `path`.
+The gateway makes one series for each requested path.
+Issue [#567](https://github.com/ceferonl/polder/issues/567) tracks this.
 UC3 has 0 replicas while [Kafka](#kafka-on-dev) is off, so the job `uc3-camel` then has no target.
 
 `node-exporter` runs in the pod network.
@@ -2235,7 +2296,7 @@ They watch the certificates of the [public entry of the gateway](#public-entry-o
 | `GatewayCertificateMetricMissing` | Prometheus has no expiry date of one of these certificates, for one hour. |
 
 `just padd-down dev` removes the integration cluster.
-About one hour later, `GatewayCertificateMetricMissing` fires.
+About one hour later, `GatewayCertificateMetricMissing` fires for `gateway-edge.internal`.
 This alert is expected.
 
 Nobody gets an e-mail or a message, because no Alertmanager runs.
@@ -2264,53 +2325,10 @@ The recipe `just padd-secrets dev` copies the login, the write password and the 
 
 The registry `dhi.io` refuses a pull without a login, so each monitoring pod needs `dhi-pull`.
 Dev sets this Secret in `global.imagePullSecrets`.
-Therefore the component restarts six existing Deployments once.
-They are `oauth2-proxy`, `api`, `duckdb-ui`, `hub`, `marimo` and `streamlit`.
-
-### Check before the rollout
-
-Start only when all Flux Kustomizations of both clusters are `Ready`.
-
-1. Check that the chart of dev has the new values.
-   Run `helm show values oci://ghcr.io/ceferonl/charts/srdp-chart --version <pin>` and find `postgresExporter`.
-   If it is missing, [make a release](#make-a-release) and raise the pin in each leaf.
-2. Run `kubectl top nodes` and `kubectl describe nodes` on dev.
-   Do this when [OpenMetadata](#pad-c-openmetadata) runs, because its two pods request 3Gi of memory.
-   Continue only when one node has 1000Mi of memory free, with at most 3 nodes.
-   The monitoring requests 848Mi on two nodes.
-   That is 704Mi in `srdp`, 96Mi for the agent and 24Mi for `node-exporter` on each node.
-3. Check that `avnadmin` can give the role `pg_monitor` to another role.
-   Run `SELECT admin_option FROM pg_auth_members WHERE roleid = 'pg_monitor'::regrole AND member = 'avnadmin'::regrole`.
-   If the result is not true, set `monitoring.postgresExporter.enabled` to `false`, because `srdp-setup` fails without this right.
-4. Check the certificate of the kubelet from a temporary pod.
-   Request `https://<node>:10250/metrics` with the CA of the ServiceAccount.
-   HTTP 401 shows that TLS is correct.
-   Delete the pod after the check.
-5. Check that the gateway of `integration-dev` serves its metrics.
-   Run `just padd-use-kubeconfig dev` first.
-   The block reads the password from the key `node-password` of the Secret `integration-gravitee`.
-   It gives the password to `curl` on stdin, so it is not in the output or the process arguments.
-
-   ```bash
-   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
-     port-forward deploy/gravitee-apim-gateway 18082:18082 >/dev/null &
-   forward=$!
-   sleep 3
-   password="$(kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
-     get secret integration-gravitee -o jsonpath='{.data.node-password}' | base64 -d)"
-   printf 'user = "admin:%s"\n' "$password" \
-     | curl --config - -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:18082/_node/metrics/prometheus \
-     | grep -E '^(HTTP|http_server_requests_total)'
-   unset password
-   kill "$forward"
-   ```
-
-   Expect `HTTP 200` and series `http_server_requests_total` with the labels `method`, `code` and `path`.
-   The request for the metrics also counts, with `path="/_node/metrics/prometheus"`.
-   Look for a series with the path of an API.
-   If there is none, send a request to an API of the gateway and run the block again.
 
 ### Roll out
+
+Start only when all Flux Kustomizations of both clusters are `Ready`.
 
 1. Create `~/.config/platform/dhi.secrets`, as [the account section](#pad-c-accounts-per-environment) describes.
 2. Run `just padc-secrets dev`.
@@ -2326,21 +2344,40 @@ Start only when all Flux Kustomizations of both clusters are `Ready`.
 
    The recipe prints no line for a path that already holds the same values.
    A run without an error and without a line then also shows that the path is correct.
-5. Run `just padd-apply dev`.
-   Expect at most a new version of `integration/network`, with the key `ops-lb-ip`.
+5. Run `just padd-apply dev` on `main`.
+   It writes the key `ops-lb-ip` to `integration/network` and makes the Flux Kustomization `monitoring`.
 6. Run `just ops-lb-apply dev`.
-   Expect a change of the listener only.
-   Stop when a plan destroys or replaces another resource.
-7. Merge one pull request with these changes.
-   - Add `monitoring` under `components` in `dev/apps/kustomization.yaml`.
-   - Add the key `OPS_LB_IP` to `integration-dev/config/externalsecret-network.yaml`.
-   - Add the Flux Kustomization `monitoring` to `integration/envs/dev/main.tf`, with `substitute_from` and a dependency on `config`.
-8. Wait until Flux applied the component on dev.
+   The listener of the ops load balancer then allows `integration_range`.
+   Stop when a plan destroys or replaces a resource.
+7. Wait until Flux applied the component on dev.
    Do not run `helm install`.
-9. Wait until the Secret `integration-network` in `flux-system` of `integration-dev` has the key `OPS_LB_IP`.
-10. Run `just padd-apply dev` on `main`.
-    Expect only the new Flux Kustomization.
-    Check that it becomes `Ready`.
+8. Wait until the Secret `integration-network` in `flux-system` of `integration-dev` has the key `OPS_LB_IP`.
+9. Check that the Flux Kustomization `monitoring` of `integration-dev` becomes `Ready`.
+
+### Check the gateway metrics
+
+Run `just padd-use-kubeconfig dev` first.
+The block reads the password from the key `node-password` of the Secret `integration-gravitee`.
+It gives the password to `curl` on stdin, so it is not in the output or the process arguments.
+
+```bash
+kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
+  port-forward deploy/gravitee-apim-gateway 18082:18082 >/dev/null &
+forward=$!
+sleep 3
+password="$(kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
+  get secret integration-gravitee -o jsonpath='{.data.node-password}' | base64 -d)"
+printf 'user = "admin:%s"\n' "$password" \
+  | curl --config - -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:18082/_node/metrics/prometheus \
+  | grep -E '^(HTTP|http_server_requests_total)'
+unset password
+kill "$forward"
+```
+
+Expect `HTTP 200` and series `http_server_requests_total` with the labels `method`, `code` and `path`.
+The request for the metrics also counts, with `path="/_node/metrics/prometheus"`.
+Look for a series with the path of an API.
+If there is none, send a request to an API of the gateway and run the block again.
 
 ### Check each target
 
@@ -2353,7 +2390,7 @@ Each series in a result must have the value 1.
 | `up{job="prometheus"}` | one |
 | `up{job="traefik"}` | one |
 | `up{job="zitadel"}` | one |
-| `up{job="postgres"}` | one, and `pg_up` must also be 1 |
+| `up{job="postgres"}` | none on dev, because the exporter is off |
 | `up{job="monitoring-agent"}` | one for each cluster |
 | `up{job="node"}` | one for each node of both clusters |
 | `up{job="kubelet"}` | one for each node of both clusters |
@@ -2364,7 +2401,7 @@ Each series in a result must have the value 1.
 
 Then check the pods, the logs and the access.
 
-1. Check that all pods in `srdp` are `Running` and that the six restarted Deployments have `dhi-pull` in `imagePullSecrets`.
+1. Check that each Deployment in `srdp` is available.
 2. Open the dashboard "SRDP logs per pod" and check that it lists each running pod of `srdp`.
 3. Open `https://dev.hhs.demo-platform.eu/grafana/` without a cookie.
    It must send you to the login.
@@ -2389,6 +2426,32 @@ Then check the pods, the logs and the access.
 7. Connect to Prometheus and Loki from a pod in the namespace `default`.
    Both connections must time out.
 
+### Panels without data
+
+On 2026-12-25, all four dashboards opened, and the three API panels showed data.
+These panels were empty.
+
+| Dashboard | Panel | Reason |
+|:---|:---|:---|
+| `SRDP: platform and host` | "Postgres connections" | The exporter is off, so there is no `postgres` target ([#564](https://github.com/ceferonl/polder/issues/564)). |
+| `Pad D: API gateway` | The three UC3 panels | While [Kafka](#kafka-on-dev) is off, there is no `uc3-camel` target. |
+
+The job `uc3-camel` was not measured with Kafka on.
+
+### Alloy after a restart
+
+Alloy keeps its read positions in an `emptyDir`.
+A new pod therefore reads the logs of all pods in `srdp` again.
+This includes finished Dagster runs.
+Kubernetes keeps their pods for 24 hours, which was about 250 pods on 2026-12-25.
+
+Loki stores a repeated line once.
+Loki refuses a line that is more than about one hour older than the newest line of its stream.
+Alloy then logs `entry too far behind`.
+You lose no logs, because Loki already has these lines.
+
+Alloy uses more memory while it reads the logs again.
+
 ## Pad C: OpenMetadata
 
 OpenMetadata is the data catalog for administrators, next to Marquez.
@@ -2401,6 +2464,8 @@ Only the leaf of dev has the Component.
 The server never shares a node with the search index.
 With one node, one of the two pods stays `Pending` until a second node is there.
 The reindex job does not have this rule, so it can run on the node of the search index.
+An update makes no extra server pod.
+OpenMetadata is down until the new pod is ready.
 
 To turn it on in a leaf, do these steps in `apps/kustomization.yaml` of the leaf.
 

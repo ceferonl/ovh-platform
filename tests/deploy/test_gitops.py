@@ -527,7 +527,7 @@ def test_hub_on_dev_has_only_public_apps(tmp_path: Path, monkeypatch: pytest.Mon
     domain = f"dev.{DOMAIN_ROOT}"
 
     assert environment["HUB_DOMAIN"] == domain
-    assert active == {"dagster", "marimo", "streamlit", "api", "duckdb", "marquez", "zitadel", "portal"}
+    assert active == {"dagster", "marimo", "streamlit", "api", "duckdb", "marquez", "zitadel", "portal", "grafana"}
     assert unrouted_links(manifests_, active, domain) == set()
 
 
@@ -750,7 +750,11 @@ def test_padc_layer_api_reads_only_dagster() -> None:
     release = built_release("dev")["spec"]
     assert "api" not in release["values"]
     patches = [p for r in release["postRenderers"] for p in r["kustomize"]["patches"]]
-    assert {p["target"]["name"] for p in patches} == {"srdp-traefik", "srdp-dagster-user-deployments-hr"}
+    assert {p["target"]["name"] for p in patches} == {
+        "srdp-traefik",
+        "srdp-dagster-user-deployments-hr",
+        "monitoring-(prometheus|loki|alloy|grafana)",
+    }
 
 
 DNS_CLASS = "srdp-traefik"
@@ -1020,7 +1024,7 @@ def test_integration_store_reads_own_okms(leaf: str) -> None:
 
 @pytest.mark.parametrize("leaf", INTEGRATION_LEAVES)
 def test_network_secret_lands_in_flux_system(leaf: str) -> None:
-    """ExternalSecret integration-network targets flux-system with both CIDR keys and the ports of its leaf."""
+    """ExternalSecret integration-network targets flux-system with the CIDRs, ports and addresses of its leaf."""
     secret = next(
         d
         for d in manifests(ovhcloud(f"{leaf}/config"))
@@ -1033,7 +1037,14 @@ def test_network_secret_lands_in_flux_system(leaf: str) -> None:
         ("DATA_SUBNET_CIDR", "integration/network", "data-subnet-cidr"),
         ("INTEGRATION_SUBNET_CIDR", "integration/network", "integration-subnet-cidr"),
         ("POSTGRES_PORT", "integration/network", "postgres-port"),
-    } | ({("KAFKA_PORT", "integration/network", "kafka-port")} if leaf == "integration-dev" else set())
+    } | (
+        {
+            ("KAFKA_PORT", "integration/network", "kafka-port"),
+            ("OPS_LB_IP", "integration/network", "ops-lb-ip"),
+        }
+        if leaf == "integration-dev"
+        else set()
+    )
 
 
 DB_PAIRS = {
