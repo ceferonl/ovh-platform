@@ -166,6 +166,13 @@ def test_skip_setting_is_off_by_default():
     assert AccessCheckSettings().skip_foreign_group_check is False
 
 
+def test_empty_skip_setting_is_rejected(monkeypatch):
+    """An empty variable is an error and does not fall back to the default."""
+    monkeypatch.setenv("GOLD_EVENTS_SKIP_FOREIGN_GROUP_CHECK", "")
+    with pytest.raises(ValidationError, match="skip_foreign_group_check"):
+        AccessCheckSettings()
+
+
 @pytest.mark.parametrize(("publish_problem", "exits"), [(None, False), ("published", True)])
 def test_skip_covers_only_the_group_check(monkeypatch, caplog, publish_problem, exits):
     """The setting replaces the group check by one SKIP line, and another failing check still gives exit 1."""

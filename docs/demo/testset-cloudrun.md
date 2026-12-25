@@ -102,7 +102,7 @@ De live run op Azure staat in #523 en die op Scaleway in #541.
 |---|---|---|---|
 | CDC tot gold | `test_step_6_cdc`, `test_cdc_chain_present` | `just testset <domein> integratie` | ja |
 | ODS | `test_ods_matches_gold` | `just testset <domein> integratie` | ja |
-| Kafka-toegang | `test_kafka_access_rules`, gelijk aan `just check-kafka-access` | `just testset <domein> integratie` | Ja, op Azure en Scaleway. Op OVHcloud zonder de groepscontrole (#552). |
+| Kafka-toegang | `test_kafka_access_rules`, gelijk aan `just check-kafka-access` | `just testset <domein> integratie` | Ja, op Azure en Scaleway. Op OVHcloud vanaf een release met #552, en dan zonder de groepscontrole. |
 | UC3 door Camel | `test_uc3_delivery_lineage` | `just testset <domein> integratie` | ja |
 | SOAP | geen pytest-test | `just soap-send valid` met Compose, `just azure-testset integratie` op Azure, `just scaleway-testset integratie` op Scaleway | Ja, via het recept van de omgeving. Dat start een Job met de soap-stub en controleert of er een nieuw bericht op `srdp.hr.contract.changed` staat. |
 | Gateway | `test_gateway_serves_oeapi_v2` | `just testset <domein> integratie` | ja |
@@ -139,7 +139,9 @@ De [meting op #552](https://github.com/ceferonl/polder/issues/552#issuecomment-8
 De meting draaide de Job los.
 `just testset <domein> integratie` als geheel heeft niet op OVHcloud gedraaid.
 
-De beheerde Kafka krijgt alleen ACL's op topics, en leesrecht op een topic was bij een [eerdere meting](../research/2026-12-23-managed-kafka-ovhcloud.md) genoeg voor elke consumer group.
+De beheerde Kafka krijgt alleen ACL's op topics.
+Bij een [eerdere meting](../research/2026-12-23-managed-kafka-ovhcloud.md) was de ACL `readwrite` op een topic genoeg voor de consumer groups van elke client.
+Op 25 december 2026 las `subscriber`, met alleen `read`, een bericht met een vreemde consumer group.
 Op OVHcloud kan dus elke client met leesrecht op een topic elke consumer group gebruiken.
 Daarom is de Job op OVHcloud ingesteld om alleen `foreign_group_is_denied` over te slaan.
 De ConfigMap `kafka-access-check` in `deploy/gitops/srdp/ovhcloud/` zet daarvoor de variabele `GOLD_EVENTS_SKIP_FOREIGN_GROUP_CHECK` aan.

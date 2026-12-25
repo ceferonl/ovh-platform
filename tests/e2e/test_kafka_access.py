@@ -342,4 +342,4 @@ def test_access_rules_show_a_skipped_check(monkeypatch: pytest.MonkeyPatch, caps
     monkeypatch.setattr(testset, "run_access_check_job", lambda *_args: f"PASS a\n{line}\n")
     capture = SimpleNamespace(disabled=nullcontext)
     testset.test_kafka_access_rules(FakeKubectl(), TargetSettings(target="kubernetes"), FakeClock(), capture)
-    assert f"NOT RUN: {line}" in capsys.readouterr().err
+    assert f"\nNOT RUN: {line}\n" in capsys.readouterr().err

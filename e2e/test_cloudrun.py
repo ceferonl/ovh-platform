@@ -124,7 +124,7 @@ def test_kafka_access_rules(
         log = run_access_check_job(command_runner("kubectl"), target_settings.namespace, clock)
         with capsys.disabled():
             for line in skipped_checks(log):
-                sys.stderr.write(f"NOT RUN: {line}\n")
+                sys.stderr.write(f"\nNOT RUN: {line}\n")
         return
     runner(["exec", EVENT_LISTENER_CONTAINER, "python", "-m", "srdp.events.access_check"], None)
 
