@@ -120,7 +120,7 @@ Deze stappen wissen de Zitadel-database met alle gebruikers, apps en sleutels.
 De Beelink-stack laadt `docker-compose.integration.yml` en `docker-compose.hr-integration.yml` na de platform-overlay en de HR-overlay.
 De eerste bevat naast Gravitee ook `srdp-kafka-connect`, en de tweede bevat `srdp-hr-source-cdc-init`.
 Debezium in `srdp-kafka-connect` leest de wijzigingen van `srdp-hr-source` en publiceert ze op `srdp-kafka`.
-De job `hr_chain_job` laadt de topics elke tien minuten in `bronze.hr_cdc_<tabel>` en leidt `silver.hr_cdc_<tabel>` af.
+De job `chain_job` laadt de topics elke tien minuten in `bronze.hr_cdc_<tabel>` en leidt `silver.hr_cdc_<tabel>` af.
 Dezelfde job bouwt daarna Silver, de koppelingen, de quarantaine, Gold, de ODS en Platinum uit die tabellen.
 Er is geen aparte CDC-job meer.
 Het ontwerp staat in `docs/specs/2026-12-22-issue-102-debezium-cdc-design.md`.
@@ -135,7 +135,7 @@ Het ontwerp staat in `docs/specs/2026-12-22-issue-102-debezium-cdc-design.md`.
 
    De eenmalige diensten `srdp-kafka-init` en `srdp-hr-source-cdc-init` tonen `exited` met code 0.
 2. Voeg medewerker `999001` toe, wijzig hem en verwijder hem met `just beelink-run hr-seed cdc-demo`.
-3. Start de job `hr_chain_job` in Dagster, of wacht op de volgende tick van `hr_chain_schedule`.
+3. Start de job `chain_job` in Dagster, of wacht op de volgende tick van `chain_schedule`.
 4. Toon de drie events in `bronze.hr_cdc_employee` met `_cdc_op` `c`, `u` en `d`.
    Toon de medewerker in `silver.hr_cdc_employee` met `is_deleted = true`.
 
@@ -146,13 +146,13 @@ Medewerker `100050` heeft één actief contract en komt in geen ander seed-comma
 1. Wijzig de achternaam met `just beelink-run hr-seed cdc-update`.
    Het commando zet de achternaam op `Verbeek` en laat `mutatiedatum` staan.
 2. Wacht 60 seconden, zodat Debezium de wijziging in de CDC-topics zet.
-   Start dan de job `hr_chain_job`, of wacht op de volgende tick van `hr_chain_schedule`.
+   Start dan de job `chain_job`, of wacht op de volgende tick van `chain_schedule`.
 3. Controleer dat `bronze.hr_cdc_employee` een rij met `_cdc_op` `u` voor medewerker `100050` heeft.
    Controleer dat Gold en `GET /persons/{id}` de achternaam `Verbeek` tonen.
    Ontbreekt de `u`-rij, wacht dan 30 seconden en start de job opnieuw.
 4. Verwijder de medewerker met `just beelink-run hr-seed cdc-delete`.
    Het commando laat contract `100050-1` in de bron staan.
-5. Wacht weer 60 seconden en start de job `hr_chain_job`.
+5. Wacht weer 60 seconden en start de job `chain_job`.
 6. Controleer dat `bronze.hr_cdc_employee` een rij met `_cdc_op` `d` voor medewerker `100050` heeft.
    Controleer dat Gold geen actuele rij voor de medewerker heeft.
    Controleer dat `GET /persons/{id}` een 404 geeft met `application/problem+json`.
@@ -463,7 +463,7 @@ Het target `uc3-camel` was `up` zonder fout.
 ## Pad A: Kafka-events
 
 De platform-overlay bevat `srdp-kafka`, `srdp-kafka-init` en `srdp-gold-event-listener`.
-De sensor `hr_gold_event_sensor` publiceert goudevents op `srdp.gold.materialized`.
+De sensor `gold_event_sensor` publiceert goudevents op `srdp.gold.materialized`.
 De demo staat in `docs/demo/kafka-events.md`.
 
 1. Controleer dat `srdp-kafka` gezond is.
@@ -575,6 +575,16 @@ Een maintainer of een agent kan een vastgelopen lease wissen.
 Controleer eerst dat de sessie van de houder niet meer draait.
 Verwijder daarna `$XDG_RUNTIME_DIR/srdp-stack/lease.json`.
 
+### Terug naar de oude namen
+
+Een uitrol van een commit van vóór de namen zonder `hr_` brengt `hr_chain_schedule` terug.
+Die schedule staat nog uit als je hem vóór de uitrol van de nieuwe namen uitzette.
+Dagster bewaart die stand.
+
+1. Zet je worktree op de oude commit.
+2. Rol de commit uit met `just beelink-up`.
+3. Zet de schedule weer aan met `just beelink-run uc3-schedule on`.
+
 ### Het demoscript
 
 Het demoscript doorloopt stap 0 tot en met 5 tegen de live stack.
@@ -589,7 +599,7 @@ just beelink-run platform-demo
 ```
 
 Elke run begint met `seed reset` en wist dus de demodata.
-Het script pauzeert alleen `hr_chain_schedule` tijdens de run.
+Het script pauzeert alleen `chain_schedule` tijdens de run.
 Draai `just platform-demo` niet rechtstreeks op de Beelink, want dat omzeilt de lease.
 Het script heeft het secretbestand `~/.config/platform/zitadel-service-accounts.secrets` nodig (#64).
 `just beelink-zitadel` maakt dit bestand aan.

@@ -957,12 +957,12 @@ The recipe does these steps.
 If the recipe stops after step 1, Kafka can be on and cost money.
 Repair the error and run the recipe again, or run `just padd-kafka-down dev`.
 
-Before you run the recipe again, make sure that no run of `hr_chain_job` is active.
+Before you run the recipe again, make sure that no run of `chain_job` is active.
 After an earlier run of the recipe, `hr` can read the source through CDC.
 The seed command `cdc-reset` clears the stored offsets, and an active run in CDC mode writes its old offsets back.
 
-1. Stop the schedule `hr_chain_schedule` in Dagster.
-2. Wait until `hr_chain_job` has no active run.
+1. Stop the schedule `chain_schedule` in Dagster.
+2. Wait until `chain_job` has no active run.
 3. Run `just padd-kafka-up dev --yes`.
 4. Start the schedule again.
 
@@ -1977,7 +1977,7 @@ Follow these steps in order.
 5. Run the command `oidc-kind` of `src/srdp/setup/local_secrets.py` again, as step D of section 7 shows.
    This adds the redirect URIs of the apps `api`, `dagster`, `duckdb`, `marimo`, `marquez` and `streamlit`, which login needs.
 6. Run `just prod-hr-chain`.
-   The recipe starts the job `hr_chain_job` and waits for its result.
+   The recipe starts the job `chain_job` and waits for its result.
    The recipe logs the launched run and each status change at INFO.
 7. Run `just prod-oeapi-check`.
    The recipe prints the status code of the OEAPI for three calls.
@@ -1998,6 +1998,23 @@ It writes the service accounts to `~/.config/platform/zitadel-service-accounts-k
 
 An image cannot set both `platform: true` and `project: true`.
 The chart fails the render when it does.
+
+### Upgrade to the new Dagster names
+
+Follow these steps once, when a cluster upgrades to the first release with the job `chain_job`.
+Older releases have the schedule `hr_chain_schedule`, and the oldest releases have `hhs_hr_chain_schedule`.
+The sensor names of an older release have the same prefix, `hr_` or `hhs_hr_`.
+These steps matter because a new run-status sensor starts at the latest event, and `chain_schedule` does not see a run of the old job.
+
+1. Turn off the old schedule in the Dagster UI.
+2. Wait until no run is active.
+3. Wait until the event sensor `hr_gold_event_sensor` has a tick after the end of the last run.
+   Skip this step if the cluster does not have this sensor.
+4. Wait until the lineage sensor `hr_openlineage_sensor` has a tick after the end of the last run.
+5. Upgrade the cluster to the new release.
+6. Check in the Dagster UI that `chain_schedule` runs.
+7. Set each sensor that somebody stopped or started by hand again.
+   Dagster gives every renamed schedule and sensor its default status.
 
 ### Make a release
 
