@@ -12,14 +12,11 @@ import dagster as dg
 from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetNode
 from pydantic import BaseModel, ValidationError
 
-from srdp.lineage.openlineage_bridge import dataset_identity
+from srdp.lineage.openlineage_bridge import JOB_NAMESPACE, dataset_identity
 from srdp.lineage.sensor import LineageSettings
-from srdp.ods.assets import ODS_IO_MANAGER_KEY
 
 logger = logging.getLogger(__name__)
 
-# Must equal the namespaces in srdp.lineage.openlineage_bridge.
-JOB_NAMESPACE = "srdp"
 LIST_LIMIT = 1000
 REQUEST_TIMEOUT_SECONDS = 30
 ERROR_BODY_PREVIEW_CHARS = 200
@@ -45,23 +42,6 @@ class _MarquezItem(BaseModel):
 class _ListBody(BaseModel):
     jobs: list[_MarquezItem] | None = None
     datasets: list[_MarquezItem] | None = None
-
-
-def ods_asset_keys(assets: Iterable[dg.AssetsDefinition]) -> set[dg.AssetKey]:
-    """Select the assets that write to the ODS, which is not a DuckLake table.
-
-    Args:
-        assets: The asset definitions of the code location.
-
-    Returns:
-        The keys of the assets with the ODS IO manager key.
-    """
-    return {
-        key
-        for definition in assets
-        for key in definition.keys
-        if definition.get_io_manager_key_for_asset_key(key) == ODS_IO_MANAGER_KEY
-    }
 
 
 def expected_names(nodes: Iterable[BaseAssetNode], namespace: str) -> tuple[set[str], set[tuple[str, str]]]:
