@@ -87,9 +87,7 @@ resource "ovh_cloud_project_user_s3_policy" "owner" {
         "s3:ListMultipartUploadParts",
         "s3:ListBucketMultipartUploads",
         "s3:AbortMultipartUpload",
-        "s3:GetObjectVersion",
         "s3:ListBucketVersions",
-        "s3:DeleteObjectVersion",
       ]
       Resource = local.resources
     }]

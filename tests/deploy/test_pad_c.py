@@ -209,6 +209,13 @@ def test_env_lake_prefix_matches_leaf(env: str) -> None:
 
 
 @pytest.mark.parametrize("env", ENVS)
+def test_chart_reads_lake_bucket(env: str) -> None:
+    """The chart gets the bucket with one S3 key per service."""
+    block = hcl_block(env, "main.tf", 'module "secrets"')
+    assert re.search(r"ducklake_bucket\s*=\s*module\.storage_per_service\.bucket\b", block)
+
+
+@pytest.mark.parametrize("env", ENVS)
 def test_env_service_secrets_need_only_storage(env: str) -> None:
     """The service secrets come from the storage module alone and are sensitive."""
     block = hcl_block(env, "outputs.tf", 'output "lake_service_secrets"')
@@ -542,6 +549,7 @@ def test_padc_access_keeps_other_keys(sandbox: Sandbox) -> None:
     for key in (*ACCESS_KEYS, *PLAN_S3_KEYS):
         assert len(key_lines(secrets, key)) == 1, key
     assert stat.S_IMODE(secrets.stat().st_mode) == 0o600
+    assert not list(sandbox.cfg.glob("*.bak"))
     (plan,) = {line.removeprefix("-out=") for line in sandbox.log if line.endswith(".tfplan")}
     assert not Path(plan).parent.exists()
 

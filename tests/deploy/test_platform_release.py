@@ -116,7 +116,7 @@ def test_workflow_runs_only_on_release_tags() -> None:
 
 
 def test_workflow_builds_the_project_images() -> None:
-    """The build matrix holds the ten project images and their Dockerfiles exist."""
+    """The build matrix holds the eleven project images and their Dockerfiles exist."""
     matrix = workflow()["jobs"]["build"]["strategy"]["matrix"]["include"]
     assert {(m["name"], m["dockerfile"]) for m in matrix} == {
         ("hr", "projects/hr/Dockerfile"),
@@ -129,6 +129,7 @@ def test_workflow_builds_the_project_images() -> None:
         ("soap-stub", "integration/soap-stub/Dockerfile"),
         ("uc3-sftp-receiver", "deploy/docker/uc3-sftp-receiver/Dockerfile"),
         ("gravitee-setup", "deploy/docker/gravitee-setup.Dockerfile"),
+        ("platform-hub", "services/hub/Dockerfile"),
     }
     assert all((REPO_ROOT / m["dockerfile"]).is_file() for m in matrix)
     contexts = {m["name"]: m["context"] for m in matrix}

@@ -118,6 +118,27 @@ def test_destroy_cleans_before_tofu_destroy() -> None:
     assert text.index("spike-ducklake-run clean") < text.index("tofu destroy")
 
 
+def test_destroy_keeps_postgres_password(tmp_path: Path) -> None:
+    """Destroy removes the S3 lines and both key lines, keeps the password and leaves no copy of the file."""
+    write_secrets(tmp_path, "ovhcloud-dev.secrets", TF_VAR_service_name="dev", OVH_APPLY_CLIENT_ID="a")
+    with (tmp_path / ".config" / "platform" / "ovhcloud-dev.secrets").open("a") as dev:
+        dev.write("OVH_APPLY_CLIENT_SECRET=b\n")
+    write_secrets(tmp_path, "ovhcloud.secrets", TF_VAR_service_name="demo")
+    # Without a bucket line the recipe skips the clean run, which needs Docker.
+    keys = {key: "x" for key in SPIKE_KEYS if key != "DUCKLAKE_S3_SPIKE_S3_BUCKET"}
+    write_secrets(tmp_path, "ducklake-s3-spike.secrets", **keys)
+    stub_bin = tmp_path / "stub-bin"
+    stub_bin.mkdir()
+    (stub_bin / "tofu").write_text("#!/bin/sh\nexit 0\n")
+    (stub_bin / "tofu").chmod(0o755)
+    env = {**os.environ, "HOME": str(tmp_path), "PATH": f"{stub_bin}:{os.environ['PATH']}"}
+    result = run_just("spike-ducklake-destroy", env=env)
+    assert result.returncode == 0, result.stderr
+    cfg = tmp_path / ".config" / "platform"
+    assert (cfg / "ducklake-s3-spike.secrets").read_text() == "DUCKLAKE_S3_SPIKE_PG_PASSWORD=x\n"
+    assert not list(cfg.glob("*.bak"))
+
+
 def test_spike_runs_parts_in_order() -> None:
     """The spike recipe runs the five parts in order and not multipart-check or clean."""
     text = shown("spike-ducklake")
