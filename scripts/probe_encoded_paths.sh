@@ -37,17 +37,24 @@ root_url() {
 results="$(mktemp -d "${TMPDIR:-/tmp}/probe-encoded.XXXXXX")"
 trap 'rm -rf "$results"' EXIT
 
-# Each request writes its status to its own file, so eight requests can run at the same time.
-for host in "$@"; do
-	number=0
-	# shellcheck disable=SC2046 # The paths hold no spaces, so the words are the paths.
-	for path in "${paths[@]}" $(rule_paths "$host"); do
-		printf '%s %s\n' "$results/$host.$number" "$(root_url "$host")$path"
-		number=$((number + 1))
+# Write the status of the URL in the second argument to the file in the first argument.
+# shellcheck disable=SC2016 # The inner shell expands $1 and $2.
+request='curl -sk -o /dev/null -w "%{http_code}" --path-as-is --connect-timeout 5 --max-time 10 "$2" > "$1" || true'
+
+# Print one line per request: the result file and the URL.
+requests() {
+	for host in "$@"; do
+		number=0
+		# shellcheck disable=SC2046 # The paths hold no spaces, so the words are the paths.
+		for path in "${paths[@]}" $(rule_paths "$host"); do
+			printf '%s %s\n' "$results/$host.$number" "$(root_url "$host")$path"
+			number=$((number + 1))
+		done
 	done
-	# shellcheck disable=SC2016 # The inner shell expands $1 and $2.
-done | xargs -P 8 -n 2 sh -c \
-	'curl -sk -o /dev/null -w "%{http_code}" --path-as-is --connect-timeout 5 --max-time 10 "$2" > "$1" || true' probe
+}
+
+# Each request has its own result file, so eight requests can run at the same time.
+requests "$@" | xargs -P 8 -n 2 sh -c "$request" probe
 
 printf '| Host |'
 printf " \`%s\` |" "${paths[@]}"
