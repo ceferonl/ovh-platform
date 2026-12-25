@@ -2137,6 +2137,10 @@ Nobody has tested this procedure live.
 If dev must keep running, do not use this runbook as it is.
 Extend it first with section 6.3 of the [design](specs/2026-12-24-issue-356-live-namen-en-hostnamen-design.md).
 
+Open this page at the commit of the pull request of #358, and keep that copy open until the end.
+Before the pull request exists, use the last commit of its branch.
+A checkout of the old `main` does not have this section, and a revert removes it from `main`.
+
 ### Before you start
 
 1. Run `dig +short NS platform.cefero.nl`.
@@ -2156,7 +2160,20 @@ Extend it first with section 6.3 of the [design](specs/2026-12-24-issue-356-live
 7. Use a checkout of `main` from before the merge.
    Do steps 1 to 4 of [Close break-glass](11-operator-mesh.md#close-break-glass), which add `probe` to the mesh.
    Keep `probe` until the end of [Check dev](#check-dev).
-8. Measure the old dev, so that you can compare it with the new dev.
+8. Check the age of the mesh keys of the dev router and the Atlantis VM.
+   Each key is valid for 2160 hours, which is 90 days, and both VMs log in again with their key.
+   The date of each file shows when the recipe made the key.
+
+   ```bash
+   ls -l ~/.config/platform/ovhcloud-padc-router-dev.key ~/.config/platform/ovhcloud-padc-atlantis-nonprod.key
+   ```
+
+   If a key expires before the end of the rebuild, make a new one.
+    - For the router, do steps 2 to 6 of [Make a new router key](11-operator-mesh.md#make-a-new-router-key) for dev.
+    - For Atlantis, do the steps of [Make a new Atlantis mesh key](11-operator-mesh.md#make-a-new-atlantis-mesh-key) for `nonprod`.
+9. Film the running old dev for the demo video of [#387](https://github.com/ceferonl/polder/issues/387).
+   You cannot film it after the destroy.
+10. Measure the old dev, so that you can compare it with the new dev.
     - Call `/persons` with a valid token, and write down the status code.
     - Write down the number of rows of each table after two runs of `chain_schedule`.
     - Run `just padc-mesh-probe dev`, and write down the result.
@@ -2238,8 +2255,16 @@ Do not open the pull request before the destroy of dev is complete.
 
 8. Run `just padc-hub-apply`.
    The mesh join waits at most 120 seconds.
-   If it fails because DNS or the certificate is not ready, do steps 6 to 8 again.
-   The new plan then holds only the addresses that are left.
+   If it fails, check the DNS record of the login server.
+
+   ```bash
+   dig +short mesh.platform.cefero.nl
+   ```
+
+   Repeat the command until it shows the address in the output `mesh_public_ip` of `hub/`.
+   Then do steps 6 to 8 again.
+   The new plan holds only the addresses that are left.
+   If the join fails again while the DNS is correct, the certificate can be the cause.
 9. Run `just padc-dns-key-check`.
    It must exit with code 0.
 10. Check that the new names resolve.
@@ -2346,35 +2371,39 @@ The steps below do the same work in another order.
 
 ### Check dev
 
-Do steps 1 to 7 before you close break-glass.
+Do steps 1 to 8 before you close break-glass.
 Compare the results with the measurements of the old dev.
 
-1. Run the Entra check with the project ID of the new Zitadel.
+1. Join your own laptop to the mesh with the steps of [Join the laptops again](#join-the-laptops-again).
+   Steps 5 and 10 need the mesh, and the old login server no longer exists.
+2. Run the Entra check with the project ID of the new Zitadel.
 
    ```bash
    SRDP_PROJECT_ID="$(kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
      get configmap srdp-oeapi -o jsonpath='{.data.project-id}')" just entra-check dev
    ```
 
-2. Call `https://api.dev.platform.cefero.nl/persons`.
+3. Call `https://api.dev.platform.cefero.nl/persons`.
    It must answer 401 without a token and 200 with a valid token.
-3. Check that `gateway.dev.platform.cefero.nl` and `portal.dev.platform.cefero.nl` have a valid certificate.
+4. Check that `gateway.dev.platform.cefero.nl` and `portal.dev.platform.cefero.nl` have a valid certificate.
    If not, follow [the steps for the default certificate](#if-the-certificate-is-traefik-default-cert).
-4. Do the steps of [Check each target](#check-each-target).
+5. Do the steps of [Check each target](#check-each-target).
+   With a separate `tailscaled`, add `--socks5 localhost:<port>` to each `curl` command.
    Check that Prometheus gets new metrics of `integration-dev` through remote write.
-5. Wait for two runs of `chain_schedule`, and compare the number of rows of each table.
-6. Run `just padc-check-openmetadata dev`.
-7. Open a test pull request that changes a `.tf` file in `envs/dev`.
+6. Wait for two runs of `chain_schedule`, and compare the number of rows of each table.
+7. Run `just padc-check-openmetadata dev`.
+8. Open a test pull request that changes a `.tf` file in `envs/dev`.
    Check that Atlantis posts a plan, and close the pull request without an apply.
-8. Do steps 5 to 12 of [Close break-glass](11-operator-mesh.md#close-break-glass).
+9. Do steps 5 to 12 of [Close break-glass](11-operator-mesh.md#close-break-glass).
    They run `just padc-mesh-probe dev` before and after the change.
-9. [Close break-glass of the integration cluster](11-operator-mesh.md#close-break-glass-of-the-integration-cluster).
-10. [Remove `probe` from the mesh](11-operator-mesh.md#remove-probe-from-the-mesh).
+10. [Close break-glass of the integration cluster](11-operator-mesh.md#close-break-glass-of-the-integration-cluster).
+11. [Remove `probe` from the mesh](11-operator-mesh.md#remove-probe-from-the-mesh).
     This hub apply also gives Atlantis the empty `TF_VAR_break_glass_cidr`.
 
 ### Join the laptops again
 
-Do these steps for each operator.
+Do these steps for each other operator.
+You joined your own laptop in step 1 of [Check dev](#check-dev).
 
 1. Make a new key with steps 2 to 4 of [Join the mesh](11-operator-mesh.md#join-the-mesh).
    The user still exists in Headscale.
@@ -2408,6 +2437,14 @@ After the hub apply, do these steps in this order.
 1. If any part of dev exists with the new names, do [Remove dev with the old names](#remove-dev-with-the-old-names) again.
    Use the checkout with the new names for it.
    Flux applies the revert directly, so dev must be gone before the revert.
+   Break-glass is open until step 9 of [Check dev](#check-dev) for the data cluster, and until step 10 for the integration cluster.
+   The access plan of an open cluster is empty, and [Apply a saved access plan](11-operator-mesh.md#apply-a-saved-access-plan) stops at an empty plan.
+   Therefore, change the steps of [Remove dev with the old names](#remove-dev-with-the-old-names) in this way.
+    - Skip step 1 if the data cluster is already open or does not exist.
+    - Skip steps 2 and 3 if the integration cluster is already open or does not exist.
+    - Skip steps 4 and 5 if you skipped steps 1 to 3. Step 12 still does them.
+    - In step 6, skip the recipe of a cluster that does not exist.
+    - Skip step 7, because a half-built dev can have no metadata to check.
 2. Revert the pull request of #358 on `main`, and use a checkout of that `main`.
 3. Restore the old value of `TF_VAR_mesh_login_server`.
 4. Run `sudo tailscale logout` on the Atlantis VM.
@@ -2423,7 +2460,7 @@ After the hub apply, do these steps in this order.
 11. Run `just padc-atlantis-probe nonprod`.
 12. Build dev with the steps of [Build dev with the new names](#build-dev-with-the-new-names).
     The recipes then use the old names.
-13. Join the laptops again with the old login server.
+13. Do the steps of [Join the laptops again](#join-the-laptops-again) for each laptop, also your own, with the old login server.
 
 ### Clean up
 

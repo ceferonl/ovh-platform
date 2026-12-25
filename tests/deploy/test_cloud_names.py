@@ -9,7 +9,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ROOTS = ["deploy/opentofu", "deploy/gitops"]
 OLD_DOMAIN = "demo-platform.eu"
-OLD_HOSTNAMES = re.compile(r"\.hhs\.|demo-platform\.eu")
+OLD_HOSTNAMES = re.compile(r"\.hhs\b|demo-platform\.eu")
 HISTORY = ("docs/specs/", "docs/research/", "docs/adr/")
 # These files name the decision about the old test domain, or the way back to it.
 ALLOWED = {"docs/06-deployment.md", "docs/reference/keuzes-nu-en-later.md", "DEMO-CHANGES.md"}
