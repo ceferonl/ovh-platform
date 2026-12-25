@@ -1,0 +1,62 @@
+# Every pod in monitoring starts without egress. node-exporter needs none.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-egress
+  namespace: monitoring
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+---
+# Cilium does not match a node address with the ipBlock of a NetworkPolicy, only with an entity.
+# An empty OPS_LB_IP gives the invalid CIDR /32, so the API server rejects the policy instead of opening a range.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: monitoring-agent
+  namespace: monitoring
+spec:
+  endpointSelector:
+    matchLabels:
+      app: monitoring-agent
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+    # Service discovery. Cilium checks the port behind the Service kubernetes, which OVHcloud sets.
+    - toEntities:
+        - kube-apiserver
+    # The kubelet of the own node and of the other nodes.
+    - toEntities:
+        - host
+        - remote-node
+      toPorts:
+        - ports:
+            - port: "10250"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: monitoring
+            app: node-exporter
+      toPorts:
+        - ports:
+            - port: "9100"
+              protocol: TCP
+    # The workloads of the integration cluster, each with its own metrics port.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: integration
+    # The ops load balancer, for remote write.
+    - toCIDR:
+        - ${OPS_LB_IP}/32
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
