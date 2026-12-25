@@ -570,6 +570,8 @@ Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own s
 - It gives a warning and posts no comment when the pull request is still not mergeable after 15 minutes.
 - It then posts `atlantis plan` for dev and stage, `atlantis-prod plan` for prod, or both, as `github-actions[bot]`.
 - A change under `lakehouse/modules/` plans both servers.
+- Atlantis plans only the environments that `atlantis-nonprod.yaml` and `atlantis-prod.yaml` list.
+- `atlantis-nonprod.yaml` lists only dev, because stage does not exist yet (#134).
 - A change of `envs/<env>/DESTROY` plans the server of that environment.
 - A change in the hub or in the docs posts no comment.
 - The authz script on the hub lets `github-actions[bot]` run only `plan`.
@@ -591,6 +593,45 @@ Today only the maintainer and the Apps have write access.
 
 The workflow is live only after its merge to `main`, because `workflow_run` uses the workflow file of the default branch.
 The authz change is live after a hub apply.
+
+### Add an environment to Atlantis
+
+Stage is not in `atlantis-nonprod.yaml`, so a change of a module gives a plan for dev only (#544).
+Do these steps after `just padc-access stage` and `just padc-bootstrap stage`.
+They were not tested live, because stage does not exist yet.
+
+1. Make sure that `~/.config/platform/` holds `ovhcloud-stage.secrets` and `ovhcloud-stage-backend.hcl`.
+2. Add the key `stage` with `service_name` and `okms_id` to `TF_VAR_environments` in `~/.config/platform/ovhcloud-hub.secrets`.
+3. Make sure that no open pull request changes a `.tf` file, because the hub apply restarts Atlantis.
+4. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, and check that the plan creates `terraform_data.atlantis_env["nonprod/stage"]`.
+5. Run `just padc-hub-apply`.
+6. Add this project to `deploy/opentofu/ovhcloud/lakehouse/atlantis-nonprod.yaml` in a pull request.
+
+   ```yaml
+   - dir: deploy/opentofu/ovhcloud/lakehouse/envs/stage
+     workflow: stage
+     autoplan:
+       enabled: false
+       when_modified: ["*.tf", "../../modules/**/*.tf", "DESTROY"]
+   ```
+
+7. Add stage to `test_nonprod_projects_dev_only` in `tests/deploy/test_atlantis_repo_config.py`, and give the test a new name.
+8. Merge the pull request.
+
+The server already knows the workflow `stage`, so the hub code needs no change.
+Atlantis reads `atlantis-nonprod.yaml` from the branch of the pull request.
+Merge `main` into a branch that is older than a change of this file.
+
+Do not do step 6 before step 5.
+A listed environment without files on the VM gives a red check with this message:
+
+```text
+padc-run: environment stage is not set up on this Atlantis server. See "Add an environment to Atlantis" in docs/06-deployment.md.
+```
+
+The pull request shows only the fixed messages of `padc-run`.
+The output of `padc-tofu` and OpenTofu stays hidden, because it can hold output of the code of the pull request.
+A change of `padc-run` or `padc-tofu` is live on the VM only after `just padc-hub-apply`.
 
 ### Remove an environment
 

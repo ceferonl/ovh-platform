@@ -20,11 +20,10 @@ def load_projects(name: str) -> list[dict[str, object]]:
     return yaml.safe_load((PAD_C / name).read_text())["projects"]
 
 
-def test_nonprod_projects_dev_and_stage() -> None:
-    """The nonprod file lists dev and stage, each with its own workflow."""
+def test_nonprod_projects_dev_only() -> None:
+    """The nonprod file lists dev only, because the hub has no files for stage yet (#544)."""
     projects = load_projects("atlantis-nonprod.yaml")
-    assert {p["dir"] for p in projects} == {f"{ENVS_DIR}/dev", f"{ENVS_DIR}/stage"}
-    assert all(p["workflow"] == str(p["dir"]).rsplit("/", 1)[-1] for p in projects)
+    assert [(p["dir"], p["workflow"]) for p in projects] == [(f"{ENVS_DIR}/dev", "dev")]
 
 
 def test_prod_projects_prod_only() -> None:

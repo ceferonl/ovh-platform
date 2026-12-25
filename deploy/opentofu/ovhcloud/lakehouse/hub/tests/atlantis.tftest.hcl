@@ -665,24 +665,24 @@ run "atlantis_workflows_per_server" {
       for k, s in local.atlantis_servers : [
         for w in values(yamldecode(local.atlantis_repos_config[k]).workflows) : [
           for stage in [w.plan, w.apply] : [
-            for st in stage.steps : st.run.output == "hide" if can(st.run.command) && strcontains(st.run.command, "padc-run")
+            for st in stage.steps : st.run.output == "show" if can(st.run.command) && strcontains(st.run.command, "padc-run")
           ]
         ]
       ]
     ]))
-    error_message = "Every padc-run step must hide its output."
+    error_message = "Every padc-run step must show the fixed messages of padc-run."
   }
 
   assert {
     condition = alltrue(flatten([
       for k, s in local.atlantis_servers : [
         for e in s.envs : [
-          strcontains(yamldecode(local.atlantis_repos_config[k]).workflows[e].plan.steps[0].run.command, "padc-run ${e} plan"),
-          strcontains(yamldecode(local.atlantis_repos_config[k]).workflows[e].apply.steps[0].run.command, "padc-run ${e} apply"),
+          yamldecode(local.atlantis_repos_config[k]).workflows[e].plan.steps[0].run.command == "/usr/local/bin/padc-run ${e} plan",
+          yamldecode(local.atlantis_repos_config[k]).workflows[e].apply.steps[0].run.command == "/usr/local/bin/padc-run ${e} apply",
         ]
       ]
     ]))
-    error_message = "Each workflow must call padc-run with its own environment."
+    error_message = "Each workflow must call padc-run with its own environment, and nothing may change its exit code."
   }
 
   assert {

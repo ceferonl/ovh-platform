@@ -15,6 +15,7 @@ workflows:
   # Overrides the built-in default workflow, so a project without workflow cannot plan.
   # Each workflow defines import and state_rm as well: Atlantis fills a missing stage
   # with built-in tofu steps, and those would run as atlantis in the checkout.
+  # The output of padc-run is shown, because it holds only fixed messages of padc-run.
   default:
     plan:
       steps:
@@ -33,13 +34,13 @@ workflows:
       steps:
         - run:
             command: ${jsonencode("${paths.padc_run} ${env} plan")}
-            output: hide
+            output: show
         - run: ${jsonencode("cat padc-summary.txt")}
     apply:
       steps:
         - run:
             command: ${jsonencode("${paths.padc_run} ${env} apply")}
-            output: hide
+            output: show
         - run: ${jsonencode("echo \"apply of ${env} finished\"")}
 %{ for stage in ["import", "state_rm"] ~}
     ${stage}:
