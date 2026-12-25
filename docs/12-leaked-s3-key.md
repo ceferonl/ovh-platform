@@ -80,6 +80,7 @@ Active Dagster runs of `hr` or `cbs-example` fail when you replace the user of t
 2. Compare the output with the leaked `key-id`.
    If they are the same, leave the file in place.
    If they differ, the file belongs to an earlier leak, so move it to another name.
+   Later, follow [Measure the key of an earlier leak](#measure-the-key-of-an-earlier-leak) for that file.
 3. Run `just padc-s3-key-replace <env> <service>`.
 4. If the recipe warns that the key file exists, follow [The key file exists](#the-key-file-exists).
 5. Wait until the recipe prints a command with `just padc-s3-key-check`.
@@ -88,7 +89,7 @@ Active Dagster runs of `hr` or `cbs-example` fail when you replace the user of t
 
 The recipe does these steps.
 
-1. It runs `just padc-secrets <env>`, so a missing file or login stops it while the service still works.
+1. It runs `just padc-secrets <env>`, so a missing file or login stops it before it changes the S3 user.
 2. It saves the leaked key in `~/.config/platform/s3-old-key-<env>-<service>.json` with mode 600.
 3. It makes a plan that replaces only the user, the credential and the policy of the service.
 4. It checks the plan and applies it.
@@ -113,27 +114,35 @@ Do these steps if the apply did not start yet.
 1. Stop the recipe with Ctrl-C.
 2. Move the file to another name.
 3. Run the recipe again.
+4. After the measurement of the newly leaked key, follow [Measure the key of an earlier leak](#measure-the-key-of-an-earlier-leak).
 
 Do these steps if the apply already started.
 
 1. Let the recipe finish.
-2. Do not run the `just padc-s3-key-check` command that the recipe prints.
+2. Do not yet run the `just padc-s3-key-check` command that the recipe prints.
    **Caution:** that command tests the key of the earlier leak.
-   S3 refuses that key at once, also while the newly leaked key still works.
+   S3 can refuse that key while the newly leaked key still works.
 3. Make an empty file with mode 600.
    Run `install -m 600 /dev/null ~/.config/platform/s3-old-key-<env>-<service>-new.json`.
 4. Open this file in an editor.
 5. Write the leaked key as `{"key-id": "<key-id>", "secret": "<secret>"}`.
    Copy the secret exactly, because a wrong secret also gives a refusal.
-6. Follow [Measure the refusal](#measure-the-refusal), and use this file in each step.
-   Run `just padc-s3-key-check <env> ~/.config/platform/s3-old-key-<env>-<service>-new.json`.
-7. Delete the new file after the refusal.
-   Run `rm ~/.config/platform/s3-old-key-<env>-<service>-new.json`.
-8. Delete the file of the earlier leak too.
-   Run `rm ~/.config/platform/s3-old-key-<env>-<service>.json`.
+6. Follow [Measure the refusal](#measure-the-refusal) for the new file.
+   Use the path `~/.config/platform/s3-old-key-<env>-<service>-new.json` in every command, also in the `rm` command.
+7. Follow [Measure the key of an earlier leak](#measure-the-key-of-an-earlier-leak).
 
 If you do not have the leaked secret, you cannot measure the refusal.
 Check then in the OVHcloud console that no user has the leaked `key-id`.
+
+### Measure the key of an earlier leak
+
+Nothing shows that the refusal of this key was measured.
+The key can still work, and the file can hold the only copy of it.
+
+1. Run `just padc-s3-key-check <env> <file>` with the absolute path of that file.
+2. Wait for the message `S3 refuses the old key`.
+3. If the recipe fails, follow steps 4 and 5 of [Measure the refusal](#measure-the-refusal) with this file.
+4. Delete this file only after the refusal.
 
 ### The recipe stops
 
@@ -167,7 +176,7 @@ Measure until S3 refuses the leaked key.
 2. Run `just padc-s3-key-check <env> ~/.config/platform/s3-old-key-<env>-<service>.json`.
    Use an absolute path, because a relative path starts at the root of the repository.
 3. Wait for the message `S3 refuses the old key`.
-   The recipe waits at most 30 minutes.
+   The recipe takes 5 to 35 minutes.
 4. If the recipe fails, look in the OVHcloud console for a user with the leaked `key-id`.
    If that user exists, the leaked key stays valid, so delete that user in the console.
    **Caution:** the new user of the service can have the same description.
@@ -180,7 +189,8 @@ Do not skip step 6.
 With this file in place, the recipe does not save the key of a next leak.
 
 Only HTTP 403 with the code `SignatureDoesNotMatch` counts as a refusal.
-The recipe needs three refusals in a row.
+The recipe needs refusals for 300 seconds without a break.
+In [a live run](07-troubleshooting.md#new-s3-keys-fail-with-signaturedoesnotmatch), valid keys also gave this answer for about two minutes.
 A wrong secret in the file gives the same answer.
 Do not edit the file that the recipe wrote.
 
