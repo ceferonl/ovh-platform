@@ -10,6 +10,7 @@ http:
       service: "grafana"
       rule: 'Host(`{{ env "SRDP_DOMAIN" }}`) && PathPrefix(`/grafana`)'
       middlewares:
+        - "no-encoded-slash"
         - "zitadel-errors"
         - "zitadel-auth"
   services:

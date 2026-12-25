@@ -289,6 +289,15 @@ def test_azure_tofu_sees_ovh_credentials(stubs: Stubs, recipe: str) -> None:
     assert set(env_lines) == {f"tofu-env OVH_CLIENT_ID={DNS_SETTINGS['OVH_CLIENT_ID']}"}
 
 
+def test_azure_up_applies_crds_first(stubs: Stubs) -> None:
+    """The CRDs come from the packaged chart that helm installs, and are applied before the release."""
+    lines = run_ok(stubs, "azure-up")
+    show = first_index(lines, "helm show crds ")
+    apply = first_index(lines, "kubectl apply --server-side --force-conflicts -f -")
+    assert lines[show].removeprefix("helm show crds ") == helm_srdp_argv(stubs)[3]
+    assert max(show, apply) < first_index(lines, "helm upgrade --install srdp ")
+
+
 def test_azure_up_prepares_namespace_first(stubs: Stubs) -> None:
     """Namespace srdp and Secret srdp-oauth2-proxy exist before the ExternalSecrets are applied."""
     lines = run_ok(stubs, "azure-up")

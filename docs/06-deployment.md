@@ -277,6 +277,22 @@ This quota leaves room for a rollout and three Dagster runs with a memory limit 
 
 ## 7) Deploy with Helm (staged rollout)
 
+The `prod-*` recipes that upgrade the release `srdp` first apply the CRDs of the subcharts.
+Helm never updates a CRD that exists, and the middleware `no-encoded-slash` needs a field of the new Traefik CRD.
+
+Name the Let's Encrypt resolver in `global.certResolver`.
+If your `values-prod.yaml` has older Traefik keys, rename them before you deploy:
+
+| Old key | New key |
+|:---|:---|
+| `traefik.certResolver` | `global.certResolver` |
+| `traefik.service.type` | `traefik.service.spec.type` |
+| `traefik.service.loadBalancerSourceRanges` | `traefik.service.spec.loadBalancerSourceRanges` |
+| `traefik.ports.web.redirections` | `traefik.ports.web.http.redirections` |
+
+A release from before this change ignores `global.certResolver`.
+Deploy such an older release with the old values file, or it loses its Let's Encrypt certificates.
+
 ### A. Bring up Traefik only (to get the LB IP)
 
 ```bash
@@ -1024,6 +1040,9 @@ A call passes these steps.
 4. It calls NodePort 30445 of the integration nodes with mutual TLS (mTLS).
 5. The edge proxy `gateway-edge` sends the call to Gravitee over HTTP, inside the integration cluster.
 
+Both proxies refuse encoded characters in the path with `400 Bad Request` ([CVE-2025-66490](04-architecture.md#traefik)).
+The public Traefik refuses `%2F` with the middleware `no-encoded-slash` and the other six on its entrypoints, and `gateway-edge` refuses all seven on its entrypoints.
+
 | Host | Open |
 |:---|:---|
 | `gateway.dev.hhs.demo-platform.eu` | The gateway of Gravitee |
@@ -1405,7 +1424,7 @@ These steps are not tested on dev.
 
    ```bash
    kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
-     delete secrets kafka-cdc-reader kafka-publisher kafka-lineage --ignore-not-found
+     delete secrets kafka-cdc-reader kafka-publisher kafka-lineage kafka-subscriber --ignore-not-found
    kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
      rollout restart deployment/srdp-dagster-user-deployments-hr
    ```
@@ -1504,6 +1523,8 @@ The files are in `deploy/gitops/srdp/`.
 The HelmChart `srdp` reads the chart from `oci://ghcr.io/ceferonl/charts` and checks its cosign signature.
 The HelmRelease `srdp` installs that HelmChart.
 The leaf `deploy/gitops/clusters/ovhcloud/<env>/apps` sets the chart version, the domain and the prefix.
+Flux replaces the CRDs of the chart on each upgrade, because the HelmRelease sets `upgrade.crds: CreateReplace`.
+A values patch of a leaf uses `global.certResolver` for the ACME resolver.
 Two external-dns releases create the DNS records, one for the ingress and one for Traefik.
 Each release has its own `txtOwnerId`.
 Each DNS record gets a TXT record with the owner, such as `extdns-a.<domain>`.
@@ -2088,7 +2109,7 @@ The code for monitoring on dev is ready ([#378](https://github.com/ceferonl/pold
 No cluster runs it yet.
 No leaf lists the component, and no Flux Kustomization applies the folder of `integration-dev`.
 The rollout waits for the live steps of [#388](https://github.com/ceferonl/polder/issues/388) on dev.
-Dev pins chart `0.1.0-rc.11`, which has the monitoring, and no leaf turns it on.
+Dev pins chart `0.1.0-rc.12`, which has the monitoring, and no leaf turns it on.
 The integration layer of [#105](https://github.com/ceferonl/polder/issues/105) is verified on `integration-dev`.
 Only offline tests cover this section.
 
@@ -2363,7 +2384,7 @@ You can run the recipe again.
 
 After three failed logins, OpenMetadata blocks the admin account for ten minutes.
 The recipe keeps trying, and the block ends by itself.
-Dev pins chart `0.1.0-rc.11`, whose image reads `OPENMETADATA_SENSOR_AUTOSTART` and starts the sensor stopped.
+Dev pins chart `0.1.0-rc.12`, whose image reads `OPENMETADATA_SENSOR_AUTOSTART` and starts the sensor stopped.
 The image of chart `0.1.0-rc.7` ignores that setting, so its sensor can cause this block before the setup.
 
 The upgrade from chart `0.1.0-rc.5` renames the code location and therefore the sensor.
@@ -2650,10 +2671,12 @@ A custom `cbs-example` item in `values-prod.yaml` therefore has no effect.
 Keep `cbs-example` as the first item.
 Pad C adds its own layer, `values-padc.yaml`, for its environments.
 The files are part of the chart package.
-Pull the chart of the release to get the files that match it, then add them with `-f`:
+Pull the chart of the release to get the files that match it, then add them with `-f`.
+Apply the CRDs before the upgrade, because Helm never updates a CRD that exists:
 
 ```bash
 helm pull oci://ghcr.io/ceferonl/charts/srdp-chart --version <version> --untar
+helm show crds srdp-chart | kubectl apply --server-side --force-conflicts -f -
 helm upgrade --install srdp oci://ghcr.io/ceferonl/charts/srdp-chart \
   --version <version> --namespace srdp \
   -f srdp-chart/values-platform.yaml -f srdp-chart/values-hr.yaml

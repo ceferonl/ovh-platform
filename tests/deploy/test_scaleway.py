@@ -234,7 +234,7 @@ def test_scaleway_files_have_no_hhs_name() -> None:
 def test_leaf_traefik_is_a_load_balancer(leaf_build: list[dict]) -> None:
     """The HelmRelease asks for a load balancer with the IP and zone from cluster-vars and the published service."""
     traefik = leaf_release(leaf_build)["spec"]["values"]["traefik"]
-    assert traefik["service"]["type"] == "LoadBalancer"
+    assert traefik["service"]["spec"]["type"] == "LoadBalancer"
     assert traefik["service"]["annotations"][LB_IP_ANNOTATION] == "${LB_IP_ID}"
     assert traefik["service"]["annotations"][LB_ZONE_ANNOTATION] == "${LB_ZONE}"
     assert traefik["providers"]["kubernetesIngress"]["publishedService"]["enabled"] is True

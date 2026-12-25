@@ -15,6 +15,8 @@ from tests.deploy.hub_env import hub_active, serves
 from tests.deploy.test_chart import (
     CHART_DIR,
     CLASS_ANNOTATION,
+    MIDDLEWARES,
+    NO_SLASH,
     PADC_FILES,
     PADC_SCALARS,
     containers,
@@ -67,6 +69,19 @@ def manifests(path: Path) -> list[dict]:
     for file in sorted([*path.rglob("*.yaml"), *path.rglob("*.yml")]):
         documents.extend(d for d in yaml.safe_load_all(file.read_text()) if isinstance(d, dict))
     return documents
+
+
+def test_public_ingresses_refuse_encoded_slash() -> None:
+    """A GitOps Ingress outside the private class refuses %2F first."""
+    ingresses = [d for d in manifests(GITOPS) if d.get("kind") == "Ingress"]
+    assert ingresses, "no Ingress found under deploy/gitops"
+    open_ingresses = [
+        ingress["metadata"]["name"]
+        for ingress in ingresses
+        if ingress["spec"].get("ingressClassName") != PRIVATE_CLASS
+        and ingress["metadata"].get("annotations", {}).get(MIDDLEWARES, "").split(",")[0] != NO_SLASH
+    ]
+    assert not open_ingresses, open_ingresses
 
 
 def test_eso_pin_is_at_least_2_3() -> None:
@@ -275,7 +290,12 @@ NO_PADC_SECRETS = {"srdp-garage", "srdp-backup-s3-writer"} | SHARED_S3_SECRETS
 # The dev component of the monitoring holds the ExternalSecrets of these, not srdp/ovhcloud.
 DEV_MONITORING_SECRETS = {"srdp-postgres-monitoring", "srdp-monitoring-write"}
 EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"} | {f"srdp-ducklake-s3-{name}" for name in LAKE_SERVICES}
-KAFKA_SECRETS = {"kafka-cdc-reader": "cdc-reader", "kafka-publisher": "publisher", "kafka-lineage": "lineage"}
+KAFKA_SECRETS = {
+    "kafka-cdc-reader": "cdc-reader",
+    "kafka-publisher": "publisher",
+    "kafka-lineage": "lineage",
+    "kafka-subscriber": "subscriber",
+}
 DOMAIN_ROOT = "hhs.demo-platform.eu"
 
 
@@ -383,6 +403,14 @@ def render_release(release: dict, tmp_path: Path) -> list[dict]:
 def render_leaf(env: str, tmp_path: Path) -> list[dict]:
     """Render the chart with the values of a leaf."""
     return render_release(built_release(env), tmp_path)
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_no_service_reads_kafka_subscriber(env: str, tmp_path: Path) -> None:
+    """The release names the Secret of the publisher, and never the one of the access check."""
+    text = json.dumps(render_leaf(env, tmp_path))
+    assert "kafka-publisher" in text
+    assert "kafka-subscriber" not in text
 
 
 @pytest.mark.parametrize("env", PADC_ENVS)
@@ -1458,7 +1486,10 @@ def render_private_traefik(tmp_path: Path, release: dict | None = None) -> list[
         set_path(values, ref["targetPath"], FAKE_CHART_VALUES[ref["valuesKey"]])
     values_file = tmp_path / "private-traefik-values.yaml"
     values_file.write_text(json.dumps(merge_values(values, release["spec"]["values"])))
-    chart = CHART_DIR / "charts/traefik-37.4.0.tgz"
+    (dependency,) = [
+        d for d in yaml.safe_load((CHART_DIR / "Chart.yaml").read_text())["dependencies"] if d["name"] == "traefik"
+    ]
+    chart = CHART_DIR / f"charts/traefik-{dependency['version']}.tgz"
     release_name = release["spec"].get("releaseName", release["metadata"]["name"])
     namespace = release["spec"].get("targetNamespace", release["metadata"]["namespace"])
     args = [
@@ -1503,6 +1534,13 @@ def test_private_traefik_ingress_class(tmp_path: Path) -> None:
     assert f"--providers.kubernetescrd.ingressClass={PRIVATE_CLASS}" in container["args"]
 
 
+def test_private_traefik_redirects_to_https(tmp_path: Path) -> None:
+    """The entrypoint web of the private Traefik redirects permanently to websecure."""
+    args = private_traefik_container(tmp_path)["args"]
+    prefix = "--entryPoints.web.http.redirections.entryPoint."
+    assert {f"{prefix}to=:443", f"{prefix}scheme=https", f"{prefix}permanent=true"} <= set(args)
+
+
 def test_private_traefik_private_lb(tmp_path: Path) -> None:
     """The rendered Service is a private load balancer on the fixed IP, open to the pad C subnet only."""
     service = find(render_private_traefik(tmp_path), "Service", "srdp-traefik-private")
@@ -1515,8 +1553,7 @@ def test_private_traefik_private_lb(tmp_path: Path) -> None:
         ("Secret", PRIVATE_VALUES_NAME, "ops-lb-ip"),
         ("Secret", PRIVATE_VALUES_NAME, "subnet-cidr"),
     }
-    assert "loadBalancerIP" not in spec["values"]["service"].get("spec", {})
-    assert "loadBalancerSourceRanges" not in spec["values"]["service"]
+    assert not {"loadBalancerIP", "loadBalancerSourceRanges"} & set(spec["values"]["service"]["spec"])
 
 
 def test_private_traefik_acme_volume(tmp_path: Path) -> None:
@@ -1532,11 +1569,6 @@ def test_private_traefik_acme_volume(tmp_path: Path) -> None:
     deployment = find(manifests_, "Deployment", "srdp-traefik-private")
     assert deployment["spec"]["strategy"]["rollingUpdate"] == {"maxUnavailable": 1, "maxSurge": 0}
     assert [m for m in manifests_ if m["kind"] == "PersistentVolumeClaim"]
-
-
-def test_private_base_has_no_websecure() -> None:
-    """The shared base sets no ports.websecure, because the dev patch adds and so overwrites that key."""
-    assert "websecure" not in private_release()["spec"]["values"]["ports"]
 
 
 def test_private_traefik_after_srdp() -> None:
@@ -1708,6 +1740,36 @@ def test_dev_private_traefik_nodeport(tmp_path: Path) -> None:
     assert ports["websecure"]["nodePort"] == OPS_NODE_PORT
 
 
+@pytest.mark.parametrize("release", [private_release, dev_private_release], ids=["shared", "dev"])
+def test_private_traefik_refuses_encoded(release: Callable[[], dict], tmp_path: Path) -> None:
+    """The private Traefik has no Marquez, so its entrypoints refuse all seven encoded characters."""
+    (container,) = private_pod_spec(render_private_traefik(tmp_path, release()))["containers"]
+    assert_refuses_all_encoded(container["args"])
+
+
+def assert_refuses_all_encoded(args: list[str]) -> None:
+    """Assert that the entrypoints web and websecure refuse all seven encoded characters."""
+    for entrypoint in ("web", "websecure"):
+        prefix = f"--entryPoints.{entrypoint}.http.encodedCharacters."
+        options = [a for a in args if a.startswith(prefix)]
+        assert len(options) == 7
+        assert all(option.endswith("=false") for option in options)
+
+
+def test_dev_private_websecure_keeps_filter() -> None:
+    """The dev patch adds the NodePort to websecure and keeps the filter of the shared base."""
+    websecure = dev_private_release()["spec"]["values"]["ports"]["websecure"]
+    assert websecure["nodePort"] == OPS_NODE_PORT
+    options = websecure["http"]["encodedCharacters"]
+    assert len(options) == 7
+    assert not any(options.values())
+
+
+def test_release_upgrades_crds() -> None:
+    """Flux skips CRDs on an upgrade by default, and the new Middleware field needs them."""
+    assert srdp_release()["spec"]["upgrade"]["crds"] == "CreateReplace"
+
+
 def test_dev_private_traefik_network_policy(tmp_path: Path) -> None:
     """In dev one NetworkPolicy lets only the demo range reach the Traefik pods on websecure."""
     manifests_ = render_private_traefik(tmp_path, dev_private_release())
@@ -1772,7 +1834,7 @@ def test_dev_leaf_apps_with_ops() -> None:
     docs = built_documents(GITOPS / "clusters/ovhcloud/dev/apps")
     release = find(docs, "HelmRelease", "srdp-traefik-private")
     assert "ops-lb-source-cidr" in {r["valuesKey"] for r in release["spec"]["valuesFrom"]}
-    assert release["spec"]["values"]["service"]["type"] == "NodePort"
+    assert release["spec"]["values"]["service"]["spec"]["type"] == "NodePort"
     ingress = find(docs, "Ingress", "dagster-ops-ingress")
     assert ingress["spec"]["ingressClassName"] == "srdp-traefik-private"
     assert {rule["host"] for rule in ingress["spec"]["rules"]} == {f"dagster.ops.dev.{DOMAIN_ROOT}"}

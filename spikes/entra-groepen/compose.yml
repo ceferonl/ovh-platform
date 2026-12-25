@@ -83,11 +83,18 @@ services:
 
   traefik:
     <<: *hardened
-    image: traefik:v3.6.2@sha256:aaf0f6185419a50c74651448c1a5bf4606bd2d2ddb7b8749eed505d55bf8b8ea
+    image: traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
     user: "65532:65532"
     command:
       - --entrypoints.websecure.address=:8443
       - --entrypoints.websecure.http.tls=true
+      - --entrypoints.websecure.http.encodedCharacters.allowEncodedSlash=false
+      - --entrypoints.websecure.http.encodedCharacters.allowEncodedBackSlash=false
+      - --entrypoints.websecure.http.encodedCharacters.allowEncodedNullCharacter=false
+      - --entrypoints.websecure.http.encodedCharacters.allowEncodedSemicolon=false
+      - --entrypoints.websecure.http.encodedCharacters.allowEncodedPercent=false
+      - --entrypoints.websecure.http.encodedCharacters.allowEncodedQuestionMark=false
+      - --entrypoints.websecure.http.encodedCharacters.allowEncodedHash=false
       - --providers.file.filename=/etc/traefik/routes.yml
       - --log.level=WARN
     ports: ["127.0.0.1:8443:8443", "[::1]:8443:8443"]

@@ -180,7 +180,7 @@ def run_access_check_job(kubectl: Runner, namespace: str, clock: Clock) -> str:
     except StackError as err:
         msg = (
             f"cannot read Secret {SECRET_NAME} in namespace {namespace}, "
-            f"run the recipe `<cloud>-integration-up` of this environment: {err}"
+            f"run the recipe `<cloud>-integration-up`, or `padd-kafka-up` on OVHcloud: {err}"
         )
         raise StackError(msg) from err
     workload = KUBERNETES_WORKLOADS[DAGSTER_CONTAINER]

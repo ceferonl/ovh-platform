@@ -68,6 +68,7 @@ GIT = """case "$1" in
   rev-parse) echo "${STUB_HEAD:-abc123}";;
 esac"""
 CURL = """echo "curl $*" >> "$STUB_LOG"
+case " $* " in *" --config - "*) cat > /dev/null;; esac
 case "$*" in
   *api.ipify.org*) printf 192.0.2.10;;
   *https://api.scaleway.com/*) printf '{"total_count": 0}\\n200';;

@@ -3,9 +3,10 @@ locals {
   name = "platform-dev"
   padd = data.terraform_remote_state.padd.outputs
 
-  # Users of the integration cluster write to the integration domain, users of Dagster to the data domain.
+  # Users of the integration cluster write to the integration domain, users of the data cluster to the data domain.
+  # The user subscriber is only for the access check of the test set.
   integration_users = toset(["cdc-connect", "uc3", "camel-soap", "verify"])
-  data_users        = toset(["cdc-reader", "publisher", "lineage"])
+  data_users        = toset(["cdc-reader", "publisher", "lineage", "subscriber"])
   users             = setunion(local.integration_users, local.data_users)
 
   # Retention in hours; -1 keeps the messages for ever.
@@ -28,6 +29,7 @@ locals {
     { user = "cdc-connect", topic = "hr-cdc.public.*", permission = "readwrite" },
     { user = "cdc-reader", topic = "hr-cdc.public.*", permission = "read" },
     { user = "publisher", topic = "srdp.gold.materialized", permission = "write" },
+    { user = "subscriber", topic = "srdp.gold.materialized", permission = "read" },
     { user = "uc3", topic = "srdp.gold.materialized", permission = "read" },
     { user = "uc3", topic = "srdp.uc3.dlt", permission = "readwrite" },
     { user = "uc3", topic = "srdp.uc3.delivered", permission = "write" },

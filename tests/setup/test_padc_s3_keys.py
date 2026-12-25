@@ -234,7 +234,9 @@ def test_expected_outcome(probe: Probe, outcome: Outcome) -> None:
         (None, Outcome.ALLOWED),
         (S3Error(403, "AccessDenied"), Outcome.DENIED),
         (S3Error(403, "SignatureDoesNotMatch"), Outcome.REFUSED),
-        (S3Error(403, "InvalidAccessKeyId"), Outcome.ERROR),
+        (S3Error(403, "InvalidAccessKeyId"), Outcome.REFUSED),
+        (S3Error(403, "RequestTimeTooSkewed"), Outcome.ERROR),
+        (S3Error(404, "InvalidAccessKeyId"), Outcome.ERROR),
         (S3Error(404, "NoSuchKey"), Outcome.ERROR),
         (S3Error(404, "AccessDenied"), Outcome.ERROR),
         (S3Error(503, "SlowDown"), Outcome.ERROR),
@@ -242,7 +244,7 @@ def test_expected_outcome(probe: Probe, outcome: Outcome) -> None:
     ],
 )
 def test_classify(error: Exception | None, outcome: Outcome) -> None:
-    """Only the two known answers with HTTP 403 count as denied and refused."""
+    """Only the known codes with HTTP 403 count as denied and refused."""
     assert classify(error) is outcome
 
 
@@ -252,6 +254,25 @@ def test_classify_error_without_response() -> None:
     error.response = None  # ty: ignore[missing-attribute]
 
     assert classify(error) is Outcome.ERROR
+
+
+@pytest.mark.parametrize(
+    ("code", "line"),
+    [
+        ("RequestTimeTooSkewed", "old key: S3Error with HTTP 403 and code RequestTimeTooSkewed"),
+        ("", "old key: S3Error with HTTP 403"),
+        ("0123456789abcdef", "old key: S3Error with HTTP 403"),
+        ("Key old-id-value", "old key: S3Error with HTTP 403"),
+    ],
+)
+def test_error_log_names_the_code(caplog: pytest.LogCaptureFixture, code: str, line: str) -> None:
+    """The log holds the status and the S3 code, but no error text and no code with another shape."""
+
+    def request() -> None:
+        raise S3Error(403, code, "text of the error")
+
+    assert outcome_of(request, "old key") is Outcome.ERROR
+    assert caplog.messages == [line]
 
 
 EXPECTED = {READ_MAIN: Outcome.ALLOWED, READ_SILVER: Outcome.DENIED}

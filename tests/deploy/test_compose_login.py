@@ -53,7 +53,8 @@ def test_platform_recipes_set_the_public_host() -> None:
 
 def test_middleware_sets_the_public_host_header() -> None:
     http = routing("login.yml")
-    (middleware,) = http["routers"]["zitadel-login-https"]["middlewares"]
+    refusal, middleware = http["routers"]["zitadel-login-https"]["middlewares"]
+    assert refusal == "no-encoded-slash"
     headers = http["middlewares"][middleware]["headers"]["customRequestHeaders"]
     assert headers == {"X-Zitadel-Public-Host": f'{{{{ env "{PUBLIC_HOST_VAR}" }}}}'}
 

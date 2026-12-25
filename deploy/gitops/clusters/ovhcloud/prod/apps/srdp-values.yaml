@@ -5,7 +5,7 @@ metadata:
   namespace: srdp
 spec:
   # TODO(#134): prod pins a stable release; there is none yet.
-  version: "0.1.0-rc.11"
+  version: "0.1.0-rc.12"
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease

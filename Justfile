@@ -173,8 +173,13 @@ local-admin-password:
 	@kubectl config use-context kind-srdp >/dev/null
 	@kubectl get secret srdp-zitadel --namespace {{namespace}} --output jsonpath='{.data.admin-password}' | base64 -d; echo
 
+# Apply the CRDs of the subcharts, because helm upgrade never changes a CRD that exists.
+_traefik-crds chart='deploy/kubernetes/srdp-chart':
+	helm show crds {{quote(chart)}} | kubectl apply --server-side --force-conflicts -f -
+
 # Deploy the full stack to local kind via Helm (extra args go to helm, e.g. -f srdp-chart/values-local-s3.yaml)
 local-deploy *args: kind-load-images chart-deps local-tls local-secrets
+	just _traefik-crds
 	cd deploy/kubernetes && helm upgrade --install srdp srdp-chart --namespace {{namespace}} --create-namespace -f srdp-chart/values.yaml -f srdp-chart/values-local.yaml {{registry_args}} {{local_domain_args}} {{args}}
 	@echo "Reading Traefik's assigned ClusterIP to wire it into oauth2-proxy's hostAliases..."
 	@TRAEFIK_IP=$(kubectl get svc srdp-traefik -n {{namespace}} -o jsonpath='{.spec.clusterIP}'); \
@@ -2474,9 +2479,8 @@ padc_hr_deployment := "srdp-dagster-user-deployments-hr"
 
 # The ExternalSecrets and Secrets of Kafka in namespace integration of the integration cluster, and in namespace srdp of the data cluster.
 padd_kafka_secrets := "kafka-cdc-connect kafka-uc3 kafka-camel-soap kafka-verify"
-padc_kafka_secrets := "kafka-cdc-reader kafka-publisher kafka-lineage"
-# The integration layer in the cluster also copies the certificate of the access check.
-cluster_kafka_secrets := padc_kafka_secrets + " kafka-subscriber"
+# The integration layer in one cluster has the same Secrets in the namespace of the release. Only the access check of the test set reads kafka-subscriber.
+padc_kafka_secrets := "kafka-cdc-reader kafka-publisher kafka-lineage kafka-subscriber"
 
 # Shell lines of the recipes that turn Kafka on or off or check the chain. Needs _padc_prelude first. Refuses every env but dev and finds both kubeconfigs.
 # ki and kd run kubectl in namespace integration of the integration cluster and in namespace srdp of the data cluster.
@@ -4926,20 +4930,23 @@ prod-traefik-only: chart-deps
 	cd deploy/kubernetes && \
 		if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi; \
 		export KUBECONFIG="{{kubeconfig}}"; \
+		just _traefik-crds && \
 		helm upgrade --install srdp srdp-chart --namespace {{namespace}} --create-namespace -f srdp-chart/values-prod.yaml {{registry_args}} {{prod_traefik_only_args}}
 
 # Deploy Traefik plus the auth stack only
-prod-auth-only:
+prod-auth-only: chart-deps
 	cd deploy/kubernetes && \
 		if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi; \
 		export KUBECONFIG="{{kubeconfig}}"; \
+		just _traefik-crds && \
 		helm upgrade srdp srdp-chart --namespace {{namespace}} --reset-values -f srdp-chart/values-prod.yaml {{registry_args}} {{prod_auth_only_args}}
 
 # Deploy the complete production stack
-prod-full:
+prod-full: chart-deps
 	cd deploy/kubernetes && \
 		if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi; \
 		export KUBECONFIG="{{kubeconfig}}"; \
+		just _traefik-crds && \
 		helm upgrade srdp srdp-chart --namespace {{namespace}} --reset-values -f srdp-chart/values-prod.yaml {{registry_args}}
 
 # Deploy the released chart with the platform and HR layers, the pinned project tags come from the package
@@ -4952,6 +4959,7 @@ prod-full-platform version:
 	tmp="$(mktemp -d)"
 	trap 'rm -rf "$tmp"' EXIT
 	helm pull oci://{{project_registry}}/charts/srdp-chart --version {{version}} --untar --untardir "$tmp"
+	just _traefik-crds "$tmp/srdp-chart"
 	helm upgrade srdp "$tmp/srdp-chart" --namespace {{namespace}} --reset-values -f srdp-chart/values-prod.yaml -f "$tmp/srdp-chart/values-platform.yaml" -f "$tmp/srdp-chart/values-hr.yaml" -f "$tmp/srdp-chart/values-ovhcloud-hr.yaml" {{registry_args}}
 
 # Set the demo project, roles and service accounts in Zitadel and the project ID ConfigMap on the OVHcloud cluster
@@ -5045,7 +5053,7 @@ prod-uninstall:
 # ─── Scaleway lakehouse testrun (#349) ────────────────────────────────────────
 
 # Platform release of the Scaleway testrun, the same version as deploy/gitops/srdp/base/helmchart.yaml.
-scaleway_platform_version := "0.1.0-rc.11"
+scaleway_platform_version := "0.1.0-rc.12"
 
 # Shell prelude of the Scaleway recipes: drop ambient credentials, read scaleway.secrets, set the paths, define the shared checks and state functions.
 _scaleway_prelude := '''
@@ -5491,7 +5499,7 @@ _cluster-integration-up kubeconfig overlay domain accounts version:
 	kubectl wait kafkauser --all --namespace "$ns" --for=condition=Ready --timeout=300s
 	kubectl apply -k deploy/kubernetes/integration-in-cluster
 	platform_secrets=()
-	for name in {{cluster_kafka_secrets}}; do platform_secrets+=("externalsecret/$name"); done
+	for name in {{padc_kafka_secrets}}; do platform_secrets+=("externalsecret/$name"); done
 	# A second run can find new certificates, and an ExternalSecret reads its source only once an hour.
 	kubectl annotate externalsecret --all --namespace integration --overwrite "force-sync=$(date +%s)"
 	kubectl annotate "${platform_secrets[@]}" --namespace {{namespace}} --overwrite "force-sync=$(date +%s)"
@@ -5573,9 +5581,9 @@ _cluster-integration-down kubeconfig:
 	volumes="$(kubectl get pv -o json --request-timeout=60s | jq -r '.items[] | select(.spec.claimRef.namespace | IN("integration", "kafka-profile")) | "persistentvolume/" + .metadata.name')" \
 		|| { echo "cannot read the volumes of the cluster, nothing was removed" >&2; exit 1; }
 	remove_namespace integration
-	if [ -n "$(known externalsecrets.external-secrets.io)" ]; then remove {{namespace}} externalsecrets.external-secrets.io {{cluster_kafka_secrets}}; fi
+	if [ -n "$(known externalsecrets.external-secrets.io)" ]; then remove {{namespace}} externalsecrets.external-secrets.io {{padc_kafka_secrets}}; fi
 	if [ -n "$(known secretstores.external-secrets.io)" ]; then remove {{namespace}} secretstores.external-secrets.io kafka-clients; fi
-	remove {{namespace}} secret {{cluster_kafka_secrets}}
+	remove {{namespace}} secret {{padc_kafka_secrets}}
 	remove {{namespace}} rolebinding integration-platform
 	remove {{namespace}} role integration-platform
 	remove {{namespace}} serviceaccount kafka-clients
@@ -5808,6 +5816,7 @@ azure-up: chart-deps
 	layer_args=()
 	for layer in {{azure_layers}}; do layer_args+=(-f "$chart_dir/srdp-chart/$layer"); done
 	annotation='traefik.service.annotations.service\.beta\.kubernetes\.io'
+	{{_self_just}} _traefik-crds "$chart_dir/srdp-chart-{{azure_platform_version}}.tgz"
 	helm upgrade --install srdp "$chart_dir/srdp-chart-{{azure_platform_version}}.tgz" --namespace {{namespace}} --timeout 15m "${layer_args[@]}" {{registry_args}} "${chart_args[@]}" \
 		--set-string "$annotation/azure-pip-name=$pip_name" \
 		--set-string "$annotation/azure-load-balancer-resource-group=$TF_VAR_resource_group_name"

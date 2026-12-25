@@ -8,9 +8,32 @@ icon: lucide/life-buoy
 ### Ingress returns 404 or invalid cert
 
 - Make sure the TLS secret `custom-ingress-cert` exists in the `srdp` namespace (`kubectl get secret custom-ingress-cert -n srdp`).
-- For production, Traefik uses Let's Encrypt via the ACME TLS challenge; verify the `certResolver` and ACME email are set in `values-prod.yaml`.
+- For production, Traefik uses Let's Encrypt via the ACME TLS challenge; verify that `global.certResolver` and the ACME email are set in `values-prod.yaml`.
 - Regenerate with `mkcert` if the hostnames or IP changed (local dev).
 - On a cluster other than kind, confirm that DNS (or your hosts file) points the hostnames to the Traefik IP. `*.srdp.localhost` needs no entries.
+
+### A request returns `400 Bad Request`
+
+- Possible cause: the path holds an encoded character that Traefik refuses (CVE-2025-66490).
+- Traefik refuses `%5C`, `%00`, `%3B`, `%25`, `%3F` and `%23` on every route.
+- Traefik refuses `%2F` on every route except the Marquez UI.
+- Fix: send the request without the encoded character in the path.
+  [Traefik](04-architecture.md#traefik) describes the filter.
+
+### Helm stops with `additional properties 'certResolver' not allowed`
+
+- Cause: your values file still sets `traefik.certResolver`.
+  The full error is:
+
+  ```text
+  Error: values don't meet the specifications of the schema(s) in the following chart(s):
+  traefik:
+  - at '': additional properties 'certResolver' not allowed
+  ```
+
+- Fix: move the value to `global.certResolver`.
+  Then deploy again.
+- [Deploy with Helm](06-deployment.md#7-deploy-with-helm-staged-rollout) lists the other renamed Traefik keys.
 
 ### `kind create cluster` fails with "port is already allocated"
 

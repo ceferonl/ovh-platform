@@ -1,0 +1,9 @@
+# Refuses %2F in the path. Every route of srdp-traefik uses it, except the Marquez UI.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: no-encoded-slash
+  namespace: {{ .Release.Namespace }}
+spec:
+  encodedCharacters:
+    allowEncodedSlash: false

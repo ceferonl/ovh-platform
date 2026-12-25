@@ -1,11 +1,13 @@
 """Check the public entry of the gateway and the portal of dev: the edge proxy and the public URLs."""
 
+import re
 from pathlib import Path
 
 import pytest
 import yaml
 from tests.deploy.test_chart import find, hub_environment
 from tests.deploy.test_gitops import (
+    assert_refuses_all_encoded,
     built_documents,
     kustomize_build,
     ovhcloud,
@@ -38,10 +40,15 @@ def render_edge(tmp_path: Path) -> list[dict]:
     return [d for d in yaml.safe_load_all(kustomize_build(tmp_path)) if d]
 
 
+def load_edge_file(text: str) -> dict:
+    """Parse the file of the edge as Traefik does, with d.test as the domain."""
+    # helm can fold a long line inside the template action.
+    return yaml.safe_load(re.sub(r'\{\{\s*env\s+"SRDP_DOMAIN"\s*\}\}', "d.test", text))
+
+
 def edge_config() -> dict:
     """Return the dynamic configuration of the edge, with d.test as the domain."""
-    content = edge_values()["providers"]["file"]["content"]
-    return yaml.safe_load(content.replace('{{ env "SRDP_DOMAIN" }}', "d.test"))
+    return load_edge_file(yaml.safe_dump(edge_values()["providers"]["file"]["content"]))
 
 
 def test_edge_routes() -> None:
@@ -89,7 +96,7 @@ def test_edge_runs_on_every_node() -> None:
     """A DaemonSet serves the fixed NodePort on each node and keeps the client address."""
     values = edge_values()
     assert values["deployment"]["kind"] == "DaemonSet"
-    assert values["service"] == {"type": "NodePort", "spec": {"externalTrafficPolicy": "Local"}}
+    assert values["service"] == {"spec": {"type": "NodePort", "externalTrafficPolicy": "Local"}}
     assert values["ports"]["websecure"]["nodePort"] == 30445
     assert values["ports"]["web"]["expose"]["default"] is False
 
@@ -111,7 +118,12 @@ def test_edge_render(tmp_path: Path) -> None:
     docs = render_edge(tmp_path)
     (daemonset,) = [d for d in docs if d["kind"] in ("DaemonSet", "Deployment")]
     assert daemonset["kind"] == "DaemonSet"
+    assert daemonset["metadata"]["name"] == "gateway-edge-traefik"
     (service,) = [d for d in docs if d["kind"] == "Service"]
+    assert (service["spec"]["type"], service["spec"]["externalTrafficPolicy"]) == ("NodePort", "Local")
+    assert not [d for d in docs if d["apiVersion"].startswith("traefik.io/")]
+    (config,) = [d for d in docs if d["kind"] == "ConfigMap"]
+    assert load_edge_file(config["data"]["config.yml"]) == edge_config()
     assert [p["nodePort"] for p in service["spec"]["ports"]] == [30445]
     assert not [d for d in docs if d["kind"] in ("ClusterRole", "ClusterRoleBinding")]
     pod = daemonset["spec"]["template"]["spec"]
@@ -120,6 +132,13 @@ def test_edge_render(tmp_path: Path) -> None:
     assert not [s for s in sources if "serviceAccountToken" in s]
     mounts = [m["mountPath"] for c in pod["containers"] for m in c["volumeMounts"]]
     assert not [m for m in mounts if "serviceaccount" in m]
+
+
+def test_edge_refuses_encoded(tmp_path: Path) -> None:
+    """The edge has no Marquez, so its entrypoints refuse all seven encoded characters."""
+    (daemonset,) = [d for d in render_edge(tmp_path) if d["kind"] == "DaemonSet"]
+    (container,) = daemonset["spec"]["template"]["spec"]["containers"]
+    assert_refuses_all_encoded(container["args"])
 
 
 def test_edge_network_policies() -> None:
@@ -224,9 +243,31 @@ def test_gateway_entry_routes(tmp_path: Path) -> None:
     assert route["spec"]["tls"] == {"certResolver": "le"}
     backend = {"name": "integration-gateway", "port": 443, "scheme": "https", "serversTransport": "integration-gateway"}
     assert [(r["match"], r["middlewares"], r["services"]) for r in route["spec"]["routes"]] == [
-        ("Host(`gateway.dev.hhs.demo-platform.eu`)", [{"name": "gateway-rate-limit"}], [backend]),
-        ("Host(`portal.dev.hhs.demo-platform.eu`)", [{"name": "portal-rate-limit"}], [backend]),
+        (
+            "Host(`gateway.dev.hhs.demo-platform.eu`)",
+            [{"name": "no-encoded-slash"}, {"name": "gateway-rate-limit"}],
+            [backend],
+        ),
+        (
+            "Host(`portal.dev.hhs.demo-platform.eu`)",
+            [{"name": "no-encoded-slash"}, {"name": "portal-rate-limit"}],
+            [backend],
+        ),
     ]
+
+
+def test_dev_routes_refuse_encoded_slash(tmp_path: Path) -> None:
+    """Every IngressRoute of dev refuses %2F first, also a route from extraObjects."""
+    docs = render_flux("dev", tmp_path, NODES)
+    routes = [
+        (d["metadata"]["name"], r["match"], r.get("middlewares", [None])[0])
+        for d in docs
+        if d["kind"] == "IngressRoute"
+        for r in d["spec"]["routes"]
+    ]
+    assert "integration-gateway" in {name for name, _, _ in routes}
+    assert not [route for route in routes if route[2] != {"name": "no-encoded-slash"}]
+    assert find(docs, "Middleware", "no-encoded-slash")["metadata"]["namespace"] == "srdp"
 
 
 def test_gateway_entry_verifies_the_edge(tmp_path: Path) -> None:

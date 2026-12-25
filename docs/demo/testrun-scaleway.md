@@ -196,7 +196,7 @@ Het recept doet deze stappen.
 9. Het maakt de Secrets van UC3 en SOAP in de namespace `integration`.
 10. Het installeert Gravitee.
 11. Het publiceert de brontabellen voor Debezium met `seed cdc-publication`.
-12. Het installeert de `integration-chart` met platformversie `0.1.0-rc.11`.
+12. Het installeert de `integration-chart` met platformversie `0.1.0-rc.12`.
 13. Het wacht tot de connector van Debezium draait.
 14. Het wist de oude CDC-tabellen in het lakehouse en herstart `hr`.
 
@@ -243,8 +243,8 @@ Het recept leest het domein uit de state en het project-ID uit de ConfigMap `srd
 Het zet de ACL van de Kubernetes-API eerst op het huidige publieke IP.
 Tot aan de volgende kop geldt alles alleen voor het profiel `integratie`.
 Dit profiel vraagt in `scaleway_platform_version` een release met #516, want de toegangscontrole van Kafka draait met het image van `hr` uit die release.
-De huidige waarde `0.1.0-rc.11` heeft de controle met mTLS nog niet.
-Met die versie wordt de testset rood bij `test_kafka_access_rules` en stopt ze daar.
+De huidige waarde `0.1.0-rc.12` heeft de controle met mTLS.
+Met een oudere release wordt de testset rood bij `test_kafka_access_rules` en stopt ze daar.
 De gateway heeft op Scaleway geen publieke route (#444).
 Het recept opent daarom een port-forward op poort 18082 van de eigen machine.
 Zorg dat die poort vrij is.
@@ -348,7 +348,7 @@ Deze afkortingen staan in de tabel.
 | Camel SOAP naar Kafka | Bootstrap Scaleway. mTLS met Secret `kafka-camel-soap`. Cluster-CA, en een clientcertificaat van Strimzi. | Zelfde verschil als bij Kafka Connect. |
 | UC3 naar Kafka | Bootstrap Scaleway. mTLS met Secret `kafka-uc3`. Cluster-CA, en een clientcertificaat van Strimzi. | Zelfde verschil als bij Kafka Connect. |
 | Controle van het SOAP-bericht naar Kafka | Bootstrap Scaleway. mTLS met Secret `kafka-verify`. Cluster-CA, en een clientcertificaat van Strimzi. | Zelfde verschil als bij Kafka Connect. |
-| Toegangscontrole van Kafka | Bootstrap Scaleway. mTLS met Secret `kafka-subscriber`. Cluster-CA, en een clientcertificaat van Strimzi. Alleen in de Job van de testset. | Op OVHcloud draait de controle niet. |
+| Toegangscontrole van Kafka | Bootstrap Scaleway. mTLS met Secret `kafka-subscriber`. Cluster-CA, en een clientcertificaat van Strimzi. Alleen in de Job van de testset. | Zelfde verschil als bij Kafka Connect. Op OVHcloud heeft de controle nog niet gedraaid (#552). |
 | UC3 naar de gateway | `http://gravitee-apim-gateway:82/v2/oeapi`. Token van Zitadel met de client uit het bestand met serviceaccounts. De gateway gebruikt HTTP, en UC3 controleert het token-endpoint met ISRG Root X1 uit de chart. | De client komt uit het bestand met serviceaccounts in plaats van OKMS. |
 | UC3 naar Postgres | Postgres-host, database `uc3`. Rol `uc3` met het wachtwoord uit het Secret `srdp-uc3`. `verify-full` met de Database-CA. | Het wachtwoord ontstaat in het cluster, en de CA komt uit Secret Manager in plaats van OKMS. |
 | Gold naar de ODS | Postgres-host, database `ods`. Rol `ods_writer` met het wachtwoord uit het Secret `srdp-ods-pg-writer`. `verify-full` met de Database-CA. | Het wachtwoord ontstaat in het cluster, en de CA komt uit Secret Manager in plaats van OKMS. |
