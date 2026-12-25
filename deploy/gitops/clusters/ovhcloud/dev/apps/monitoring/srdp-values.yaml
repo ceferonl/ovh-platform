@@ -16,7 +16,7 @@ spec:
       alloy:
         resources:
           limits:
-            memory: 192Mi
+            memory: 256Mi
       grafana:
         resources:
           limits:
