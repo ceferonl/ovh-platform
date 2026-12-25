@@ -397,9 +397,9 @@ Break-glass gives one address direct access to the Kubernetes API, without the m
 Use it only when the mesh does not work.
 Close it after each use in every environment, also in dev.
 
-These steps cover the data cluster only.
-The integration cluster of path D (`integration/envs/<env>`) reads the same variable.
-It keeps its address until its own apply ([#579](https://github.com/ceferonl/polder/issues/579)).
+The steps to open and close break-glass cover the data cluster only.
+The integration cluster of path D (`integration/envs/<env>`) reads the same variable, but it needs its own apply.
+See [Close break-glass of the integration cluster](#close-break-glass-of-the-integration-cluster).
 
 ### Open break-glass
 
@@ -456,6 +456,37 @@ If you stop after step 1, [remove `probe` from the mesh](#remove-probe-from-the-
     This uses the OVHcloud API, which the restriction does not cover.
     This recovery was not tested live.
 13. [Remove `probe` from the mesh](#remove-probe-from-the-mesh).
+
+### Close break-glass of the integration cluster
+
+Do these steps after step 11 of [Close break-glass](#close-break-glass), while `probe` is still in the ACL.
+`TF_VAR_break_glass_cidr` is then empty.
+
+1. Send a request to `/version` of the integration API over the mesh, with [a separate `tailscaled`](#use-a-separate-tailscaled).
+   Continue only if it answers HTTP 200.
+2. Save a plan of the cluster only.
+
+   ```bash
+   f="$HOME/.config/platform/ovhcloud-padd-<env>-access"
+   (umask 077; just _padd-tofu <env> APPLY plan -input=false -target=module.cluster -out="$f.tfplan")
+   ```
+
+3. [Apply the saved access plan](#apply-a-saved-access-plan), with `_padd-tofu` instead of `_padc-tofu`.
+4. Run the plan of the whole root over the mesh.
+   It must give `No changes`.
+
+   ```bash
+   SRDP_DOMAIN=<env>.hhs.<zone> scripts/padc-mesh-session.sh <env> \
+     env HTTPS_PROXY=socks5://localhost:1055 just padd-plan <env>
+   ```
+
+Do not apply a plan of the whole root to close the access.
+That plan also shows an update of `ovh_okms_secret.gateway_entry`, because the root reads the nodes after the change of the cluster.
+The apply would then read the nodes over the API that it just closed.
+
+These steps closed the access in dev on 2026-12-25.
+Each later `just padd-plan <env>` and `just padd-apply <env>` needs the mesh.
+An apply over the mesh was not tested.
 
 ### Apply a saved access plan
 
