@@ -9,7 +9,7 @@ import logging
 import psycopg2.extensions
 from psycopg2 import sql
 
-from srdp.io.ducklake import DuckLakeSettings, catalog_data_path, initialize_catalog
+from srdp.io.ducklake import CatalogPath, DuckLakeCatalog, DuckLakeSettings, catalog_data_path
 from srdp.setup.bootstrap import DatabaseTarget, SetupSettings, _connect_with_retry
 
 logger = logging.getLogger(__name__)
@@ -111,7 +111,7 @@ def create_catalog(settings: SetupSettings, target: DatabaseTarget) -> None:
     if ducklake is None:
         logger.warning("No password for the owner of '%s', so setup does not create its catalog.", target.name)
         return
-    initialize_catalog(ducklake)
+    DuckLakeCatalog(ducklake, CatalogPath(catalog_data_path(ducklake))).initialize()
 
 
 def setup_catalogs(settings: SetupSettings) -> None:

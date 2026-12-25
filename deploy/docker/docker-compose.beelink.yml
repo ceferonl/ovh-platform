@@ -117,13 +117,6 @@ services:
   gravitee-gateway:
     volumes:
       - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
-  prometheus:
-    volumes:
-      - "../../config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z"
-  grafana:
-    volumes:
-      - "../../config/grafana/provisioning:/etc/grafana/provisioning:ro,z"
-      - "../../config/grafana/dashboards:/var/lib/grafana/dashboards:ro,z"
   gravitee-setup:
     volumes:
       - "../../scripts/gravitee_setup.py:/opt/gravitee-setup/gravitee_setup.py:ro,z"
@@ -149,3 +142,59 @@ services:
     volumes:
       - uc3-client-keys:/run/uc3-keys:ro
       - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
+
+  # Monitoring, see docker-compose.yml. !reset drops the profile, so every
+  # beelink-* recipe includes it. The tmpfs of the hardened anchor sets uid and
+  # gid, which Podman rejects, so each service gets its own list.
+  prometheus:
+    profiles: !reset []
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+    volumes:
+      - "../../config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z"
+      - "./certs/prometheus-zitadel.yml:/etc/prometheus/scrape.d/zitadel.yml:ro,z"
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
+      - "../../config/prometheus/scrape.d/integration.yml:/etc/prometheus/scrape.d/integration.yml:ro,z"
+  loki:
+    profiles: !reset []
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+    volumes:
+      - "../../config/loki/loki.yml:/etc/loki/loki.yml:ro,z"
+  # Group 0 is the group of the host user under rootless Podman, who owns the
+  # socket. label=disable lets the socket keep its SELinux label, which z would
+  # change.
+  socket-proxy:
+    profiles: !reset []
+    security_opt:
+      - label=disable
+    volumes:
+      - "${XDG_RUNTIME_DIR:?set XDG_RUNTIME_DIR, use just beelink-up}/podman/podman.sock:/var/run/docker.sock:ro"
+      - "../../config/haproxy/socket-proxy.cfg:/etc/haproxy/haproxy.cfg:ro,z"
+  alloy:
+    profiles: !reset []
+    tmpfs: !override
+      - /tmp
+      - /var/lib/alloy:mode=1777
+    volumes:
+      - "../../config/alloy/config.alloy:/etc/alloy/config.alloy:ro,z"
+  grafana:
+    profiles: !reset []
+    volumes:
+      - "../../config/grafana/provisioning:/etc/grafana/provisioning:ro,z"
+      - "../../config/grafana/dashboards:/var/lib/grafana/dashboards:ro,z"
+  # The host root is mounted without z, because z would relabel the whole host.
+  node-exporter:
+    profiles: !reset []
+    security_opt:
+      - label=disable
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777
+  postgres-exporter:
+    profiles: !reset []
+    tmpfs: !override
+      - /tmp
+      - /home/nonroot:mode=1777

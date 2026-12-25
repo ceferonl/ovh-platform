@@ -24,7 +24,7 @@ Het commando `just --evaluate domain` toont het domein.
    `just platform-up` blijft pad A, zonder gateway.
 3. Wacht tot de dienst `gravitee-setup` stopt met exitcode 0.
    De dienst publiceert elke API-versie met een JWT-plan en een specificatie.
-   Daarna maakt de dienst het abonnement van `hhs-demo-client` op elke versie.
+   Daarna maakt de dienst het abonnement van `demo-client` op elke versie.
    Ten slotte zet de dienst de gateway als Access URL van elke API in de portal.
    De knop "Explore APIs" opent dan de lijst met alle API's, want de portal gebruikt geen categorieën.
 
@@ -32,7 +32,7 @@ Het commando `just --evaluate domain` toont het domein.
 
 ## Een aanroep via de gateway
 
-Haal een token op zoals `docs/reference/zitadel-entra.md` beschrijft, met het serviceaccount `hhs-demo-client`.
+Haal een token op zoals `docs/reference/zitadel-entra.md` beschrijft, met het serviceaccount `demo-client`.
 Roep daarna de gateway aan.
 Gebruik `/v2/oeapi/persons` in plaats van `/oeapi/persons` voor versie 2.
 
@@ -43,8 +43,8 @@ curl -s -H "Authorization: Bearer $TOKEN" "https://gateway.$(just --evaluate dom
 | Aanroep | Antwoord |
 |---|---|
 | zonder token | 401 van de gateway |
-| met een token van `hhs-demo-norole` | 401 van de gateway, want dit account heeft geen abonnement |
-| met een token van `hhs-demo-client` | hetzelfde antwoord als `https://api.<domein>/persons` |
+| met een token van `demo-norole` | 401 van de gateway, want dit account heeft geen abonnement |
+| met een token van `demo-client` | hetzelfde antwoord als `https://api.<domein>/persons` |
 | een pad buiten `/persons` en `/organisations` | 403 van de gateway |
 | meer dan 60 aanroepen per minuut per versie | 429 van de gateway |
 
@@ -52,13 +52,17 @@ De gateway geeft het token door, dus de router controleert de rol `hr-reader` oo
 
 ## Monitoring
 
-Pad D bevat Prometheus en Grafana.
-Prometheus schraapt elke 15 seconden de metrics van de gateway en van `uc3-camel`, en bewaart ze 24 uur.
+Prometheus en Grafana horen bij het profiel `monitoring` van het platform en niet meer bij de overlay van pad D.
+De overlay breidt Prometheus alleen uit met de scrape-jobs `gravitee-gateway` en `uc3-camel`.
+Prometheus schraapt elke 15 seconden de metrics van de gateway en van `uc3-camel`, en bewaart ze 7 dagen.
 Grafana toont het dashboard `Pad D: API gateway` op `https://<domein>/grafana/`.
 Traefik zet Grafana achter de SRDP-login.
 Wie niet is ingelogd, komt eerst bij Zitadel.
 Grafana toont elke bezoeker als anonieme kijker, dus een bezoeker kan niets wijzigen.
 De eigen login van Grafana staat uit.
+Op de Beelink staat het profiel aan.
+Elders zet je `monitoring` in `COMPOSE_PROFILES`, bijvoorbeeld met `COMPOSE_PROFILES=monitoring just integration-up`.
+Die variabele vervangt de waarde uit `deploy/docker/.env`, dus noem er ook elk ander profiel in dat je gebruikt, zoals `COMPOSE_PROFILES=s3,monitoring`.
 
 Het dashboard heeft zes panels.
 
@@ -96,7 +100,7 @@ De gateway maakt een reeks pas bij de eerste aanroep, dus Prometheus ziet in die
 Herhaal stap 1 en 2 na de eerste scrape, zodat de panels de fouten tonen.
 
 Prometheus en Grafana hebben geen alerting.
-Prometheus bewaart geen gegevens ouder dan 24 uur.
+Prometheus bewaart geen gegevens ouder dan 7 dagen.
 
 ## Beheer
 
@@ -147,6 +151,9 @@ De header `Deprecation` volgt RFC 9745 en de header `Sunset` volgt RFC 8594.
 
 `gravitee-setup` verwijdert nooit een API.
 Een versie die alleen uit `VERSIONS` verdwijnt, blijft dus op de gateway staan.
+De dienst verwijdert wel een applicatie met een voorvoegsel vóór de naam van een afnemer.
+Vanaf dat moment weigert de gateway het oude account.
+Gebruik daarna het account met de nieuwe naam.
 
 Roep de beheer-API aan met `curl` in de container `srdp-gravitee-management-api`, als gebruiker `admin`.
 De functie leest het wachtwoord van `admin` in de container.

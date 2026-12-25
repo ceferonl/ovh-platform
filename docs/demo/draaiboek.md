@@ -415,8 +415,8 @@ De terminal staat klaar sinds VB-8, dus geen commando toont een token of een geh
 |---|---|
 | `$GW` | `https://gateway.<domein>` |
 | `$T0` | Een tijdstip na de laatste voorbereidende run, zonder `+` in de URL |
-| `$TOKEN` | Het token van `hhs-demo-client` |
-| `$TOKEN_NOROLE` | Het token van `hhs-demo-norole` |
+| `$TOKEN` | Het token van `demo-client` |
+| `$TOKEN_NOROLE` | Het token van `demo-norole` |
 | `call` | `curl` met de CA van de omgeving en zonder voortgangsbalk |
 
 #### GW-1 De developer portal
@@ -642,7 +642,7 @@ Wat de demo niet dekt, per usecase:
   Direct Query werkt niet via de gateway van Qlik (zie `docs/research/2026-12-24-qlik-cube-voorbereiding.md`).
 - **Usecase 2:** De demo heeft geen afnemer die zichzelf aanmeldt.
   De portal is alleen-lezen en de setup maakt het abonnement (zie [de API-gateway](api-gateway.md)).
-  Het dashboard heeft geen alerting en bewaart 24 uur aan metrics.
+  Het dashboard heeft geen alerting en bewaart 7 dagen aan metrics.
 - **Usecase 3:** Een schema registry ontbreekt (spike #166 adviseert hem alleen voor productie).
   De SOAP-koppeling draait, en de demo toont haar niet.
   De panels van UC3 tellen een replay niet mee.

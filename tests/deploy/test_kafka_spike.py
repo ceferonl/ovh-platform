@@ -20,10 +20,12 @@ ACCESS_DIR = SPIKE_DIR / "access"
 STATE_DIR = "$cfg"
 SPIKE_DOCS = REPO_ROOT / "docs" / "research" / "2026-12-23-managed-kafka-ovhcloud"
 COMPOSE = SPIKE_DOCS / "compose.yml"
-SECRETS_MOUNT = "${HOME}/.config/srdp-hhs/kafka-spike:/secrets:ro,z"
+SECRETS_MOUNT = "${HOME}/.config/platform/kafka-spike:/secrets:ro,z"
 KAFKA_LINE_KEYS = ("brokers", "security-protocol", "sasl-mechanism", "sasl-jaas-config")
 # Split so that the detect-private-key hook does not read a PEM header in this file.
 PEM_KEY_LABEL = "PRIVATE" + " KEY"
+# A Camel env placeholder with a default, such as {{env:NAME:default}}; the default can hold a colon.
+ENV_DEFAULT = re.compile(r"\{\{env:[^:}]+:([^}]*)\}\}")
 
 
 def run_tofu(stack: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -322,8 +324,8 @@ def test_destroy_keeps_files_on_api_error(tmp_path: Path) -> None:
 
 
 def test_files_keep_secret_out_of_argv() -> None:
-    """_kafka-spike-files passes the keystore password to sed through a file, not an argument."""
-    shown = run_just("--show", "_kafka-spike-files").stdout
+    """_kafka-spike-client-env passes the keystore password to sed through a file, not an argument."""
+    shown = run_just("--show", "_kafka-spike-client-env").stdout
     assert '-e "s|@KEYSTORE_PASSWORD@' not in shown
     assert "-f <(printf" in shown
     assert "KEYSTORE_PASSWORD='" in shown or "quoted KEYSTORE_PASSWORD" in shown
@@ -369,8 +371,9 @@ def kafka_lines(path: Path) -> dict[str, str]:
 
 
 def test_camel_kafka_lines_match_demo() -> None:
-    """The spike Camel properties hold the demo Kafka lines unchanged."""
-    demo = kafka_lines(REPO_ROOT / "integration/camel/src/main/resources/application.properties")
+    """The spike Kafka lines equal the demo lines with every env placeholder at its default."""
+    demo_lines = kafka_lines(REPO_ROOT / "integration/camel/src/main/resources/application.properties")
+    demo = {key: ENV_DEFAULT.sub(r"\1", line) for key, line in demo_lines.items()}
     spike = kafka_lines(SPIKE_DOCS / "camel/src/main/resources/application.properties")
     assert set(demo) == set(KAFKA_LINE_KEYS)
     assert spike == demo
@@ -474,6 +477,41 @@ def test_managed_catalog_and_admin_fallback() -> None:
     assert "permission denied" in shown
     assert "GRANT SELECT ON employee TO spike_cdc" in shown
     assert "--no-deps -e PGPASSWORD --entrypoint psql source" in shown
+
+
+def test_client_env_writes_spike_files(tmp_path: Path) -> None:
+    """_kafka-spike-client-env keeps the local Postgres password and quotes the extra stdin lines."""
+    just = shutil.which("just")
+    if just is None:
+        pytest.skip("needs just")
+    keydir = tmp_path / ".config" / "platform" / "kafka-spike"
+    keydir.mkdir(parents=True)
+    (keydir / "keystore.password").write_text("kspw\n")
+    (keydir / "spike.env").write_text("KAFKA_SPIKE_LOCAL_PG_PASSWORD='localpw'\n")
+    # Fixed argv, no shell: every argument comes from this test module.
+    result = subprocess.run(  # noqa: S603
+        [just, "_kafka-spike-client-env", "b1:9093"],
+        cwd=REPO_ROOT,
+        input="PG_ID=pg-1\nPG_PASSWORD=p$w#d\n",
+        capture_output=True,
+        text=True,
+        check=False,
+        env=home_env(tmp_path),
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (keydir / "spike.env").read_text().splitlines() == [
+        "KAFKA_SPIKE_BOOTSTRAP='b1:9093'",
+        "KAFKA_SPIKE_KEYSTORE_PASSWORD='kspw'",
+        "KAFKA_SPIKE_LOCAL_PG_PASSWORD='localpw'",
+        "KAFKA_SPIKE_PG_ID='pg-1'",
+        "KAFKA_SPIKE_PG_PASSWORD='p$w#d'",
+    ]
+    worker = (keydir / "connect-worker.properties").read_text()
+    assert "bootstrap.servers=b1:9093" in worker
+    assert "ssl.keystore.password=kspw" in worker
+    assert "kspw" not in result.stdout + result.stderr
+    assert (keydir / "connect-worker.properties").stat().st_mode & 0o777 == 0o600
 
 
 def test_files_write_pg_id() -> None:

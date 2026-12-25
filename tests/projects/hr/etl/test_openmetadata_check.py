@@ -21,7 +21,7 @@ from etl.openmetadata_check import (
     split_absent,
 )
 from etl.openmetadata_setup import SourceColumn
-from srdp.io.ducklake import asset_key_path_to_table_ref
+from srdp.io.lake import table_ref
 
 SOURCE_TABLES = {
     "hr_source.hr.public.organisation_unit",
@@ -143,7 +143,7 @@ def _env(monkeypatch: pytest.MonkeyPatch, ducklake_tables: list[tuple[str, str]]
 
 def _all_ducklake_tables() -> list[tuple[str, str]]:
     keys = importlib.import_module("etl.definitions").defs.resolve_asset_graph().get_all_asset_keys()
-    refs = [asset_key_path_to_table_ref(list(key.path)).split(".")[1:] for key in keys]
+    refs = [table_ref(list(key.path)).split(".")[1:] for key in keys]
     return sorted((schema, table) for schema, table in refs)
 
 

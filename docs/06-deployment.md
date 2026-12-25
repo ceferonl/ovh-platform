@@ -187,6 +187,7 @@ fi
   | `srdp-ods-pg-reader` | `password` (the read-only `ods_reader` role of the OEAPI router, required by the `srdp-setup` Job) |
   | `srdp-ducklake-s3-writer` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
   | `srdp-ducklake-s3-reader` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
+  | `srdp-grafana` | `admin-password` (only with `monitoring.enabled`, the admin user of a new Grafana volume) |
 
 - The DuckLake catalog has two Postgres roles.
   Dagster writes the catalog as `ducklake_writer`, which owns the `ducklake` database.
@@ -377,7 +378,7 @@ To leave out the DNS policy, run `just padc-hub-plan -exclude=ovh_iam_policy.dns
 You can run the recipe again after each failure.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
-Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-srdp-hhs-atlantis-<server>.pem` and `atlantis-<server>.secrets` in `~/.config/platform/`, for each server in `TF_VAR_atlantis_servers`.
+Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-platform-atlantis-<server>.pem` and `atlantis-<server>.secrets` in `~/.config/platform/`, for each server in `TF_VAR_atlantis_servers`.
 Each file `atlantis-<server>.secrets` holds the key `ATLANTIS_GH_WEBHOOK_SECRET`.
 `TF_VAR_github_apps` is a map with the keys `nonprod` and `prod`, and each key holds `app_id` and `installation_id`.
 `TF_VAR_atlantis_servers` lists the servers to build, for example `["nonprod"]` on dev.
@@ -431,7 +432,7 @@ The versions were Atlantis 0.50.0, OpenTofu 1.13.13 and Traefik 3.8.3 on Debian 
 On dev, the plan also held the replace of the mesh router (#326) and drift of the load balancer (#246).
 Only the API allow-list was applied there, with `-target=module.cluster.ovh_cloud_project_kube_iprestrictions.this`.
 
-Give the Apps `srdp-hhs-atlantis-nonprod` and `srdp-hhs-atlantis-prod` the same repository permissions.
+Give the Apps `platform-atlantis-nonprod` and `platform-atlantis-prod` the same repository permissions.
 
 | Permission | Level | Manifest of Atlantis v0.50.0 |
 |---|---|---|
@@ -481,7 +482,7 @@ Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own s
 - The variable `atlantis_plan_users` lists the users that may run only `plan`.
 - Its default is `["github-actions[bot]"]`.
 - A manual `atlantis plan` comment still works.
-- The workaround with a comment of `srdp-hhs-agent` after a green `CI` run is no longer needed.
+- The workaround with a comment of `platform-deploy-agent` after a green `CI` run is no longer needed.
 - The workflow skips a draft pull request without a wait.
 
 Every push to a pull request of an environment shows `atlantis/plan`, `atlantis/policy_check` and `atlantis/apply` as success with "0/0 projects".
@@ -513,7 +514,7 @@ The recipe does these steps.
 8. It checks that `origin/main` and origin hold no open destroy of the environment.
    It copies the lake bucket to `~/.local/share/srdp-hhs/lake-<env>-<UTC>/`.
    It empties the bucket.
-   It opens a pull request from `srdp-hhs-agent` that adds `envs/<env>/DESTROY`.
+   It opens a pull request from `platform-deploy-agent` that adds `envs/<env>/DESTROY`.
 
 Both `padc-down` and `padc-up` stop with a clear message when `git fetch origin main` fails.
 After step 8, the cluster, the gateway, the public load balancer with its Floating IP and Postgres still run and cost money.
@@ -568,8 +569,7 @@ The copy of the bucket holds the objects but no DuckLake catalog.
 A destroy that stops after the recipe empties the bucket and before the apply finishes leaves a catalog that points to objects that are gone.
 Restore the objects from the copy, as the recovery sections of this page describe.
 
-If the guard stops the plan on a delete of `ovh_okms_secret`, the apply account cannot delete in Secret Manager.
-Run `tofu state rm <address>` for each secret on your own machine.
+If the guard stops the plan on a delete of `ovh_okms_secret`, run `tofu state rm <address>` for each secret on your own machine.
 Then comment `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>` on the pull request again.
 Use `atlantis-prod` for prod.
 
@@ -582,7 +582,9 @@ If the destroy stops halfway, the cluster can be gone while the state still list
 Then every plan fails on `data.kubernetes_nodes.all`.
 Finish the destroy with `-target=module.network`.
 
-The apply account has no delete action on Secret Manager.
+The apply account of stage and prod has no delete action on Secret Manager.
+The apply account of dev has that action, because `padd-kafka-down` deletes the Kafka paths.
+The guard stops a destroy plan of this root that deletes `ovh_okms_secret`, also on dev.
 For that reason each path stays in place after the destroy, and the destroy does not remove any value.
 Run `just padc-secret-paths <env>` to list each known path with its current version, without data.
 Run it before and after the destroy and compare the versions.
@@ -664,14 +666,31 @@ The ClusterSecretStore in the leaves for stage and prod has the ID `CHANGE_ME_OK
 The leaf `integration-dev` has its ID already.
 Set the `okmsid` field in `config/clustersecretstore.yaml` of the leaf for stage or prod before the Kustomization `config` can become ready.
 
-The recipe `padd-secrets` copies the passwords of the roles `ods_reader` and `uc3` to the integration domain.
+The recipe `padd-secrets` fills the integration domain from the data domain.
+It writes these paths outside OpenTofu.
+
+| Path | Content |
+|:---|:---|
+| `integration/srdp-ods-pg-reader` | The password of the role `ods_reader` |
+| `integration/srdp-uc3` | The password of the role `uc3` |
+| `integration/srdp-hr-cdc` | The password of the replication role `hr_cdc`. The recipe skips it with a warning when `srdp/srdp-hr-cdc` does not exist. Only the pad C root of dev makes that path |
+| `integration/srdp-gravitee` | The database password, the admin password, the JWT secret and the node password of Gravitee |
+| `integration/srdp-uc3-sftp` | The private SFTP keys of the client and the host |
+| `integration/srdp-uc3-sftp-public` | The files `known_hosts` and `authorized_keys`, made from the private SFTP keys |
+| `integration/srdp-soap` | The passwords of the SOAP keystores |
+| `integration/srdp-soap-keys` | The SOAP keystores. The recipe makes them one time and never replaces them |
+
+The recipe needs `ssh-keygen` from [OpenSSH](https://www.openssh.com/portable.html) for the public SFTP keys.
+It needs [OpenSSL](https://openssl-library.org/source/) 3.2 or newer for the SOAP keystores.
 It keeps a value that is the same, and it never prints a value.
 Run it after `just padc-secrets <env>` and after `srdp-setup` has created the roles.
-The recipe writes `integration/srdp-ods-pg-reader` and `integration/srdp-uc3` outside OpenTofu.
+
+The recipe `padc-oidc` writes the Zitadel client of UC3 to `integration/uc3-client`.
 
 The recipe `padd-netcheck` starts a pod in the namespace `integration` and prints the expected and the measured result for each destination.
 The pod must reach the OEAPI router, the database `ods` and the database `uc3`.
 It must not reach the database `ducklake`, the Dagster UI, a node of the data cluster or the API of the data cluster.
+While Kafka is on, the recipe also checks Kafka, as [Kafka on dev](#kafka-on-dev) describes.
 In dev, all measured results matched the expected results and the recipe exited with 0.
 The NodePort check was skipped, because the ops load balancer had no private Traefik Service (#132).
 Cilium in MKS enforces the Kubernetes NetworkPolicy, so no `CiliumNetworkPolicy` is needed.
@@ -758,7 +777,8 @@ Then test the route through the SOCKS5 port of a separate `tailscaled`, as [the 
 
 Before any teardown of pad C, remove pad D first.
 Run `just padd-down <env>` before you destroy pad C.
-The recipe `padd-down` leaves `integration/srdp-ods-pg-reader` and `integration/srdp-uc3` in the integration domain, because `padd-secrets` writes them outside OpenTofu.
+For dev, `padd-down` first runs `just padd-kafka-down dev` when the Kafka state has resources.
+The recipe `padd-down` leaves the paths of `padd-secrets` and `integration/uc3-client` in the integration domain, because they are outside OpenTofu.
 The recipe `padc-down` stops while the state of pad D has resources.
 The recipe suspends the Flux Kustomizations and deletes the HelmReleases.
 It waits until no LoadBalancer Service is left, and then it runs `tofu destroy`.
@@ -778,6 +798,274 @@ After the destroy, `integration/api-address` is gone.
 Set `TF_VAR_integration_api=false` in the secrets file, or remove the line.
 The recipes read that file, so an inline variable does not override it.
 Then run `just padc-apply <env>`.
+
+### Kafka on dev
+
+Only dev has a managed Kafka.
+The root `deploy/opentofu/ovhcloud/pad-d/envs/dev-kafka` makes it in `srdp-hhs-demo`, on the private network of dev.
+Its state key is `pad-d/dev-kafka.tfstate`.
+Kafka has the plan `production` with three `b3-8` nodes in `RBX`.
+It costs € 609.26 per month without VAT while it exists, so turn it off after use.
+A client signs in with its own certificate (mTLS).
+
+While Kafka is off, Kafka Connect, UC3 and Camel have 0 replicas.
+Dagster then reads the HR source without Kafka.
+[The GitOps README](https://github.com/ceferonl/polder/blob/main/deploy/gitops/README.md#kafka-is-off-by-default) describes how Flux reads the replica counts.
+
+#### After a change of the network policies
+
+The NetworkPolicy `allow-kafka` reads its port from the key `kafka-port` of `integration/network`.
+Run `just padd-apply dev` right after a merge that changes `config` or `network` of the leaf `integration-dev`.
+A change can add a key to `integration/network`, as the change that added `kafka-port` did.
+Until that run, the ExternalSecret `integration-network` then misses the new key and the Kustomization `config` is not ready.
+The Kustomizations `network` and `apps` then wait for `config`.
+The existing NetworkPolicies stay in place.
+A change that adds no key does not stop these Kustomizations.
+
+#### Prepare dev
+
+Do these steps one time, before you turn on Kafka for the first time.
+
+1. Check that the leaves of dev use a published release with both charts.
+   `srdp-chart` `0.1.0-rc.5` does not have the Kafka settings of `hr`.
+2. Run `just padc-access dev`, which gives the accounts of dev their Kafka actions in `srdp-hhs-demo`.
+   This step ran on dev on 2026-12-24 (#105), so skip it there unless `pad-c/access` changed.
+3. Run `just padc-apply dev`, which makes the role `hr_cdc`.
+4. Run `just padc-secrets dev`.
+5. Run `just padd-apply dev`, which writes `kafka-port`.
+6. Run `just padd-secrets dev`.
+7. Run `just padc-use-kubeconfig dev` and `just padd-use-kubeconfig dev`.
+8. Run `just padc-oidc dev`.
+   It uses the kubeconfig of the data cluster from step 7, and it needs the mesh or the break-glass address.
+
+#### Turn on Kafka
+
+The recipe needs the `flux` CLI.
+Install it as [the Flux documentation](https://fluxcd.io/flux/installation/#install-the-flux-cli) describes.
+
+1. Run `just padd-kafka-plan dev` and review the plan.
+2. Run `just padd-kafka-up dev --yes`.
+   Add `--issue <number>` to put the price and the start time on that issue.
+
+Without `--yes` the recipe prints the price and stops.
+The recipe does these steps.
+
+1. It checks its tools and reads the Kafka ExternalSecrets of both clusters.
+   When this check fails, nothing was changed.
+2. It applies the Kafka root.
+3. It compares the port of Kafka with the port in the NetworkPolicy, and stops when they differ.
+4. It syncs the Kafka Secrets in both clusters.
+5. It sets Kafka Connect, UC3 and Camel to 1 replica.
+6. It restarts these three Deployments, because a running client keeps its old certificate.
+7. It waits until the Debezium connector and the three Deployments run.
+8. It runs the seed command `cdc-reset`, because each new Kafka starts at offset 0.
+9. It restarts `hr`, which reads the Kafka Secrets only at its start.
+
+If the recipe stops after step 1, Kafka can be on and cost money.
+Repair the error and run the recipe again, or run `just padd-kafka-down dev`.
+
+Before you run the recipe again, make sure that no run of `hr_chain_job` is active.
+After an earlier run of the recipe, `hr` can read the source through CDC.
+The seed command `cdc-reset` clears the stored offsets, and an active run in CDC mode writes its old offsets back.
+
+1. Stop the schedule `hr_chain_schedule` in Dagster.
+2. Wait until `hr_chain_job` has no active run.
+3. Run `just padd-kafka-up dev --yes`.
+4. Start the schedule again.
+
+#### Check the chain
+
+Run these checks while Kafka is on.
+
+| Recipe | What it proves | What it does not prove |
+|:---|:---|:---|
+| `just padd-kafka-probe dev` | A pod in the namespace `default` of each cluster reaches Kafka with a client certificate. A Java client with PEM files does so from the integration cluster | That the NetworkPolicies of `integration` allow Kafka |
+| `just padd-netcheck dev` | A pod in `integration` reaches Kafka with the certificate of the user `verify`. Kafka refuses a client without a certificate | That a workload produces or reads messages |
+| `just padd-soap-send dev` | Camel accepts one signed SOAP message, and a new event is on `srdp.hr.contract.changed`. The user `verify` reads it | That the content of the event is correct, because the log holds only timestamps |
+| `just padd-uc3-check dev` | After a change in the HR source, a new `.csv` with its `.done` file is on the SFTP receiver | That the file holds the changed surname |
+| `just padd-uc3-replay dev` | The Job that delivers failed UC3 events again ends without an error | That there was a failed event to deliver |
+
+`padd-netcheck` skips the Kafka checks when the Secret `kafka-verify` does not exist.
+`padd-soap-send` sends nothing when `camel-soap` is not ready.
+`padd-uc3-check` does not change the source when `kafka-connect` or `uc3` is not ready.
+`padd-uc3-check` waits at most 20 minutes, because the chain runs every ten minutes.
+
+#### Turn off Kafka
+
+The recipe needs these things before it can drop the slot and destroy Kafka.
+
+- It needs the `flux` CLI, as [Turn on Kafka](#turn-on-kafka) describes.
+- It needs the kubeconfigs of both clusters.
+  Run `just padc-use-kubeconfig dev` and `just padd-use-kubeconfig dev` to write them.
+- It needs an integration cluster without a pod of `kafka-connect`.
+  The recipe asks Flux to reconcile the HelmRelease `integration`, which sets that Deployment to 0 replicas.
+
+Run `just padd-kafka-down dev`.
+
+The reconcile can take 21 minutes.
+When it fails, the recipe prints a warning and goes on.
+The recipe then waits at most 5 minutes until no pod of `kafka-connect` is left.
+Helm sets the replicas before it runs its hook, so a failed upgrade can still remove the pod.
+Flux does not reconcile `integration` while the HelmRelease `gravitee` is not ready, because `integration` depends on it.
+The pod then stays, and the recipe stops before it drops the slot.
+
+If the recipe stops, Kafka can still be on and cost money.
+Repair the error and run the recipe again.
+If it keeps stopping, [remove Kafka by hand](#remove-kafka-by-hand).
+
+A second run is safe.
+The recipe stops the Kafka workloads, drops the replication slot `hr_cdc` and destroys Kafka.
+Then it deletes the Kafka Secrets in both clusters and restarts `hr`.
+At the end it prints the resources of `pad-d/envs/dev` that still exist.
+
+The slot goes first, because Postgres keeps its WAL for a slot without a reader until the disk is full.
+If the recipe cannot drop the slot, it stops before the destroy and prints the SQL.
+
+#### Remove Kafka by hand
+
+Use these steps in two cases.
+
+- The integration cluster is gone and the Kafka state still has resources.
+  `padd-kafka-down` then stops, because it works in that cluster.
+- The integration cluster exists and `padd-kafka-down` keeps stopping, for example because a pod of `kafka-connect` stays.
+  A failed reconcile alone does not stop the recipe.
+
+In both cases `padd-down dev` stops too while the Kafka state has resources.
+These steps are not tested on dev.
+
+1. If the integration cluster exists, stop the Kafka workloads.
+   Delete the ConfigMap first, so that a later reconcile keeps them at 0 replicas.
+   The scale command is necessary, because Flux does not read the change while `integration` cannot reconcile.
+   If the scale command reports `NotFound` for all three, Flux never installed them, so continue.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
+     delete configmap integration-kafka-replicas --ignore-not-found
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
+     scale deployment/kafka-connect deployment/uc3 deployment/camel-soap --replicas=0
+   ```
+
+2. If the integration cluster exists, repeat this command until it prints no pod.
+   A running `kafka-connect` pod keeps the slot in use, and the SQL of the next step then fails.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
+     get pods -l app=kafka-connect -o name
+   ```
+
+3. Drop the replication slot as the role `hr_cdc`, from the pod of `hr` on the data cluster.
+   Run the command from the root of the repository.
+   The password goes through a pipe, so it is not in an argument or in the shell history.
+
+   ```bash
+   just _padc-tofu dev PLAN output -json okms_secrets \
+     | jq -ej '."srdp/srdp-hr-cdc".password' \
+     | kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+       exec -i deploy/srdp-dagster-user-deployments-hr -c dagster-user-deployments -- python -c '
+   import os, sys, psycopg2
+   with psycopg2.connect(os.environ["HR_SOURCE_DSN"], user="hr_cdc", password=sys.stdin.read()) as conn:
+       cursor = conn.cursor()
+       cursor.execute("SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = $$hr_cdc$$")
+       print("slots dropped:", len(cursor.fetchall()))
+   '
+   ```
+
+   The command prints `slots dropped: 1`, or `slots dropped: 0` when the slot was gone already.
+   Do not go on after an error, because Postgres then keeps its WAL until the disk is full.
+
+4. Run `just _padd-kafka-tofu dev APPLY destroy -input=false -auto-approve`.
+   Add `-refresh=false` when it stops with `Unsupported attribute`, because the state of `pad-d/envs/dev` then has no outputs.
+5. Run `just _padd-kafka-tofu dev APPLY state list` and check that the output is empty.
+6. If the integration cluster exists, delete its Kafka Secrets.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
+     delete secrets kafka-cdc-connect kafka-uc3 kafka-camel-soap kafka-verify --ignore-not-found
+   ```
+
+7. Delete the Kafka Secrets of the data cluster and restart `hr`.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     delete secrets kafka-cdc-reader kafka-publisher kafka-lineage --ignore-not-found
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     rollout restart deployment/srdp-dagster-user-deployments-hr
+   ```
+
+#### After a reset of the HR source
+
+The seed command `reset` drops the source tables, and the publication `hr_cdc` then has no tables.
+Run the seed commands in this order.
+
+```bash
+for command in reset init cdc-publication; do
+  kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+    exec deploy/srdp-dagster-user-deployments-hr -c dagster-user-deployments -- python -m seed "$command" || break
+done
+```
+
+#### Restart `hr` by hand
+
+`hr` reads Kafka only when the Kafka Secrets exist at its start.
+`padd-kafka-up` and `padd-kafka-down` restart `hr` themselves.
+Restart `hr` by hand when the Kafka Secrets appear in another way, for example after a manual sync.
+
+#### After a change of the SOAP password
+
+`padd-secrets` never replaces the keystores, so a new password does not fit the old keystores.
+
+1. Change the password in `srdp/srdp-soap`.
+2. Delete the secret `integration/srdp-soap-keys` in the integration domain, with all its versions.
+   Run this command from the root of the repository.
+   It uses the apply account of dev and is not tested on dev.
+
+   ```bash
+   (
+     set -a; . ~/.config/platform/ovhcloud-dev.secrets; set +a
+     PYTHONPATH=src uv run --no-project python -c '
+   import os, urllib.request
+   from srdp.setup.okms_secrets import fetch_token
+   token = fetch_token(os.environ["OVH_APPLY_CLIENT_ID"], os.environ["OVH_APPLY_CLIENT_SECRET"])
+   domain = "https://eu.api.ovh.com/v2/okms/resource/" + os.environ["INTEGRATION_OKMS_ID"]
+   headers = {"Authorization": "Bearer " + token}
+   request = urllib.request.Request(domain + "/secret/integration%2Fsrdp-soap-keys", method="DELETE", headers=headers)
+   print("HTTP", urllib.request.urlopen(request).status)
+   '
+   )
+   ```
+
+   The command prints a status that starts with 2, such as `HTTP 204`.
+   You can also delete the secret in the OVHcloud Control Panel, in the secret list of the integration domain.
+3. Run `just padd-secrets dev`.
+4. Wait until External Secrets has synced `integration-soap`, which takes at most one hour.
+5. If Kafka is on, restart the Deployment `camel-soap`.
+
+#### Measured results
+
+The trial ran on dev on 2026-12-24 (#105).
+The target was a fresh install of managed Kafka 4.3 with the plan `production` and three `b3-8` nodes in `RBX`.
+The clients were `apache/kafka:4.4.0` and `openssl` in temporary pods.
+
+| Question | Result |
+|:---|:---|
+| Port of the listener | `20186` |
+| Format of a client key | PKCS#8, the PEM header has no `RSA` in it |
+| mTLS from the data cluster | Accepted |
+| mTLS from the integration cluster | Accepted, also with a check of the host name |
+| Java client with PEM files from the integration cluster | Accepted |
+| Client without a certificate | Refused with TLS alert 116 |
+| `cleanup.policy` of `hr-cdc.public.contract` and `srdp.hr.contract.changed` | `delete`, the default of the broker |
+| `cdc-connect` makes `hr-cdc.connect-configs` with `compact` | Accepted |
+| `cdc-reader` writes to a CDC topic | Refused with `ClusterAuthorizationException` |
+| Duration of the apply | 470 s for 36 resources |
+| Duration of the destroy | 82 s, and the state and the API were empty after it |
+
+The Postgres of dev ran version 18.7 with the plan `discovery`.
+It had `wal_level = logical`, `max_replication_slots = 20` and `max_wal_senders = 20`.
+It used 31 of its 100 connections before Gravitee was installed.
+
+The trial did not measure Kafka Connect with Debezium, UC3 or Camel against this Kafka.
+The recipes `padd-kafka-up`, `padd-kafka-down`, `padd-soap-send`, `padd-uc3-check` and `padd-uc3-replay` have not run on dev yet.
 
 ## Pad C: SRDP through Flux
 
@@ -801,7 +1089,9 @@ The recipe `just padc-oidc <env>` waits until `auth.<domain>` has a valid certif
 It creates the OIDC client in Zitadel and writes `client-id` and `client-secret` to `srdp/srdp-oauth2-proxy` in Secret Manager.
 It keeps other keys in that secret.
 It also creates the demo project in Zitadel and writes its ID to the ConfigMap `srdp-oeapi`, so the API pod can start.
-The service accounts go to `~/.config/platform/hhs-padc-<env>-accounts` with mode 600.
+The service accounts go to `~/.config/platform/padc-<env>-accounts` with mode 600.
+The recipe renames an accounts file that still has a prefix.
+It removes only the old accounts that this file names.
 It refreshes the ExternalSecret `srdp-oauth2-proxy` and restarts oauth2-proxy.
 You can run the recipe again.
 It makes a new client only when the stored client is not usable.
@@ -861,6 +1151,7 @@ Run `just padc-apply <env>` after each change of the nodes.
 - Run it after the autoscaler adds or removes a node.
 - Run it after an MKS upgrade, when all nodes are `Ready`.
 - Run it after a node replacement.
+- For dev, run `just ops-lb-apply dev` after it, as [the dev route section](#dev-temporary-route-through-the-demo-project) describes.
 
 **Caution:** an MKS upgrade replaces every node.
 After the last old node is gone, all members are `ERROR` and the public sites are down.
@@ -902,7 +1193,8 @@ Traefik gets a wildcard certificate through DNS-01 with the resolver `le-dns`.
 The OVHcloud key for DNS-01 comes from `srdp/srdp-external-dns`, through the ExternalSecret `srdp-traefik-private-dns`.
 
 The layer is in the folder `apps/ops/` of each leaf under `deploy/gitops/clusters/ovhcloud/`.
-No leaf lists that folder in `apps/kustomization.yaml` yet, so a merge changes no environment.
+The leaf of dev lists that folder in `apps/kustomization.yaml`, so Flux applies the layer on dev.
+The leaves of stage and prod do not list it yet.
 The layer serves `dagster.ops.<domain>` and gives a read-write Dagster webserver to operators only.
 A NetworkPolicy keeps the read-write webserver away from all other pods.
 The pad C layer `values-padc.yaml` sets `api.dagsterReadOnlyWebserver`, so the API uses the read-only webserver.
@@ -912,11 +1204,154 @@ To add the layer to a leaf, do these steps.
 
 1. Release the chart with the class filters and the pad C API switch.
 2. Set the new chart pin in the leaf.
+   Dev keeps chart `0.1.0-rc.5` until #356 and does steps 1 and 2 in another way, as step 10 of [the dev route section](#dev-temporary-route-through-the-demo-project) describes.
 3. Add `ops` to `apps/kustomization.yaml` of the leaf.
    Do this only after step 2. Without the new chart release, the public Traefik also serves `dagster.ops`, the cluster has two default IngressClasses, and the API calls the blocked read-write webserver.
 4. Run `just padc-oidc <env>` again, so that Zitadel knows the callback of `dagster.ops.<domain>`.
 
-The live proof is open in #236.
+The live proof on dev is in [#236](https://github.com/ceferonl/polder/issues/236#issuecomment-8043956341).
+It ran on 2026-12-24 on Kubernetes 1.35.11, as an upgrade of an existing installation.
+
+### Dev: temporary route through the demo project
+
+Dev has a quota of one load balancer, and the public Traefik uses it ([#264](https://github.com/ceferonl/polder/issues/264)).
+Dev therefore has no private load balancer of its own yet.
+Until #278, the operator route of dev runs through a load balancer in `srdp-hhs-demo`.
+The OpenTofu root is `deploy/opentofu/ovhcloud/ops-lb/envs/dev`, with the state key `ops-lb/dev.tfstate`.
+
+The route is this.
+
+1. The laptop joins the mesh, and the mesh router replaces the source address with its own.
+2. The mesh router connects to port 443 of the load balancer at `10.10.15.253`.
+3. The load balancer sends the connection to NodePort `30444` of a node of dev.
+4. The private Traefik on that node serves the request, and `oauth2-proxy` asks for a login.
+
+The load balancer has size `SMALL`, no Floating IP and one TCP listener on port 443.
+The listener allows only the `/32` of the mesh router (`allowed_cidrs`).
+The pool uses TCP with ROUND_ROBIN, and its members are the nodes of dev.
+The Service uses `externalTrafficPolicy: Local`.
+Therefore only the node with the Traefik pod is `ONLINE`.
+The other members show `ERROR`, and that is normal.
+An apply without `mesh_router_private_ip` stops at a precondition.
+A destroy works without it.
+
+The dev patch `deploy/gitops/clusters/ovhcloud/dev/apps/ops/traefik-private-nodeport.yaml` changes the private Traefik for this route.
+It sets the Service to NodePort `30444` with `externalTrafficPolicy: Local` and removes the web port.
+It adds a NetworkPolicy through `extraObjects`.
+The policy takes its CIDR from the key `ops-lb-source-cidr` of `srdp/srdp-chart-values`, which holds `integration_range`.
+The dev leaf lists `ops`.
+
+**Rights.**
+These steps are step 1 of "Build it the first time".
+The policy `srdp-hhs-dev-apply-ops-lb` in `pad-c/access` gives the apply account of dev 16 actions in `srdp-hhs-demo`.
+They are create, get, edit and delete for the load balancer, the listener, the pool and the member.
+The list is the local `ops_lb_apply_actions` in `deploy/opentofu/ovhcloud/pad-c/access/main.tf`.
+The policy is off by default.
+To turn it on, do these steps.
+
+1. Set `TF_VAR_ops_lb_access=true` in `~/.config/platform/ovhcloud-dev.secrets`.
+2. Make sure that `TF_VAR_integration_service_name` is set, because the switch needs it.
+3. Run `just padc-access dev`.
+
+**Build it the first time.**
+All steps ran live on dev on 2026-12-24.
+In that run, `apply -refresh-only` replaced step 2, because only the outputs had to change.
+Pad C and pad D of dev must exist, and the mesh router must be on.
+Do these steps in this order.
+
+1. Turn on the policy with the steps under "Rights".
+2. Run `just padc-apply dev`.
+   If it ends with the `auto_assign_public_ip` error, do steps 2 and 3 of "After a new mesh router".
+3. Run `just padd-apply dev`, which writes the network outputs of demo.
+4. Run `just ops-lb-apply dev`.
+   Until step 10, expect no healthy member.
+5. Run `just padc-secrets dev`, which writes `ops-lb-source-cidr`, `ops-lb-ip` and `mesh/routes`.
+6. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns` and review the plan.
+   Expect a replace of `terraform_data.headscale_files`, which holds the new DNS record.
+   Expect also a replace of `terraform_data.atlantis_env["nonprod/dev"]`, because step 1 changed `ovhcloud-dev.secrets`.
+7. If the plan changes the hub, run `just padc-hub-apply`.
+8. Run `just padc-use-kubeconfig dev` and `just padd-use-kubeconfig dev`.
+9. Run `just padd-netcheck dev`.
+10. Do the steps under "To add the layer to a leaf" for the dev leaf.
+    The public Traefik needs the class filter of [#297](https://github.com/ceferonl/polder/issues/297) first.
+    Chart `0.1.0-rc.5` does not have it, so the patch `srdp-operator-split.yaml` of the dev leaf sets it.
+    The patch also points the API at the read-only Dagster webserver.
+    Check that the arguments of the Deployment `srdp-traefik` contain `--providers.kubernetesingress.ingressClass=srdp-traefik`.
+    Check that `DAGSTER_GRAPHQL_URL` of the Deployment `api` names `srdp-dagster-webserver-read-only`.
+    Merge `ops` last, in a separate change.
+    Remove the patch when #356 pins a `platform-v*` chart.
+11. Run `just padd-netcheck dev` again, which now checks the NodePort.
+
+Step 4 can fail because another port in demo already has `10.10.15.253`.
+
+1. Choose a free address in the integration pool.
+2. Change `ops_lb_ip` in `deploy/opentofu/ovhcloud/pad-c/envs/dev/mesh.tf` through a pull request.
+   Change the tests that expect `10.10.15.253` in the same pull request.
+3. Do "Build it the first time" again from step 2.
+
+`just padd-down dev` needs `just ops-lb-down dev` first.
+After the next `just padd-apply dev`, run `just ops-lb-apply dev` again.
+
+**Recipes.**
+
+- `just ops-lb-apply dev` shows the plan and then applies it with the APPLY account.
+  There is no plan recipe, because the plan account has no extra rights.
+- `just ops-lb-down dev` destroys the load balancer.
+- `just padd-down dev` stops with `run just ops-lb-down dev first` while `ops-lb/dev.tfstate` has resources.
+- `just padd-netcheck dev` finds the Service `srdp-traefik-private` by name and probes the node of the Traefik pod.
+  It skips the NodePort check while the namespace `traefik-private` does not exist.
+  It fails when that namespace exists and the Service has no NodePort for port 443.
+
+**After a node change of dev.**
+The members of the load balancer follow the nodes only at an apply.
+Do these steps after each node change, such as an MKS upgrade or a node replacement.
+
+1. Run `just padc-apply dev`.
+   While the mesh router is on, expect the recipe to end with the `auto_assign_public_ip` error.
+   The members of the public load balancer are then already replaced.
+2. After that error, run `just _padc-tofu dev PLAN output node_addresses`.
+   Check that the list holds the addresses of the current nodes.
+   If the list is old, do step 3 of "After a new mesh router".
+3. Run `just ops-lb-apply dev`.
+
+After step 1 the public route works again.
+After step 3 the operator route works again.
+
+The live run on 2026-12-24 replaced one node and moved the Traefik pod to the new node.
+The operator route failed until step 3.
+The router was not tainted after the error, and it kept its address.
+
+**Replace one node of dev.**
+The delete of a node through the OVHcloud API also lowers `desiredNodes` of the node pool by one.
+`just padc-apply dev` does not set that value back, because OpenTofu ignores it.
+
+1. Delete the node with `DELETE /cloud/project/{serviceName}/kube/{kubeId}/node/{nodeId}`.
+2. Set `desiredNodes` back to 2 with `PUT /cloud/project/{serviceName}/kube/{kubeId}/nodepool/{nodePoolId}`.
+3. Wait until the new node is `Ready`.
+   This took about 3 minutes in the live run.
+4. Do the steps under "After a node change of dev".
+
+**After a new mesh router.**
+A new mesh router has a new private address.
+The listener allows the old address until `ops-lb-apply` reads the new one.
+
+1. Run `just padc-apply dev`.
+2. If it ends with the `auto_assign_public_ip` error, untaint the router.
+   [The mesh page](11-operator-mesh.md#recover-a-router-that-did-not-join) describes how.
+3. After that error, run `just _padc-tofu dev APPLY apply -refresh-only -input=false -auto-approve`.
+4. Run `just ops-lb-apply dev`.
+5. Check that the plan shows the new `/32` in `allowed_cidrs`.
+
+Do not skip step 3.
+After the error, the pad C state keeps the old `mesh_router_private_ip`.
+`ops-lb-apply` then reads the old address and exits green, while the listener blocks the new router.
+The output `node_addresses` can be stale in the same way.
+
+**Roll back.**
+
+1. Remove `ops` from the dev leaf.
+2. Run `just ops-lb-down dev`.
+3. Set `TF_VAR_ops_lb_access` to `false` and run `just padc-access dev`.
 
 ## Pad C: managed PostgreSQL
 
@@ -1014,7 +1449,7 @@ gh attestation verify oci://ghcr.io/srdp-hub/srdp-setup:<version> --repo srdp-hu
 ## Releasing the platform
 
 The platform has its own releases, apart from the SRDP releases.
-A release publishes the project images and the Helm chart to `ghcr.io/ceferonl`.
+A release publishes ten project images and two Helm charts to `ghcr.io/ceferonl`.
 The registry comes from `[deploy] project_registry` in `srdp.toml`.
 
 ### Tags and versions
@@ -1053,15 +1488,23 @@ It publishes these artifacts:
 | OEAPI image | `ghcr.io/ceferonl/srdp-oeapi-api:<version>` |
 | HR dashboard image | `ghcr.io/ceferonl/srdp-hr-dashboard:<version>` |
 | Platform setup image | `ghcr.io/ceferonl/srdp-platform-setup:<version>` |
-| Helm chart | `oci://ghcr.io/ceferonl/charts/srdp-chart`, version `<version>` |
+| Kafka Connect image with Debezium | `ghcr.io/ceferonl/kafka-connect:<version>` |
+| UC3 image | `ghcr.io/ceferonl/uc3:<version>` |
+| SOAP integration image | `ghcr.io/ceferonl/camel:<version>` |
+| SOAP stub image | `ghcr.io/ceferonl/soap-stub:<version>` |
+| Demo SFTP receiver image | `ghcr.io/ceferonl/uc3-sftp-receiver:<version>` |
+| Gravitee setup image | `ghcr.io/ceferonl/gravitee-setup:<version>` |
+| Helm chart of SRDP | `oci://ghcr.io/ceferonl/charts/srdp-chart`, version `<version>` |
+| Helm chart of the integration layer | `oci://ghcr.io/ceferonl/charts/integration-chart`, version `<version>` |
 
 The workflow runs these jobs in order:
 
 1. `version` derives the version and checks that a stable tag is on `main`.
 2. `build` pushes each image by digest, scans it for critical vulnerabilities, signs it with cosign and attests its build provenance.
 3. `tag` gives every image its version tag, only when all images passed.
-4. `chart` packages the chart with `helm package --version`, pushes it and signs it.
-5. `verify` pulls every image and the chart without a login, runs `cosign verify` and runs `helm show chart`.
+4. `chart` packages both charts with `helm package --version`, pushes them and signs them.
+   It checks that both versions are free before the first push.
+5. `verify` pulls every image and both charts without a login, runs `cosign verify` and runs `helm show chart`.
 
 The Dockerfiles build on `dhi.io`.
 The workflow logs in with the repository secrets `DHI_USERNAME` and `DHI_TOKEN`.
@@ -1074,7 +1517,8 @@ The `tag` and `verify` jobs fail when the digest artifact of an image in `PROJEC
 
 A chart push can succeed while the signing fails.
 That chart version then stays unsigned, and a re-run refuses it because the version exists.
-Push a new version tag to fix this.
+The push of the second chart can also fail after the push of the first chart, and a re-run then refuses the first chart.
+In both cases, push a tag with a new version number, because a published version never moves.
 
 ### Choosing the project images
 
@@ -1117,7 +1561,8 @@ The API reads `OEAPI_PROJECT_ID` from this key.
 Without the ConfigMap, the API pod does not start.
 
 The release pins the tag of `hr` in the chart with `scripts/platform_release.py pin-chart`.
-The tag then follows the platform version.
+It pins `global.tag` of `integration-chart` in the same way.
+Both tags then follow the platform version.
 
 ### Run the platform layer on path B
 
@@ -1175,13 +1620,16 @@ The chart fails the render when it does.
    GitHub has no API for this step.
    Open `https://github.com/orgs/ceferonl/packages/container/<package>/settings` and choose **Change visibility**.
    Do this for `hr`, `srdp-oeapi-api`, `srdp-hr-dashboard` and `charts/srdp-chart`.
+   The first release with the integration layer adds seven new packages.
+   They are `kafka-connect`, `uc3`, `camel`, `soap-stub`, `uc3-sftp-receiver`, `gravitee-setup` and `charts/integration-chart`.
+   Write the `/` in a chart name as `%2F` in the URL.
 5. Run `gh run rerun <run-id> --failed`.
-   The first `verify` job fails on the anonymous pull, because a new package is private.
+   The `verify` job fails on the anonymous pull until every new package is public.
    The rerun needs the digest artifacts of that run, which stay for 30 days.
 
 ### Verify a release
 
-Check the signature of an image or of the chart.
+Check the signature of an image or of a chart.
 The identity is the release workflow at the release tag.
 A release `hhs-v*` was signed in the repository `ceferonl/srdp-hhs-demo`, before it became `ceferonl/polder`.
 A release `platform-v*` is signed by `platform-release.yml` in `ceferonl/polder`.
@@ -1196,12 +1644,14 @@ cosign verify ghcr.io/ceferonl/<image>:<version> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 helm show chart oci://ghcr.io/ceferonl/charts/srdp-chart --version <version>
+helm show chart oci://ghcr.io/ceferonl/charts/integration-chart --version <version>
 ```
 
-A release `platform-v*` has the images `hr`, `srdp-oeapi-api`, `srdp-hr-dashboard` and `srdp-platform-setup`.
+A release `platform-v*` has the ten images and the two charts of [What the workflow publishes](#what-the-workflow-publishes).
+The release `platform-v0.1.0-rc.7` has only `hr`, `srdp-oeapi-api`, `srdp-hr-dashboard`, `srdp-platform-setup` and `charts/srdp-chart`.
 A release `hhs-v*` has the images `hhs-hr`, `srdp-hhs-api`, `srdp-hhs-streamlit` and `srdp-hhs-setup`.
-Use the same `cosign verify` call for `charts/srdp-chart`.
-The `helm show chart` output has `name: srdp-chart` and `version: <version>`.
+Use the same `cosign verify` call for `charts/srdp-chart` and `charts/integration-chart`.
+The `helm show chart` output has the `name` of the chart and `version: <version>`.
 The log of the `verify` job is the evidence of a release.
 
 ## Secrets management

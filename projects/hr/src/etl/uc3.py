@@ -8,11 +8,12 @@ This module does not import a Kafka client.
 from datetime import datetime
 
 import dagster as dg
-from pydantic import BaseModel, ConfigDict, Field, Secret, field_serializer, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from etl.events import format_utc_micros
 from etl.gold_ods import ODS_ASSET_KEY
+from etl.kafka_auth import KafkaClientSettings
 from srdp.lineage.openlineage_bridge import OPENLINEAGE_NAME_KEY, OPENLINEAGE_NAMESPACE_KEY
 
 DELIVERED_TOPIC = "srdp.uc3.delivered"
@@ -33,18 +34,10 @@ class Uc3LineageSettings(BaseSettings):
     oeapi_lineage_namespace: str
 
 
-class Uc3DeliveryEventSettings(BaseSettings):
+class Uc3DeliveryEventSettings(KafkaClientSettings):
     """Where Kafka is and who signs in, read from ``UC3_EVENTS_*`` variables."""
 
-    model_config = SettingsConfigDict(
-        env_prefix="UC3_EVENTS_",
-        extra="ignore",
-        hide_input_in_errors=True,  # errors end up in logs and must not echo a password
-    )
-
-    bootstrap_servers: str
-    username: str
-    password: Secret[str]
+    model_config = SettingsConfigDict(env_prefix="UC3_EVENTS_")
 
 
 class Uc3DeliveryEvent(BaseModel):

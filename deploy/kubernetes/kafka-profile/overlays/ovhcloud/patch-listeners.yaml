@@ -1,0 +1,20 @@
+- op: add
+  path: /spec/kafka/listeners/-
+  value:
+    name: external
+    port: 9094
+    type: nodeport
+    tls: true
+    authentication:
+      type: tls
+    configuration:
+      externalTrafficPolicy: Local
+    networkPolicyPeers:
+      - ipBlock:
+          cidr: CHANGE_ME_CLIENT_CIDR
+- op: add
+  path: /spec/kafka/version
+  value: 4.3.2
+- op: add
+  path: /spec/kafka/metadataVersion
+  value: 4.3-IV0

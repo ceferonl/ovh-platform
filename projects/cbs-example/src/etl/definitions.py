@@ -13,7 +13,7 @@ from etl.assets.example import (
     top_province,
 )
 from etl.sensors import openlineage_sensor
-from srdp.io.ducklake import ducklake_io_manager
+from srdp.io.io_manager import lake_io_manager
 from srdp.resources.k8s import (
     BACKFILL_K8S_CONFIG,
     BASE_RUN_K8S_CONFIG,
@@ -116,7 +116,7 @@ defs = Definitions(
     schedules=[etl_schedule],
     sensors=[openlineage_sensor],
     resources={
-        "io_manager": ducklake_io_manager,
+        "io_manager": lake_io_manager,
         "fs_io_manager": FilesystemIOManager(),
         "dbt": DbtCliResource(project_dir=cbs_dbt_project),
     },

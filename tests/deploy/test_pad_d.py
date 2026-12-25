@@ -2,9 +2,7 @@
 """Check the OpenTofu pieces of pad D, the integration cluster."""
 
 import re
-import shutil
 import stat
-from pathlib import Path
 
 import pytest
 from tests.deploy.test_pad_c import (
@@ -17,7 +15,6 @@ from tests.deploy.test_pad_c import (
     PLAN_S3,
     REPO_ROOT,
     STACK_REL,
-    STUB_TOFU,
     Sandbox,
     install_stub_uv,
     run_tofu,
@@ -74,6 +71,55 @@ def test_plan_state_reads_padd_key() -> None:
     block = hcl_block(ACCESS_MAIN.read_text(), 'resource "ovh_cloud_project_user_s3_policy" "plan_state"')
     assert "local.padd_state_key" in block
     assert "${local.padd_state_key}.tflock" in block
+
+
+def test_plan_state_reads_padd_kafka_key() -> None:
+    """The plan S3 policy reads pad-d/<env>-kafka.tfstate and holds its lock."""
+    block = hcl_block(ACCESS_MAIN.read_text(), 'resource "ovh_cloud_project_user_s3_policy" "plan_state"')
+    assert "local.padd_kafka_state_key" in block
+    assert "${local.padd_kafka_state_key}.tflock" in block
+
+
+def kafka_actions_block(text: str) -> str:
+    """Return the text of the `integration_kafka_actions` list in the locals.
+
+    Args:
+        text: The HCL source of the access root.
+
+    Returns:
+        The text from the local name to the first `]`.
+
+    Raises:
+        ValueError: If the local is not in the text.
+    """
+    start = text.find("integration_kafka_actions")
+    if start == -1:
+        msg = "local not found: integration_kafka_actions"
+        raise ValueError(msg)
+    return text[start : text.find("]", start)]
+
+
+def test_apply_integration_has_kafka_actions() -> None:
+    """The apply policy on the demo project holds the Kafka actions, without a wildcard."""
+    text = ACCESS_MAIN.read_text()
+    assert "local.integration_kafka_actions" in hcl_block(text, 'resource "ovh_iam_policy" "apply_integration"')
+    actions = re.findall(r'"(publicCloudProject:apiovh:[^"]+)"', kafka_actions_block(text))
+    assert actions
+    assert all(a.startswith("publicCloudProject:apiovh:database/") for a in actions)
+    assert not [a for a in actions if "*" in a]
+
+
+def test_apply_secrets_deletes_only_on_api() -> None:
+    """The only delete action of apply_secrets is okms:apiovh:secret/delete."""
+    block = hcl_block(ACCESS_MAIN.read_text(), 'resource "ovh_iam_policy" "apply_secrets"')
+    assert [a for a in re.findall(r'"(okms:[^"]+)"', block) if "delete" in a] == ["okms:apiovh:secret/delete"]
+
+
+def test_padd_dev_outputs_network_ids() -> None:
+    """pad-d/envs/dev gives the network and subnet ID to the Kafka root."""
+    outputs = root_text("dev", "outputs.tf")
+    assert 'output "network_id"' in outputs
+    assert 'output "subnet_id"' in outputs
 
 
 def root_text(env: str, name: str) -> str:
@@ -177,7 +223,7 @@ def test_padd_dev_root_tests_pass() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b1 passed, 0 failed\b", result.stdout), result.stdout
+    assert re.search(r"\b5 passed, 0 failed\b", result.stdout), result.stdout
 
 
 @pytest.mark.parametrize("env", ENVS)
@@ -185,6 +231,12 @@ def test_padd_network_secret_has_postgres_port(env: str) -> None:
     """integration/network holds postgres-port, which allow-postgres substitutes."""
     block = hcl_block(root_text(env, "main.tf"), 'resource "ovh_okms_secret" "network"')
     assert '"postgres-port"' in block
+
+
+def test_padd_dev_network_secret_has_kafka_port() -> None:
+    """integration/network of dev holds kafka-port, which allow-kafka substitutes."""
+    block = hcl_block(root_text("dev", "main.tf"), 'resource "ovh_okms_secret" "network"')
+    assert re.search(r'"kafka-port"\s*=\s*tostring\(var\.kafka_port\)', block), block
 
 
 @pytest.mark.parametrize("env", ["stage", "prod"])
@@ -210,7 +262,15 @@ def test_padc_api_does_not_allow_integration() -> None:
         assert "integration.current_state" not in text, main
 
 
-STUB_PADD = """[ "$1" = state ] && [ -n "$STATE_MISSING" ] && { echo "Error: No state file was found" >&2; exit 1; }
+# KAFKA_STATE is the state list of pad-d/envs/dev-kafka, which is empty by default.
+STUB_PADD = """case "$1 $(pwd)" in "state "*/pad-d/envs/dev-kafka)
+  echo "kafka-state" >> "$LOG"
+  [ -n "$KAFKA_STATE_MISSING" ] && { echo "Error: No state file was found" >&2; exit 1; }
+  [ -n "$KAFKA_STATE_FAIL" ] && { echo "Error: access denied" >&2; exit 1; }
+  [ -z "$KAFKA_STATE" ] || echo "$KAFKA_STATE"
+  exit 0;;
+esac
+[ "$1" = state ] && [ -n "$STATE_MISSING" ] && { echo "Error: No state file was found" >&2; exit 1; }
 [ "$1" = state ] && { [ -n "$STATE_EMPTY" ] || echo module.cluster.ovh_cloud_kube.this; }
 [ "$1" = state ] && [ -n "$STATE_FAIL" ] && exit 1
 echo "inputs=$1 dir=$(pwd) okms=$TF_VAR_okms_id iokms=$TF_VAR_integration_okms_id" \\
@@ -221,24 +281,6 @@ DEMO_PROJECT = "TF_VAR_integration_service_name=demo-project\n"
 PADD_SECRETS = "OKMS_ID=okms-data\nINTEGRATION_OKMS_ID=okms-integration\nTF_VAR_okms_id=okms-data\n" + DEMO_PROJECT
 ESO_TOKENS = "TF_VAR_eso_okms_token=eso-data\nTF_VAR_integration_eso_okms_token=eso-integration\n"
 PADD_BACKEND = 'bucket = "state-test"\nregion = "gra"\nendpoints = {\n  s3 = "https://s3.gra.example"\n}\n'
-
-
-@pytest.fixture
-def padd_sandbox(tmp_path: Path) -> Sandbox:
-    """Build a sandbox with the pad C and pad D dev roots and a stub tofu that logs the pad D inputs."""
-    if shutil.which("just") is None:
-        pytest.skip("needs just")
-    for name in ("Justfile", "srdp.toml"):
-        shutil.copy(REPO_ROOT / name, tmp_path / name)
-    for sub in ("pad-c/envs/dev", "pad-d/envs/dev"):
-        (tmp_path / STACK_REL / sub).mkdir(parents=True)
-    cfg = tmp_path / ".config" / "platform"
-    cfg.mkdir(parents=True)
-    (cfg / "ovhcloud-dev-backend.hcl").write_text(PADD_BACKEND)
-    stub = tmp_path / "tofu"
-    stub.write_text(f"#!/bin/sh\n{STUB_PADD}{STUB_TOFU}")
-    stub.chmod(0o755)
-    return Sandbox(tmp_path)
 
 
 def padd_calls(sandbox: Sandbox) -> list[dict[str, str]]:
@@ -343,6 +385,7 @@ def test_stack_sees_only_own_eso_token(padd_sandbox: Sandbox, recipe: str, stack
 
 STUB_KUBECTL = """echo "kubectl $*" >> "$LOG"
 case "$*" in
+  *"exec padd-kafka-slot"*) [ -n "$SLOT_FAIL" ] && exit 1;;
   *"get helmreleases"*) printf 'flux-system helm-controller\\nexternal-secrets eso\\nintegration demo\\n';;
   *"get namespace"*) [ -n "$NS_FAIL" ] && exit 1;;
   *"get svc"*)
@@ -355,17 +398,6 @@ esac
 exit 0
 """
 STUB_FLUX = 'echo "flux $*" >> "$LOG"\n'
-
-
-@pytest.fixture
-def down_sandbox(padd_sandbox: Sandbox) -> Sandbox:
-    """Add stub kubectl and flux binaries to the pad D sandbox."""
-    for name, body in (("kubectl", STUB_KUBECTL), ("flux", STUB_FLUX)):
-        stub = padd_sandbox.root / name
-        stub.write_text(f"#!/bin/sh\n{body}")
-        stub.chmod(0o755)
-    padd_sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + PADD_SECRETS)
-    return padd_sandbox
 
 
 def down_steps(sandbox: Sandbox) -> list[str]:
@@ -384,10 +416,19 @@ def down_steps(sandbox: Sandbox) -> list[str]:
 
 
 def test_padd_down_runs_in_order(down_sandbox: Sandbox) -> None:
-    """Flux suspend, HelmRelease delete, Service poll and destroy run in that order."""
-    result = down_sandbox.just("padd-down", "dev", extra_env={"LB_POLLS": "2", "PADD_DOWN_LB_INTERVAL": "0"})
+    """Kafka goes first, then Flux suspend, HelmRelease delete, Service poll and destroy run in that order."""
+    result = down_sandbox.just(
+        "padd-down",
+        "dev",
+        extra_env={"LB_POLLS": "2", "PADD_DOWN_LB_INTERVAL": "0", "KAFKA_STATE": "ovh_cloud_project_database.kafka"},
+    )
     assert result.returncode == 0, result.stderr
-    steps = down_steps(down_sandbox)
+    destroys = [call["dir"].rsplit("/", 1)[1] for call in padd_calls(down_sandbox) if call["inputs"] == "destroy"]
+    assert destroys == ["dev-kafka", "dev"]
+    kafka_destroy = next(i for i, line in enumerate(down_sandbox.log) if line.startswith("call=destroy"))
+    suspend = next(i for i, line in enumerate(down_sandbox.log) if " suspend kustomization " in line)
+    assert kafka_destroy < suspend
+    steps = down_steps(down_sandbox)[-7:]
     kinds = [
         "suspend"
         if s == "flux suspend"
@@ -410,6 +451,45 @@ def test_padd_down_runs_in_order(down_sandbox: Sandbox) -> None:
         "set TF_VAR_integration_api=false in the secrets file or remove the line, then run just padc-apply dev"
         in result.stdout
     )
+
+
+@pytest.mark.parametrize("state", [{}, {"KAFKA_STATE_MISSING": "1"}])
+def test_padd_down_skips_kafka_without_state(down_sandbox: Sandbox, state: dict[str, str]) -> None:
+    """Without resources in the state of dev-kafka, padd-down does not touch Kafka."""
+    result = down_sandbox.just("padd-down", "dev", extra_env={"LB_POLLS": "0", **state})
+    assert result.returncode == 0, result.stderr
+    assert "kafka-state" in down_sandbox.log
+    assert not [line for line in down_sandbox.log if "integration-kafka-replicas" in line]
+    assert [call["dir"].rsplit("/", 1)[1] for call in padd_calls(down_sandbox) if call["inputs"] == "destroy"] == [
+        "dev"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ({"KAFKA_STATE_FAIL": "1"}, "cannot read the state of pad-d/envs/dev-kafka, padd-down stopped"),
+        ({"KAFKA_STATE": "ovh_cloud_project_database.kafka", "SLOT_FAIL": "1"}, "pg_drop_replication_slot"),
+    ],
+)
+def test_padd_down_stops_when_kafka_stays(down_sandbox: Sandbox, failure: dict[str, str], message: str) -> None:
+    """An unreadable Kafka state or a failed padd-kafka-down stops padd-down before Flux and any destroy."""
+    result = down_sandbox.just("padd-down", "dev", extra_env={"LB_POLLS": "0", **failure})
+    assert result.returncode != 0
+    assert message in result.stderr
+    log = "\n".join(down_sandbox.log)
+    assert " suspend kustomization " not in log
+    assert "call=destroy" not in log
+
+
+def test_padd_down_stage_has_no_kafka(down_sandbox: Sandbox) -> None:
+    """Only dev has a Kafka root, so padd-down of stage does not read its state."""
+    (down_sandbox.root / STACK_REL / "pad-d/envs/stage").mkdir(parents=True)
+    (down_sandbox.cfg / "ovhcloud-stage-backend.hcl").write_text(PADD_BACKEND)
+    down_sandbox.write_secrets("ovhcloud-stage.secrets", KEYED_SECRETS + PADD_SECRETS)
+    result = down_sandbox.just("padd-down", "stage", extra_env={"LB_POLLS": "0"})
+    assert result.returncode == 0, result.stderr
+    assert "kafka-state" not in down_sandbox.log
 
 
 def test_padd_down_times_out_on_loadbalancer(down_sandbox: Sandbox) -> None:

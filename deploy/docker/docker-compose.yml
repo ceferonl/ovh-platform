@@ -89,6 +89,7 @@ services:
       SETUP_PASSWORDS__DUCKLAKE_READER: "${DUCKLAKE_PG_READER_PASSWORD}"
       SETUP_PASSWORDS__ODS_WRITER: "${ODS_PG_WRITER_PASSWORD}"
       SETUP_PASSWORDS__ODS_READER: "${ODS_PG_READER_PASSWORD}"
+      SETUP_PASSWORDS__MONITORING: "${POSTGRES_MONITORING_PASSWORD}"
       # The catalog keeps the data path it is created with, so this must match the services.
       <<: *ducklake-storage
       DUCKLAKE_DATA_PATH: /data/ducklake
@@ -140,6 +141,8 @@ services:
       # file to /etc/traefik/dynamic/ (a read-only directory mount would
       # prevent that).
       - "../../config/traefik/dynamic/srdp.yml:/etc/traefik/dynamic/srdp.yml:ro"
+      # The Grafana router of the monitoring profile. Without the profile, /grafana gives 502.
+      - "../../config/traefik/dynamic/monitoring.yml:/etc/traefik/dynamic/monitoring.yml:ro"
     healthcheck:
       test: ["CMD", "traefik", "healthcheck", "--ping"]
       interval: 10s
@@ -525,6 +528,172 @@ services:
       retries: 10
 
   # ---------------------------------------------
+  # Optional monitoring, only with the monitoring profile
+  # (COMPOSE_PROFILES=monitoring). Prometheus and Loki keep 7 days and publish
+  # no port. Grafana serves /grafana/ behind the SRDP login of Traefik.
+  # ---------------------------------------------
+  # Metrics of Traefik, Postgres, Zitadel and the host. Overlays add their own
+  # scrape jobs as files in /etc/prometheus/scrape.d/. The image entrypoint is
+  # prometheus, so command holds only the flags.
+  prometheus:
+    profiles: [monitoring]
+    <<: *hardened
+    image: dhi.io/prometheus:3.17.0@sha256:5b4beb4b7d371c60b08712cc6ec2a548620212421ff49e89fc1ba9cbef1af6be
+    container_name: srdp-prometheus
+    mem_limit: 384m
+    restart: unless-stopped
+    environment:
+      GOMEMLIMIT: 320MiB
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/var/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=2GB
+    volumes:
+      - prometheus-data:/var/prometheus
+      - "../../config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"
+      # Zitadel serves TLS with the mkcert certificate. just docker-tls renders
+      # this job from config/prometheus/zitadel.yml.in with the domain.
+      - "./certs/prometheus-zitadel.yml:/etc/prometheus/scrape.d/zitadel.yml:ro"
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
+    networks:
+      - monitoring
+      - app
+
+  # Logs of every srdp container, which Alloy pushes. It keeps them in /loki,
+  # the directory of the image that its user 65532 owns.
+  loki:
+    profiles: [monitoring]
+    <<: *hardened
+    image: dhi.io/loki:3.7.11@sha256:15f43fa22e6f1dff199ef6c779dc93946fe389afcceec977b9999bf132d08604
+    container_name: srdp-loki
+    mem_limit: 256m
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - loki-data:/loki
+      - "../../config/loki/loki.yml:/etc/loki/loki.yml:ro"
+    networks:
+      - monitoring
+
+  # Passes the GET requests of Alloy to the container socket and refuses the
+  # rest, see config/haproxy/socket-proxy.cfg. Group 0 owns the socket under
+  # rootless Podman and Docker Desktop. On rootful Docker with a docker group,
+  # set user to 65532:<gid of that group> in an override.
+  socket-proxy:
+    profiles: [monitoring]
+    <<: *hardened
+    image: dhi.io/haproxy:3.4.11@sha256:e1a6e34af8b80353036a6efef7e4c4d1e1f432c9e170c2e6cb9545a837848709
+    container_name: srdp-socket-proxy
+    user: "65532:0"
+    mem_limit: 64m
+    restart: unless-stopped
+    command: ["-db", "-f", "/etc/haproxy/haproxy.cfg"]
+    tmpfs: []
+    volumes:
+      - "${SRDP_CONTAINER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro"
+      - "../../config/haproxy/socket-proxy.cfg:/etc/haproxy/haproxy.cfg:ro"
+    networks:
+      - monitoring
+
+  # Reads the container logs through socket-proxy. It runs as user 473, which
+  # owns the tmpfs.
+  alloy:
+    profiles: [monitoring]
+    <<: *hardened
+    image: dhi.io/alloy:1.23.0@sha256:5f9219631a08ae3e343a3a022276023ff3aa4f1b8a3f55011a00cf79c4f0e1f4
+    container_name: srdp-alloy
+    mem_limit: 128m
+    restart: unless-stopped
+    command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy", "--disable-reporting"]
+    tmpfs:
+      - /tmp
+      - /var/lib/alloy:uid=473,gid=473
+    volumes:
+      - "../../config/alloy/config.alloy:/etc/alloy/config.alloy:ro"
+    networks:
+      - monitoring
+    depends_on:
+      - loki
+      - socket-proxy
+
+  # Dashboards at /grafana/, behind the SRDP login of Traefik. Grafana sees
+  # every visitor as an anonymous viewer. Its own login, basic auth included,
+  # is off, so the admin password opens no session; it only seeds the admin
+  # user of a new grafana-data volume.
+  grafana:
+    profiles: [monitoring]
+    <<: *hardened
+    image: dhi.io/grafana:13.4.0@sha256:ff2ab6c569f08e33901de8ecb0976b27889db7705d8f86279f0d940a649ed83c
+    container_name: srdp-grafana
+    # Grafana 13 uses about 250 MiB when idle. GOMEMLIMIT makes the Go runtime
+    # collect garbage before the cgroup limit, so the kernel does not swap it.
+    mem_limit: 384m
+    restart: unless-stopped
+    # The bundled plugins write to /tmp as 65532, so the tmpfs needs mode 1777.
+    tmpfs:
+      - /tmp:mode=1777
+    environment:
+      GOMEMLIMIT: 300MiB
+      GF_SERVER_ROOT_URL: "https://${SRDP_DOMAIN:?set it in srdp.toml, use just docker-up}/grafana/"
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_AUTH_DISABLE_LOGIN: "true"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_UNIFIED_ALERTING_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - "../../config/grafana/provisioning:/etc/grafana/provisioning:ro"
+      - "../../config/grafana/dashboards:/var/lib/grafana/dashboards:ro"
+    networks:
+      - app
+      - monitoring
+    depends_on:
+      - prometheus
+      - loki
+
+  # Host metrics. The host root is mounted read-only at /host.
+  node-exporter:
+    profiles: [monitoring]
+    <<: *hardened
+    image: dhi.io/node-exporter:1.13.1@sha256:969a68e3c2973173791f3b9e822d1a14ad2e38f6ee1d4d20a06076545b3e660a
+    container_name: srdp-node-exporter
+    mem_limit: 64m
+    restart: unless-stopped
+    command: ["--path.rootfs=/host"]
+    volumes:
+      - "/:/host:ro,rslave"
+    networks:
+      - monitoring
+
+  # Postgres metrics, as the monitoring role with pg_monitor from srdp.toml [setup].
+  postgres-exporter:
+    profiles: [monitoring]
+    <<: *hardened
+    image: dhi.io/postgres-exporter:0.21.1@sha256:7a1992143600fe0d8ccebf3281b04ad1956c3b29dc6ed7d8c290f7a3c0a418bd
+    container_name: srdp-postgres-exporter
+    mem_limit: 64m
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_URI: postgres:5432/postgres?sslmode=disable
+      DATA_SOURCE_USER: monitoring
+      DATA_SOURCE_PASS: "${POSTGRES_MONITORING_PASSWORD:?set it in deploy/docker/.env}"
+    networks:
+      - monitoring
+      - db
+    depends_on:
+      srdp-setup:
+        condition: service_completed_successfully
+
+  # ---------------------------------------------
   # Marquez (OpenLineage backend + UI)
   # ---------------------------------------------
   marquez:
@@ -600,6 +769,8 @@ networks:
     name: srdp-app
   db:
     name: srdp-db
+  monitoring:
+    name: srdp-monitoring
 
 volumes:
   pgdata:
@@ -610,3 +781,9 @@ volumes:
     name: srdp-ducklake-data
   garage-data:
     name: srdp-garage-data
+  prometheus-data:
+    name: srdp-prometheus-data
+  loki-data:
+    name: srdp-loki-data
+  grafana-data:
+    name: srdp-grafana-data

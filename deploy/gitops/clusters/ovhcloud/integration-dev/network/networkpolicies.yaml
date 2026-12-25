@@ -1,5 +1,6 @@
-# Flux replaces ${DATA_SUBNET_CIDR} and ${POSTGRES_PORT} from the Secret integration-network (postBuild.substituteFrom).
-# Port 0 is invalid, so a missing POSTGRES_PORT stops the Kustomization instead of opening every port.
+# Flux replaces ${DATA_SUBNET_CIDR}, ${POSTGRES_PORT} and ${KAFKA_PORT} from the Secret integration-network
+# (postBuild.substituteFrom).
+# Port 0 is invalid, so a missing port variable stops the Kustomization instead of opening every port.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -99,3 +100,34 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kafka
+  namespace: integration
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: ${DATA_SUBNET_CIDR}
+      ports:
+        - protocol: TCP
+          port: ${KAFKA_PORT:=0}
+---
+# gravitee-setup reaches the management API, and uc3 reaches the gateway and the SFTP receiver.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-same-namespace
+  namespace: integration
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector: {}

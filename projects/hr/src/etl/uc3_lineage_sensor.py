@@ -14,6 +14,7 @@ from dagster._core.definitions.assets.graph.base_asset_graph import BaseAssetGra
 from openlineage.client.event_v2 import InputDataset, Job, OutputDataset, Run, RunEvent, RunState
 
 from etl.uc3 import API_ASSET_KEY, DELIVERY_ASSET_KEY, UC3_SENSOR_INTERVAL_SECONDS
+from srdp.io.lake import LakeSettings, lineage_namespace
 from srdp.lineage.openlineage_bridge import (
     OPENLINEAGE_PRODUCER,
     dataset_identity,
@@ -41,12 +42,13 @@ def _ce_id(record: EventLogRecord) -> str:
     return str(value.value)
 
 
-def delivery_lineage_events(record: EventLogRecord, asset_graph: BaseAssetGraph) -> list[RunEvent]:
+def delivery_lineage_events(record: EventLogRecord, asset_graph: BaseAssetGraph, namespace: str) -> list[RunEvent]:
     """Build the two OpenLineage events of one delivery.
 
     Args:
         record: The materialization record of the delivery asset.
         asset_graph: Gives the parents and dataset identity of the API and delivery assets.
+        namespace: The lineage namespace of the lake tables.
 
     Returns:
         The COMPLETE event of the API job, then the events of the delivery job.
@@ -56,7 +58,8 @@ def delivery_lineage_events(record: EventLogRecord, asset_graph: BaseAssetGraph)
     """
     ce_id = _ce_id(record)
     api_node = asset_graph.get(API_ASSET_KEY)
-    namespace, name = dataset_identity(api_node)
+    api_namespace, name = dataset_identity(api_node, namespace=namespace)
+    parents = (dataset_identity(parent, namespace=namespace) for parent in asset_graph.get_parents(api_node))
     api_event = RunEvent(
         eventTime=datetime.fromtimestamp(record.timestamp, tz=UTC).isoformat().replace("+00:00", "Z"),
         producer=OPENLINEAGE_PRODUCER,
@@ -64,12 +67,11 @@ def delivery_lineage_events(record: EventLogRecord, asset_graph: BaseAssetGraph)
         job=Job(namespace=JOB_NAMESPACE, name=API_ASSET_KEY.to_user_string()),
         eventType=RunState.COMPLETE,
         inputs=[
-            InputDataset(namespace=parent_namespace, name=parent_name)
-            for parent_namespace, parent_name in (dataset_identity(p) for p in asset_graph.get_parents(api_node))
+            InputDataset(namespace=parent_namespace, name=parent_name) for parent_namespace, parent_name in parents
         ],
-        outputs=[OutputDataset(namespace=namespace, name=name)],
+        outputs=[OutputDataset(namespace=api_namespace, name=name)],
     )
-    return [api_event, *materialization_events(record, asset_graph, ce_id)]
+    return [api_event, *materialization_events(record, asset_graph, ce_id, namespace=namespace)]
 
 
 def make_uc3_lineage_sensor(emit: Callable[[RunEvent], None]) -> dg.SensorDefinition:
@@ -101,8 +103,9 @@ def make_uc3_lineage_sensor(emit: Callable[[RunEvent], None]) -> dg.SensorDefini
             msg = f"{LINEAGE_SENSOR_NAME} needs a repository definition"
             raise Uc3LineageError(msg)
         asset_graph = repository_def.asset_graph
+        namespace = lineage_namespace(LakeSettings().format)
         for record in records:
-            events = delivery_lineage_events(record, asset_graph)
+            events = delivery_lineage_events(record, asset_graph, namespace)
             try:
                 for event in events:
                     emit(event)

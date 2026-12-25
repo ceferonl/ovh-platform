@@ -142,6 +142,7 @@ def write_stubs(stub_dir: Path) -> None:
         '    echo "testset SRDP_PROJECT_ID=${SRDP_PROJECT_ID-unset} KUBECONFIG=${KUBECONFIG-unset}" >> "$STUB_LOG"\n'
         '    echo "testset DEMO_CLIENTS_FILE=${DEMO_CLIENTS_FILE-unset}" >> "$STUB_LOG"\n'
         "    exit 0 ;;\n"
+        '  *platform_release.py*) echo "uv $*" >> "$STUB_LOG" ;;\n'
         "esac\n"
         f'HOME="$REAL_HOME" exec {REAL_UV} "$@"\n',
     )
@@ -341,16 +342,30 @@ def test_azure_up_waits_for_externalsecrets(stubs: Stubs) -> None:
 
 
 def test_azure_up_installs_chart_with_azure_layers(stubs: Stubs) -> None:
-    """The srdp release loads the five Azure layers in order, with the registry from srdp.toml."""
+    """The srdp release loads the Azure layers of the pinned chart copy in order, with the registry from srdp.toml."""
     run_ok(stubs, "azure-up")
     argv = helm_srdp_argv(stubs)
-    assert argv[3] == CHART
-    assert values_after(argv, "-f") == [f"{CHART}/{layer}" for layer in AZURE_LAYERS]
+    layers = [Path(value) for value in values_after(argv, "-f")]
+    assert [layer.name for layer in layers] == list(AZURE_LAYERS)
+    assert {layer.parent for layer in layers} == {Path(argv[3]).parent / "srdp-chart"}
     assert values_after(argv, "--namespace") == ["srdp"]
     strings = values_after(argv, "--set-string")
     assert f"global.srdpRegistry={REGISTRY}" in strings
     assert f"dagster.dagster-user-deployments.deployments[0].image.repository={REGISTRY}/cbs-example" in strings
     assert values_after(argv, "--timeout") == ["15m"]
+
+
+def test_azure_up_pins_released_images(stubs: Stubs) -> None:
+    """The chart is packaged like a platform release, so every project image has a published tag."""
+    lines = run_ok(stubs, "azure-up")
+    package = first_index(lines, "helm package")
+    version = lines[package].split("--version ")[1].split()[0]
+    assert re.fullmatch(r"\d+\.\d+\.\d+(-rc\.\d+)?", version)
+    pins = [line for line in lines[:package] if "platform_release.py pin-chart" in line]
+    assert [Path(line.split()[-2]).name for line in pins] == ["values-hr.yaml", "values-padc.yaml"]
+    assert all(line.endswith(f" {version}") for line in pins)
+    assert not any(f"pin-chart {CHART}" in line for line in pins)
+    assert Path(helm_srdp_argv(stubs)[3]).name == f"srdp-chart-{version}.tgz"
 
 
 def test_azure_up_sets_domain_paths(stubs: Stubs) -> None:

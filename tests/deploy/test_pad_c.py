@@ -74,10 +74,10 @@ def test_postgres_module_tests_pass() -> None:
 
 
 def test_secrets_module_tests_pass() -> None:
-    """The secrets module outputs five paths with their keys."""
+    """The secrets module outputs five paths with their keys and the optional ops-lb-source-cidr key."""
     result = run_module_tests("secrets")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b5 passed\b", result.stdout)
+    assert re.search(r"\b7 passed\b", result.stdout)
 
 
 def test_secrets_output_is_sensitive() -> None:
@@ -114,7 +114,7 @@ def test_public_lb_module_tests_pass() -> None:
     """The public-lb module puts a Floating IP on the VIP and every node on the NodePorts with a PROXY header."""
     result = run_module_tests("public-lb")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b11 passed\b", result.stdout)
+    assert re.search(r"\b12 passed\b", result.stdout)
 
 
 @pytest.mark.parametrize("env", ENVS)
@@ -126,8 +126,9 @@ def test_env_calls_public_lb_module(env: str) -> None:
     assert re.search(r'source\s*=\s*"\.\./\.\./modules/public-lb"', block.group(1))
     assert re.search(r"network_id\s*=\s*module\.network\.network_id", block.group(1))
     assert re.search(r"subnet_id\s*=\s*module\.network\.subnet_id", block.group(1))
-    assert "data.kubernetes_nodes.all.nodes" in block.group(1)
-    assert '"InternalIP"' in block.group(1)
+    assert re.search(r"node_addresses\s*=\s*(local\.node_addresses|sort\(flatten)", block.group(1))
+    assert "data.kubernetes_nodes.all.nodes" in text
+    assert '"InternalIP"' in text
     assert re.search(r'^data "kubernetes_nodes" "all" \{\}$', text, re.MULTILINE), (
         "the node list must not wait on the cluster"
     )
@@ -254,6 +255,16 @@ def test_dev_pool_leaves_integration_quarter() -> None:
     assert "end   = cidrhost(cidrsubnet(local.subnet_cidr, 2, 2), -2)" in text
 
 
+def test_dev_postgres_has_replication_user() -> None:
+    """pad-c/envs/dev makes hr_cdc with the role replication."""
+    text = (PAD_C_DIR / "envs" / "dev" / "main.tf").read_text()
+    block = re.search(r'resource "ovh_cloud_project_database_postgresql_user" "hr_cdc" \{(.*?)\n\}', text, re.DOTALL)
+    assert block, "envs/dev/main.tf has no user hr_cdc"
+    assert re.search(r"cluster_id\s*=\s*module\.postgres\.cluster_id\b", block.group(1))
+    assert re.search(r'\bname\s*=\s*"hr_cdc"', block.group(1))
+    assert re.search(r'\broles\s*=\s*\["replication"\]', block.group(1))
+
+
 def test_dev_root_tests_pass() -> None:
     """The atlantis, mesh and network runs of the dev root pass offline."""
     stack = PAD_C_DIR / "envs" / "dev"
@@ -261,7 +272,7 @@ def test_dev_root_tests_pass() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b9 passed\b", result.stdout)
+    assert re.search(r"\b10 passed\b", result.stdout)
 
 
 def test_access_validates() -> None:
@@ -274,13 +285,13 @@ def test_access_validates() -> None:
 
 
 def test_access_grants_least_privilege() -> None:
-    """Plan reads plus two refresh POSTs, apply attaches only, env, bucket and demo gate."""
+    """Plan reads plus two refresh POSTs, apply attaches only, env, bucket, demo and ops LB gates."""
     stack = PAD_C_DIR / "access"
     init = run_tofu(stack, "init", "-backend=false", "-input=false")
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b14 passed\b", result.stdout)
+    assert re.search(r"\b19 passed\b", result.stdout)
 
 
 STACK_REL = Path("deploy") / "opentofu" / "ovhcloud"
@@ -829,6 +840,7 @@ def test_guarded_apply_rejects_stack(sandbox: Sandbox) -> None:
     result = sandbox.just("_ovhcloud-guarded-apply", "pad-x", "dev")
     assert result.returncode != 0
     assert "unknown stack 'pad-x'" in result.stderr
+    assert "use pad-c, pad-d, pad-d-kafka or ops-lb" in result.stderr
     assert not sandbox.log
 
 

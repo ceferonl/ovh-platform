@@ -19,3 +19,6 @@ bb5aa86d11ccfa7858aada8c07bc0ee045d37003:docs/research/2026-12-23-managed-kafka-
 19ac768c73652fe4f489764a3f1f287e7158c21a:tests/deploy/test_storage_access_spike.py:generic-api-key:326
 # Bucket names of the earlier spikes in a test, no secret (tests/spikes/test_ducklake_s3.py).
 b1f4f1984843796b31ca5f13f5d14c76bfb46662:tests/spikes/test_ducklake_s3.py:generic-api-key:95
+fb2624c7407726627d9259c279f7c1b35707fbc2:tests/spikes/test_ducklake_s3.py:generic-api-key:151
+# Two PEM header names in the text of a plan, no key (docs/specs/2026-12-24-issue-105-integratielaag-dev-plan.md).
+6c741a6077f1f72cb0c1800f934d7485f86ee582:docs/specs/2026-12-24-issue-105-integratielaag-dev-plan.md:private-key:312

@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 import yaml
+from tests.deploy.test_compose_monitoring import ALLOY_CONFIG, redact_expressions
 
 from srdp.setup.bootstrap import DATABASE_WAIT_SECONDS, DatabaseTarget
 from srdp.setup.garage import GARAGE_WAIT_SECONDS
@@ -100,6 +101,13 @@ def local() -> list[Manifest]:
     return render("values.yaml", "values-local.yaml")
 
 
+@pytest.fixture(scope="module")
+def local_monitoring() -> list[Manifest]:
+    """Render the chart the way `just local-deploy` does, with the monitoring component on."""
+    values_files, set_values = RENDERS["local-monitoring"]
+    return render(*values_files, set_values=set_values)
+
+
 def test_streamlit_runs_behind_the_login(local: list[Manifest]) -> None:
     deployment = find(local, "Deployment", "streamlit")
     container = deployment["spec"]["template"]["spec"]["containers"][0]
@@ -183,9 +191,11 @@ def _secret_refs(node: object) -> set[tuple[str, str]]:
     return set()
 
 
-def test_kind_generates_every_secret_it_reads(local: list[Manifest], local_s3: list[Manifest]) -> None:
+def test_kind_generates_every_secret_it_reads(
+    local: list[Manifest], local_s3: list[Manifest], local_monitoring: list[Manifest]
+) -> None:
     """Every srdp-* Secret key a kind pod reads is one that `just local-secrets` generates."""
-    refs = {ref for ref in _secret_refs(local + local_s3) if ref[0].startswith("srdp-")}
+    refs = {ref for ref in _secret_refs(local + local_s3 + local_monitoring) if ref[0].startswith("srdp-")}
     assert refs <= GENERATED, refs - GENERATED
 
 
@@ -205,19 +215,25 @@ def _kind_credential_vars(node: object) -> dict[str, set[tuple[str, str]]]:
     return found
 
 
-def test_compose_and_kind_feed_vars_alike(local: list[Manifest], local_s3: list[Manifest]) -> None:
+# Compose services that the chart does not run, with the reason at COMPOSE_ONLY_IMAGES.
+COMPOSE_ONLY_SERVICES = {"node-exporter", "postgres-exporter"}
+
+
+def test_compose_and_kind_feed_vars_alike(
+    local: list[Manifest], local_s3: list[Manifest], local_monitoring: list[Manifest]
+) -> None:
     """Each Compose container variable with a credential reads the same Secret key on kind."""
     by_env = {s.env: (s.secret, s.key) for s in load_secrets()}
     compose = yaml.safe_load((REPO_ROOT / "deploy" / "docker" / "docker-compose.yml").read_text())["services"]
     compose_vars: dict[str, set[tuple[str, str]]] = {}
-    for service in compose.values():
+    for service in (s for name, s in compose.items() if name not in COMPOSE_ONLY_SERVICES):
         env = service.get("environment") or {}
         pairs = env.items() if isinstance(env, dict) else (item.split("=", 1) for item in env)
         for var, value in pairs:
             for name in re.findall(r"\$\{(\w+)", str(value)):
                 if name in by_env:
                     compose_vars.setdefault(var, set()).add(by_env[name])
-    kind_vars = _kind_credential_vars(local + local_s3)
+    kind_vars = _kind_credential_vars(local + local_s3 + local_monitoring)
 
     assert compose_vars, "no Compose variable reads a credential"
     assert {var: kind_vars.get(var) for var in compose_vars} == compose_vars
@@ -869,6 +885,174 @@ def test_quarto_runs_hardened() -> None:
     assert find(manifests, "Service", "quarto")["spec"]["ports"][0]["targetPort"] == 8080
 
 
+MONITORING_WORKLOADS = ("monitoring-prometheus", "monitoring-loki", "monitoring-alloy", "monitoring-grafana")
+GRAFANA_DATASOURCES = REPO_ROOT / "config" / "grafana" / "provisioning" / "datasources"
+# Every app of ingress-auth.yaml except Grafana, to render the login with Grafana alone.
+LOGIN_APPS = ("marimo", "streamlit", "quarto", "dagster", "api", "duckdbUi", "hub", "marquez")
+
+
+def scrape_targets(manifests: list[Manifest]) -> dict[str, Manifest]:
+    """Return each scrape job of the chart's Prometheus by its first target."""
+    config = yaml.safe_load(find(manifests, "ConfigMap", "monitoring-prometheus-config")["data"]["prometheus.yml"])
+    return {job["static_configs"][0]["targets"][0]: job for job in config["scrape_configs"]}
+
+
+def service_ports(manifests: list[Manifest], name: str) -> set[int]:
+    """Return the ports of one Service."""
+    return {port["port"] for port in find(manifests, "Service", name)["spec"]["ports"]}
+
+
+def test_monitoring_off_by_default() -> None:
+    """Without monitoring.enabled the chart renders no monitoring object."""
+    values_files, set_values = RENDERS["default"]
+    names = [m["metadata"]["name"] for m in render(*values_files, set_values=set_values)]
+    assert [name for name in names if name.startswith("monitoring-")] == []
+
+
+def test_monitoring_renders_four_parts(local_monitoring: list[Manifest]) -> None:
+    workloads = {m["metadata"]["name"] for m in local_monitoring if m["kind"] in {"Deployment", "StatefulSet"}}
+    assert set(MONITORING_WORKLOADS) <= workloads
+    assert find(local_monitoring, "Role", "monitoring-alloy")
+    cluster_roles = [m for m in local_monitoring if m["kind"] in {"ClusterRole", "ClusterRoleBinding"}]
+    assert [m for m in cluster_roles if m["metadata"]["name"].startswith("monitoring-")] == []
+
+
+def test_monitoring_alloy_reads_its_namespace(local_monitoring: list[Manifest]) -> None:
+    """Alloy tails the pod logs of the release namespace only, with a namespaced Role."""
+    role = find(local_monitoring, "Role", "monitoring-alloy")
+    assert role["rules"] == [{"apiGroups": [""], "resources": ["pods", "pods/log"], "verbs": ["get", "list", "watch"]}]
+    deployment = find(local_monitoring, "Deployment", "monitoring-alloy")
+    assert deployment["spec"]["replicas"] == 1
+    account = deployment["spec"]["template"]["spec"]["serviceAccountName"]
+    binding = find(local_monitoring, "RoleBinding", "monitoring-alloy")
+    assert binding["roleRef"] == {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "monitoring-alloy"}
+    assert binding["subjects"] == [{"kind": "ServiceAccount", "name": account, "namespace": "srdp"}]
+    config = find(local_monitoring, "ConfigMap", "monitoring-alloy-config")["data"]["config.alloy"]
+    assert "loki.source.kubernetes" in config
+    assert 'names = ["srdp"]' in config
+    assert "http://monitoring-loki:3100/loki/api/v1/push" in config
+
+
+def test_monitoring_alloy_redacts_as_compose(local_monitoring: list[Manifest]) -> None:
+    """The pod logs pass the same redact stages as in Compose before Loki."""
+    config = find(local_monitoring, "ConfigMap", "monitoring-alloy-config")["data"]["config.alloy"]
+    assert re.search(
+        r'loki\.source\.kubernetes "pods" \{[^}]*forward_to\s*=\s*\[loki\.process\.redact\.receiver\]', config
+    )
+    assert config.count("loki.write.loki.receiver") == 1
+    assert redact_expressions(config) == redact_expressions(ALLOY_CONFIG.read_text())
+
+
+def test_monitoring_alloy_no_usage_stats(local_monitoring: list[Manifest]) -> None:
+    """Alloy runs with --disable-reporting, so it sends no usage statistics to Grafana Labs."""
+    [container] = find(local_monitoring, "Deployment", "monitoring-alloy")["spec"]["template"]["spec"]["containers"]
+    assert "--disable-reporting" in container["args"]
+
+
+@pytest.mark.parametrize("name", MONITORING_WORKLOADS)
+def test_monitoring_runs_hardened(local_monitoring: list[Manifest], name: str) -> None:
+    """Only Alloy gets a service account token, because it reads the pod logs."""
+    spec = find(local_monitoring, "Deployment", name)["spec"]["template"]["spec"]
+    assert spec["automountServiceAccountToken"] is (name == "monitoring-alloy")
+    assert spec["securityContext"]["runAsNonRoot"] is True
+    assert spec["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
+    for container in containers(spec):
+        assert container["securityContext"] == {
+            "allowPrivilegeEscalation": False,
+            "readOnlyRootFilesystem": True,
+            "capabilities": {"drop": ["ALL"]},
+        }
+
+
+def test_monitoring_grafana_behind_login(local_monitoring: list[Manifest]) -> None:
+    ingress = find(local_monitoring, "Ingress", "monitoring-grafana-ingress")
+    middlewares = ingress["metadata"]["annotations"]["traefik.ingress.kubernetes.io/router.middlewares"]
+    assert middlewares == "srdp-oauth-errors@kubernetescrd,srdp-oauth-auth@kubernetescrd"
+    [rule] = ingress["spec"]["rules"]
+    assert rule["host"] == "srdp.localhost"
+    [path] = rule["http"]["paths"]
+    assert path["path"] == "/grafana"
+    assert path["backend"]["service"] == {"name": "monitoring-grafana", "port": {"number": 80}}
+
+
+def test_monitoring_login_without_other_apps() -> None:
+    """With Grafana as the only app, the chart still renders the login middlewares and /oauth2 route."""
+    manifests = render(
+        "values.yaml",
+        "values-local.yaml",
+        set_values=("monitoring.enabled=true", *(f"{app}.enabled=false" for app in LOGIN_APPS)),
+    )
+    assert find(manifests, "Middleware", "oauth-auth")
+    assert find(manifests, "Middleware", "oauth-errors")
+    auth_hosts = [r["host"] for r in find(manifests, "Ingress", "auth-routes-ingress")["spec"]["rules"]]
+    assert auth_hosts == ["srdp.localhost"]
+
+
+def test_monitoring_services_are_cluster_ip(local_monitoring: list[Manifest]) -> None:
+    services = [
+        m
+        for m in local_monitoring
+        if m["kind"] == "Service"
+        and (m["metadata"]["name"].startswith("monitoring-") or m["metadata"]["name"] == "srdp-traefik-metrics")
+    ]
+    assert {s["metadata"]["name"] for s in services} == {
+        "monitoring-prometheus",
+        "monitoring-loki",
+        "monitoring-grafana",
+        "srdp-traefik-metrics",
+    }
+    assert [s["metadata"]["name"] for s in services if s["spec"].get("type", "ClusterIP") != "ClusterIP"] == []
+
+
+@pytest.mark.parametrize(
+    ("case", "service"), [("local", "db-postgresql-metrics"), ("prod", "db-postgresql-primary-metrics")]
+)
+def test_monitoring_scrapes_bitnami_metrics(case: str, service: str) -> None:
+    """Prometheus scrapes the exporter Service of the Postgres subchart, which zitadel-db.metrics.enabled adds."""
+    values_files, _ = RENDERS[case]
+    assert f"{service}:9187" in scrape_targets(render(*values_files, set_values=("monitoring.enabled=true",)))
+    with_metrics = render(*values_files, set_values=("monitoring.enabled=true", "zitadel-db.metrics.enabled=true"))
+    assert 9187 in service_ports(with_metrics, service)
+
+
+def test_monitoring_scrapes_traefik_and_zitadel(local_monitoring: list[Manifest]) -> None:
+    targets = scrape_targets(local_monitoring)
+    assert "srdp-traefik-metrics:9100" in targets
+    assert 9100 in service_ports(local_monitoring, "srdp-traefik-metrics")
+    zitadel = targets["srdp-zitadel:8080"]
+    assert zitadel["metrics_path"] == "/debug/metrics"
+    assert zitadel.get("scheme", "http") == "http"
+    assert 8080 in service_ports(local_monitoring, "srdp-zitadel")
+
+
+def test_monitoring_keeps_compose_retention(local_monitoring: list[Manifest]) -> None:
+    """Prometheus gets the retention flags of Compose, and Loki the whole Compose config."""
+    compose = yaml.safe_load((REPO_ROOT / "deploy" / "docker" / "docker-compose.yml").read_text())["services"]
+    flags = [a for a in compose["prometheus"]["command"] if a.startswith("--storage.tsdb.retention.")]
+    spec = find(local_monitoring, "Deployment", "monitoring-prometheus")["spec"]["template"]["spec"]
+    [container] = spec["containers"]
+    assert flags
+    assert set(flags) <= set(container["args"])
+    loki = yaml.safe_load(find(local_monitoring, "ConfigMap", "monitoring-loki-config")["data"]["loki.yml"])
+    assert loki == yaml.safe_load((REPO_ROOT / "config" / "loki" / "loki.yml").read_text())
+
+
+def test_monitoring_grafana_datasources(local_monitoring: list[Manifest]) -> None:
+    """The datasources keep the Compose uids, so the Compose dashboards work, and point at the chart Services."""
+    data = find(local_monitoring, "ConfigMap", "monitoring-grafana-datasources")["data"]
+    chart = {d["uid"]: d for text in data.values() for d in yaml.safe_load(text)["datasources"]}
+    compose = {
+        d["uid"]: d
+        for path in GRAFANA_DATASOURCES.glob("*.yml")
+        for d in yaml.safe_load(path.read_text())["datasources"]
+    }
+    assert chart.keys() == compose.keys() == {"prometheus", "loki"}
+    assert chart["prometheus"]["url"] == "http://monitoring-prometheus:9090"
+    assert chart["loki"]["url"] == "http://monitoring-loki:3100"
+    assert 9090 in service_ports(local_monitoring, "monitoring-prometheus")
+    assert 3100 in service_ports(local_monitoring, "monitoring-loki")
+
+
 def test_vhost_url_style_from_the_chart_reaches_the_bucket_wait(tmp_path: Path) -> None:
     manifests = render(
         "values.yaml", "values-local.yaml", "values-local-s3.yaml", set_values=("ducklakeStorage.s3.urlStyle=vhost",)
@@ -934,10 +1118,15 @@ def compose_images() -> list[str]:
     return [re.sub(r"\$\{\w+:-(.*)\}", r"\1", image) for image in images]
 
 
-def compose_profile_images() -> set[str]:
-    """Return the names of images whose Compose service only starts with a profile, e.g. Garage with `s3`."""
+def compose_profile_images() -> dict[str, str]:
+    """Map the name of each image whose Compose service only starts with a profile to that profile, e.g. Garage to `s3`."""
     compose = yaml.safe_load((REPO_ROOT / "deploy" / "docker" / "docker-compose.yml").read_text())
-    return {split_image(s["image"])[0] for s in compose["services"].values() if "image" in s and s.get("profiles")}
+    return {
+        split_image(s["image"])[0]: profile
+        for s in compose["services"].values()
+        if "image" in s
+        for profile in s.get("profiles", [])
+    }
 
 
 FROM_LINE = re.compile(r"FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?", re.IGNORECASE)
@@ -969,6 +1158,7 @@ RENDERS = {
     "default": (("values.yaml",), ()),
     "local": (("values.yaml", "values-local.yaml"), ()),
     "local-s3": (("values.yaml", "values-local.yaml", "values-local-s3.yaml"), ()),
+    "local-monitoring": (("values.yaml", "values-local.yaml"), ("monitoring.enabled=true",)),
     "prod": (("values-prod.example.yaml",), ()),
     "prod-with-metrics": (("values-prod.example.yaml",), ("zitadel-db.metrics.enabled=true",)),
     "external-postgres": (EXTERNAL_POSTGRES_FILES, ()),
@@ -1044,15 +1234,27 @@ def test_every_dockerfile_base_is_pinned_by_digest() -> None:
     assert [(path, image) for path, image in bases if not DIGEST.search(image)] == []
 
 
-@pytest.mark.parametrize("case", ["local", "local-s3", "prod"])
+# The render that runs the images of each Compose profile.
+PROFILE_RENDERS = {"s3": "local-s3", "monitoring": "local-monitoring"}
+# Compose images that the chart does not run. Host metrics in Kubernetes are the
+# operator's, and Postgres metrics come from the Bitnami subchart (zitadel-db.metrics).
+# In Kubernetes, Alloy reads the logs with loki.source.kubernetes, without a socket,
+# so the chart needs no HAProxy as socket proxy.
+COMPOSE_ONLY_IMAGES = {"dhi.io/haproxy", "dhi.io/node-exporter", "dhi.io/postgres-exporter"}
+
+
+@pytest.mark.parametrize("case", ["local", "local-s3", "local-monitoring", "prod"])
 def test_compose_and_chart_run_the_same_versions(case: str) -> None:
     """Every image Compose pulls runs in the chart too, at the same tag, and the same digest where both pin one."""
     values_files, set_values = RENDERS[case]
     chart = [split_image(i) for i in manifest_images(render(*values_files, set_values=set_values))]
+    profiles = compose_profile_images()
     for name, tag, digest in map(split_image, compose_images()):
+        if name in COMPOSE_ONLY_IMAGES:
+            continue
         versions = {(t, d) for n, t, d in chart if n == name}
-        # A profile-only service, such as Garage, runs in the chart only with its overlay.
-        if not versions and name in compose_profile_images() and case != "local-s3":
+        # A profile-only service, such as Garage, runs in the chart only with the render of its profile.
+        if not versions and name in profiles and PROFILE_RENDERS[profiles[name]] != case:
             continue
         assert versions, f"{name} is not in the chart"
         for chart_tag, chart_digest in versions:
@@ -1338,15 +1540,15 @@ def test_prod_ingresses_ask_for_a_certificate() -> None:
         assert all("secretName" not in tls for tls in ingress["spec"]["tls"]), name
 
 
-def test_local_ingresses_use_the_local_certificate(local: list[Manifest]) -> None:
+def test_local_ingresses_use_the_local_certificate(local_monitoring: list[Manifest]) -> None:
     """The kind stack has no ACME, so every ingress uses the mkcert Secret."""
-    for ingress in [m for m in local if m["kind"] == "Ingress"]:
+    for ingress in [m for m in local_monitoring if m["kind"] == "Ingress"]:
         name = ingress["metadata"]["name"]
         assert CERT_RESOLVER not in ingress["metadata"].get("annotations", {}), name
         assert [tls["secretName"] for tls in ingress["spec"]["tls"]] == ["custom-ingress-cert"], name
 
 
-GATED = ["hub", "dagster", "marimo", "quarto", "streamlit", "api", "duckdbUi", "marquez", "setup"]
+GATED = ["hub", "dagster", "marimo", "quarto", "streamlit", "api", "duckdbUi", "marquez", "setup", "monitoring"]
 
 
 @pytest.mark.parametrize("gate", ["zitadel", "oauth2-proxy"])
@@ -1666,6 +1868,26 @@ def test_seed_job_reads_dsn_from_secret() -> None:
     assert job["metadata"]["annotations"]["helm.sh/hook-weight"] == "-9"
     setup = find(render(*PLATFORM), "Job", "srdp-setup")
     assert job["spec"]["activeDeadlineSeconds"] == setup["spec"]["activeDeadlineSeconds"]
+
+
+def test_seed_job_adds_publication_when_enabled() -> None:
+    """hrSource.cdcPublication=true gives init-if-empty as init container and cdc-publication as container."""
+    manifests = render(*PLATFORM, set_values=("hrSource.cdcPublication=true",))
+    spec = find(manifests, "Job", "hr-source-seed")["spec"]["template"]["spec"]
+    (init,) = spec["initContainers"]
+    (main,) = spec["containers"]
+    assert init["command"] == ["python", "-m", "seed", "init-if-empty"]
+    assert main["command"] == ["python", "-m", "seed", "cdc-publication"]
+    assert init["name"] != main["name"]
+    shared = ("image", "env", "volumeMounts", "securityContext")
+    assert {key: init[key] for key in shared} == {key: main[key] for key in shared}
+
+
+def test_seed_job_default_is_unchanged() -> None:
+    """Without the value the seed Job runs only init-if-empty."""
+    spec = find(render(*PLATFORM), "Job", "hr-source-seed")["spec"]["template"]["spec"]
+    assert "initContainers" not in spec
+    assert [c["command"] for c in spec["containers"]] == [["python", "-m", "seed", "init-if-empty"]]
 
 
 def test_hr_source_needs_setup_job() -> None:
@@ -2331,6 +2553,69 @@ def test_padc_setup_has_uc3(padc: list[Manifest]) -> None:
     assert secret_ref(env, "SETUP_PASSWORDS__UC3") == ("srdp-uc3", "db-password")
 
 
+KAFKA_PREFIXES = {"HR_CDC_": "cdc-reader", "GOLD_EVENTS_": "publisher", "UC3_EVENTS_": "lineage"}
+
+
+def hr_pod_spec(manifests: list[Manifest]) -> Manifest:
+    """Return the pod spec of the hr code location."""
+    return find(manifests, "Deployment", HR_LOCATION)["spec"]["template"]["spec"]
+
+
+def test_padc_kafka_env_is_optional(padc: list[Manifest]) -> None:
+    """Every env and volume of hr that reads a kafka- Secret has optional true."""
+    spec = hr_pod_spec(padc)
+    refs = [
+        e["valueFrom"]["secretKeyRef"]
+        for c in containers(spec)
+        for e in c.get("env", [])
+        if "secretKeyRef" in e.get("valueFrom", {})
+    ]
+    refs = [r for r in refs if r["name"].startswith("kafka-")]
+    volumes = [v["secret"] for v in spec["volumes"] if v.get("secret", {}).get("secretName", "").startswith("kafka-")]
+    assert {(r["name"], r["key"]) for r in refs} == {(f"kafka-{u}", "bootstrap") for u in KAFKA_PREFIXES.values()}
+    assert {v["secretName"] for v in volumes} == {f"kafka-{u}" for u in KAFKA_PREFIXES.values()}
+    assert all(item.get("optional") is True for item in [*refs, *volumes])
+
+
+def test_padc_ssl_paths_match_mounts(padc: list[Manifest]) -> None:
+    """Each SSL path of hr lies under the mount of the Secret of its Kafka user."""
+    spec = hr_pod_spec(padc)
+    env = pod_env(padc, "Deployment", HR_LOCATION)
+    secrets = {v["name"]: v["secret"]["secretName"] for v in spec["volumes"] if "secret" in v}
+    mounts = {m["mountPath"]: secrets.get(m["name"]) for m in spec["containers"][0]["volumeMounts"]}
+    files = {"SSL_CA_LOCATION": "ca.crt", "SSL_CERTIFICATE_LOCATION": "client.crt", "SSL_KEY_LOCATION": "client.key"}
+    for prefix, user in KAFKA_PREFIXES.items():
+        assert env[f"{prefix}SECURITY_PROTOCOL"]["value"] == "SSL"
+        assert secret_ref(env, f"{prefix}BOOTSTRAP_SERVERS") == (f"kafka-{user}", "bootstrap")
+        assert mounts[f"/etc/kafka/{user}"] == f"kafka-{user}"
+        for field, file in files.items():
+            assert env[f"{prefix}{field}"]["value"] == f"/etc/kafka/{user}/{file}"
+
+
+def test_padc_setup_creates_gravitee_db(padc: list[Manifest]) -> None:
+    """The setup ConfigMap lists gravitee with role gravitee and its password from srdp-gravitee."""
+    gravitee = next(d for d in setup_toml(padc)["databases"] if d["name"] == "gravitee")
+    assert gravitee == {"name": "gravitee", "role": "gravitee", "ducklake_catalog": False}
+    env = pod_env(padc, "Job", "srdp-setup")
+    assert secret_ref(env, "SETUP_PASSWORDS__GRAVITEE") == ("srdp-gravitee", "db-password")
+
+
+def test_uc3_lineage_uses_domain() -> None:
+    """With global.domain dev.example the ConfigMap sets https://api.dev.example."""
+    manifests = render(*PADC_FILES, set_values=(*PADC_SCALARS, "global.domain=dev.example"))
+    assert find(manifests, "ConfigMap", "srdp-uc3-lineage")["data"] == {
+        "UC3_SFTP_LINEAGE_NAMESPACE": "sftp://uc3-sftp-receiver:2222",
+        "UC3_OEAPI_LINEAGE_NAMESPACE": "https://api.dev.example",
+    }
+    env_from = hr_pod_spec(manifests)["containers"][0]["envFrom"]
+    assert {"configMapRef": {"name": "srdp-uc3-lineage"}} in env_from
+
+
+def test_uc3_lineage_is_off_by_default(local: list[Manifest]) -> None:
+    """Without the pad C layer the chart renders no srdp-uc3-lineage ConfigMap."""
+    assert not [m for m in local if m["metadata"]["name"] == "srdp-uc3-lineage"]
+
+
 def test_padc_no_zitadel_db(padc: list[Manifest]) -> None:
     """No in-cluster Postgres StatefulSet and no certificate Job."""
     assert not [m for m in padc if m["kind"] == "StatefulSet" and "postgresql" in m["metadata"]["name"]]
@@ -2433,6 +2718,44 @@ def azure_helm_args() -> tuple[str, ...]:
 def azure() -> list[Manifest]:
     """Render the five Azure layers with the postgres, domain and public IP args."""
     return render(*AZURE_FILES, extra_args=azure_helm_args())
+
+
+def _setup_env(manifests: list[Manifest]) -> dict[str, str | None]:
+    """Return the literal env values of the srdp-setup Job."""
+    job = next(m for m in manifests if m["kind"] == "Job" and m["metadata"]["name"] == "srdp-setup")
+    return {item["name"]: item.get("value") for item in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+
+
+def test_azure_setup_grants_itself_new_roles(azure: list[Manifest]) -> None:
+    """The admin of a Flexible Server is no superuser, so it needs SET on the roles it creates."""
+    assert _setup_env(azure)["PGOPTIONS"] == "-c createrole_self_grant=set,inherit"
+
+
+def test_setup_has_no_pgoptions_by_default() -> None:
+    """Without setup.pgOptions the Job sets no PGOPTIONS."""
+    assert "PGOPTIONS" not in _setup_env(render())
+
+
+def _setup_pod(manifests: list[Manifest]) -> dict[str, Any]:
+    """Return the pod spec of the srdp-setup Job."""
+    return find(manifests, "Job", "srdp-setup")["spec"]["template"]["spec"]
+
+
+def test_azure_owners_can_create_in_public(azure: list[Manifest]) -> None:
+    """On Azure azure_pg_admin owns schema public, so template1 gives the database owner its rights before setup."""
+    [grant] = _setup_pod(azure)["initContainers"]
+    env = {item["name"]: item.get("value") for item in grant["env"]}
+    assert env["TEMPLATE_SQL"] == "GRANT USAGE, CREATE ON SCHEMA public TO pg_database_owner"
+    assert (env["PGHOST"], env["PGPORT"], env["PGUSER"]) == ("pg.example.internal", "5432", "platformadmin")
+    assert env["PGSSLMODE"] == "verify-full"
+    assert "postgres-ca" in {mount["name"] for mount in grant["volumeMounts"]}
+    assert grant["image"] == next(image for image in compose_images() if split_image(image)[0] == "postgres")
+    assert "seq 1 60" in grant["command"][-1]
+
+
+def test_setup_leaves_template1_by_default() -> None:
+    """Without setup.templateSql the Job has no init container."""
+    assert "initContainers" not in _setup_pod(render())
 
 
 def _secret_reads(node: object) -> set[tuple[str, bool]]:

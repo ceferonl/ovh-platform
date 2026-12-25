@@ -572,9 +572,9 @@ def ensure_compose_oidc(env_path: Path, domain: str) -> None:
 HR_READER_ROLE = "hr-reader"
 # The service accounts of the platform, with the key suffix in the secrets file and whether they get HR_READER_ROLE.
 DEMO_ACCOUNTS = (
-    ("hhs-demo-client", "WITH_ROLE", True),
-    ("hhs-demo-norole", "NO_ROLE", False),
-    ("hhs-uc3-camel", "UC3", True),
+    ("demo-client", "WITH_ROLE", True),
+    ("demo-norole", "NO_ROLE", False),
+    ("uc3-camel", "UC3", True),
 )
 DEMO_ACCOUNTS_FILE = "zitadel-service-accounts.secrets"
 KIND_DEMO_ACCOUNTS_FILE = "zitadel-service-accounts-kind.secrets"
@@ -667,10 +667,24 @@ def _ensure_account(api: ZitadelApi, name: str, stored_secret: str | None) -> tu
     return user_id, api("PUT", f"users/{user_id}/secret", {})
 
 
+def has_old_prefix(old: str | None, name: str) -> bool:
+    """Return whether ``old`` is ``name`` behind a prefix that ends in a hyphen."""
+    return old is not None and old.endswith(f"-{name}")
+
+
+def _remove_account(api: ZitadelApi, name: str) -> None:
+    """Delete the user with this user name, when there is one."""
+    user_id = _find_user(api, {"userNameQuery": {"userName": name, "method": _EQUALS}})
+    if user_id is not None:
+        api("DELETE", f"users/{user_id}", None)
+        logger.info("Removed Zitadel service account %s.", name)
+
+
 def provision_demo_accounts(api: ZitadelApi, stored_accounts: str, entra_user: str | None) -> DemoSetup:
     """Set the roles, the service accounts and their grants of the platform in Zitadel.
 
     Every step changes only what is missing, so a second run writes nothing.
+    An account whose stored client ID is its name behind a prefix is deleted after the new account is set.
 
     Args:
         api: A caller for the Zitadel management API with an admin token.
@@ -692,12 +706,16 @@ def provision_demo_accounts(api: ZitadelApi, stored_accounts: str, entra_user: s
     _ensure_roles_in_token(api, project_id)
     accounts = stored_accounts
     for name, suffix, with_role in DEMO_ACCOUNTS:
-        user_id, client = _ensure_account(api, name, env_value(stored_accounts, f"CLIENT_SECRET_{suffix}"))
+        stored_id = env_value(stored_accounts, f"CLIENT_ID_{suffix}")
+        stored_secret = env_value(stored_accounts, f"CLIENT_SECRET_{suffix}") if stored_id == name else None
+        user_id, client = _ensure_account(api, name, stored_secret)
         if client is not None:
             new = {f"CLIENT_ID_{suffix}": client["clientId"], f"CLIENT_SECRET_{suffix}": client["clientSecret"]}
             accounts = set_env(accounts, new)
         if with_role:
             _ensure_grant(api, user_id, project_id)
+        if stored_id and has_old_prefix(stored_id, name):
+            _remove_account(api, stored_id)
     if entra_user:
         user_id = _find_user(api, {"emailQuery": {"emailAddress": entra_user, "method": _EQUALS}})
         if user_id is None:
@@ -927,7 +945,7 @@ def _configmap_value(namespace: str, name: str, key: str) -> str | None:
     return (json.loads(result.stdout).get("data") or {}).get(key)
 
 
-def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, entra_user: str | None) -> None:
+def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, entra_user: str | None) -> DemoSetup:
     """Set the Zitadel settings of the platform, save the service accounts and the project ID.
 
     The project ID goes in ConfigMap ``srdp-oeapi``, without a secret. The API restarts when that ID changes.
@@ -937,6 +955,9 @@ def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, en
         namespace: The namespace of the release.
         accounts_path: The private file for the service accounts, made with its folder when missing.
         entra_user: The email of the Entra test user, which gets hr-reader once it has signed in, or None.
+
+    Returns:
+        The project ID and the text of the accounts file.
 
     Raises:
         RuntimeError: When ``kubectl`` fails to restart the API.
@@ -949,7 +970,7 @@ def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, en
         logger.info("Saved the service accounts in %s.", accounts_path)
     current = _configmap_value(namespace, OEAPI_CONFIGMAP, "project-id")
     if current == setup.project_id:
-        return
+        return setup
     _apply(
         {
             "apiVersion": "v1",
@@ -963,6 +984,7 @@ def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, en
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip())
     logger.info("The API restarts with the new project ID.")
+    return setup
 
 
 def ensure_kind_demo_accounts(namespace: str, domain: str, secrets_dir: Path) -> None:

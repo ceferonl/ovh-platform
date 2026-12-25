@@ -25,11 +25,11 @@ def setup_calls(monkeypatch):
     """Make the API open the stand-in catalog, and record each connection it opens."""
     calls: list[duckdb.DuckDBPyConnection] = []
 
-    def setup_ducklake() -> duckdb.DuckDBPyConnection:
+    def open_lake() -> duckdb.DuckDBPyConnection:
         calls.append(_catalog())
         return calls[-1]
 
-    monkeypatch.setattr(main, "setup_ducklake", setup_ducklake)
+    monkeypatch.setattr(main, "open_lake", open_lake)
     monkeypatch.setattr(main, "_conn", None)
     yield calls
     for conn in calls:
@@ -130,3 +130,32 @@ def test_requests_share_one_catalog_connection(setup_calls):
     assert first.json()["schemas"] == ["alpha", "beta", "main"]
     assert len(second.json()["tables"]) == sum(TABLES.values())
     assert len(setup_calls) == 1
+
+
+@pytest.fixture
+def api_lake(setup_calls) -> duckdb.DuckDBPyConnection:
+    """The API's catalog connection, with a table in the technical schema ``_lake``."""
+    main.get_connection().close()
+    conn = setup_calls[0]
+    conn.execute("CREATE SCHEMA ducklake._lake")
+    conn.execute('CREATE TABLE ducklake._lake."p__t" (i INT)')
+    return conn
+
+
+def test_catalog_lists_skip_technical_schema(api_lake):
+    """Schema list, table lists, table info and preview never show ``_lake``."""
+    schemas, tables, filtered, info, preview = _get_all(
+        [
+            ("/catalog/schemas", {}),
+            ("/catalog/tables", {}),
+            ("/catalog/tables", {"schema": "_lake"}),
+            ("/catalog/tables/_lake/p__t", {}),
+            ("/catalog/tables/_lake/p__t/preview", {}),
+        ]
+    )
+
+    assert schemas.json()["schemas"] == ["alpha", "beta", "main"]
+    assert {t["schema"] for t in tables.json()["tables"]} == set(TABLES)
+    assert filtered.json() == {"tables": []}
+    assert info.status_code == httpx.codes.NOT_FOUND
+    assert preview.status_code == httpx.codes.NOT_FOUND

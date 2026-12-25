@@ -10,7 +10,7 @@ resource "random_string" "vault_suffix" {
 }
 
 resource "azurerm_key_vault" "main" {
-  name                          = "srdp-${random_string.vault_suffix.result}"
+  name                          = "platform-${random_string.vault_suffix.result}"
   location                      = var.location
   resource_group_name           = data.azurerm_resource_group.test.name
   tenant_id                     = data.azurerm_client_config.current.tenant_id

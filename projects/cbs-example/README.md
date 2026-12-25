@@ -12,7 +12,7 @@ It shows two ways to define a pipeline against the same DuckLake catalog, Polars
 
 | Path | What it is |
 |:---|:---|
-| `src/etl/assets/example.py` | The Polars pipeline: fetches live population data from CBS StatLine, writes through `ducklake_io_manager` |
+| `src/etl/assets/example.py` | The Polars pipeline: fetches live population data from CBS StatLine, writes through `lake_io_manager` |
 | `src/etl/assets/dbt_assets.py` | Wires the dbt project into Dagster via `@dbt_assets` |
 | `src/etl/assets/enrichment.py` | `income_by_province`/`population_enriched`: takes its data as run config rather than fetching it, see "Push-based enrichment" below |
 | `src/etl/definitions.py` | The code location's `Definitions`: assets, jobs, schedules, resources |
@@ -37,9 +37,9 @@ You can verify they agree yourself. See "Checking the data" below.
 
 ### Why some assets don't show up as DuckLake tables
 
-The `ducklake_io_manager` only knows how to write `pl.DataFrame`/`pl.LazyFrame`.
+The `lake_io_manager` only knows how to write `pl.DataFrame`/`pl.LazyFrame`.
 `top_province` and `executive_summary` return plain strings (a scalar answer, not a dataset worth cataloging), so they set `io_manager_key="fs_io_manager"` (a `FilesystemIOManager`) instead of using the DuckLake IO manager that every other asset gets by default.
-This is deliberate, not an oversight: passing a string to `ducklake_io_manager` would fail at write time.
+This is deliberate, not an oversight: passing a string to `lake_io_manager` would fail at write time.
 
 ## Setup
 
@@ -98,8 +98,8 @@ Any of the above containers can query the catalog directly:
 
 ```bash
 docker exec srdp-dagster-code /app/.venv/bin/python3 -c "
-from srdp.io.ducklake import setup_ducklake
-conn = setup_ducklake()
+from srdp.io.lake import LakeSettings, get_lake_catalog
+conn = get_lake_catalog(LakeSettings()).connect()
 print(conn.sql('''
     SELECT p.province, p.total_population AS polars_total, d.total_population AS dbt_total,
            p.total_population = d.total_population AS match
@@ -135,7 +135,7 @@ Copy this directory, rename it, and update:
 
 The module name `etl` and the names `dagster-code` and `cbs-example` are hardcoded in several places, so keep them for now. A second project next to this one is not supported yet.
 
-See `.github/instructions/dagster.instructions.md` for the Dagster conventions, and the docstrings in `src/srdp/io/ducklake.py` for how an asset key maps to a DuckLake table.
+See `.github/instructions/dagster.instructions.md` for the Dagster conventions, and the docstrings in `src/srdp/io/lake.py` for how an asset key maps to a lake table.
 
 ---
 
