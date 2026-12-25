@@ -103,6 +103,27 @@ def test_copy_all_names_failed_object(source: FakeStore, target: FakeStore) -> N
     assert "secret-value" not in str(raised.value)
 
 
+class UnlistableStore(FakeStore):
+    """A store whose listing raises an error that holds a secret."""
+
+    def keys(self) -> list[str]:
+        """Fail."""
+        msg = "secret-value"
+        raise OSError(msg)
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "side"),
+    [(UnlistableStore({}), FakeStore({}), "source"), (FakeStore({"a": b"1"}), UnlistableStore({}), "target")],
+    ids=["source", "target"],
+)
+def test_copy_all_names_failed_listing(source: FakeStore, target: FakeStore, side: str) -> None:
+    """A failed listing names the side of the bucket, without the text of the error."""
+    with pytest.raises(RuntimeError, match=rf"listing of the {side} bucket failed: OSError$") as raised:
+        copy_all(source, target)
+    assert "secret-value" not in str(raised.value)
+
+
 class FakeClient:
     """An S3 client that opens only the bucket of its settings."""
 

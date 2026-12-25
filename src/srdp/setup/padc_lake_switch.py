@@ -90,6 +90,27 @@ class CopyReport:
     size: int
 
 
+def list_keys(store: ObjectStore, side: str) -> list[str]:
+    """Return every key of ``store``.
+
+    Args:
+        store: The store to list.
+        side: The name of the store in the error message.
+
+    Returns:
+        The keys.
+
+    Raises:
+        RuntimeError: The listing fails.
+    """
+    try:
+        return store.keys()
+    except Exception as err:  # noqa: BLE001  # raised again below, without the foreign text
+        # The text of a foreign exception can hold a key.
+        msg = f"listing of the {side} bucket failed: {describe(err)}"
+        raise RuntimeError(msg) from None
+
+
 def copy_all(source: ObjectStore, target: ObjectStore) -> CopyReport:
     """Copy every object of ``source`` to ``target``, and overwrite objects that are there.
 
@@ -102,11 +123,11 @@ def copy_all(source: ObjectStore, target: ObjectStore) -> CopyReport:
 
     Raises:
         ValueError: ``target`` holds a key that ``source`` does not have. Nothing is written then.
-        RuntimeError: A get or put of an object fails, a copy reads back with another sha256, or the key lists differ
+        RuntimeError: A listing, get or put fails, a copy reads back with another sha256, or the key lists differ
             afterwards.
     """
-    keys = source.keys()
-    extra = sorted(set(target.keys()) - set(keys))
+    keys = list_keys(source, "source")
+    extra = sorted(set(list_keys(target, "target")) - set(keys))
     if extra:
         msg = f"the target holds {len(extra)} objects that the source does not have: {extra}"
         raise ValueError(msg)
@@ -124,7 +145,7 @@ def copy_all(source: ObjectStore, target: ObjectStore) -> CopyReport:
             msg = f"checksum of {key!r} differs after the copy"
             raise RuntimeError(msg)
         size += len(stored)
-    differ = sorted(set(source.keys()) ^ set(target.keys()))
+    differ = sorted(set(list_keys(source, "source")) ^ set(list_keys(target, "target")))
     if differ:
         msg = f"the key lists differ after the copy: {differ}"
         raise RuntimeError(msg)

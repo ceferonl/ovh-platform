@@ -584,7 +584,11 @@ def run_old_key(environ: Mapping[str, str], connect: Connect, clock: Clock, path
 
 
 def connect_with_retries(settings: LakeSettings) -> KeyClient:
-    """Return a boto3 client that retries a request that gets no answer, ``ATTEMPTS`` attempts in total."""
+    """Return a boto3 client that makes at most ``ATTEMPTS`` attempts of each request.
+
+    botocore retries a request without an answer, a server error such as 500 or 503, and a throttling answer.
+    It does not retry a 403.
+    """
     # make_client declares only the methods that padc_lake uses, and boto3 has them all.
     return cast("KeyClient", make_client(settings, attempts=ATTEMPTS))
 
