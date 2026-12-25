@@ -644,6 +644,12 @@ lake-parity:
 			exit 2
 		fi
 	done
+	# The route over the CDC topics needs Kafka, which only the integration layer starts.
+	on_db=$(docker ps --filter network=srdp-db --format '{{{{.Names}}')
+	if ! grep -qx srdp-kafka <<< "$on_db"; then
+		echo "lake-parity: srdp-kafka does not run on the network srdp-db, and the comparison needs the integration layer. Start the stack again with that layer, on the Beelink with SRDP_STACK_PROFILE unset." >&2
+		exit 2
+	fi
 	lake_format=$(docker inspect --format '{{{{range .Config.Env}}{{{{$pair := split . "="}}{{{{if eq (index $pair 0) "LAKE_FORMAT"}}{{{{index $pair 1}}{{{{end}}{{{{end}}' srdp-dagster-code-hr)
 	if [ "$lake_format" != ducklake ]; then
 		echo "lake-parity: srdp-dagster-code-hr runs with LAKE_FORMAT='$lake_format', and the comparison needs a stack on DuckLake. Start the stack again with LAKE_FORMAT=ducklake." >&2

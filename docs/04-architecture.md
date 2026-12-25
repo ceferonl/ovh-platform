@@ -291,9 +291,9 @@ Every container has an explicit `container_name` in `docker-compose.yml` to prev
 | Name | Purpose |
 |:---|:---|
 | `srdp-app` | Services exposed via Traefik (HTTP traffic) |
-| `srdp-db` | Access to PostgreSQL, Garage, Lakekeeper and OpenFGA |
+| `srdp-db` | Access to PostgreSQL, Garage, Lakekeeper and OpenFGA. The comparison overlay moves Lakekeeper and OpenFGA off this network |
 | `srdp-issuer` | Way of the Dagster code servers and Lakekeeper to the login on Traefik |
-| `srdp-lake-compare` | Lakekeeper without login, only with the overlay of [the comparison setup](#comparing-both-formats) |
+| `srdp-lake-compare` | Lakekeeper without login and OpenFGA, with PostgreSQL and Garage, only with the overlay of [the comparison setup](#comparing-both-formats) |
 | `srdp-monitoring` | Traffic between Prometheus, Loki, Alloy, Grafana and the two exporters, with the `monitoring` profile |
 | `srdp-socket` | Internal network for `socket-proxy` and Alloy only, with the `monitoring` profile |
 
@@ -518,7 +518,9 @@ With `LAKE_FORMAT=iceberg` the dbt plugin raises `NotImplementedError`, because 
 #### Comparing both formats
 
 The command `just lake-parity` runs the HR chain on DuckLake and on Iceberg and compares the results.
-It is a recipe that an operator runs, and no CI gate, because it needs a running stack and empties its lake.
+An operator runs it.
+CI does not run it, because it needs a running stack and empties the lake of that stack.
+The stack must include the integration layer, because one route reads the CDC topics from Kafka.
 The procedure for the Beelink stack is in `docs/demo/beelink-runbook.md`.
 
 The overlay `deploy/docker/docker-compose.lake-compare.yml` adds this to a stack that stays on DuckLake:

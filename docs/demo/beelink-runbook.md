@@ -882,8 +882,15 @@ De stack moet al een keer op Iceberg zijn gestart, zoals in [De stack op Iceberg
 Anders richt de vergelijking de server van Lakekeeper in zonder beheerder.
 Een latere start op Iceberg faalt dan.
 Dit volgt uit de code van `lakekeeper-init` en is niet gemeten.
+Geen commando in dit runbook toont die eerdere start.
+Weet je het niet zeker, doe dan eerst stap 1 tot en met 7 van die sectie en ga terug met [Terug naar DuckLake](#terug-naar-ducklake).
+
+De vergelijking heeft het standaardprofiel `integratie` nodig, omdat de route over de CDC-topics Kafka leest.
+Draai `unset SRDP_STACK_PROFILE` en laat de variabele voor elke stap leeg.
 
 Doe deze stappen in een eigen worktree, in deze volgorde.
+Geeft een stap exitcode 75, rond dan eerst ander werk af en probeer de stap opnieuw.
+Faalt een van de stappen 5 tot en met 9 om een andere reden, ga dan direct naar stap 10.
 
 1. Start de gewone stack met `just beelink-up 9`.
    `just beelink-run` werkt pas na een geslaagde start vanuit je worktree.
@@ -902,6 +909,7 @@ Doe deze stappen in een eigen worktree, in deze volgorde.
 
 7. Controleer dat `docker logs srdp-lakekeeper-init` eindigt met `Warehouse 'lake-compare' is ready.`
 8. Vul een lege bron met `just beelink-run hr-seed init-if-empty`.
+   Draaide de stack hiervoor als `lakehouse`, draai dan `just beelink-run hr-seed reset` en daarna `just beelink-run hr-seed init`.
    Wacht 60 seconden als deze stap de bron vulde, zodat Debezium de rijen in de CDC-topics zet.
 9. Vergelijk de formaten met `just beelink-run lake-parity`.
 10. Zet `authorization = true` terug en commit dat, ook als een eerdere stap faalde.
@@ -913,8 +921,10 @@ De uitkomsten van stap 9 betekenen het volgende.
 | Exitcode | Betekenis |
 |---|---|
 | 0 | Beide formaten geven dezelfde tabellen. |
+| 1 met `no lease`, `no successful beelink-up` of `containers outside the owner` in de melding | `just beelink-run` weigert, en er is niets gedraaid. Doe stap 6 opnieuw. |
 | 2 | Het recept weigert de stack en leegt niets. De melding noemt de oorzaak. |
-| Een andere waarde | De vergelijking faalde, of de run stopte. |
+| 75 | Een andere worktree houdt de stack, en er is niets gedraaid. Probeer de stap later opnieuw. |
+| Een andere waarde, ook 1 zonder die melding | De vergelijking faalde, of de run stopte. |
 
 Het recept toont het rapport en bewaart het in `.lighthouse/work/parity-<stempel>.md` van de eigenaar-clone.
 Het rapport noemt per route en per tabel het aantal rijen en het eerste verschil.

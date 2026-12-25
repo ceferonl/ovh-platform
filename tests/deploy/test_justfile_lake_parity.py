@@ -20,7 +20,8 @@ STUB_DOCKER = """#!/bin/sh
 echo "$*" >> "$STUBS/log"
 case "$*" in
   *"config --services") cat "$STUBS/services" ;;
-  "ps "*) [ -f "$STUBS/on-network" ] || exit 1; cat "$STUBS/on-network" ;;
+  "ps "*network=srdp-lake-compare*) [ -f "$STUBS/on-network" ] || exit 1; cat "$STUBS/on-network" ;;
+  "ps "*network=srdp-db*) [ -f "$STUBS/on-db" ] || exit 1; cat "$STUBS/on-db" ;;
   "inspect "*LAKE_FORMAT*" srdp-dagster-code-hr") [ -f "$STUBS/lake-format" ] || exit 1; cat "$STUBS/lake-format" ;;
   *" run "*) exit "$(cat "$STUBS/run-code")" ;;
   "cp "*) for target; do :; done; cp "$STUBS/report.md" "$target" ;;
@@ -70,6 +71,7 @@ def checkout(tmp_path: Path) -> Checkout:
     (stubs / "docker").chmod(0o755)
     (stubs / "services").write_text("postgres\nparity\n")
     (stubs / "on-network").write_text("".join(f"{name}\n" for name in ON_NETWORK))
+    (stubs / "on-db").write_text("srdp-postgres\nsrdp-kafka\n")
     (stubs / "lake-format").write_text("ducklake\n")
     (stubs / "run-code").write_text("0\n")
     (stubs / "report.md").write_text(REPORT)
@@ -136,6 +138,18 @@ def test_service_off_the_network_is_refused(checkout: Checkout, missing: str) ->
     assert checkout.calls(" run ") == []
 
 
+def test_stack_without_kafka_is_refused(checkout: Checkout) -> None:
+    """A lakehouse stack has no Kafka, so the recipe refuses before the run empties a lake."""
+    (checkout.stubs / "on-db").write_text("srdp-postgres\nsrdp-kafka-connect\n")
+
+    result = checkout.run()
+
+    assert result.returncode == 2
+    assert "srdp-kafka does not run on the network srdp-db" in result.stderr
+    assert "SRDP_STACK_PROFILE" in result.stderr
+    assert checkout.calls(" run ") == []
+
+
 @pytest.mark.parametrize(("lake_format", "shown"), [("iceberg", "'iceberg'"), ("", "''")])
 def test_stack_on_another_format_is_refused(checkout: Checkout, lake_format: str, shown: str) -> None:
     """A code server that is not on DuckLake stops the recipe, with the value that it has."""
@@ -149,7 +163,7 @@ def test_stack_on_another_format_is_refused(checkout: Checkout, lake_format: str
     assert checkout.calls(" run ") == []
 
 
-@pytest.mark.parametrize("answer", ["on-network", "lake-format"])
+@pytest.mark.parametrize("answer", ["on-network", "on-db", "lake-format"])
 def test_docker_error_is_no_refusal(checkout: Checkout, answer: str) -> None:
     """When docker cannot answer, the recipe stops without a claim about the stack."""
     (checkout.stubs / answer).unlink()
