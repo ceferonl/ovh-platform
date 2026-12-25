@@ -251,6 +251,19 @@ def test_ods_roles_split_between_api_and_dagster(tmp_path: Path, monkeypatch: py
     assert dagster_env["ODS_PG_PASSWORD"] == PLATFORM_REQUIRED_ENV["ODS_PG_WRITER_PASSWORD"]
 
 
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+@pytest.mark.parametrize(("env", "days"), [({}, "7"), ({"LAKE_MAINTENANCE_RETENTION_DAYS": "30"}, "30")])
+def test_hr_code_gets_retention(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: dict[str, str], days: str
+) -> None:
+    """The HR code location gets a retention of 7 days unless .env sets it."""
+    for name in PLATFORM_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("LAKE_MAINTENANCE_RETENTION_DAYS", raising=False)
+    services = render_project(tmp_path, {**PLATFORM_REQUIRED_ENV, **env}, files=tuple(beelink_files()))["services"]
+    assert services["dagster-code-hr"]["environment"]["LAKE_MAINTENANCE_RETENTION_DAYS"] == days
+
+
 @pytest.mark.skipif(JUST is None, reason="needs just")
 def test_beelink_run_sets_compose_file() -> None:
     """The beelink-run dry run sets COMPOSE_FILE to beelink_default_files before the run command."""

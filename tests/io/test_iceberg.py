@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 import duckdb
@@ -495,6 +496,28 @@ def test_filesystem_follows_the_settings(s3, ca_cert_file, expected):
     settings = IcebergS3Settings(_env_file=None, **{**S3, **s3})
 
     assert warehouse_filesystem(settings, ca_cert_file) == S3FileSystem(**FILESYSTEM, **expected)
+
+
+# Maintenance
+
+
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [
+        ("merge_small_files", (None,)),
+        ("expire_snapshots", (None, datetime.now(UTC), ())),
+        ("file_lock", (timedelta(seconds=1),)),
+        ("delete_old_files", (None, datetime.now(UTC), timedelta(seconds=1))),
+        ("delete_orphaned_files", (None, datetime.now(UTC), timedelta(seconds=1))),
+    ],
+)
+def test_maintenance_is_refused(method, args):
+    """Each maintenance method fails before it uses the connection, and points to the documentation."""
+    catalog = _catalog()
+
+    assert not catalog.has_maintenance
+    with pytest.raises(NotImplementedError, match=r"iceberg.*docs/04-architecture\.md"):
+        getattr(catalog, method)(*args)
 
 
 # Factory and setup

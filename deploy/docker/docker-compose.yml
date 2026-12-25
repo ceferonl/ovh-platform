@@ -38,6 +38,7 @@ x-ducklake-writer: &ducklake-writer
   <<: *ducklake-storage
   DUCKLAKE_S3_KEY_ID: "${DUCKLAKE_S3_WRITER_KEY_ID:-}"
   DUCKLAKE_S3_SECRET: "${DUCKLAKE_S3_WRITER_SECRET:-}"
+  LAKE_MAINTENANCE_RETENTION_DAYS: "${LAKE_MAINTENANCE_RETENTION_DAYS:-7}"
 
 x-ducklake-reader: &ducklake-reader
   <<: *ducklake-storage

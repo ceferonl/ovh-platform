@@ -1130,6 +1130,52 @@ spike-openbao-run: _spike-openbao-secret
 	run check scan-logs || rc=1
 	exit "$rc"
 
+# Run the split Gold (#421) from empty volumes: load batch and CDC, build and check four catalogs, let an analyst try to link persons, and rotate the key. Logs a RESULT line per outcome, and exits with 1 if a check fails.
+spike-pseudo-split-run: _spike-openbao-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	secrets={{quote(spike_openbao_secrets)}}
+	logs={{quote(justfile_directory() / ".data" / "openbao-spike")}}
+	cd spikes/openbao-pseudonimisering
+	compose=(docker compose --env-file "$secrets")
+	# An init phase prints secrets on stdout, so only its stderr goes to the screen and to a log that the scan reads.
+	run_init() { local log=$1; shift; { "${compose[@]}" --profile run run --rm --no-deps -T runner "$@" 2>&1 1>&3 | tee -a "$logs/$log.log" >&2; } 3>&1; }
+	# Every other phase logs both streams, because a library can print a source value on stdout.
+	# dlt logs the error of a load job itself, with the message of the database. That can hold a source value.
+	# The analyst mounts `/cache`, so the home of these phases is a volume that only the runner has.
+	run() { "${compose[@]}" --profile run run --rm --no-deps -T -e HOME=/work -e RUNTIME__LOG_LEVEL=CRITICAL -e SPIKE_SCRIPT=split.py runner "$@" 2>&1 | tee -a "$logs/split.log" >&2; }
+	run_analyst() { "${compose[@]}" --profile run run --rm --no-deps -T analist "$@" 2>&1 | tee -a "$logs/analist.log" >&2; }
+	mkdir -p "$logs"
+	"${compose[@]}" --profile run down -v --remove-orphans
+	rm -f "$logs"/*.log
+	chmod 600 "$secrets"
+	sed -i '/^OPENBAO_SPIKE_PG_PASSWORD=/!d' "$secrets"
+	for role in WRITER READER ANALYST; do printf 'OPENBAO_SPIKE_SPLIT_%s_PASSWORD=%s\n' "$role" "$(openssl rand -hex 24)"; done >> "$secrets"
+	"${compose[@]}" up -d --wait hr-source lake-db
+	"${compose[@]}" up -d klantkluis
+	run_init setup init-klant >> "$secrets"
+	"${compose[@]}" up -d kluis
+	run_init setup init-kluis >> "$secrets"
+	run prepare
+	run source
+	run bronze batch
+	run change
+	run bronze batch
+	run bronze cdc
+	run silver batch
+	run silver cdc
+	rc=0
+	run build batch || rc=1
+	run build cdc || rc=1
+	run check || rc=1
+	# Both vaults and the source stay up, so that a refused connection says something about the network.
+	run_analyst analist || rc=1
+	run rotate || rc=1
+	"${compose[@]}" logs --no-log-prefix kluis klantkluis > "$logs/openbao.log" 2>&1
+	run scan-logs || rc=1
+	exit "$rc"
+
 # Stop the OpenBao spike stack, then remove its volumes, its logs and its secret file.
 spike-openbao-down:
 	{{_spike_cube_docker}}; f={{quote(spike_openbao_secrets)}}; if [ -f "$f" ]; then cd spikes/openbao-pseudonimisering && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi

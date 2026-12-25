@@ -489,8 +489,8 @@ De techniek blijft dan gelijk, en de eerste voorwaarde wordt een eis vooraf.
 
 Het advies zegt niet op welk moment in de keten de pseudonimisering hoort.
 De spike deed het in dlt vóór Bronze, als werkhypothese.
-[#421](https://github.com/ceferonl/polder/issues/421) zoekt het juiste moment uit.
-Dat issue zegt ook dat O, T en A op simulatiedata draaien en geen gegevens uit productie krijgen.
+[De spike van #421](2026-12-24-pseudonimisering-moment.md) zocht het moment daarna uit, en adviseert pseudoniemen in Silver en een splitsing van de canonieke laag.
+Issue #421 zegt ook dat O, T en A op simulatiedata draaien en geen gegevens uit productie krijgen.
 Zolang dat zo is, hebben die omgevingen deze pseudonimisering niet nodig.
 
 Het advies keurt de kolombehandeling van de spike niet goed voor productie.

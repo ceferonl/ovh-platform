@@ -13,7 +13,6 @@ KEY_NAME = "hr-pseudoniem"
 KEY_VERSION = 1
 DEFAULT_BATCH = 400
 _PATH = f"transit/hmac/{KEY_NAME}"
-_PREFIX = f"vault:v{KEY_VERSION}:"
 _DIGEST_BYTES = 32
 
 
@@ -31,19 +30,23 @@ class _Reply(BaseModel):
 
 
 class BaoHmac:
-    """HMAC with one fixed version of the key ``KEY_NAME``."""
+    """HMAC with one version of the key ``KEY_NAME``."""
 
-    def __init__(self, http: httpx.Client, token: str, batch_size: int = DEFAULT_BATCH) -> None:
-        """Store the client and the token.
+    def __init__(
+        self, http: httpx.Client, token: str, batch_size: int = DEFAULT_BATCH, key_version: int = KEY_VERSION
+    ) -> None:
+        """Store the client, the token and the settings of a request.
 
         Args:
             http: Client with the ``/v1/`` URL of OpenBao as ``base_url``.
             token: OpenBao token that may use the key.
             batch_size: Maximum number of values in one request.
+            key_version: Version of the key, for the request and the reply.
         """
         self._http = http
         self._token = token
         self._batch_size = batch_size
+        self._key_version = key_version
 
     def __call__(self, values: Sequence[str]) -> list[bytes]:
         """Return one digest for each value, in order.
@@ -65,13 +68,14 @@ class BaoHmac:
             if failed:
                 reason = "item error"
                 raise HmacError(reason, failed)
-            digests += [_digest(result.hmac, total=len(values)) for result in results]
+            prefix = f"vault:v{self._key_version}:"
+            digests += [_digest(result.hmac, prefix, total=len(values)) for result in results]
         return digests
 
     def _post(self, batch: Sequence[str], total: int) -> list[_Result]:
         """Send one batch. A reply with item errors is returned, also with status 400."""
         body = {
-            "key_version": KEY_VERSION,
+            "key_version": self._key_version,
             "batch_input": [{"input": base64.b64encode(value.encode()).decode()} for value in batch],
         }
         try:
@@ -103,16 +107,16 @@ def _call_error(reason: str, total: int) -> HmacError:
     return HmacError(reason, tuple(range(total)))
 
 
-def _digest(signed: str, total: int) -> bytes:
+def _digest(signed: str, prefix: str, total: int) -> bytes:
     """Decode ``vault:v<version>:<base64>``."""
-    if signed.startswith("vault:v") and not signed.startswith(_PREFIX):
+    if signed.startswith("vault:v") and not signed.startswith(prefix):
         reason = "unexpected key version"
         raise _call_error(reason, total)
     try:
-        digest = base64.b64decode(signed.removeprefix(_PREFIX), validate=True)
+        digest = base64.b64decode(signed.removeprefix(prefix), validate=True)
     except ValueError:
         digest = b""
-    if not signed.startswith(_PREFIX) or len(digest) != _DIGEST_BYTES:
+    if not signed.startswith(prefix) or len(digest) != _DIGEST_BYTES:
         reason = "invalid reply"
         raise _call_error(reason, total)
     return digest

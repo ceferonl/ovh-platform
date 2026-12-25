@@ -169,6 +169,8 @@ De vorige stand komt uit DuckLake time travel.
 Het rapport zoekt de nieuwste eerdere snapshot van de tabel waarin `active_employees` of `total_fte` afwijkt, ten hoogste 144 versies terug.
 Het kijkt alleen naar snapshots sinds het laatste aanmaken van het schema `platinum`, dus na `seed reset` begint het rapport schoon.
 Platinum bewaart zelf geen historie, dus er komt geen extra tabel of asset voor de vorige stand.
+Het [onderhoud van DuckLake](../06-deployment.md#ducklake-maintenance) bewaart de laatste 145 versies van `platinum.fte_per_ou`.
+De vorige stand overleeft daardoor een opruiming.
 
 ## Historie en actief
 

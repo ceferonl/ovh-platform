@@ -3,8 +3,9 @@
 import contextlib
 import logging
 import re
-from collections.abc import Generator, Sequence
-from datetime import UTC, datetime
+from collections.abc import Collection, Generator, Sequence
+from contextlib import AbstractContextManager
+from datetime import UTC, datetime, timedelta
 from typing import NamedTuple, Self
 from urllib.parse import urlsplit
 
@@ -24,6 +25,7 @@ from srdp.io.lake import (
     LakeFormat,
     TableVersion,
     dlt_s3_access,
+    no_maintenance_message,
 )
 from srdp.io.storage import (
     IcebergS3Settings,
@@ -331,6 +333,11 @@ class IcebergCatalog(LakeCatalog):
         """The lineage namespace: ``iceberg``."""
         return "iceberg"
 
+    @property
+    def has_maintenance(self) -> bool:
+        """The platform has no maintenance of Iceberg tables."""
+        return False
+
     def attach(self, conn: duckdb.DuckDBPyConnection, *, writer: bool) -> None:  # noqa: ARG002  # part of the interface
         """Create the S3 secret, log in and attach the warehouse.
 
@@ -498,6 +505,48 @@ class IcebergCatalog(LakeCatalog):
         filesystem = warehouse_filesystem(self._s3, self._settings.ca_cert_file)
         _delete_directories(filesystem, table_directories)
         _delete_dlt_state(filesystem, directory, pipeline_name)
+
+    def merge_small_files(self, conn: duckdb.DuckDBPyConnection) -> int:
+        """Refuse to merge files.
+
+        Raises:
+            NotImplementedError: Always.
+        """
+        raise NotImplementedError(no_maintenance_message(self.format))
+
+    def expire_snapshots(self, conn: duckdb.DuckDBPyConnection, older_than: datetime, keep: Collection[int]) -> int:
+        """Refuse to expire snapshots.
+
+        Raises:
+            NotImplementedError: Always.
+        """
+        raise NotImplementedError(no_maintenance_message(self.format))
+
+    def file_lock(self, timeout: timedelta) -> AbstractContextManager[None]:
+        """Refuse to lock, because nothing here deletes files under a lock.
+
+        Raises:
+            NotImplementedError: Always.
+        """
+        raise NotImplementedError(no_maintenance_message(self.format))
+
+    def delete_old_files(self, conn: duckdb.DuckDBPyConnection, older_than: datetime, lock_timeout: timedelta) -> int:
+        """Refuse to delete files.
+
+        Raises:
+            NotImplementedError: Always.
+        """
+        raise NotImplementedError(no_maintenance_message(self.format))
+
+    def delete_orphaned_files(
+        self, conn: duckdb.DuckDBPyConnection, older_than: datetime, lock_timeout: timedelta
+    ) -> int:
+        """Refuse to delete files.
+
+        Raises:
+            NotImplementedError: Always.
+        """
+        raise NotImplementedError(no_maintenance_message(self.format))
 
     def dlt_credentials(self) -> DltIcebergTarget:
         """Return the REST catalog with its login, and the root of the warehouse with the S3 key."""
