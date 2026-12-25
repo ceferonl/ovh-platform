@@ -200,10 +200,12 @@ De afgekeurde rijen staan leesbaar in de quarantaine in `werk`.
 De toets telt per route vijf afgekeurde ids, namelijk één medewerker, drie contracten en één verzuimrij.
 Geen daarvan staat in `identity`.
 De zoektest kan een afgekeurde rij in `gold` of `sensitive` niet zien, want zo'n rij draagt daar een pseudoniem, zoals een `contract_key`.
-De bevestigingsrun vergeleek daarom elke versie in `gold` en `sensitive` met die in `identity`, op pseudoniem, geldigheid als datum en `is_current`.
+De bevestigingsrun vergeleek daarom elke versie van medewerkers, contracten en verzuim in `gold` en `sensitive` met die in `identity`, op het eigen pseudoniem van de rij, geldigheid als datum en `is_current`.
 Ook de afgesloten versies telden mee.
 In beide routes waren ze gelijk, met 201 versies van medewerkers, 213 van contracten en 121 van verzuim.
-De afgekeurde ids staan dus ook niet als pseudoniem in `gold` of `sensitive`.
+Een afgekeurde medewerker, contract of verzuimrij staat dus ook niet onder een pseudoniem in `gold` of `sensitive`.
+Verwijzingen naar een andere persoon, zoals die naar een leidinggevende, vallen buiten deze vergelijking.
+Daar stopt de splitsing zelf bij een id zonder sleutel uit Silver.
 
 De toets laat rijen buiten beschouwing die door een verwijdering zijn afgekeurd.
 Bij CDC is dat er één, volgens een offline telling met de code van de spike.
