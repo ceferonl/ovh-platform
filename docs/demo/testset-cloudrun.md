@@ -90,7 +90,7 @@ Weigert Azure een regio of een grootte, zet dan `TF_VAR_location`, `TF_VAR_node_
 Dit profiel draait alle controles van het profiel `lakehouse` en daarnaast de volgende.
 Op Azure draait `just azure-testset integratie` dit profiel.
 Dat recept opent een port-forward naar de gateway en zet `SRDP_TESTSET_GATEWAY_URL`.
-Het profiel op target `kubernetes` is alleen offline getest, en een live run volgt.
+Het profiel op target `kubernetes` is alleen offline getest, en de live run staat in #523.
 
 | Onderdeel | Controle | Commando | Op een cloud |
 |---|---|---|---|

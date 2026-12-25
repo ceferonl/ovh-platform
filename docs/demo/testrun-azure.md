@@ -8,7 +8,7 @@ Alles draait in één AKS-cluster.
 
 Het lakehouse draaide op 24 december 2026 live op Azure ([notitie](../research/2026-12-24-testrun-azure-lakehouse.md)).
 De integratielaag op Azure is alleen offline getest, met renders en stubs (#346).
-Een live run volgt in een eigen issue.
+De live run staat in issue #523.
 Lees de stappen voor de integratielaag dus als nog niet bewezen op een echte omgeving.
 
 De omgeving kost geld zolang zij bestaat.
@@ -99,7 +99,7 @@ just azure-integration-up
 
 Het recept doet deze stappen.
 
-1. Het controleert of het lakehouse in de state van OpenTofu staat.
+1. Het controleert het lakehouse in de state van OpenTofu, de client van UC3 in het bestand met serviceaccounts, `ssh-keygen` en de versie van OpenSSL.
 2. Het maakt het bestand `~/.config/platform/azure-integration.on`.
 3. Het maakt een node pool van drie nodes met het label `workload=kafka` en zet `wal_level` op `logical`.
 4. Het maakt de databaserol `hr_cdc` met de Job `hr-cdc-role`.
@@ -112,12 +112,16 @@ Het recept doet deze stappen.
 11. Het wacht tot de connector van Debezium draait.
 12. Het wist de oude CDC-tabellen in het lakehouse en herstart `hr`.
 
+Faalt een controle in stap 1, dan stopt het recept voordat er iets verandert.
 De wijziging van `wal_level` herstart de Postgres-server.
 Het lakehouse heeft in die tijd geen database.
 Het bestand `azure-integration.on` zorgt dat een latere `just azure-up` de node pool en `wal_level` laat staan.
 
-Draai het recept opnieuw als het halverwege stopt.
+Stopt het recept na stap 2, dan waarschuwt het dat de node pool aan kan staan en geld kost.
+Herstel de fout en draai het recept opnieuw, of breek de omgeving af met `just azure-down`.
 Een tweede run is veilig.
+Na een testset die tussen `seed reset` en `seed init` stopte, faalt het recept bij `seed cdc-publication`.
+Volg dan eerst [Na een afgebroken testset](#na-een-afgebroken-testset).
 
 ## Testset draaien
 
@@ -171,6 +175,9 @@ Het recept verwijdert eerst de integratielaag en wacht tot de schijven van Kafka
 Daarna verwijdert het de Helm-release en draait het `tofu destroy`.
 Het verwijdert ook `azure-integration.on`.
 Een mislukte stap in het cluster houdt `tofu destroy` niet tegen.
+Vlak voor `tofu destroy` haalt het recept `wal_level` uit de state.
+Anders zet OpenTofu die waarde terug, en dan start Postgres niet meer door het replicatieslot van Debezium.
+Het verwijderen van de server ruimt beide op.
 
 Code 0 betekent dat de resourcegroep, de state en de resourcegroep van de nodes leeg of weg zijn.
 Bij een restant eindigt het recept met code 1 en toont het wat er staat.
