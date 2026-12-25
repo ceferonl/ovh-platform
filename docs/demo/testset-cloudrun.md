@@ -119,8 +119,8 @@ De controle op Kafka-toegang heeft twee varianten.
 De Job verdwijnt na afloop.
 De recepten `azure-integration-up` en `scaleway-integration-up` maken het Secret `kafka-subscriber` in de namespace van de release.
 De Job gebruikt het image van `hr`, dus dat image moet uit een release met #516 komen.
-`azure_platform_version` staat nu op `0.1.0-rc.9` en `scaleway_platform_version` op `0.1.0-rc.12`.
-Release `0.1.0-rc.12` heeft de controle met mTLS, en `0.1.0-rc.9` nog niet.
+`azure_platform_version` staat nu op `0.1.0-rc.9` en `scaleway_platform_version` op `0.1.0-rc.13`.
+Release `0.1.0-rc.13` heeft de controle met mTLS, en `0.1.0-rc.9` nog niet.
 De controlemodule is tegen een lokale broker gedraaid.
 De Job is alleen offline getest.
 De live run op Azure staat in #523 en die op Scaleway in #541.
