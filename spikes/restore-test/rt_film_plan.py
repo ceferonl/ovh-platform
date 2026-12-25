@@ -3,14 +3,13 @@
 
 import html
 import json
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 from platform_plan import PlatformScene
 from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
 from recording_plan import RecordingCheckError, RecordingMeta, employee_summary, format_date_nl, local_page
-from rt_report import STEPS, duration, layer_of
+from rt_report import STEPS, duration, per_layer
 from rt_stand import Stand, StandError, differences, require_layers
 from rt_state import RunState
 
@@ -156,14 +155,6 @@ def latest_run(answer: Mapping[str, object], after: datetime | None) -> ChainRun
     return ChainRun(run_id=run.runId, location=run.repositoryOrigin.repositoryLocationName, ended_at=run.endTime)
 
 
-def _per_layer(stand: Stand) -> tuple[Counter[str], Counter[str]]:
-    tables, rows = Counter[str](), Counter[str]()
-    for name, table in stand.tables.items():
-        tables[layer_of(name)] += 1
-        rows[layer_of(name)] += table.rows
-    return tables, rows
-
-
 def stand_lines(t1: Stand, now: Stand | None) -> str:
     """Format the number of tables and rows per layer as aligned columns.
 
@@ -174,7 +165,7 @@ def stand_lines(t1: Stand, now: Stand | None) -> str:
     Returns:
         A heading, one line per layer and a line with the total.
     """
-    sizes = [_per_layer(stand) for stand in (t1, now) if stand is not None]
+    sizes = [per_layer(stand) for stand in (t1, now) if stand is not None]
     found = {layer for tables, _ in sizes for layer in tables}
     layers = [layer for layer in LAYER_NAMES if layer in found] + sorted(found - LAYER_NAMES.keys())
     heads = ("Rijen",) if now is None else ("back-up", "herstel")

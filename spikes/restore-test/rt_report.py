@@ -92,17 +92,20 @@ def layer_of(table: str) -> str:
     return ".".join(parts[:2]) if parts[0] == "lake" else parts[0]
 
 
+def per_layer(stand: Stand) -> tuple[Counter[str], Counter[str]]:
+    """Return the number of tables and the number of rows of each layer of a stand."""
+    tables, rows = Counter[str](), Counter[str]()
+    for name, table in stand.tables.items():
+        tables[layer_of(name)] += 1
+        rows[layer_of(name)] += table.rows
+    return tables, rows
+
+
 def _stands(t1: Stand, now: Stand | None) -> list[str]:
     """Return the number of tables and rows per layer, and of IDs per service, in T1 and after the restore."""
     if now is None:
         return ["De stand na het herstel is niet gelezen."]
-    sizes: list[tuple[Counter[str], Counter[str]]] = []
-    for stand in (t1, now):
-        tables, rows = Counter[str](), Counter[str]()
-        for name, table in stand.tables.items():
-            tables[layer_of(name)] += 1
-            rows[layer_of(name)] += table.rows
-        sizes.append((tables, rows))
+    sizes = [per_layer(stand) for stand in (t1, now)]
     layers = sorted(sizes[0][0].keys() | sizes[1][0].keys())
     counts = [(layer, *(str(counter[layer]) for size in sizes for counter in size)) for layer in layers]
     services = [
