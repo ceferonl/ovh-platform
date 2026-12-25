@@ -10,6 +10,7 @@ from platform_plan import (
     chart_version,
     check_latest_run,
     employee_lines,
+    latest_run_query,
     platform_closing_page,
     platform_title_page,
 )
@@ -89,6 +90,23 @@ def test_latest_run_is_accepted():
 def test_missing_run_is_refused(answer, match):
     with pytest.raises(PlatformCheckError, match=match):
         check_latest_run(answer, NOW)
+
+
+def _newest(status, ended):
+    run = {"runId": RUN_ID, "status": status, "endTime": ended and ended.timestamp()}
+    return {"data": {"runsOrError": {"results": [run]}}}
+
+
+def test_newest_run_of_another_job_is_accepted():
+    """The query names the job and asks for every status, and the check takes the run."""
+    assert 'pipelineName: "hr_chain_job"}' in latest_run_query("hr_chain_job")
+    assert check_latest_run(_newest("SUCCESS", NOW), NOW, "hr_chain_job") == RUN_ID
+
+
+@pytest.mark.parametrize(("status", "ended"), [("FAILURE", NOW), ("STARTED", None)])
+def test_newest_run_must_have_success(status, ended):
+    with pytest.raises(PlatformCheckError, match=f"newest run of hr_chain_job has status {status}"):
+        check_latest_run(_newest(status, ended), NOW, "hr_chain_job")
 
 
 def test_dagster_answer_stays_out_of_error():
