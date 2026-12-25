@@ -1,24 +1,30 @@
 """Offline tests for the manifest of a recording in stages in `e2e/stage_film.py`."""
 
 import stat
+from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 
 import pytest
 from film import FilmSegment
+from recording_plan import RecordingMeta
 from stage_film import (
     MANIFEST_NAME,
     Manifest,
     StageError,
     add_stage,
+    check_stage,
     cut_text,
     find_manifest,
     ordered_segments,
+    replace_stage,
     save_manifest,
 )
 from subtitles import cue_seconds, wrap_cue
 
 STAGES = ("plan", "apply", "check")
 THREE_HOURS = 3 * 60 * 60
+META = RecordingMeta(environment="OVHcloud", commit="abc1234", recorded_on=date(2027, 1, 14))
 
 
 def _segment(name: str) -> FilmSegment:
@@ -26,7 +32,7 @@ def _segment(name: str) -> FilmSegment:
 
 
 def _manifest(directory: Path, name: str = "video-test") -> Manifest:
-    return Manifest(name=name, directory=directory, stages=STAGES, segments={})
+    return Manifest(name=name, directory=directory, meta=META, stages=STAGES, segments={})
 
 
 def test_missing_stage_is_refused(tmp_path: Path) -> None:
@@ -59,6 +65,44 @@ def test_add_stage_keeps_the_argument(tmp_path: Path) -> None:
 
     assert manifest.segments == {}
     assert added.segments == {"plan": [_segment("plan")]}
+
+
+@pytest.mark.parametrize("change", [add_stage, replace_stage])
+def test_stage_needs_segments(tmp_path: Path, change: Callable[..., Manifest]) -> None:
+    """A stage without a segment is refused, also as a retake."""
+    filmed = ["plan"] if change is replace_stage else []
+    manifest = _manifest(tmp_path).model_copy(update={"segments": {stage: [_segment(stage)] for stage in filmed}})
+
+    with pytest.raises(StageError, match="'plan' has no segments"):
+        change(manifest, "plan", [])
+
+
+def test_retake_replaces_one_stage(tmp_path: Path) -> None:
+    """A retake gives the stage its new segments and keeps the other stages."""
+    manifest = add_stage(_manifest(tmp_path), "plan", [_segment("plan")])
+    manifest = add_stage(manifest, "apply", [_segment("apply")])
+
+    replaced = replace_stage(manifest, "plan", [_segment("plan-again")])
+
+    assert replaced.segments == {"plan": [_segment("plan-again")], "apply": [_segment("apply")]}
+
+
+def test_retake_needs_a_filmed_stage(tmp_path: Path) -> None:
+    """A stage that is not filmed yet has nothing to replace."""
+    with pytest.raises(StageError, match="'plan' of video video-test is not filmed yet"):
+        replace_stage(_manifest(tmp_path), "plan", [_segment("plan")])
+
+
+@pytest.mark.parametrize(
+    ("stage", "retake", "match"),
+    [("plan", False, "already filmed"), ("apply", True, "not filmed yet"), ("teardown", False, "no stage")],
+)
+def test_stage_is_checked_before_filming(tmp_path: Path, stage: str, retake: bool, match: str) -> None:  # noqa: FBT001
+    """The check without segments refuses what the change of the manifest would refuse."""
+    manifest = add_stage(_manifest(tmp_path), "plan", [_segment("plan")])
+
+    with pytest.raises(StageError, match=match):
+        check_stage(manifest, stage, retake=retake)
 
 
 def test_order_is_fixed(tmp_path: Path) -> None:

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from film import FilmSegment
 from pydantic import BaseModel
+from recording_plan import RecordingMeta
 
 MANIFEST_NAME = "manifest.json"
 SECONDS_PER_MINUTE = 60
@@ -16,12 +17,39 @@ class StageError(ValueError):
 
 
 class Manifest(BaseModel, frozen=True):
-    """The stages of one video in video order and the segments filmed so far."""
+    """The origin of one video, its stages in video order and the segments filmed so far."""
 
     name: str
     directory: Path
+    meta: RecordingMeta
     stages: tuple[str, ...]
     segments: dict[str, list[FilmSegment]]
+
+
+def check_stage(manifest: Manifest, stage: str, *, retake: bool) -> None:
+    """Check that a stage can be filmed now.
+
+    Args:
+        manifest: Manifest of the video.
+        stage: Name of the stage.
+        retake: True to film a stage again, False to film it for the first time.
+
+    Raises:
+        StageError: The video has no such stage, the stage is already filmed, or there is nothing to retake.
+    """
+    if stage not in manifest.stages:
+        msg = f"video {manifest.name} has no stage {stage!r}, only: {', '.join(manifest.stages)}"
+        raise StageError(msg)
+    if retake != (stage in manifest.segments):
+        msg = f"stage {stage!r} of video {manifest.name} is {'not filmed yet' if retake else 'already filmed'}"
+        raise StageError(msg)
+
+
+def _with_segments(manifest: Manifest, stage: str, segments: Sequence[FilmSegment]) -> Manifest:
+    if not segments:
+        msg = f"stage {stage!r} has no segments"
+        raise StageError(msg)
+    return manifest.model_copy(update={"segments": {**manifest.segments, stage: list(segments)}})
 
 
 def add_stage(manifest: Manifest, stage: str, segments: Sequence[FilmSegment]) -> Manifest:
@@ -36,15 +64,28 @@ def add_stage(manifest: Manifest, stage: str, segments: Sequence[FilmSegment]) -
         The new manifest.
 
     Raises:
-        StageError: The video has no such stage, or the stage is already filmed.
+        StageError: The video has no such stage, the stage is already filmed, or there are no segments.
     """
-    if stage not in manifest.stages:
-        msg = f"video {manifest.name} has no stage {stage!r}, only: {', '.join(manifest.stages)}"
-        raise StageError(msg)
-    if stage in manifest.segments:
-        msg = f"stage {stage!r} of video {manifest.name} is already filmed"
-        raise StageError(msg)
-    return manifest.model_copy(update={"segments": {**manifest.segments, stage: list(segments)}})
+    check_stage(manifest, stage, retake=False)
+    return _with_segments(manifest, stage, segments)
+
+
+def replace_stage(manifest: Manifest, stage: str, segments: Sequence[FilmSegment]) -> Manifest:
+    """Return a copy of the manifest with other segments for a filmed stage.
+
+    Args:
+        manifest: Manifest of the video.
+        stage: Name of the filmed stage.
+        segments: New segments of the stage in video order.
+
+    Returns:
+        The new manifest.
+
+    Raises:
+        StageError: The video has no such stage, the stage is not filmed yet, or there are no segments.
+    """
+    check_stage(manifest, stage, retake=True)
+    return _with_segments(manifest, stage, segments)
 
 
 def ordered_segments(manifest: Manifest) -> list[FilmSegment]:
