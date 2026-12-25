@@ -2108,7 +2108,6 @@ Without them, the provider gives a 404 `Service not found`.
 The code for monitoring on dev is ready ([#378](https://github.com/ceferonl/polder/issues/378)).
 No cluster runs it yet.
 No leaf lists the component, and no Flux Kustomization applies the folder of `integration-dev`.
-The rollout waits for the live steps of [#388](https://github.com/ceferonl/polder/issues/388) on dev.
 Dev pins chart `0.1.0-rc.12`, which has the monitoring, and no leaf turns it on.
 The integration layer of [#105](https://github.com/ceferonl/polder/issues/105) is verified on `integration-dev`.
 Only offline tests cover this section.
@@ -2172,8 +2171,8 @@ Grafana and the agents keep no data after a restart of the pod.
 
 Each agent adds the label `cluster`, with the value `dev` or `integration-dev`.
 The agents keep only the kubelet and cAdvisor metrics that `scrape-config.yaml` names.
-The metrics of the gateway are still off on `integration-dev`.
-Turn them on before the [rollout](#check-before-the-rollout).
+The base of the integration layer turns on the metrics of the gateway, as Compose does.
+They have the labels `method`, `code` and `path`.
 UC3 has 0 replicas while [Kafka](#kafka-on-dev) is off, so the job `uc3-camel` then has no target.
 
 `node-exporter` runs in the pod network.
@@ -2229,8 +2228,7 @@ They are `oauth2-proxy`, `api`, `duckdb-ui`, `hub`, `marimo` and `streamlit`.
 
 ### Check before the rollout
 
-Start only after the live steps of [#388](https://github.com/ceferonl/polder/issues/388) on dev are done.
-All Flux Kustomizations of both clusters must also be `Ready`.
+Start only when all Flux Kustomizations of both clusters are `Ready`.
 
 1. Check that the chart of dev has the new values.
    Run `helm show values oci://ghcr.io/ceferonl/charts/srdp-chart --version <pin>` and find `postgresExporter`.
@@ -2247,9 +2245,29 @@ All Flux Kustomizations of both clusters must also be `Ready`.
    Request `https://<node>:10250/metrics` with the CA of the ServiceAccount.
    HTTP 401 shows that TLS is correct.
    Delete the pod after the check.
-5. Check that the metrics of the gateway are on in `deploy/gitops/integration/base/helmrelease-gravitee.yaml`.
-   A pull request before the rollout turns them on.
-   Check that the gateway answers on port 18082, path `/_node/metrics/prometheus`.
+5. Check that the gateway of `integration-dev` serves its metrics.
+   Run `just padd-use-kubeconfig dev` first.
+   The block reads the password from the key `node-password` of the Secret `integration-gravitee`.
+   It gives the password to `curl` on stdin, so it is not in the output or the process arguments.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
+     port-forward deploy/gravitee-apim-gateway 18082:18082 >/dev/null &
+   forward=$!
+   sleep 3
+   password="$(kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
+     get secret integration-gravitee -o jsonpath='{.data.node-password}' | base64 -d)"
+   printf 'user = "admin:%s"\n' "$password" \
+     | curl --config - -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:18082/_node/metrics/prometheus \
+     | grep -E '^(HTTP|http_server_requests_total)'
+   unset password
+   kill "$forward"
+   ```
+
+   Expect `HTTP 200` and series `http_server_requests_total` with the labels `method`, `code` and `path`.
+   The request for the metrics also counts, with `path="/_node/metrics/prometheus"`.
+   Look for a series with the path of an API.
+   If there is none, send a request to an API of the gateway and run the block again.
 
 ### Roll out
 
@@ -2337,6 +2355,10 @@ The Component installs the HelmReleases `openmetadata` and `openmetadata-search`
 It adds the database `openmetadata` and the settings of the `hr` code location to the HelmRelease `srdp`.
 The UI is at `openmetadata.ops.<domain>`, which only the [private Traefik](#pad-c-private-traefik-for-operator-routes) serves.
 Only the leaf of dev has the Component.
+
+The server never shares a node with the search index.
+With one node, one of the two pods stays `Pending` until a second node is there.
+The reindex job does not have this rule, so it can run on the node of the search index.
 
 To turn it on in a leaf, do these steps in `apps/kustomization.yaml` of the leaf.
 
