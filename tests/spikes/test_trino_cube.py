@@ -1154,6 +1154,7 @@ def test_format_v3_upgrade(lake: tuple[SpikeTables, Snapshots]) -> None:
     os.environ.get("TRINO_SPIKE_TARGET") != OVH or os.environ.get("SRDP_SPIKE_TRINO_CLEAN") != "1",
     reason="set TRINO_SPIKE_TARGET=ovh and SRDP_SPIKE_TRINO_CLEAN=1 to delete the prefix, see just spike-trino-clean",
 )
+@pytest.mark.host_tools("docker")
 def test_prefix_empty_after_clean() -> None:
     """After spike-trino-clean ovh the prefix trino-spike/ovh/ holds no objects."""
     target = read_target(OVH)
