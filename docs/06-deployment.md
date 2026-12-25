@@ -2141,6 +2141,9 @@ The chart has these values for monitoring.
 | `monitoring.prometheus.remoteWriteReceiver` | `false` | Lets Prometheus accept metrics on `/api/v1/write`. |
 | `monitoring.postgresExporter.enabled` | `false` | Runs postgres-exporter for an external Postgres. |
 
+Dev raises the memory limit of Alloy to 192Mi and of Grafana to 512Mi.
+Each of the two used more than 80% of the limit of the chart.
+
 The chart refuses `monitoring.postgresExporter.enabled` together with `zitadel-db.enabled`.
 For the bundled Postgres, set `zitadel-db.metrics.enabled` instead.
 With the exporter on, `srdp-setup` creates the role `monitoring` and makes it a member of `pg_monitor`.
@@ -2364,7 +2367,7 @@ Only the leaf of dev has the Component.
 The server never shares a node with the search index.
 With one node, one of the two pods stays `Pending` until a second node is there.
 The reindex job does not have this rule, so it can run on the node of the search index.
-An update stops the old server pod before it starts the new one.
+An update makes no extra server pod.
 OpenMetadata is down until the new pod is ready.
 
 To turn it on in a leaf, do these steps in `apps/kustomization.yaml` of the leaf.

@@ -290,6 +290,8 @@ def test_dev_component_turns_monitoring_on() -> None:
         "enabled": True,
         "retention": "7d",
         "prometheus": {"remoteWriteReceiver": True},
+        "alloy": {"resources": {"limits": {"memory": "192Mi"}}},
+        "grafana": {"resources": {"limits": {"memory": "512Mi"}}},
         "postgresExporter": {"enabled": False},
     }
     assert values["global"]["imagePullSecrets"] == [{"name": "dhi-pull"}]
@@ -329,6 +331,17 @@ def test_dev_monitoring_prefers_another_node(tmp_path: Path) -> None:
     monitoring = {f"monitoring-{part}" for part in ("prometheus", "loki", "alloy", "grafana")}
     assert {name: specs[name].get("affinity") for name in monitoring} == dict.fromkeys(monitoring, expected)
     assert not [n for n, s in specs.items() if n not in monitoring and "openmetadata-search" in str(s.get("affinity"))]
+
+
+def test_dev_monitoring_memory_limits(tmp_path: Path) -> None:
+    """Alloy and Grafana get the dev memory limit and keep the requests and the CPU limit of the chart."""
+    specs = dict(pod_specs(render_release(find(dev_apps(), "HelmRelease", "srdp"), tmp_path)))
+    for name, request, limit in (("alloy", "96Mi", "192Mi"), ("grafana", "320Mi", "512Mi")):
+        [container] = specs[f"monitoring-{name}"]["containers"]
+        assert container["resources"] == {
+            "requests": {"cpu": "20m", "memory": request},
+            "limits": {"cpu": "500m", "memory": limit},
+        }
 
 
 def test_dev_write_route_is_exact_and_private() -> None:

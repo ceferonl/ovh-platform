@@ -312,7 +312,7 @@ def test_server_avoids_the_search_node(env: str) -> None:
 
 @pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
 def test_server_update_needs_no_second_pod(env: str) -> None:
-    """An update stops the old server pod before it starts the new one."""
+    """An update of the server makes no extra pod."""
     [workload] = [d for d in render_release(env, "openmetadata") if d["kind"] == "Deployment"]
     assert workload["spec"]["replicas"] == 1
     assert workload["spec"]["strategy"] == {
