@@ -290,7 +290,7 @@ def test_dev_component_turns_monitoring_on() -> None:
         "enabled": True,
         "retention": "7d",
         "prometheus": {"remoteWriteReceiver": True},
-        "alloy": {"resources": {"limits": {"memory": "192Mi"}}},
+        "alloy": {"resources": {"limits": {"memory": "256Mi"}}},
         "grafana": {"resources": {"limits": {"memory": "512Mi"}}},
         "postgresExporter": {"enabled": False},
     }
@@ -336,7 +336,7 @@ def test_dev_monitoring_prefers_another_node(tmp_path: Path) -> None:
 def test_dev_monitoring_memory_limits(tmp_path: Path) -> None:
     """Alloy and Grafana get the dev memory limit and keep the requests and the CPU limit of the chart."""
     specs = dict(pod_specs(render_release(find(dev_apps(), "HelmRelease", "srdp"), tmp_path)))
-    for name, request, limit in (("alloy", "96Mi", "192Mi"), ("grafana", "320Mi", "512Mi")):
+    for name, request, limit in (("alloy", "96Mi", "256Mi"), ("grafana", "320Mi", "512Mi")):
         [container] = specs[f"monitoring-{name}"]["containers"]
         assert container["resources"] == {
             "requests": {"cpu": "20m", "memory": request},
