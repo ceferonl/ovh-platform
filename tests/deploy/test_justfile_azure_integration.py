@@ -97,9 +97,9 @@ case "$*" in
   *"get pv"*"-o json"*) own "$@"
     if [ -f "$STUB_DIR/pvs.json" ]; then cat "$STUB_DIR/pvs.json"; else echo '{"items":[]}'; fi ;;
   *"get pv"*"-o name"*) own "$@"
-    # Each failed read takes one real second, and STUB_PV_FAILURES reads fail.
+    # STUB_PV_FAILURES reads fail, and each of them takes 60 seconds on the clock of STUB_CLOCK.
     n=$(($(cat "$STUB_DIR/pv-reads" 2>/dev/null || echo 0) + 1)); echo "$n" > "$STUB_DIR/pv-reads"
-    if [ "$n" -le "${STUB_PV_FAILURES:-0}" ]; then PATH=/usr/bin:/bin sleep 1; echo "no route to the cluster" >&2; exit 1; fi
+    if [ "$n" -le "${STUB_PV_FAILURES:-0}" ]; then echo 60 >> "$STUB_DIR/clock"; echo "no route to the cluster" >&2; exit 1; fi
     if [ -f "$STUB_DIR/pvs-left" ]; then cat "$STUB_DIR/pvs-left"; fi ;;
   "delete secret "*) own "$@"; if [ -n "$STUB_DELETE_FAILS" ]; then echo "example refusal" >&2; exit 1; fi ;;
   *"delete kafka"*) own "$@"; if [ -n "$STUB_KAFKA_STUCK" ]; then echo "timed out" >&2; exit 1; fi ;;
@@ -119,6 +119,10 @@ case "$*" in
   "apply -k "*) own "$@"; if [ -f "$3/gravitee.yaml" ]; then sed "s/^/gravitee-manifest: /" "$3/gravitee.yaml" >> "$STUB_LOG"; fi ;;
   *) exec "$(dirname "$0")/kubectl-lakehouse" "$@" ;;
 esac
+"""
+# Bash reads this file at its start. Time passes only in the clock file, so the speed of the machine plays no part.
+STUB_CLOCK = r"""
+sleep() { echo "$1" >> "$STUB_DIR/clock"; SECONDS="$(awk '{ total += $1 } END { print total }' "$STUB_DIR/clock")"; }
 """
 HELM = r"""
 echo "$KUBECONFIG" >> "$STUB_KUBECONFIGS"
@@ -583,13 +587,16 @@ def test_down_fails_on_left_volume(cluster: Stubs) -> None:
 
 
 def test_down_counts_slow_reads(cluster: Stubs) -> None:
-    """The time of failing reads counts for the limit, so they cannot hold tofu destroy. The volumes count as left."""
+    """Failing reads of 60 seconds count for the limit of 600 seconds, so they cannot hold tofu destroy for an hour."""
     write_pvs(cluster, left=[])
-    result = run_down(with_env(cluster, INTEGRATION_VOLUME_TIMEOUT="2", STUB_PV_FAILURES="20"))
+    clock = Path(cluster.env["STUB_DIR"]) / "clock.sh"
+    clock.write_text(STUB_CLOCK)
+    result = run_down(with_env(cluster, BASH_ENV=str(clock), STUB_PV_FAILURES="100"))
     assert result.returncode == 1
     assert "pv-kafka-profile" in result.stderr
     reads = [line for line in read_log(cluster.log) if "get pv -o name" in line]
-    assert 1 < len(reads) <= 4
+    # Nine rounds of a read and a pause of 10 seconds take 630 seconds. A count of only the pauses gives 61 reads.
+    assert len(reads) <= 10
 
 
 def test_down_survives_one_failed_read(cluster: Stubs) -> None:
