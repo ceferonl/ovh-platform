@@ -2,7 +2,8 @@
 
 Dit bestand legt vast hoe de HR-goudtabellen op OEAPI v6 passen.
 De schema's staan vastgepind in `oeapi-v6/` (tag `v6.0-rc.3`, zie `oeapi-v6/README.md`).
-Beslissing B5 van de spec noemt de vorm (spec:23) en `api/oeapi.py` in pakket 11 implementeert de mapping (spec:106).
+Beslissing B5 van de spec noemt de vorm (spec:23).
+Pakket 11 beschrijft de mapping (spec:106), en die staat nu in `hr_model/mapping.py`.
 Schemabestanden staan hieronder als pad onder `oeapi-v6/source/`.
 Een spec-regel staat als `spec:<regel>` en verwijst naar `docs/specs/2026-12-19-pad-a-srdp-hhs-hr-design.md`.
 De namen zijn v6-namen.
@@ -66,7 +67,7 @@ De API plaatst het profiel in `Person.ext["x-ceda-hr"]`.
 | `contracts[].costCentre` | Kostenplaats van het contract, met terugval op de afdeling (spec:87). |
 | `contracts[].contractType` | Soort contract uit `hr_contract.contract_type`. |
 
-Een contract is actief volgens de regel in `etl/rules.py` met de peildatum als parameter en de einddatum inclusief (spec:89).
+Een contract is actief volgens de regel in `hr_model/rules.py` met de peildatum als parameter en de einddatum inclusief (spec:89).
 Het profiel is geldig maar niet interoperabel (spec:23).
 De demo noemt dat ook zo (spec:23).
 

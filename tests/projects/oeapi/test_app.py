@@ -1,11 +1,18 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Tests of the hr API entry point."""
+"""Tests of the OEAPI API entry point."""
 
 import importlib
 import sys
 
+import anyio
+import httpx
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from pydantic import ValidationError
+from tests.oeapi.conftest import ISSUER, PROJECT, ROLE_CLAIM, FakeKeys, mint
+
+from hr_model.oeapi_source import HrOeapiSource
 
 SETTINGS_ENV = ("OEAPI_ISSUER", "OEAPI_PROJECT_ID", "OEAPI_JWKS_URL")
 CLOSED_PORT = "1"
@@ -38,6 +45,28 @@ def test_app_mounts_the_oeapi_routes(fresh_import, monkeypatch):
     paths = set(fresh_import().app.openapi()["paths"])
     assert {"/persons", "/persons/{person_id}", "/organisations", "/organisations/{organisation_id}"} <= paths
     assert "/catalog/tables" in paths
+    assert isinstance(sys.modules["api.app"].source, HrOeapiSource)
+
+
+@pytest.mark.parametrize(("role", "status"), [("hr-reader", 200), ("other", 403)])
+def test_app_requires_hr_reader(fresh_import, monkeypatch, rsa_key: rsa.RSAPrivateKey, role: str, status: int) -> None:
+    """The app serves /persons only to a token with the role hr-reader."""
+    monkeypatch.setenv("OEAPI_ISSUER", ISSUER)
+    monkeypatch.setenv("OEAPI_PROJECT_ID", PROJECT)
+    monkeypatch.setenv("OEAPI_JWKS_URL", f"{ISSUER}/oauth/v2/keys")
+    keys = FakeKeys(rsa_key)
+    monkeypatch.setattr(
+        jwt.PyJWKClient, "get_signing_key_from_jwt", lambda _, token: keys.get_signing_key_from_jwt(token)
+    )
+    app = fresh_import().app
+    headers = {"Authorization": "Bearer " + mint({ROLE_CLAIM: {role: {}}}, rsa_key)}
+
+    async def run() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api") as http:
+            return await http.get("/persons", params={"affiliations": "guest"}, headers=headers)
+
+    assert anyio.run(run).status_code == status
 
 
 def test_app_starts_without_ods(fresh_import, monkeypatch):

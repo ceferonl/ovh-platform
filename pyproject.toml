@@ -152,7 +152,7 @@ fixable = ["ALL"]
 convention = "google"
 
 [tool.ruff.lint.isort]
-known-first-party = ["srdp", "api", "etl", "seed", "stack", "oeapi", "cloudrun", "targets", "test_demo"]
+known-first-party = ["srdp", "api", "etl", "hr_model", "seed", "stack", "oeapi", "cloudrun", "targets", "test_demo"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
@@ -235,7 +235,7 @@ incompatible-method-override = "warn"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["projects/hr/src", "e2e"]
+pythonpath = ["projects/hr/src", "projects/oeapi/src", "e2e"]
 addopts = ["-ra", "-q", "--strict-config", "--strict-markers", "--import-mode=importlib"]
 xfail_strict = true
 # /tmp can be a tmpfs, where these files count as memory.

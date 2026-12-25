@@ -241,8 +241,9 @@ flowchart LR
 
 Het asset `gold_ods` uit `make_gold_ods_asset` in `projects/hr/src/etl/gold_ods.py` zet de actuele rijen van Gold in één transactie in de ODS.
 Zijn check `ods_matches_gold` vergelijkt de ODS daarna met Gold (`tests/projects/hr/etl/test_gold_ods.py::test_gold_ods_projects_and_checks`).
-De OEAPI-router uit `build_router` in `projects/hr/src/api/oeapi.py` leest de ODS en geeft de routes `/persons` en `/organisations`.
-De test `tests/projects/hr/api/test_ods.py::test_router_reads_with_reader_role` laat zien dat de router de ODS met de leesrol leest.
+De OEAPI-router uit `build_router` in `src/srdp/oeapi/router.py` geeft de routes `/persons` en `/organisations`.
+De router leest de ODS via `HrOeapiSource` in `projects/hr/src/hr_model/oeapi_source.py`.
+De test `tests/projects/hr/hr_model/test_oeapi_source.py::test_router_reads_with_reader_role` laat zien dat de router de ODS met de leesrol leest.
 Gravitee geeft de API een JWT-plan en een limiet per minuut (`api_definition` en `jwt_plan` in `scripts/gravitee_setup.py`).
 De gateway kent alleen de API-app als achterliggende dienst, en een filter in het plan laat alleen de OEAPI-paden door.
 De test `tests/deploy/test_gravitee_setup.py::test_plan_passes_only_oeapi_paths` dekt dat filter.
