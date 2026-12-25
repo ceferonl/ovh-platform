@@ -4,6 +4,9 @@ Gemeten op de Beelink op 2026-12-23, met een wegwerp-gateway op een eigen wegwer
 De gateway draaide met een wegwerp-Postgres, zonder een gedeployde API.
 De stack `srdp-*` is niet geraakt.
 
+> Bijgewerkt op 2026-12-25 (#567): de keuze voor `http_path` is vervallen.
+> Zie [de meting van de labels](2026-12-25-issue-567-labels-gateway-metrics.md).
+
 ## Conclusie
 
 Keuze B.

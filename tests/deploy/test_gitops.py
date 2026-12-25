@@ -1333,12 +1333,12 @@ def test_gravitee_probes_need_no_password() -> None:
 
 
 def test_gravitee_gateway_metrics_match_compose() -> None:
-    """The gateway has the five metrics variables of Compose, with the same values."""
+    """The gateway has the metrics variables of Compose, with the same values."""
     env = {e["name"]: e.get("value") for e in gravitee_values()["gateway"]["env"]}
     compose = compose_service("gravitee-gateway")["environment"]
     prefix = "gravitee_services_metrics_"
     expected = {name: value for name, value in compose.items() if name.startswith(prefix)}
-    assert len(expected) == 5
+    assert expected
     assert {name: value for name, value in env.items() if name.startswith(prefix)} == expected
 
 

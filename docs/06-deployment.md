@@ -2247,9 +2247,7 @@ The agents keep only the kubelet and cAdvisor metrics that `scrape-config.yaml` 
 The kubelet of MKS has a self-signed certificate on port 10250, which the CA of the ServiceAccount does not verify.
 The jobs `kubelet` and `cadvisor` therefore set `insecure_skip_verify`.
 The base of the integration layer turns on the metrics of the gateway, as Compose does.
-They have the labels `method`, `code` and `path`.
-The gateway makes one series for each requested path.
-Issue [#567](https://github.com/ceferonl/polder/issues/567) tracks this.
+They have the labels `code` and `local`, as [the check of the gateway metrics](#check-the-gateway-metrics) describes.
 UC3 has 0 replicas while [Kafka](#kafka-on-dev) is off, so the job `uc3-camel` then has no target.
 
 `node-exporter` runs in the pod network.
@@ -2374,9 +2372,21 @@ unset password
 kill "$forward"
 ```
 
-Expect `HTTP 200` and series `http_server_requests_total` with the labels `method`, `code` and `path`.
-The request for the metrics also counts, with `path="/_node/metrics/prometheus"`.
-Look for a series with the path of an API.
+Expect `HTTP 200` and series `http_server_requests_total` with these labels.
+
+| Label | Value |
+|:---|:---|
+| `code` | the status code of the answer |
+| `local` | the address and port that received the request |
+| `application` | always `gio-apim-gateway` |
+| `instance` | the host name of the gateway pod |
+
+The metrics have no label for the path, the method or the API.
+A visitor chooses the path and the method, so each new value would make new series.
+The gateway of Gravitee has no label for the name of the API.
+Port `8082` in `local` receives the requests to the APIs.
+Port `18082` receives the requests for the metrics.
+Look for a series with port `8082`.
 If there is none, send a request to an API of the gateway and run the block again.
 
 ### Check each target
@@ -2429,11 +2439,12 @@ Then check the pods, the logs and the access.
 ### Panels without data
 
 On 2026-12-25, all four dashboards opened, and the three API panels showed data.
-These panels were empty.
+The table lists the panels without data.
 
 | Dashboard | Panel | Reason |
 |:---|:---|:---|
 | `SRDP: platform and host` | "Postgres connections" | The exporter is off, so there is no `postgres` target ([#564](https://github.com/ceferonl/polder/issues/564)). |
+| `Pad D: API gateway` | The three API panels, after [#567](https://github.com/ceferonl/polder/issues/567) | Flux applies the new labels at once, but the dashboard comes from the chart. The panels show data again when the chart pin of dev has a release with the new dashboard. |
 | `Pad D: API gateway` | The three UC3 panels | While [Kafka](#kafka-on-dev) is off, there is no `uc3-camel` target. |
 
 The job `uc3-camel` was not measured with Kafka on.
