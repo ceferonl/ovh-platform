@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import importlib
 import importlib.util
+import io
 import json
 import logging
 import os
@@ -1751,6 +1752,28 @@ def test_split_error_shows_its_message(
     )
     assert "12345678" not in caplog.text
     assert phase_calls == []
+
+
+@pytest.mark.usefixtures("phase_calls")
+@pytest.mark.parametrize("error", [RuntimeError, split.SplitError])
+def test_failing_handler_hides_the_cause(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], error: type[Exception]
+) -> None:
+    """A log handler with a closed stream prints a traceback, without the error of the phase."""
+
+    def stop(_spike: object, _split: object) -> None:
+        message = "no key"
+        raise error(message) from ValueError("bsn 12345678")
+
+    closed = io.StringIO()
+    closed.close()
+    handler = logging.StreamHandler(closed)
+    monkeypatch.setattr(entry, "prepare_storage", stop)
+    monkeypatch.setattr(entry.logger, "handlers", [handler])
+    assert entry.main(["prepare"]) == 1
+    shown = capsys.readouterr().err
+    assert "I/O operation on closed file" in shown
+    assert "12345678" not in shown
 
 
 @pytest.mark.usefixtures("split_secrets")

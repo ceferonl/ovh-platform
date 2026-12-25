@@ -161,13 +161,14 @@ def main(argv: list[str]) -> int:
         return 0 if phase.run(arguments.route) else 1
     except SplitError as err:
         # Its message holds only a table, a column and a count.
-        logger.error("Phase %s: %s at %s: %s", arguments.phase, type(err).__name__, _place(err), err)  # noqa: TRY400
-        return 1
+        failure = f"{type(err).__name__} at {_place(err)}: {err}"
     # Every other error stops here, because the traceback of any library can hold a row value or a password.
     # `PanicException` of Polars is no `Exception`.
     except (Exception, PanicException) as err:  # noqa: BLE001
-        logger.error("Phase %s: %s at %s", arguments.phase, type(err).__name__, _place(err))  # noqa: TRY400
-        return 1
+        failure = f"{type(err).__name__} at {_place(err)}"
+    # In an `except` block, a log handler that fails would print the traceback of the error.
+    logger.error("Phase %s: %s", arguments.phase, failure)
+    return 1
 
 
 def _place(err: BaseException) -> str:
