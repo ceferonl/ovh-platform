@@ -5,7 +5,7 @@ resource "random_id" "suffix" {
 }
 
 locals {
-  bucket = "srdp-hhs-restore-test-${random_id.suffix.hex}"
+  bucket = "platform-restore-test-${random_id.suffix.hex}"
 }
 
 module "backup_bucket" {
@@ -14,5 +14,5 @@ module "backup_bucket" {
   service_name   = var.service_name
   storage_region = var.storage_region
   bucket_name    = local.bucket
-  description    = "srdp-hhs restore test"
+  description    = "platform restore test"
 }

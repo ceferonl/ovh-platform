@@ -10,7 +10,7 @@ module "backup_bucket" {
 
   service_name   = var.service_name
   storage_region = var.storage_region
-  bucket_name    = "srdp-hhs-backup-${random_id.suffix.hex}"
-  description    = "srdp-hhs backup"
+  bucket_name    = "platform-backup-${random_id.suffix.hex}"
+  description    = "platform backup"
   retention_days = var.retention_days
 }

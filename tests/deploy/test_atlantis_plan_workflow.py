@@ -14,7 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "atlantis-plan.yml"
 PLAN_SCRIPT = REPO_ROOT / "scripts" / "atlantis-plan-commands.sh"
 HEAD_SHA = "a" * 40
-PAD_C = "deploy/opentofu/ovhcloud/pad-c"
+PAD_C = "deploy/opentofu/ovhcloud/lakehouse"
 LOOP_TIMEOUT_SECONDS = 30
 DRAFT_MAX_SECONDS = 10
 

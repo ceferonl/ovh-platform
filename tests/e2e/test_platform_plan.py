@@ -2,22 +2,30 @@
 
 import traceback
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import pytest
+import yaml
 from platform_plan import (
+    PLATFORM_JOB,
+    PLATFORM_LOCATION,
     PLATFORM_SCENES,
     PlatformCheckError,
     chart_version,
     check_latest_run,
     employee_lines,
+    latest_run_query,
     platform_closing_page,
     platform_title_page,
 )
 from recording_plan import SEGMENT_TAIL_SECONDS, RecordingMeta
 from subtitles import MAX_CUE_SECONDS, MAX_LINE_CHARS, MAX_LINES, cue_seconds, hold_seconds, wrap_cue
 
+from srdp.orchestration.chain import CHAIN_JOB_NAME
+
 NOW = datetime(2027, 1, 14, 12, 0, tzinfo=UTC)
 RUN_ID = "11111111-2222-3333-4444-555555555555"
+JOB_OF_OLDER_CHARTS = {"0.1.0-rc.7": "hr_chain_job"}
 
 
 def _runs(*ended):
@@ -91,6 +99,23 @@ def test_missing_run_is_refused(answer, match):
         check_latest_run(answer, NOW)
 
 
+def _newest(status, ended):
+    run = {"runId": RUN_ID, "status": status, "endTime": ended and ended.timestamp()}
+    return {"data": {"runsOrError": {"results": [run]}}}
+
+
+def test_newest_run_of_another_job_is_accepted():
+    """The query names the job and asks for every status, and the check takes the run."""
+    assert 'pipelineName: "chain_job"}' in latest_run_query("chain_job")
+    assert check_latest_run(_newest("SUCCESS", NOW), NOW, "chain_job") == RUN_ID
+
+
+@pytest.mark.parametrize(("status", "ended"), [("FAILURE", NOW), ("STARTED", None)])
+def test_newest_run_must_have_success(status, ended):
+    with pytest.raises(PlatformCheckError, match=f"newest run of chain_job has status {status}"):
+        check_latest_run(_newest(status, ended), NOW, "chain_job")
+
+
 def test_dagster_answer_stays_out_of_error():
     """The printed error does not quote the answer of Dagster."""
     answer = {"data": {"runsOrError": {"message": "geheim"}}}
@@ -140,3 +165,19 @@ def test_chart_version_comes_from_the_pin():
 def test_manifest_without_pin_is_refused():
     with pytest.raises(PlatformCheckError, match="HelmChart"):
         chart_version("kind: HelmRelease\nspec:\n  values: {}\n")
+
+
+def test_location_is_in_chart_layer() -> None:
+    """The recording opens a code location that the HR values layer of the chart deploys."""
+    layer = Path(__file__).parents[2] / "deploy" / "kubernetes" / "srdp-chart" / "values-hr.yaml"
+    deployments = yaml.safe_load(layer.read_text(encoding="utf-8"))["dagster"]["dagster-user-deployments"]
+
+    assert PLATFORM_LOCATION in [item["name"] for item in deployments["deployments"]]
+
+
+def test_job_is_in_the_pinned_chart() -> None:
+    """The recording queries the job that the chart version of dev defines."""
+    leaf = Path(__file__).parents[2] / "deploy/gitops/clusters/ovhcloud/dev/apps/srdp-values.yaml"
+    version = chart_version(leaf.read_text(encoding="utf-8"))
+
+    assert JOB_OF_OLDER_CHARTS.get(version, CHAIN_JOB_NAME) == PLATFORM_JOB

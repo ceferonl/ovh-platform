@@ -21,7 +21,7 @@ run "bucket_is_own_only" {
   }
 
   assert {
-    condition     = output.bucket == "srdp-hhs-restore-test-1a2b3c4d"
+    condition     = output.bucket == "platform-restore-test-1a2b3c4d"
     error_message = "The bucket must carry the restore test prefix."
   }
 }

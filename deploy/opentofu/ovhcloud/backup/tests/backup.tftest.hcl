@@ -26,7 +26,7 @@ run "bucket_of_the_platform" {
   }
 
   assert {
-    condition     = output.bucket == "srdp-hhs-backup-1a2b3c4d"
+    condition     = output.bucket == "platform-backup-1a2b3c4d"
     error_message = "The bucket must carry the backup prefix."
   }
 

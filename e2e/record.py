@@ -10,7 +10,7 @@ import tempfile
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import quote
@@ -23,6 +23,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from record_session import (
     LOG_FORMAT,
     LOG_NAME,
+    NOISY_LOGGERS,
     REPORT_NAME,
     SCENES_DIR_NAME,
     SHEET_NAME,
@@ -72,6 +73,7 @@ from secret_guard import (
     check_debug_env,
     check_media_metadata,
     check_navigation,
+    labelled_uuid,
     load_known_secrets,
     probe_page,
     probe_value,
@@ -133,7 +135,6 @@ PASSWORD_FIELD = "input[name=password]"  # noqa: S105  # a CSS selector, not a p
 RUN_SUCCESS_TEXT = "Success"
 SCREEN_HOSTS = ("dagster", "duckdb", "marquez")
 TOKEN_NAME = f"token:{ROLE_ACCOUNT}"
-NOISY_LOGGERS = ("httpx", "httpcore")
 
 # Reads what the screen shows: the visible text and the value or placeholder of each field, also in open shadow roots.
 SCAN_SCRIPT = """() => {
@@ -182,7 +183,7 @@ class RecordSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="SRDP_", hide_input_in_errors=True)
 
     record_environment: str = "Compose"
-    output_root: Path = Field(default_factory=lambda: Path.home() / ".local/share/srdp-hhs/opname")
+    output_root: Path = Field(default_factory=lambda: Path.home() / ".local/share/platform/opname")
     viewer_file: Path = Field(default_factory=lambda: Path.home() / ".config/platform/demo-viewer.secrets")
     ca_file: Path = Field(validation_alias="SSL_CERT_FILE")
 
@@ -197,6 +198,10 @@ class SystemClock:
     def monotonic(self) -> float:
         """Return a monotonic time in seconds."""
         return time.monotonic()
+
+    def now(self) -> datetime:
+        """Return the current moment in UTC."""
+        return datetime.now(tz=UTC)
 
 
 class Segment(BaseModel):
@@ -276,6 +281,8 @@ def scan_frame(frame: Frame, find: Callable[[str, str], list[Finding]], place: s
     findings = find(shown.text, f"{place} text")
     for value in shown.inputs:
         findings.extend(find(value, f"{place} field"))
+        if joined := labelled_uuid(value, shown.text):
+            findings.extend(find(joined, f"{place} field"))
     raise_findings(findings)
     return True
 

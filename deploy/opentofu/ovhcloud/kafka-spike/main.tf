@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 locals {
-  prefix = "srdp-hhs-kafka-spike"
+  prefix = "platform-kafka-spike"
 
   users = toset(["spike-connect", "spike-dagster", "spike-camel", "spike-probe"])
 

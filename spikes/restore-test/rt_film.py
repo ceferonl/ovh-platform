@@ -131,7 +131,7 @@ class FilmSettings(BaseSettings):
     domain: str
     state_dir: Path
     project_id: str = Field(min_length=1)
-    output_root: Path = Field(default_factory=lambda: Path.home() / ".local/share/srdp-hhs/opname")
+    output_root: Path = Field(default_factory=lambda: Path.home() / ".local/share/platform/opname")
 
 
 class Outside(NamedTuple):

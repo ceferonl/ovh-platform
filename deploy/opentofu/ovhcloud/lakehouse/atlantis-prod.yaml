@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MPL-2.0
+version: 3
+autodiscover:
+  mode: disabled
+projects:
+  - dir: deploy/opentofu/ovhcloud/lakehouse/envs/prod
+    workflow: prod
+    autoplan:
+      enabled: false
+      when_modified: ["*.tf", "../../modules/**/*.tf", "DESTROY"]

@@ -41,7 +41,7 @@ run "policy_is_demo_only" {
   }
 
   assert {
-    condition     = ovh_me_api_oauth2_client.restore_test.name == "srdp-hhs-restore-test"
+    condition     = ovh_me_api_oauth2_client.restore_test.name == "platform-restore-test"
     error_message = "The client must carry the restore test name."
   }
 }

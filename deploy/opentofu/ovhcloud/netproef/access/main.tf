@@ -1,4 +1,4 @@
-# The admin account has no read right on srdp-hhs-demo, so the URNs follow the EU format
+# The admin account has no read right on platform-demo, so the URNs follow the EU format
 # instead of the ovh_cloud_project data source.
 locals {
   urn_prefix       = "urn:v1:eu:"
@@ -6,15 +6,15 @@ locals {
 }
 
 resource "ovh_me_api_oauth2_client" "netproef" {
-  name        = "srdp-hhs-netproef"
+  name        = "platform-netproef"
   description = "Temporary client of the network trial #274"
   flow        = "CLIENT_CREDENTIALS"
 }
 
 # The action prefix matches only its own resource type.
 resource "ovh_iam_policy" "demo_project" {
-  name        = "srdp-hhs-netproef-demo"
-  description = "Network trial #274: change the project srdp-hhs-demo"
+  name        = "platform-netproef-demo"
+  description = "Network trial #274: change the project platform-demo"
   identities  = [ovh_me_api_oauth2_client.netproef.identity]
   resources   = [local.demo_project_urn]
   allow       = ["publicCloudProject:apiovh:*"]

@@ -1,6 +1,6 @@
 resource "ovh_cloud_project_kube" "srdp" {
   service_name = var.service_name
-  name         = "srdp-hhs"
+  name         = "platform"
   region       = var.kube_region
   plan         = var.kube_plan
   version      = var.kube_version

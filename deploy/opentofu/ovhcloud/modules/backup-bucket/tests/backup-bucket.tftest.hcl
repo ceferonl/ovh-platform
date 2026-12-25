@@ -18,8 +18,8 @@ override_resource {
 variables {
   service_name   = "demo"
   storage_region = "DE"
-  bucket_name    = "srdp-hhs-example-1a2b3c4d"
-  description    = "srdp-hhs example"
+  bucket_name    = "platform-example-1a2b3c4d"
+  description    = "platform example"
 }
 
 run "bucket_keeps_old_versions" {
@@ -75,8 +75,8 @@ run "bucket_keeps_old_versions" {
     condition = alltrue([
       for policy in [ovh_cloud_project_user_s3_policy.owner.policy, ovh_cloud_project_user_s3_policy.writer.policy] :
       toset(flatten([for s in jsondecode(policy).Statement : s.Resource])) == toset([
-        "arn:aws:s3:::srdp-hhs-example-1a2b3c4d",
-        "arn:aws:s3:::srdp-hhs-example-1a2b3c4d/*",
+        "arn:aws:s3:::platform-example-1a2b3c4d",
+        "arn:aws:s3:::platform-example-1a2b3c4d/*",
       ])
     ])
     error_message = "Both S3 policies must name only the own bucket."
@@ -91,7 +91,7 @@ run "bucket_keeps_old_versions" {
   }
 
   assert {
-    condition     = ovh_cloud_storage_object_bucket_lifecycle.this.bucket_id == "DE_srdp-hhs-example-1a2b3c4d"
+    condition     = ovh_cloud_storage_object_bucket_lifecycle.this.bucket_id == "DE_platform-example-1a2b3c4d"
     error_message = "The lifecycle must belong to the bucket."
   }
 

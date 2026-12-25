@@ -52,8 +52,10 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
    Set the client ID in `OVH_CLIENT_ID`, the client secret in `OVH_CLIENT_SECRET` and the project ID in `TF_VAR_service_name`.
    Leave the two `AWS_*` values for section 2.
 
-In the project `srdp-hhs-demo`, the path B account holds only the storage and user actions of [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md).
+In the project `platform-demo`, the path B account holds only the storage and user actions of [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md).
 A fresh `just prod-bootstrap` without a project, or `just iceberg-spike-bucket`, fails on `user/create` there.
+The state bucket of that project no longer exists since #356.
+The [recovery test](#runbook-recovery-test) needs a state bucket and `~/.config/platform/ovhcloud-backend.hcl`, so it needs a new bucket first ([#422](https://github.com/ceferonl/polder/issues/422)).
 
 ## 2) Create the state bucket
 
@@ -63,6 +65,12 @@ just prod-bootstrap
 
 The recipe keeps the bootstrap state outside the repository, in `~/.config/platform/ovhcloud-bootstrap.tfstate`.
 That state holds the S3 keys of the state user, so keep the file on your machine.
+
+The recipe names a new state bucket `platform-tfstate-<suffix>`.
+The recipe cannot rename an existing bucket `srdp-hhs-tfstate-<suffix>`.
+For such a bucket, a new run plans a new bucket in place of the old one.
+The recipe then stops before it changes anything.
+Do not run the recipe again for such a bucket.
 
 Write the S3 keys of the state user into the secrets file.
 The commands read the bootstrap outputs and replace the two `AWS_*` lines in `~/.config/platform/ovhcloud.secrets`.
@@ -372,6 +380,9 @@ Run the recipes in this order.
 
 The `padc-access` recipe stops with a clear message when `TF_VAR_vrack_id` is missing.
 The recipe writes the plan and apply keys to the same secrets file.
+The `padc-bootstrap` recipe stops when only the old state file `ovhcloud-bootstrap-srdp-hhs-<env>.tfstate` exists, because an empty state gives a second state bucket.
+Rename that file to `ovhcloud-bootstrap-platform-<env>.tfstate`.
+A bucket with the old name stays in that state, so [section 2](#2-create-the-state-bucket) also applies to it.
 
 Pad C installs Flux and External Secrets on each cluster.
 Flux syncs the leaf `deploy/gitops/clusters/ovhcloud/<env>` with the Kustomizations `infra` and `apps`.
@@ -385,21 +396,28 @@ The section [Build and remove an environment](#pad-c-build-and-remove-an-environ
 
 The first `just padc-bootstrap <env>` can fail with "Error waiting for bucket to be ready" (404) while a new S3 user propagates.
 The failed apply leaves the bucket in state as tainted.
+A new run then plans a replacement, and the recipe stops, because it never deletes the state bucket.
 Recover with these steps.
 
 1. Go to `deploy/opentofu/ovhcloud/bootstrap`.
 2. Load `OVH_APPLY_CLIENT_ID` and `OVH_APPLY_CLIENT_SECRET` from `~/.config/platform/ovhcloud-<env>.secrets` as `OVH_CLIENT_ID` and `OVH_CLIENT_SECRET`.
 3. Set `OVH_ENDPOINT=ovh-eu`.
-4. Run `tofu init -reconfigure -backend-config="path=$HOME/.config/platform/ovhcloud-bootstrap-srdp-hhs-<env>.tfstate"`.
+4. Run `tofu init -reconfigure -backend-config="path=$HOME/.config/platform/ovhcloud-bootstrap-platform-<env>.tfstate"`.
 5. Run `tofu state rm ovh_cloud_storage_object_bucket.state`.
 6. Run `tofu import ovh_cloud_storage_object_bucket.state '<project>/<REGION>_<bucket>'`.
-7. Use the full id, for example `<project>/GRA_srdp-hhs-tfstate-<suffix>`.
+7. Use the full id, for example `<project>/GRA_platform-tfstate-<suffix>`.
 8. Run `just padc-bootstrap <env>` again.
 
 A bucket name without `<project>/<REGION>_` gives the error "expected REGION_NAME".
 The command `tofu state rm` writes a `terraform.tfstate.<timestamp>.backup` file with secrets in the current directory.
 Delete that file after the import.
 Git ignores it.
+
+For path B, these steps differ.
+
+- Replace steps 2 and 3 with `source ../secrets.sh`.
+- In step 4, use the state file `ovhcloud-bootstrap.tfstate`.
+- In step 8, run `just prod-bootstrap`.
 
 ## Pad C: build and remove an environment
 
@@ -411,7 +429,7 @@ First run steps 1 to 4 of [the account section](#pad-c-accounts-per-environment)
 Then run `just padc-up <env>`.
 The recipe does these steps.
 
-1. It applies `pad-c/envs/<env>` in two passes and writes the kubeconfig.
+1. It applies `lakehouse/envs/<env>` in two passes and writes the kubeconfig.
 2. It runs `just padc-secrets <env>`.
 3. With `TF_VAR_mesh_router=true`, it runs `just padc-hub-plan`.
 4. It waits until Flux, the secrets and each HelmRelease are ready.
@@ -423,7 +441,12 @@ The recipe stops when the hub plan has changes.
 Check the plan, run `just padc-hub-apply`, and run `just padc-up <env>` again.
 With a mesh router, `padc-up` stops at the hub plan.
 To leave out the DNS policy, run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, and then `just padc-hub-apply`.
+Do not leave it out when a change renames the DNS policy, such as the change to `platform-dns-<env>` (#356).
+Then run `just padc-hub-plan` without `-exclude`, with a hub account that has `iam/policy/edit`.
 You can run the recipe again after each failure.
+
+Do not run `just padc-up <env>` or `just padc-apply <env>` after a change of a resource name.
+Follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource) instead, because these recipes can then delete the cluster.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
 Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-platform-atlantis-<server>.pem` and `atlantis-<server>.secrets` in `~/.config/platform/`, for each server in `TF_VAR_atlantis_servers`.
@@ -434,7 +457,7 @@ Each entry of `TF_VAR_github_hook_cidrs` must be a prefix of `/20` or longer.
 Get the ranges with `gh api meta --jq '[.hooks[] | select(contains("."))]'`.
 A new Atlantis pin, a new tailscale pin, a new hook range or a new `operator_ssh_cidr` replaces the VM, and the hub plan shows this.
 For a new operator IP or hook range, follow the steps in `docs/11-operator-mesh.md`.
-Each hub plan with Atlantis on needs `-exclude=ovh_iam_policy.dns`, as described above.
+Each hub plan with Atlantis on needs `-exclude=ovh_iam_policy.dns`, except when a change renames the DNS policy, as described above.
 After a change of `ovhcloud-dev.secrets`, a hub run copies the new file to the VM (replace of `terraform_data.atlantis_env["nonprod/dev"]`).
 
 The Atlantis UI on port 4141 is reachable only over the mesh.
@@ -523,7 +546,7 @@ Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own s
 - It stops without a comment when a newer push arrives.
 - It gives a warning and posts no comment when the pull request is still not mergeable after 15 minutes.
 - It then posts `atlantis plan` for dev and stage, `atlantis-prod plan` for prod, or both, as `github-actions[bot]`.
-- A change under `pad-c/modules/` plans both servers.
+- A change under `lakehouse/modules/` plans both servers.
 - A change of `envs/<env>/DESTROY` plans the server of that environment.
 - A change in the hub or in the docs posts no comment.
 - The authz script on the hub lets `github-actions[bot]` run only `plan`.
@@ -535,7 +558,7 @@ Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own s
 
 Every push to a pull request of an environment shows `atlantis/plan`, `atlantis/policy_check` and `atlantis/apply` as success with "0/0 projects".
 This green status is false, because `silence-vcs-status-no-projects` is not set and autoplan is off.
-A real plan shows the status `atlantis/plan: deploy/opentofu/ovhcloud/pad-c/envs/<env>/default` and the plan comment.
+A real plan shows the status `atlantis/plan: deploy/opentofu/ovhcloud/lakehouse/envs/<env>/default` and the plan comment.
 Check the per-project status or the plan comment, and ignore the "0/0 projects" status.
 
 The workflow does not check the author of the pull request.
@@ -551,7 +574,7 @@ The authz change is live after a hub apply.
 **Caution:** `just padc-down <env>` deletes all data in the volumes of the environment.
 The recipe does these steps.
 
-1. It reads the state of `pad-d/envs/<env>` and stops while that state has resources.
+1. It reads the state of `integration/envs/<env>` and stops while that state has resources.
 2. It checks the DNS key of the environment.
 3. It suspends the Flux Kustomizations `infra` and `apps`.
 4. It deletes the HelmReleases of OpenMetadata, SRDP and the private Traefik.
@@ -560,7 +583,7 @@ The recipe does these steps.
 7. It deletes the volumes.
    The drain also stops each remaining HelmRelease and deletes the `HelmChart` and `HelmRepository` objects of Flux.
 8. It checks that `origin/main` and origin hold no open destroy of the environment.
-   It copies the lake bucket to `~/.local/share/srdp-hhs/lake-<env>-<UTC>/`.
+   It copies the lake bucket to `~/.local/share/platform/lake-<env>-<UTC>/`.
    It empties the bucket.
    It opens a pull request from `platform-deploy-agent` that adds `envs/<env>/DESTROY`.
 
@@ -582,12 +605,12 @@ If path D runs in the environment, step 1 stops the recipe before any change.
 Run `just padd-down <env>` first, as [the pad D section](#pad-d-integration-cluster-per-environment) describes.
 The recipe also stops when it cannot read the state of path D.
 Run `just padc-access <env>` first if the access state of the environment predates the pad D policy.
-The PLAN account reads `pad-d/<env>.tfstate` only after that run.
+The PLAN account reads `integration/<env>.tfstate` only after that run.
 A state that does not exist yet counts as empty.
 
 ### Destroy through Atlantis
 
-The pull request of step 8 holds one new file, `deploy/opentofu/ovhcloud/pad-c/envs/<env>/DESTROY`.
+The pull request of step 8 holds one new file, `deploy/opentofu/ovhcloud/lakehouse/envs/<env>/DESTROY`.
 The file must be a regular file.
 A symlink is refused.
 Atlantis then runs `plan -destroy` and a destroy apply for this root.
@@ -596,13 +619,13 @@ Use `atlantis-prod` instead of `atlantis` for prod.
 
 1. Wait until the checks of the pull request are green.
    The workflow `Atlantis plan` then posts the plan comment, as [When the plan runs](#when-the-plan-runs) describes.
-2. If no plan appears, comment `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>`.
+2. If no plan appears, comment `atlantis plan -d deploy/opentofu/ovhcloud/lakehouse/envs/<env>`.
 3. Read the plan in the pull request.
    The destroy guard accepts only delete, forget, no-op and read of a data source.
    It stops the plan on a delete of `ovh_okms_secret`.
    When the guard stops a destroy plan, the pull request shows only a generic message, because `padc-run` drops the error output of `padc-tofu`.
    To see the addresses, run `just _padc-tofu <env> PLAN plan -destroy -input=false` on your own machine.
-4. Comment `atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/<env>`.
+4. Comment `atlantis apply -d deploy/opentofu/ovhcloud/lakehouse/envs/<env>`.
    For prod, only an approver from `atlantis_destroy_approvers` can apply.
    The hub variable defaults to `["CorneeldH"]`.
    Each name must match `^[A-Za-z0-9-]+$`, so a `[bot]` name or a glob is refused.
@@ -620,7 +643,7 @@ That step was tested on the cluster of the recovery test.
 Nobody has tested it for path C.
 
 If the guard stops the plan on a delete of `ovh_okms_secret`, run `tofu state rm <address>` for each secret on your own machine.
-Then comment `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>` on the pull request again.
+Then comment `atlantis plan -d deploy/opentofu/ovhcloud/lakehouse/envs/<env>` on the pull request again.
 Use `atlantis-prod` for prod.
 
 The hub change for `atlantis_destroy_approvers` is live on the VM only after `just padc-hub-apply`.
@@ -644,8 +667,8 @@ Run it before and after the destroy and compare the versions.
 Pad D gives each environment a second Kubernetes cluster for the integration layer.
 The cluster runs in the Public Cloud project of the environment, next to the data cluster of pad C.
 [ADR 0022](adr/0022-integratiecluster-per-omgeving.md) explains the design.
-For dev, the cluster goes into the project `srdp-hhs-demo`, as [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md) describes.
-The root `pad-d/envs/dev` builds the network, the subnet, the gateway and the cluster in `srdp-hhs-demo`.
+For dev, the cluster goes into the project `platform-demo`, as [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md) describes.
+The root `integration/envs/dev` builds the network, the subnet, the gateway and the cluster in `platform-demo`.
 Its state stays in the bucket of dev.
 The key `TF_VAR_integration_service_name` in `ovhcloud-dev.secrets` holds the project ID of demo.
 Set this key before you run `just padc-access dev`.
@@ -658,7 +681,7 @@ Run `just padc-apply dev` before `just padd-apply dev`.
 A smaller pool does not move a dev port that already has an address in the top quarter.
 Issue #246 checks that no port of dev has an address in `10.10.12.0/22` before `just padd-apply dev`.
 Issue #246 ran these steps live on 2026-12-24.
-The target was the dev integration cluster in the project `srdp-hhs-demo`.
+The target was the dev integration cluster in the project `platform-demo`.
 The run was a fresh install on Kubernetes 1.35.11 (MKS 1.35.11-1) in region RBX-A, with one node of flavor b3-8.
 The results of the Kustomizations, the NetworkPolicy and the netcheck below are measured results.
 
@@ -769,21 +792,23 @@ Provider `ovh/ovh` 2.27.0 can set the display name `<name>-integration` on the e
 Do not identify the new domain by its display name.
 Identify it by its ID.
 It is the domain that is not in the state as `ovh_okms.this`.
-The resource `ovh_okms.integration` is in the root `deploy/opentofu/ovhcloud/pad-c/access`, not in `pad-c/envs/<env>`.
+The resource `ovh_okms.integration` is in the root `deploy/opentofu/ovhcloud/lakehouse/access`, not in `lakehouse/envs/<env>`.
 
 1. Unset the other `OVH_*` and `AWS_*` variables in the shell.
 2. Run `set -a; . ~/.config/platform/ovhcloud-admin.secrets; . ~/.config/platform/ovhcloud-<env>.secrets; set +a`.
 3. Run `export OVH_ENDPOINT=ovh-eu TF_VAR_env=<env>`.
-4. Go to `deploy/opentofu/ovhcloud/pad-c/access`.
-5. Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate"`.
+4. Go to `deploy/opentofu/ovhcloud/lakehouse/access`.
+5. If only `~/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate` exists, first rename it to `ovhcloud-access-platform-<env>.tfstate`.
+   The recipe `padc-access` refuses to run without this rename.
+   Then run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-platform-<env>.tfstate"`.
 6. Run `tofu state rm ovh_okms.integration`.
 7. Run `tofu import ovh_okms.integration '<new-domain-id>'`.
-8. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/pad-c/access`.
+8. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/lakehouse/access`.
     It can show a change of `display_name`.
     Stop when it shows a destroy or a replace of `ovh_okms.integration`.
 9. Run `just padc-access <env>` from the repo root.
     It sets both display names back.
-10. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/pad-c/access` again.
+10. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/lakehouse/access` again.
     It must show `No changes.`
 
 #### Repair a nodepool that is not in the state
@@ -797,7 +822,7 @@ Only dev is tested.
 just _padd-tofu <env> APPLY import 'module.cluster.ovh_cloud_project_kube_nodepool.this' '<project>/<kube-id>/<nodepool-id>'
 ```
 
-In dev, `<project>` is the project `srdp-hhs-demo` (`TF_VAR_integration_service_name`), not the project of dev.
+In dev, `<project>` is the project `platform-demo` (`TF_VAR_integration_service_name`), not the project of dev.
 
 After pad D wrote `integration/api-address`, give the address to the mesh.
 
@@ -816,7 +841,7 @@ Apply the hub plan only when it changes `terraform_data.headscale_files` and not
 The hub plan can also show no change of `terraform_data.headscale_files`.
 In the region `eu-west-rbx` the API of each Managed Kubernetes cluster resolves to one shared address.
 The route of the integration cluster is then the same /32 as the route of the pad C cluster.
-`local.all_routes` in `deploy/opentofu/ovhcloud/pad-c/hub/headscale.tf` removes the duplicate, so the ACL does not change.
+`local.all_routes` in `deploy/opentofu/ovhcloud/lakehouse/hub/headscale.tf` removes the duplicate, so the ACL does not change.
 Run `headscale nodes list-routes` on the hub to check that the router serves the route.
 
 In dev the hub step is applied, and the route works through the mesh (tested on 2026-12-24, #393).
@@ -826,6 +851,7 @@ Then test the route through the SOCKS5 port of a separate `tailscaled`, as [the 
 1. Add `probe` to `TF_VAR_operators` in `~/.config/platform/ovhcloud-hub.secrets`.
    Without an operator, the ACL lets no client reach the route.
 2. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
+   If a change renames the DNS policy, follow [the rule for the DNS policy](#pad-c-build-and-remove-an-environment) instead.
    The plan replaces only `terraform_data.headscale_files`.
 3. Run `just padc-hub-apply`.
 4. Join the mesh as `probe@` with a separate `tailscaled` and `--accept-routes`.
@@ -834,6 +860,7 @@ Then test the route through the SOCKS5 port of a separate `tailscaled`, as [the 
 6. Delete the node and the Headscale user `probe`.
 7. Remove `probe` from `TF_VAR_operators`.
 8. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, check the plan, and run `just padc-hub-apply`.
+   If a change renames the DNS policy, follow [the rule for the DNS policy](#pad-c-build-and-remove-an-environment) instead.
 
 Before any teardown of pad C, remove pad D first.
 Run `just padd-down <env>` before you destroy pad C.
@@ -899,8 +926,8 @@ No test ran the Gravitee pods under this quota.
 ### Kafka on dev
 
 Only dev has a managed Kafka.
-The root `deploy/opentofu/ovhcloud/pad-d/envs/dev-kafka` makes it in `srdp-hhs-demo`, on the private network of dev.
-Its state key is `pad-d/dev-kafka.tfstate`.
+The root `deploy/opentofu/ovhcloud/integration/envs/dev-kafka` makes it in `platform-demo`, on the private network of dev.
+Its state key is `integration/dev-kafka.tfstate`.
 Kafka has the plan `production` with three `b3-8` nodes in `RBX`.
 It costs € 609.26 per month without VAT while it exists, so turn it off after use.
 A client signs in with its own certificate (mTLS).
@@ -924,9 +951,9 @@ A change that adds no key does not stop these Kustomizations.
 Do these steps one time, before you turn on Kafka for the first time.
 
 1. Check that the leaves of dev use a published release with both charts.
-   `srdp-chart` `0.1.0-rc.5` does not have the Kafka settings of `hr`.
-2. Run `just padc-access dev`, which gives the accounts of dev their Kafka actions in `srdp-hhs-demo`.
-   This step ran on dev on 2026-12-24 (#105), so skip it there unless `pad-c/access` changed.
+   `srdp-chart` `0.1.0-rc.7` does not have the Kafka settings of `hr`.
+2. Run `just padc-access dev`, which gives the accounts of dev their Kafka actions in `platform-demo`.
+   This step ran on dev on 2026-12-24 (#105), so skip it there unless `lakehouse/access` changed.
 3. Run `just padc-apply dev`, which makes the role `hr_cdc`.
 4. Run `just padc-secrets dev`.
 5. Run `just padd-apply dev`, which writes `kafka-port`.
@@ -1013,7 +1040,7 @@ If it keeps stopping, [remove Kafka by hand](#remove-kafka-by-hand).
 A second run is safe.
 The recipe stops the Kafka workloads, drops the replication slot `hr_cdc` and destroys Kafka.
 Then it deletes the Kafka Secrets in both clusters and restarts `hr`.
-At the end it prints the resources of `pad-d/envs/dev` that still exist.
+At the end it prints the resources of `integration/envs/dev` that still exist.
 
 The slot goes first, because Postgres keeps its WAL for a slot without a reader until the disk is full.
 If the recipe cannot drop the slot, it stops before the destroy and prints the SQL.
@@ -1071,7 +1098,7 @@ These steps are not tested on dev.
    Do not go on after an error, because Postgres then keeps its WAL until the disk is full.
 
 4. Run `just _padd-kafka-tofu dev APPLY destroy -input=false -auto-approve`.
-   Add `-refresh=false` when it stops with `Unsupported attribute`, because the state of `pad-d/envs/dev` then has no outputs.
+   Add `-refresh=false` when it stops with `Unsupported attribute`, because the state of `integration/envs/dev` then has no outputs.
 5. Run `just _padd-kafka-tofu dev APPLY state list` and check that the output is empty.
 6. If the integration cluster exists, delete its Kafka Secrets.
 
@@ -1196,7 +1223,7 @@ It makes a new client only when the stored client is not usable.
 ## Pad C: public load balancer
 
 An MKS cluster with `disable_public_networking` makes only private load balancers.
-So OpenTofu makes the public load balancer of each environment in the module `pad-c/modules/public-lb`.
+So OpenTofu makes the public load balancer of each environment in the module `lakehouse/modules/public-lb`.
 The load balancer has its own Floating IP, TCP listeners on 80 and 443, and one pool per port.
 Each node is a member of each pool, on the NodePorts 30080 and 30443 of the public Traefik.
 The pools send a PROXY v2 header, and Traefik trusts that header only from the subnet of the environment.
@@ -1262,6 +1289,8 @@ An Atlantis apply (`padc-tofu`) stops too, and `padc-run` reports `padc-run: the
 Run the recipe again, because the next plan usually has no such change.
 For Atlantis, comment `atlantis plan` and then `atlantis apply`.
 Never run `tofu apply` without the recipe.
+The exception is a change of a resource name.
+Then do not run these recipes, and follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource), which checks each saved plan itself.
 
 **Recover a falsely deleted object.**
 Use these steps when the recipe stops again with the same address.
@@ -1272,9 +1301,14 @@ Do these steps. They are not tested live.
 3. If the object does not exist, remove the address from the state with the command for your stack.
    - Pad C: `just _padc-tofu <env> APPLY state rm <address>`
    - Pad D: `just _padd-tofu <env> APPLY state rm <address>`
-   - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/pad-c/hub`
-   - Access: in `deploy/opentofu/ovhcloud/pad-c/access`, run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate"`, then `tofu state rm <address>`.
-   - Bootstrap: in `deploy/opentofu/ovhcloud/bootstrap`, run the same `tofu init` with the file `ovhcloud-bootstrap-srdp-hhs-<env>.tfstate`, or `ovhcloud-bootstrap.tfstate` for pad B, then `tofu state rm <address>`.
+   - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/lakehouse/hub`
+   - Access: if only `~/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate` exists, first rename it to `ovhcloud-access-platform-<env>.tfstate`.
+     Go to `deploy/opentofu/ovhcloud/lakehouse/access`.
+     Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-platform-<env>.tfstate"`.
+     Then run `tofu state rm <address>`.
+   - Bootstrap: go to `deploy/opentofu/ovhcloud/bootstrap`.
+     Run the same `tofu init` with the file `ovhcloud-bootstrap-platform-<env>.tfstate`, or `ovhcloud-bootstrap.tfstate` for pad B.
+     Then run `tofu state rm <address>`.
    - Atlantis: run `just _padc-tofu <env> APPLY state rm <address>` on the machine of the operator, because Atlantis does not run `state rm`.
 4. Run the recipe again.
    For the hub, run `just padc-hub-plan` before each new `just padc-hub-apply`, because the saved hub plan is stale after `state rm`.
@@ -1300,9 +1334,9 @@ The core chart keeps the read-write webserver as the default.
 
 To add the layer to a leaf, do these steps.
 
-1. Release the chart with the class filters and the pad C API switch.
-2. Set the new chart pin in the leaf.
-   Dev keeps chart `0.1.0-rc.5` until #356 and does steps 1 and 2 in another way, as step 10 of [the dev route section](#dev-temporary-route-through-the-demo-project) describes.
+1. Release a chart with the class filters and the pad C API switch.
+   Chart `0.1.0-rc.7` has both, so skip this step for that pin or a newer one.
+2. Set the chart pin in the leaf.
 3. Add `ops` to `apps/kustomization.yaml` of the leaf.
    Do this only after step 2. Without the new chart release, the public Traefik also serves `dagster.ops`, the cluster has two default IngressClasses, and the API calls the blocked read-write webserver.
 4. Run `just padc-oidc <env>` again, so that Zitadel knows the callback of `dagster.ops.<domain>`.
@@ -1314,7 +1348,7 @@ It ran on 2026-12-24 on Kubernetes 1.35.11, as an upgrade of an existing install
 
 Dev has a quota of one load balancer, and the public Traefik uses it ([#264](https://github.com/ceferonl/polder/issues/264)).
 Dev therefore has no private load balancer of its own yet.
-Until #278, the operator route of dev runs through a load balancer in `srdp-hhs-demo`.
+Until #278, the operator route of dev runs through a load balancer in `platform-demo`.
 The OpenTofu root is `deploy/opentofu/ovhcloud/ops-lb/envs/dev`, with the state key `ops-lb/dev.tfstate`.
 
 The route is this.
@@ -1347,9 +1381,9 @@ The dev leaf lists `ops`.
 
 **Rights.**
 These steps are step 1 of "Build it the first time".
-The policy `srdp-hhs-dev-apply-ops-lb` in `pad-c/access` gives the apply account of dev 16 actions in `srdp-hhs-demo`.
+The policy `platform-dev-apply-ops-lb` in `lakehouse/access` gives the apply account of dev 16 actions in `platform-demo`.
 They are create, get, edit and delete for the load balancer, the listener, the pool and the member.
-The list is the local `ops_lb_apply_actions` in `deploy/opentofu/ovhcloud/pad-c/access/main.tf`.
+The list is the local `ops_lb_apply_actions` in `deploy/opentofu/ovhcloud/lakehouse/access/main.tf`.
 The policy is off by default.
 To turn it on, do these steps.
 
@@ -1371,6 +1405,7 @@ Do these steps in this order.
    Until step 10, expect no healthy member.
 5. Run `just padc-secrets dev`, which writes `ops-lb-source-cidr`, `ops-lb-ip` and `mesh/routes`.
 6. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns` and review the plan.
+   If a change renames the DNS policy, follow [the rule for the DNS policy](#pad-c-build-and-remove-an-environment) instead.
    Expect a replace of `terraform_data.headscale_files`, which holds the new DNS record.
    Expect also a replace of `terraform_data.atlantis_env["nonprod/dev"]`, because step 1 changed `ovhcloud-dev.secrets`.
 7. If the plan changes the hub, run `just padc-hub-apply`.
@@ -1378,18 +1413,17 @@ Do these steps in this order.
 9. Run `just padd-netcheck dev`.
 10. Do the steps under "To add the layer to a leaf" for the dev leaf.
     The public Traefik needs the class filter of [#297](https://github.com/ceferonl/polder/issues/297) first.
-    Chart `0.1.0-rc.5` does not have it, so the patch `srdp-operator-split.yaml` of the dev leaf sets it.
-    The patch also points the API at the read-only Dagster webserver.
+    Chart `0.1.0-rc.7` of the dev leaf has the filter.
+    The chart also points the API at the read-only Dagster webserver.
     Check that the arguments of the Deployment `srdp-traefik` contain `--providers.kubernetesingress.ingressClass=srdp-traefik`.
     Check that `DAGSTER_GRAPHQL_URL` of the Deployment `api` names `srdp-dagster-webserver-read-only`.
     Merge `ops` last, in a separate change.
-    Remove the patch when #356 pins a `platform-v*` chart.
 11. Run `just padd-netcheck dev` again, which now checks the NodePort.
 
 Step 4 can fail because another port in demo already has `10.10.15.253`.
 
 1. Choose a free address in the integration pool.
-2. Change `ops_lb_ip` in `deploy/opentofu/ovhcloud/pad-c/envs/dev/mesh.tf` through a pull request.
+2. Change `ops_lb_ip` in `deploy/opentofu/ovhcloud/lakehouse/envs/dev/mesh.tf` through a pull request.
    Change the tests that expect `10.10.15.253` in the same pull request.
 3. Do "Build it the first time" again from step 2.
 
@@ -1439,6 +1473,9 @@ The delete of a node through the OVHcloud API also lowers `desiredNodes` of the 
 
 **After a new mesh router.**
 A new mesh router has a new private address.
+A [rename](#pad-c-rename-a-cloud-resource) also replaces the router.
+In a rename, follow the steps of that section.
+Do not use the steps below then, because steps 1 and 4 apply a full plan.
 The listener allows the old address until `ops-lb-apply` reads the new one.
 
 1. Run `just padc-apply dev`.
@@ -1459,13 +1496,243 @@ The output `node_addresses` can be stale in the same way.
 2. Run `just ops-lb-down dev`.
 3. Set `TF_VAR_ops_lb_access` to `false` and run `just padc-access dev`.
 
+## Pad C: rename a cloud resource
+
+The provider renames a resource in place, but its plan shows the `id` as `known after apply`.
+Each dependent resource then looks like a replacement in a full plan.
+This includes the cluster, the node pool, the subnet and the load balancer.
+
+**Warning:** never apply such a full plan, because it deletes the cluster.
+The plan guard does not stop the replacement of a cluster until [#483](https://github.com/ceferonl/polder/issues/483) is done.
+
+These commands can apply such a plan.
+Do not use them until the full plan of each root shows `No changes`.
+This is also true when another section or page tells you to run one of them.
+
+- `just padc-up <env>`
+- `just padc-apply <env>`, because its first pass also takes the network and the cluster
+- `just padd-apply <env>`
+- `just ops-lb-apply dev`
+- `atlantis apply` and `atlantis-prod apply` in a comment on a pull request
+
+The workflow `Atlantis plan` posts `atlantis plan` by itself on a pull request that changes a name.
+That plan changes nothing, so you can leave it there.
+
+These facts come from the live run of 2026-12-25.
+The commands with a check are newer, and only offline tests cover them.
+
+### Order
+
+Rename one resource in each step, in this order.
+
+| Root | Recipe | Order of the `-target` addresses |
+|:---|:---|:---|
+| `lakehouse/envs/<env>` | `just _padc-tofu <env> APPLY` | 1. `module.network.ovh_cloud_network_private_vrack.this`<br>2. `module.network.ovh_cloud_network_private_vrack_subnet.this`<br>3. `module.network.ovh_cloud_gateway.this`<br>4. `module.public_lb.ovh_cloud_floating_ip.this`<br>5. `module.public_lb.ovh_cloud_loadbalancer.this`<br>6. `module.cluster.ovh_cloud_project_kube.this`<br>7. `module.cluster.ovh_cloud_project_kube_nodepool.this`, then `module.public_lb.ovh_cloud_loadbalancer_pool.this`<br>8. `module.public_lb.ovh_cloud_loadbalancer_listener.this`<br>9. `module.postgres.ovh_cloud_project_database.this` |
+| `integration/envs/<env>` | `just _padd-tofu <env> APPLY` | 1. `ovh_cloud_network_private_vrack.integration` (dev only)<br>2. `ovh_cloud_network_private_vrack_subnet.integration`<br>3. `ovh_cloud_gateway.integration`<br>4. `module.cluster.ovh_cloud_project_kube.this` |
+| `ops-lb/envs/dev` | `just _ops-lb-tofu dev APPLY` | 1. `ovh_cloud_loadbalancer.this`<br>2. `ovh_cloud_loadbalancer_pool.this`<br>3. `ovh_cloud_loadbalancer_listener.this` and `ovh_cloud_loadbalancer_pool_member.this` |
+
+The root `ops-lb` exists only for dev.
+Do it after the mesh router step of `lakehouse`, because its listener names the `/32` of the router.
+
+Give each address without an index, so that the step covers all instances.
+`just` drops the quotes of an address such as `-target='x["80"]'`.
+
+### Before the first step
+
+1. Before you change a name, make a full plan of each root.
+   Use `just padc-plan <env>`, `just padd-plan <env>` and, for dev, `just _ops-lb-tofu dev APPLY plan -input=false`.
+   Continue only when each plan shows `No changes`.
+   After a node change, for example, a plan creates pool members, and the check of "Each step" refuses that.
+2. Run the recipes from the repo root, on your own machine.
+3. Save the IDs of the network, subnet, gateway, cluster and load balancer of each root with the command below.
+   Use the recipe and the account of the root.
+
+| Root | Recipe and account |
+|:---|:---|
+| `lakehouse/envs/<env>` | `just _padc-tofu <env> PLAN` |
+| `integration/envs/<env>` | `just _padd-tofu <env> PLAN` |
+| `ops-lb/envs/dev` | `just _ops-lb-tofu dev APPLY` |
+
+The S3 key of the plan account cannot read `ops-lb/dev.tfstate`.
+Therefore `ops-lb` needs `APPLY` here, although the command only reads.
+
+```bash
+just _padc-tofu <env> PLAN show -json | jq -r '.values.root_module | recurse(.child_modules[]?) | .resources[]?
+  | select(.type | test("^ovh_cloud_(network_private_vrack(_subnet)?|gateway|loadbalancer|project_kube)$"))
+  | "\(.address) \(.values.id)"'
+```
+
+### Each step
+
+The first block makes a plan of one address and checks it.
+The second block checks the same plan file again and applies it.
+Run the blocks one at a time, because you read the plan between them.
+
+#### Plan one address
+
+Set `tf` to the recipe of the root in the table of [Order](#order).
+Give one `-target` for each address, when a step names two addresses together.
+
+```bash
+umask 077
+tf=(just _padc-tofu <env> APPLY)
+dir=$(mktemp -d)
+"${tf[@]}" plan -input=false -target=<address> -out="$dir/plan.tfplan" &&
+  "${tf[@]}" show -json "$dir/plan.tfplan" | jq -er '
+    (.resource_changes[] | select(.change.actions != ["no-op"]) | "\(.address) \(.change.actions | join(","))"),
+    (if [.resource_changes[].change.actions] - [["no-op"], ["read"], ["update"]] == []
+     then "check: ok"
+     else error("STOP, the plan creates, deletes or replaces a resource") end)' ||
+  { rm -rf "$dir"; false; }
+```
+
+The directory is private, because a saved plan holds secrets.
+The check fails on each action other than `update`, `no-op` and `read`.
+The block then removes the plan and ends with an error.
+
+1. Stop if the block does not end with `check: ok`.
+2. Read the lines above `check: ok`.
+   Stop if a line names an address that you did not give.
+3. Read the plan itself.
+   Stop if it changes something other than the name.
+   Only the listener of `ops-lb` also gets another value, as [Mesh router](#mesh-router) describes.
+
+If you stop after `check: ok`, run `rm -rf "$dir"`.
+
+#### Apply the checked plan
+
+Run this block in the same shell.
+
+```bash
+"${tf[@]}" show -json "$dir/plan.tfplan" | jq -er '
+    (.resource_changes[] | select(.change.actions != ["no-op"]) | "\(.address) \(.change.actions | join(","))"),
+    (if [.resource_changes[].change.actions] - [["no-op"], ["read"], ["update"]] == []
+     then "check: ok"
+     else error("STOP, the plan creates, deletes or replaces a resource") end)' &&
+  "${tf[@]}" apply -input=false "$dir/plan.tfplan"
+rm -rf "$dir"
+```
+
+Then run the first block again with the same address.
+Expect no lines above `check: ok`.
+Run `rm -rf "$dir"` after it.
+
+#### When the check stops
+
+1. Do not apply the plan in another way.
+2. If a line holds only `create`, the API probably answered 404 for an object that exists (#261).
+   Wait a few minutes and run the first block again.
+3. If a line holds `delete`, check the address that you gave.
+   Check also that you did each earlier address in the table.
+4. If the check stops again, stop the rename and find the cause.
+
+### Check after each step
+
+1. Run the command of "Before the first step" again.
+2. Compare the IDs with the saved IDs.
+3. Run `just padc-use-kubeconfig <env>`, or `just padd-use-kubeconfig <env>` for `integration`.
+4. Run `kubectl get nodes` with that kubeconfig.
+5. Stop if an ID is missing or differs, or if a node is not `Ready`.
+
+### The rest of each root
+
+A plan with `-target` does not show the resources that depend on the address.
+Only a full plan shows that no false replacement is left.
+
+1. After the last address, run the first block of "Each step" for the whole root.
+   Change only the option `-target=<address>`.
+    - In `lakehouse`, put `-exclude=module.mesh_router` in its place.
+    - In `integration` and `ops-lb`, leave the option out.
+2. If the block ends with `check: ok`, read the plan.
+   Here it can hold more than one address.
+3. Run the second block of "Each step".
+4. Run the first block again in the same way.
+   Expect no lines above `check: ok`.
+   Run `rm -rf "$dir"` after it.
+
+### Mesh router
+
+The rename changes the `cloud_init` of the mesh router, so OpenTofu replaces the router.
+Do this as the last, separate step of `lakehouse`.
+Skip this section when the environment has no mesh router.
+
+This step has its own check.
+The check accepts only a replace of `module.mesh_router[0].ovh_cloud_instance.this` and `module.mesh_router[0].terraform_data.cloud_init`.
+
+```bash
+umask 077
+tf=(just _padc-tofu <env> APPLY)
+dir=$(mktemp -d)
+"${tf[@]}" plan -input=false -target=module.mesh_router -out="$dir/plan.tfplan" &&
+  "${tf[@]}" show -json "$dir/plan.tfplan" | jq -er '
+    (.resource_changes[] | select(.change.actions != ["no-op"]) | "\(.address) \(.change.actions | join(","))"),
+    (if [.resource_changes[] | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | [.address, .change.actions]]
+        - [["module.mesh_router[0].ovh_cloud_instance.this", ["delete", "create"]],
+           ["module.mesh_router[0].terraform_data.cloud_init", ["delete", "create"]]] == []
+     then "check: ok"
+     else error("STOP, the plan changes more than the mesh router") end)' ||
+  { rm -rf "$dir"; false; }
+```
+
+Stop if the block does not end with `check: ok`, and follow "When the check stops".
+Otherwise, read the plan and run this block in the same shell.
+
+```bash
+"${tf[@]}" show -json "$dir/plan.tfplan" | jq -er '
+    (.resource_changes[] | select(.change.actions != ["no-op"]) | "\(.address) \(.change.actions | join(","))"),
+    (if [.resource_changes[] | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | [.address, .change.actions]]
+        - [["module.mesh_router[0].ovh_cloud_instance.this", ["delete", "create"]],
+           ["module.mesh_router[0].terraform_data.cloud_init", ["delete", "create"]]] == []
+     then "check: ok"
+     else error("STOP, the plan changes more than the mesh router") end)' &&
+  "${tf[@]}" apply -input=false "$dir/plan.tfplan"
+rm -rf "$dir"
+```
+
+Then do these steps.
+Do not follow "After a new mesh router" here, because it runs `just padc-apply dev` and `just ops-lb-apply dev`.
+
+1. If the apply ended with `No valid host was found`, OVHcloud has no capacity for the router.
+   Run the first block of this section again later.
+2. Run `headscale nodes list` on the Headscale VM, and check that the new router is online.
+3. If the apply ended with `Provider produced inconsistent result after apply` for the router, OpenTofu marked the router as tainted.
+   Run `just _padc-tofu <env> APPLY untaint 'module.mesh_router[0].ovh_cloud_instance.this'`.
+4. After that error, also run `just _padc-tofu <env> APPLY apply -refresh-only -input=false -auto-approve`.
+   This command changes only the state, and it writes the new router address to the outputs.
+5. Run `just _padc-tofu <env> PLAN output mesh_router_private_ip`.
+   Compare it with the address of the new router in the OVHcloud console.
+   If the two addresses differ, do step 4.
+6. Delete the old node of the router with `headscale nodes delete --identifier <node-id>`.
+7. Do the steps of "Check after each step".
+8. Make a full plan with `just padc-plan <env>`.
+   Expect `No changes`.
+   If the plan shows a change, follow "The rest of each root" without `-exclude`.
+9. For dev, do the three `ops-lb` steps in the table of [Order](#order), each as in "Each step".
+   In the plan of the listener, check that `allowed_cidrs` holds the `/32` of the new router, next to `integration_range`.
+   Then do "The rest of each root" for `ops-lb`.
+
+On dev, the operator route does not work between the replacement of the router and the apply of the listener.
+
+### Display name of an OKMS domain
+
+A new `display_name` of `ovh_okms` needs more actions on the domain than other changes.
+Give the temporary admin policy of `just padc-access <env>` these actions on the domain.
+
+- `okms:apiovh:resource/update`
+- `okms:apiovh:services/get`
+- `okms:apiovh:services/edit`
+
+The last two actions are necessary only for a rename.
+Without them, the provider gives a 404 `Service not found`.
+
 ## Pad C: monitoring on dev
 
 The code for monitoring on dev is ready ([#378](https://github.com/ceferonl/polder/issues/378)).
 No cluster runs it yet.
 No leaf lists the component, and no Flux Kustomization applies the folder of `integration-dev`.
 The rollout waits for [#356](https://github.com/ceferonl/polder/issues/356) and [#105](https://github.com/ceferonl/polder/issues/105).
-Dev has chart `0.1.0-rc.5`, which has no monitoring, and #356 changes that pin.
+Dev pins chart `0.1.0-rc.7`, which has no monitoring.
+Monitoring needs a newer release.
 Part 1 of #105 is merged, with the code of the integration layer.
 The live rollout of that layer on `integration-dev` is still open.
 Only offline tests cover this section.
@@ -1617,7 +1884,7 @@ Start only after #356 and #105 are closed and all Flux Kustomizations of both cl
 7. Merge one pull request with these changes.
    - Add `monitoring` under `components` in `dev/apps/kustomization.yaml`.
    - Add the key `OPS_LB_IP` to `integration-dev/config/externalsecret-network.yaml`.
-   - Add the Flux Kustomization `monitoring` to `pad-d/envs/dev/main.tf`, with `substitute_from` and a dependency on `config`.
+   - Add the Flux Kustomization `monitoring` to `integration/envs/dev/main.tf`, with `substitute_from` and a dependency on `config`.
    - Add `monitoring` to the suspend step of `padd-down`.
 8. Wait until Flux applied the component on dev.
    Do not run `helm install`.
@@ -1726,12 +1993,11 @@ You can run the recipe again.
 
 After three failed logins, OpenMetadata blocks the admin account for ten minutes.
 The recipe keeps trying, and the block ends by itself.
-Dev pins chart `0.1.0-rc.5`, whose image starts the sensor in the running state.
+Dev pins chart `0.1.0-rc.7`, whose image starts the sensor in the running state.
 That image ignores `OPENMETADATA_SENSOR_AUTOSTART`, so the sensor can cause this block before the setup.
 
-Issue #356 pins a `platform-v*` chart, which renames the code location and therefore the sensor.
-The new sensor starts stopped.
-Run `just padc-openmetadata-setup dev` again after that change.
+The upgrade from chart `0.1.0-rc.5` renames the code location and therefore the sensor.
+Run `just padc-openmetadata-setup dev` again after that upgrade.
 
 ### Log in
 
@@ -1755,7 +2021,7 @@ kubectl -n srdp create job --from=cronjob/cron-reindex reindex-<date>
 ## Pad C: managed PostgreSQL
 
 Each Pad C environment gets one managed PostgreSQL 18 service on the private subnet.
-The OpenTofu module `deploy/opentofu/ovhcloud/pad-c/modules/postgres` creates it.
+The OpenTofu module `deploy/opentofu/ovhcloud/lakehouse/modules/postgres` creates it.
 Dev and stage use plan `discovery` and flavor `b3-4`.
 Prod uses plan `production` and flavor `b3-8` with 2 nodes.
 The service runs in region `RBX`.
@@ -1772,7 +2038,7 @@ The root module has these outputs.
 - `postgres_admin_password`, which is sensitive.
 - `postgres_ca_certificate`.
 
-The module `deploy/opentofu/ovhcloud/pad-c/modules/secrets` builds the data of the Postgres and DuckLake S3 secrets of the environment.
+The module `deploy/opentofu/ovhcloud/lakehouse/modules/secrets` builds the data of the Postgres and DuckLake S3 secrets of the environment.
 Secret `srdp/srdp-postgres` has the keys `password`, `username` and `host`.
 Secret `srdp/postgres-ca` has the key `ca.crt`.
 Secrets `srdp/srdp-ducklake-s3-writer` and `srdp/srdp-ducklake-s3-reader` have the keys `key-id` and `secret`.
@@ -2555,7 +2821,7 @@ Run `just restore-test-down` on the same day as `just restore-test-up`.
 The cluster costs money until then, and no recipe stops it for you.
 
 Do this test each year.
-The recipes work only in the project `srdp-hhs-demo`, on a cluster that they build themselves.
+The recipes work only in the project `platform-demo`, on a cluster that they build themselves.
 Start at most two new tests per week.
 Each new test has a new run ID and asks Let's Encrypt for about eight certificates.
 Let's Encrypt gives 50 certificates per week for `demo-platform.eu`, for all environments together.
@@ -2565,9 +2831,15 @@ Let's Encrypt gives 50 certificates per week for `demo-platform.eu`, for all env
 1. Make sure that these programs are on the host: `tofu`, `kubectl`, `helm`, `dig`, `just`, `uv`, `jq` and `curl`.
    For the video only, also make sure that `ffmpeg`, `ffprobe` and `git` are on the host.
 2. Make sure that the files in the table below are in `~/.config/platform/` with mode 600.
-3. Make sure that GRA11 is empty in `srdp-hhs-demo`, also its quota.
+3. Make sure that GRA11 is empty in `platform-demo`, also its quota.
    The test needs the only gateway and the only load balancer of that region.
 4. Make sure that the zone `stage.hhs.demo-platform.eu` holds only its own `NS` and `SOA` records.
+5. Make sure that the state bucket in `ovhcloud-backend.hcl` exists, because the test cluster keeps its state there.
+
+The state bucket of `platform-demo` no longer exists since #356.
+`just prod-bootstrap` cannot make a new one, because the path B account may not create a user in that project.
+The test therefore cannot start until an account with that right makes a state bucket.
+Issue [#422](https://github.com/ceferonl/polder/issues/422) needs a new run of this test, so it needs the bucket first.
 
 | File | Keys |
 |:---|:---|
@@ -2659,7 +2931,7 @@ Look at the part `before` before you run `just restore-test-lose`:
 4. Then look at the new files.
 
 The part `after` joins both parts into one video.
-The video is `~/.local/share/srdp-hhs/opname/<time>/hersteltest-platform.webm`, with its subtitles in `hersteltest-platform.srt`.
+The video is `~/.local/share/platform/opname/<time>/hersteltest-platform.webm`, with its subtitles in `hersteltest-platform.srt`.
 The recipe logs the path of the video.
 
 You cannot film the part `before` after `just restore-test-lose` starts.
@@ -2690,6 +2962,10 @@ The finished video is outside this directory and stays.
 If you press Ctrl-C while OpenTofu runs, wait until the recipe ends.
 OpenTofu then saves its state, and a second Ctrl-C can prevent this.
 If you stop the test, run `just restore-test-down`.
+A test from before #356 has its state under another key.
+Do not run `just restore-test-down` for such a test from a newer checkout.
+That run removes the backup and leaves the cluster.
+Run `just restore-test-down` from the checkout that started the test.
 If this recipe fails, something can be left that costs money.
 The temporary client and `~/.config/platform/restore-test/` then stay, so that you can run the recipe again.
 
@@ -2708,9 +2984,17 @@ The same change then stops each later run of the recipe.
 2. Find each other item in the OVHcloud Control Panel, and find out if it belongs to this test or to dev.
    The message gives only the ID of a user.
    The API call `GET /v1/cloud/project/<project ID>/user` gives the description of each ID.
-   The users of this test have a description that starts with `srdp-hhs`.
-   Their buckets start with `srdp-hhs-restore-test-` or `srdp-hhs-lakehouse-`.
+   The users of this test have the description `platform restore test`, `platform restore test writer`, `platform DuckLake writer (Dagster)` or `platform DuckLake reader (apps)`.
+   The buckets of this test are `platform-restore-test-<suffix>` and `platform-lakehouse-<suffix>`.
    Another environment can use the same names, so also compare the creation date with the start of the test.
+   Compare the full name, because the resources of dev have almost the same names.
+   Never delete these resources, because they are not of this test:
+
+    - The state user `platform OpenTofu state` and the state bucket `platform-tfstate-<suffix>`.
+      Before the rename of #356, their names were `srdp-hhs OpenTofu state` and `srdp-hhs-tfstate-<suffix>`.
+    - The integration cluster of dev, its network and its gateway.
+      Their name is `platform-dev-integration`, or `srdp-hhs-dev-integration` before the rename of #356.
+
 3. If the item belongs to this test, delete it by hand.
 4. If the item belongs to dev, change `before.json` as the table below shows.
 5. Run `jq . ~/.config/platform/restore-test/before.json`, and correct the file if this gives an error.
