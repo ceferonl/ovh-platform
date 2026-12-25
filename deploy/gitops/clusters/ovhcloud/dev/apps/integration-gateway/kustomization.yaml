@@ -1,0 +1,11 @@
+# The public entry of the gateway and the portal of dev: the public Traefik forwards both hosts
+# over mutual TLS to the edge proxy on the integration cluster.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - externalsecrets.yaml
+patches:
+  - path: srdp-release.yaml
+    target:
+      kind: HelmRelease
+      name: srdp

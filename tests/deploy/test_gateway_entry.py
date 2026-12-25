@@ -2,9 +2,10 @@
 
 from pathlib import Path
 
+import pytest
 import yaml
 from tests.deploy.test_chart import find
-from tests.deploy.test_gitops import built_documents, kustomize_build, ovhcloud, render_private_traefik
+from tests.deploy.test_gitops import built_documents, kustomize_build, ovhcloud, render_flux, render_private_traefik
 
 
 def edge_release() -> dict:
@@ -175,3 +176,75 @@ def test_edge_secret() -> None:
         "tls.key": ("integration/gateway-edge", "server-key"),
         "ca.crt": ("integration/gateway-edge", "ca-crt"),
     }
+
+
+NODES = ("192.0.2.11", "192.0.2.12")
+
+
+def test_gateway_entry_routes(tmp_path: Path) -> None:
+    """The public Traefik serves both hosts with Let's Encrypt and sends them to the edge over TLS."""
+    docs = render_flux("dev", tmp_path, NODES)
+    route = find(docs, "IngressRoute", "integration-gateway")
+    assert route["metadata"]["annotations"] == {
+        "kubernetes.io/ingress.class": "srdp-traefik",
+        "external-dns.kubernetes.io/target": "api.dev.hhs.demo-platform.eu",
+    }
+    assert route["spec"]["entryPoints"] == ["websecure"]
+    assert route["spec"]["tls"] == {"certResolver": "le"}
+    backend = {"name": "integration-gateway", "port": 443, "scheme": "https", "serversTransport": "integration-gateway"}
+    assert [(r["match"], r["middlewares"], r["services"]) for r in route["spec"]["routes"]] == [
+        ("Host(`gateway.dev.hhs.demo-platform.eu`)", [{"name": "gateway-rate-limit"}], [backend]),
+        ("Host(`portal.dev.hhs.demo-platform.eu`)", [{"name": "portal-rate-limit"}], [backend]),
+    ]
+
+
+def test_gateway_entry_verifies_the_edge(tmp_path: Path) -> None:
+    """The transport checks the server name and the own CA, and shows the client certificate."""
+    transport = find(render_flux("dev", tmp_path, NODES), "ServersTransport", "integration-gateway")
+    assert transport["spec"] == {
+        "serverName": "gateway-edge.internal",
+        "rootCAs": [{"secret": "integration-gateway-client"}],
+        "certificatesSecrets": ["integration-gateway-client"],
+    }
+
+
+def test_gateway_entry_rate_limits(tmp_path: Path) -> None:
+    """Both hosts have a limit per client address."""
+    docs = render_flux("dev", tmp_path, NODES)
+    limits = {n: find(docs, "Middleware", n)["spec"]["rateLimit"] for n in ("gateway-rate-limit", "portal-rate-limit")}
+    assert limits == {
+        "gateway-rate-limit": {"average": 120, "period": "1m", "burst": 60},
+        "portal-rate-limit": {"average": 20, "period": "1s", "burst": 100},
+    }
+
+
+def test_gateway_entry_endpoints(tmp_path: Path) -> None:
+    """The EndpointSlice sends to NodePort 30445 of every integration node."""
+    docs = render_flux("dev", tmp_path, NODES)
+    entry = find(docs, "EndpointSlice", "integration-gateway")
+    assert entry["metadata"]["labels"]["kubernetes.io/service-name"] == "integration-gateway"
+    assert entry["addressType"] == "IPv4"
+    # Traefik skips an endpoint without a ready condition.
+    assert entry["endpoints"] == [{"addresses": [n], "conditions": {"ready": True}} for n in NODES]
+    assert entry["ports"] == [{"name": "websecure", "port": 30445, "protocol": "TCP"}]
+    service = find(docs, "Service", "integration-gateway")
+    assert "selector" not in service["spec"]
+    assert [(p["name"], p["port"]) for p in service["spec"]["ports"]] == [("websecure", 443)]
+
+
+def test_gateway_entry_without_addresses(tmp_path: Path) -> None:
+    """Without the Secret the release still renders, with no endpoints."""
+    assert find(render_flux("dev", tmp_path), "EndpointSlice", "integration-gateway")["endpoints"] == []
+
+
+def test_gateway_entry_secret_is_watched() -> None:
+    """Flux upgrades the release when the node addresses change."""
+    secret = find(built_documents(ovhcloud("dev/apps")), "ExternalSecret", "integration-gateway-entry")
+    labels = secret["spec"]["target"]["template"]["metadata"]["labels"]
+    assert labels == {"reconcile.fluxcd.io/watch": "Enabled"}
+
+
+@pytest.mark.parametrize("env", ["stage", "prod"])
+def test_only_dev_has_the_entry(env: str, tmp_path: Path) -> None:
+    """Stage and prod get no public entry for the gateway."""
+    assert not [d for d in render_flux(env, tmp_path) if d["metadata"]["name"] == "integration-gateway"]

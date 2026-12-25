@@ -537,21 +537,27 @@ def secret_from_template() -> dict[str, str]:
     return {**FAKE_CHART_VALUES, **rendered}
 
 
-def flux_values(env: str) -> dict:
+def flux_values(env: str, node_addresses: tuple[str, ...] = ()) -> dict:
     """Merge the values of a leaf as helm-controller does: valuesFrom first, then spec.values on top."""
     release = built_release(env)
     secret = secret_from_template()
     values: dict = {}
     for ref in release["spec"]["valuesFrom"]:
-        assert ref["name"] == "srdp-chart-values"
-        set_path(values, ref["targetPath"], secret[ref["valuesKey"]])
+        if "targetPath" in ref:
+            assert ref["name"] == "srdp-chart-values"
+            set_path(values, ref["targetPath"], secret[ref["valuesKey"]])
+            continue
+        entry = {"kind": "Secret", "name": "integration-gateway-entry", "valuesKey": "helm-values", "optional": True}
+        assert ref == entry
+        if node_addresses:
+            values = merge_values(values, {"global": {"integrationNodeAddresses": list(node_addresses)}})
     return merge_values(values, release["spec"]["values"])
 
 
-def render_flux(env: str, tmp_path: Path) -> list[dict]:
+def render_flux(env: str, tmp_path: Path, node_addresses: tuple[str, ...] = ()) -> list[dict]:
     """Render the packaged chart with the values that helm-controller gives a leaf."""
     values_file = tmp_path / "flux-values.yaml"
-    values_file.write_text(json.dumps(flux_values(env)))
+    values_file.write_text(json.dumps(flux_values(env, node_addresses)))
     args = ["helm", "template", "srdp", str(chart_with_layers(tmp_path)), "--namespace", "srdp", "-f", str(values_file)]
     # Fixed argv, no shell: every argument comes from this test module.
     result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
