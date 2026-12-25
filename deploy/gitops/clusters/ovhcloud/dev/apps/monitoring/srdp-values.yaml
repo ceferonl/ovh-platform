@@ -5,6 +5,14 @@ metadata:
   namespace: srdp
 spec:
   values:
+    # Alloy keeps every pod in memory, also a finished run. Loki keeps the logs of a run.
+    dagster:
+      runLauncher:
+        config:
+          k8sRunLauncher:
+            runK8sConfig:
+              jobSpecConfig:
+                ttlSecondsAfterFinished: 3600
     global:
       # The login for dhi.io. The kubelet uses it for no other registry.
       imagePullSecrets:

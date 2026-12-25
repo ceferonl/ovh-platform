@@ -367,6 +367,16 @@ def test_dev_monitoring_memory_limits(tmp_path: Path) -> None:
         }
 
 
+def test_dev_removes_finished_runs_after_an_hour(tmp_path: Path) -> None:
+    """Dagster on dev gives its run Jobs a TTL of one hour and keeps the hardening of the chart."""
+    chart = render_release(find(dev_apps(), "HelmRelease", "srdp"), tmp_path)
+    instance = yaml.safe_load(find(chart, "ConfigMap", "srdp-dagster-instance")["data"]["dagster.yaml"])
+    run_config = instance["run_launcher"]["config"]["run_k8s_config"]
+    assert run_config["job_spec_config"] == {"ttlSecondsAfterFinished": 3600}
+    assert run_config["pod_spec_config"]["securityContext"]["runAsNonRoot"] is True
+    assert run_config["container_config"]["securityContext"]["readOnlyRootFilesystem"] is True
+
+
 def test_dev_write_route_is_exact_and_private() -> None:
     """Only the private Traefik serves remote write, on one exact path behind basic auth."""
     docs = dev_apps()
