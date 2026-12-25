@@ -107,10 +107,11 @@ def test_missing_credentials_are_appended() -> None:
 
 
 def test_values_have_the_formats_the_services_need() -> None:
-    """Zitadel and Garage reject values in another format."""
+    """Zitadel, Garage and Gravitee need values in a fixed format."""
     values = {s.env: s.make() for s in SECRETS}
     assert len(values["ZITADEL_MASTERKEY"]) == 32
     assert len(values["OAUTH2_PROXY_COOKIE_SECRET"]) == 32
+    assert len(values["GRAVITEE_PROPERTIES_ENCRYPTION_SECRET"].encode()) == 32
     assert re.fullmatch(r"GK[0-9a-f]{24}", values["DUCKLAKE_S3_WRITER_KEY_ID"])
     assert re.fullmatch(r"[0-9a-f]{64}", values["GARAGE_RPC_SECRET"])
     admin = values["ZITADEL_ADMIN_PASSWORD"]
