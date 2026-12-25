@@ -1089,7 +1089,7 @@ Restart `hr` by hand when the Kafka Secrets appear in another way, for example a
 
    The command prints a status that starts with 2, such as `HTTP 204`.
    You can also delete the secret in the OVHcloud Control Panel, in the secret list of the integration domain.
-3. Run `just padd-secrets dev`.
+3. Run `just padc-secrets dev`, which keeps the changed password, and then `just padd-secrets dev`.
 4. Wait until External Secrets has synced `integration-soap`, which takes at most one hour.
 5. If Kafka is on, restart the Deployment `camel-soap`.
 
@@ -1603,11 +1603,25 @@ Then check the pods, the logs and the access.
 2. Open the dashboard "SRDP logs per pod" and check that it lists each running pod of `srdp`.
 3. Open `https://dev.hhs.demo-platform.eu/grafana/` without a cookie.
    It must send you to the login.
-4. Send a request without a password to `https://metrics.ops.dev.hhs.demo-platform.eu/api/v1/write`.
+4. Connect to the mesh and get the address of the ops load balancer.
+   It is the output `ops_lb_ip` of OpenTofu, which the recipe `padd-netcheck` reads in the same way.
+
+   ```bash
+   ops_lb_ip="$(just _padc-tofu dev PLAN output -raw ops_lb_ip)"
+   ```
+
+5. Send a request without a password over the mesh.
+   The host name does not resolve on your machine, so `--resolve` gives `curl` the address.
+
+   ```bash
+   curl -i --resolve "metrics.ops.dev.hhs.demo-platform.eu:443:$ops_lb_ip" \
+     https://metrics.ops.dev.hhs.demo-platform.eu/api/v1/write
+   ```
+
    It must answer HTTP 401.
-5. Request `/api/v1/query` on the same host.
+6. Run the same command with the path `/api/v1/query`.
    It must answer HTTP 404.
-6. Connect to Prometheus and Loki from a pod in the namespace `default`.
+7. Connect to Prometheus and Loki from a pod in the namespace `default`.
    Both connections must time out.
 
 ## Pad C: OpenMetadata

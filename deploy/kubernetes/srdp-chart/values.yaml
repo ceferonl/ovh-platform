@@ -848,7 +848,7 @@ garage:
 # monitoring.retention and have no route. Grafana serves /grafana on
 # global.domain behind the login, with its admin password from the
 # srdp-grafana Secret (key admin-password). Host metrics are the operator's.
-# Postgres metrics need zitadel-db.metrics.enabled: true.
+# Postgres metrics need zitadel-db.metrics.enabled: true or postgresExporter.enabled.
 monitoring:
   enabled: false
   # Prometheus takes it as is, Loki in hours (7d is 168h).

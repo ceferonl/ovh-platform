@@ -1229,7 +1229,7 @@ def test_gated_hosts_raises_on_selector_error(monkeypatch: pytest.MonkeyPatch) -
 def test_padc_rows_stay_out_of_local_stacks() -> None:
     """Compose and kind get no Secret with scope padc."""
     scoped = {s.secret for s in load_secrets() if s.scope == "padc"}
-    assert scoped == {"srdp-openmetadata", "srdp-openmetadata-jwt"}
+    assert scoped == {"srdp-openmetadata", "srdp-openmetadata-jwt", "srdp-monitoring-write"}
     assert not scoped & {s.secret for s in without_scope(load_secrets())}
 
 

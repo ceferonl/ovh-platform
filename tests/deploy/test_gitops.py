@@ -276,7 +276,7 @@ def test_externalsecrets_cover_secrets_toml() -> None:
     """One ExternalSecret exists for each Secret that pad C uses."""
     entries = tomllib.loads(SECRETS_TOML.read_text())["secret"]
     declared = {s["secret"] for s in entries if not s.get("scope")}
-    assert declared >= DEV_MONITORING_SECRETS
+    assert {s["secret"] for s in entries} >= DEV_MONITORING_SECRETS
     expected = declared - NO_PADC_SECRETS - DEV_MONITORING_SECRETS | EXTRA_PADC_SECRETS | set(KAFKA_SECRETS)
     assert {d["metadata"]["name"] for d in externalsecrets()} == expected
 

@@ -275,9 +275,9 @@ def assert_dhi_login(template: Manifest, folder: Path) -> None:
 
 
 def test_dev_component_is_not_listed_yet() -> None:
-    """The dev leaf does not list the component until dev runs a chart with the monitoring parts."""
-    leaf = yaml.safe_load((DEV_APPS / "kustomization.yaml").read_text())
-    assert "monitoring" not in leaf.get("components", [])
+    """The built dev leaf has no namespace monitoring until dev runs a chart with the monitoring parts."""
+    docs = yaml.safe_load_all(kustomize_build(DEV_APPS))
+    assert "monitoring" not in {d["metadata"]["name"] for d in docs if d and d["kind"] == "Namespace"}
 
 
 def test_dev_component_turns_monitoring_on(tmp_path: Path) -> None:
