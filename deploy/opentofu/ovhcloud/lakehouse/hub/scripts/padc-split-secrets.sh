@@ -5,6 +5,8 @@
 # An error names the line number and an uppercase key only, never a value.
 set -eu
 umask 077
+# In a UTF-8 locale, sh on macOS matches b to z with [A-Z].
+export LC_ALL=C
 
 fail() {
   printf 'padc-split-secrets: %s\n' "$1" >&2

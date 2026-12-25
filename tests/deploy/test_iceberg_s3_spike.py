@@ -376,6 +376,7 @@ def test_destroy_keeps_only_stack_secrets(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     left = (tmp_path / ".config" / "platform" / SECRETS_FILE).read_text()
     assert left == "ICEBERG_S3_SPIKE_PG_PASSWORD=p\nICEBERG_S3_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=k\n"
+    assert not list((tmp_path / ".config" / "platform").glob("*.bak"))
     assert destroy_steps(tmp_path) == ["down", "destroy", "down"]
 
 

@@ -14,7 +14,9 @@ from recording_plan import RecordingMeta
 from secret_guard import SecretGuard, SecretLeakError
 from stage_recorder import Studio, film_browser
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+from srdp.hub.catalog import Component
+from srdp.hub.page import render_page
+
 DOMAIN = "10.0.0.1.nip.io"
 RUN_ID = "11111111-2222-3333-4444-555555555555"
 LOCAL_TIMEOUT_MS = 3000
@@ -41,7 +43,7 @@ def _serve(route: Route) -> None:
     if not url.startswith((f"https://{DOMAIN}/", f"https://dagster.{DOMAIN}/")):
         route.abort()
         return
-    hub = (REPO_ROOT / "services/hub/index.html").read_text(encoding="utf-8")
+    hub = render_page("Dataplatform", DOMAIN, frozenset(Component))
     page = RUNS_PAGE if "dagster" in url else hub
     signed_in = "session=" in route.request.all_headers().get("cookie", "")
     route.fulfill(status=200, content_type="text/html", body=page if signed_in else LOGIN_PAGE)

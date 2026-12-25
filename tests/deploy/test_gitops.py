@@ -9,7 +9,17 @@ from pathlib import Path
 
 import pytest
 import yaml
-from tests.deploy.test_chart import CHART_DIR, CLASS_ANNOTATION, PADC_FILES, PADC_SCALARS, containers, find, render
+from tests.deploy.hub_env import hub_active, serves
+from tests.deploy.test_chart import (
+    CHART_DIR,
+    CLASS_ANNOTATION,
+    PADC_FILES,
+    PADC_SCALARS,
+    containers,
+    find,
+    hub_environment,
+    render,
+)
 from tests.deploy.test_integration_chart import (
     INTEGRATION_CHART,
     KAFKA_DEPLOYMENTS,
@@ -19,6 +29,7 @@ from tests.deploy.test_integration_chart import (
     workloads,
 )
 
+from srdp.hub.catalog import ENTRIES, Component
 from srdp.setup.okms_integration import COPIES
 from srdp.setup.okms_secrets import LAKE_SERVICES, LAKEKEEPER_SECRETS
 
@@ -434,6 +445,52 @@ def test_leaf_chart_ops_routes_private(env: str, tmp_path: Path) -> None:
             annotation = m["metadata"].get("annotations", {}).get(CLASS_ANNOTATION)
             assert annotation
             assert ops not in json.dumps(m["spec"]) or annotation == PRIVATE_CLASS
+
+
+def route_rules(manifests_: list[dict]) -> list[str]:
+    """Return one Traefik rule for each path of an Ingress and each route of an IngressRoute."""
+    ingresses = [
+        f"Host(`{rule['host']}`) && PathPrefix(`{path['path']}`)"
+        for m in manifests_
+        if m["kind"] == "Ingress"
+        for rule in m["spec"]["rules"]
+        for path in rule["http"]["paths"]
+    ]
+    routes = [r["match"] for m in manifests_ if m["kind"] == "IngressRoute" for r in m["spec"]["routes"]]
+    return ingresses + routes
+
+
+def unrouted_links(manifests_: list[dict], active: frozenset[Component], domain: str) -> set[tuple[str, str]]:
+    """Return (host, path) of every active link that no single route of the render serves."""
+    rules = route_rules(manifests_)
+    links = {
+        (f"{entry.host}.{domain}" if entry.host else domain, entry.path)
+        for entry in ENTRIES
+        if entry.component in active
+    }
+    return {(host, path) for host, path in links if not any(serves(rule, host, path, domain) for rule in rules)}
+
+
+def test_every_chart_link_has_a_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each link that the chart can turn on has a route for its host and path, also Grafana on the bare domain."""
+    manifests_ = render("values.yaml", set_values=("quarto.enabled=true", "monitoring.enabled=true"))
+    environment = hub_environment(manifests_)
+    active = hub_active(environment, monkeypatch)
+
+    assert {Component.QUARTO, Component.GRAFANA} <= active
+    assert unrouted_links(manifests_, active, environment["HUB_DOMAIN"]) == set()
+
+
+def test_hub_on_dev_has_only_public_apps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Dev shows no app without a public address, and each link has a route for its host and path."""
+    manifests_ = render_leaf("dev", tmp_path)
+    environment = hub_environment(manifests_)
+    active = hub_active(environment, monkeypatch)
+    domain = f"dev.{DOMAIN_ROOT}"
+
+    assert environment["HUB_DOMAIN"] == domain
+    assert active == {"dagster", "marimo", "streamlit", "api", "duckdb", "marquez", "zitadel"}
+    assert unrouted_links(manifests_, active, domain) == set()
 
 
 class StrictLoader(yaml.SafeLoader):

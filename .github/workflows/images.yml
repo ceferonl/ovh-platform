@@ -68,7 +68,7 @@ jobs:
             context: .
             dockerfile: services/duckdb-ui/Dockerfile
           - name: hub
-            context: services/hub
+            context: .
             dockerfile: services/hub/Dockerfile
           - name: quarto
             context: services/quarto
@@ -248,7 +248,7 @@ jobs:
             context: .
             dockerfile: services/duckdb-ui/Dockerfile
           - name: hub
-            context: services/hub
+            context: .
             dockerfile: services/hub/Dockerfile
           - name: cbs-example
             context: .

@@ -64,9 +64,7 @@ run "bucket_keeps_old_versions" {
       "s3:ListMultipartUploadParts",
       "s3:ListBucketMultipartUploads",
       "s3:AbortMultipartUpload",
-      "s3:GetObjectVersion",
       "s3:ListBucketVersions",
-      "s3:DeleteObjectVersion",
     ])
     error_message = "The owner must have the actions to read, restore and empty the bucket."
   }
