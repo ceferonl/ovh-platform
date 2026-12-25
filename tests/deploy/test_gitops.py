@@ -267,7 +267,9 @@ def test_srdp_base_builds() -> None:
 
 SECRETS_TOML = REPO_ROOT / "deploy/secrets.toml"
 SRDP_OVHCLOUD = GITOPS / "srdp/ovhcloud"
-NO_PADC_SECRETS = {"srdp-garage", "srdp-backup-s3-writer"}
+# Pad C has one S3 key per service, so it has no shared DuckLake writer or reader key.
+SHARED_S3_SECRETS = {"srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader"}
+NO_PADC_SECRETS = {"srdp-garage", "srdp-backup-s3-writer"} | SHARED_S3_SECRETS
 # The dev component of the monitoring holds the ExternalSecrets of these, not srdp/ovhcloud.
 DEV_MONITORING_SECRETS = {"srdp-postgres-monitoring", "srdp-monitoring-write"}
 EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"} | {f"srdp-ducklake-s3-{name}" for name in LAKE_SERVICES}
@@ -306,6 +308,12 @@ def test_externalsecrets_cover_secrets_toml() -> None:
         | set(KAFKA_SECRETS)
     )
     assert {d["metadata"]["name"] for d in externalsecrets()} == expected
+
+
+def test_externalsecrets_name_no_shared_key() -> None:
+    """The ExternalSecrets of OVHcloud name no shared DuckLake writer or reader key."""
+    text = (SRDP_OVHCLOUD / "externalsecrets.yaml").read_text()
+    assert not [name for name in SHARED_S3_SECRETS if name in text]
 
 
 def test_externalsecrets_use_okms_store() -> None:

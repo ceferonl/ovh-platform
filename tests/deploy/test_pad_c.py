@@ -32,7 +32,9 @@ PROTECTED_BUCKETS = (
 SHARED_KEY_OUTPUTS = tuple(
     f"ducklake_{role}_{part}" for role in ("writer", "reader") for part in ("access_key_id", "secret_access_key")
 )
-OPENTOFU_SECRETS = frozenset({"srdp-postgres", "srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader"})
+OPENTOFU_SECRETS = frozenset({"srdp-postgres"})
+# deploy/secrets.toml keeps these two for the other environments.
+SHARED_S3_SECRETS = frozenset({"srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader"})
 MKS_INTERNAL = (ipaddress.ip_network("10.2.0.0/16"), ipaddress.ip_network("10.3.0.0/16"))
 SHARED_OUTPUTS = ("network_id", "region", "gateway_ip", "kubernetes_version", "subnet_cidr")
 OUTPUTS_FOR_INTEGRATION = {
@@ -85,7 +87,7 @@ def test_secrets_module_tests_pass() -> None:
     """The secrets module outputs five paths, or three without DuckLake S3 keys."""
     result = run_module_tests("secrets")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b8 passed\b", result.stdout)
+    assert re.search(r"\b6 passed\b", result.stdout)
 
 
 def test_secrets_output_is_sensitive() -> None:
@@ -107,8 +109,8 @@ def test_secrets_module_has_toml_keys() -> None:
 
 
 def test_okms_secrets_skips_opentofu_secrets() -> None:
-    """okms_secrets skips the OpenTofu secrets, srdp-garage and the key of the backup bucket."""
-    assert SKIPPED_SECRETS - {"srdp-garage", "srdp-backup-s3-writer"} == OPENTOFU_SECRETS
+    """okms_secrets skips the OpenTofu secrets, the shared S3 keys, srdp-garage and the key of the backup bucket."""
+    assert SKIPPED_SECRETS - {"srdp-garage", "srdp-backup-s3-writer"} == OPENTOFU_SECRETS | SHARED_S3_SECRETS
 
 
 def test_flux_module_points_at_leaf() -> None:
@@ -231,25 +233,22 @@ def test_env_owner_key_stays_out_of_okms(env: str) -> None:
         assert "owner_" not in hcl_block(env, "outputs.tf", f'output "{name}"')
 
 
-def test_only_dev_keeps_shared_keys() -> None:
-    """Only dev keeps the shared storage module and its writer and reader outputs."""
+def test_no_env_has_shared_keys() -> None:
+    """No root has the shared storage module or its bucket, writer and reader outputs."""
     for env in ENVS:
         main = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
         outputs = (PAD_C_DIR / "envs" / env / "outputs.tf").read_text()
-        names = set(re.findall(r'^output "(\w+)"', outputs, re.MULTILINE))
-        shared = {*SHARED_KEY_OUTPUTS, "ducklake_bucket"}
-        assert ('module "storage" {' in main) is (env == "dev"), env
-        assert names & shared == (shared if env == "dev" else set()), env
+        assert 'module "storage" {' not in main, env
+        assert not set(re.findall(r'^output "(\w+)"', outputs, re.MULTILINE)) & {*SHARED_KEY_OUTPUTS, "ducklake_bucket"}
+        assert "ducklake_s3" not in main, env
 
 
-@pytest.mark.parametrize("env", ["dev"])
-def test_env_maps_ducklake_roles(env: str) -> None:
-    """Dev maps every writer and reader S3 key to the same role of the storage module."""
-    text = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
-    block = re.search(r'module "secrets" \{(.*?)\n\}', text, re.DOTALL)
-    assert block, f"envs/{env}/main.tf has no module secrets"
-    pattern = r"(writer|reader)_(access_key_id|secret_access_key)\s*=\s*module\.storage\.ducklake_\1_\2\b"
-    assert len(re.findall(pattern, block.group(1))) == 4
+def test_dev_forgets_shared_storage() -> None:
+    """The dev root removes module.storage from its state and keeps the bucket."""
+    assert re.search(
+        r"removed \{\s*from\s*=\s*module\.storage\s*lifecycle \{\s*destroy\s*=\s*false\s*\}\s*\}",
+        (PAD_C_DIR / "envs" / "dev" / "main.tf").read_text(),
+    )
 
 
 def test_network_rejects_overlap() -> None:

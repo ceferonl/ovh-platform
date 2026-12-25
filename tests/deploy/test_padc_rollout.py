@@ -18,10 +18,8 @@ STUBS = {
     "exit 0\n",
     "uv": 'echo "uv $* kubeconfig=$KUBECONFIG lake_secret=${PADC_LAKE_SECRET_ACCESS_KEY:+set}" >> "$LOG"\n'
     'case "$*" in *srdp.setup.padc_s3_keys*) env | grep ^PADC_LAKE_ > "$LOG.lake";; esac\n'
-    'case "$*" in *srdp.setup.padc_lake_switch*) env | grep -E "^PADC_(OLD_)?LAKE_" > "$LOG.lake";; esac\n'
     'case "$*" in *"padc_destroy_pr open"*) echo https://github.com/example/demo/pull/7;; esac\n'
-    '[ -n "$FAIL_MODULE" ] && [ "${FAIL_BUCKET:-$PADC_LAKE_BUCKET}" = "$PADC_LAKE_BUCKET" ] && '
-    'case "$*" in *"$FAIL_MODULE"*) exit 1;; esac\n'
+    '[ -n "$FAIL_MODULE" ] && case "$*" in *"$FAIL_MODULE"*) exit 1;; esac\n'
     "exit 0\n",
     "git": 'echo "git $*" >> "$LOG"\n'
     'case "$1" in\nremote) echo https://github.com/example/demo.git;;\n'
@@ -213,8 +211,8 @@ def test_destroy_copies_to_dated_dir(rollout: Rollout) -> None:
     assert re.search(rf"{re.escape(str(rollout.root))}/\.local/share/platform/lake-stage-\d{{8}}T\d{{6}}Z\b", line)
 
 
-def test_destroy_dev_copies_both_buckets(rollout: Rollout) -> None:
-    """On dev the old bucket follows the lake bucket, and the PR opens after both are empty."""
+def test_destroy_dev_copies_lake_bucket(rollout: Rollout) -> None:
+    """Dev copies and empties the lake bucket only, with the key of its owner."""
     (rollout.root / ".config" / "platform" / "ovhcloud-dev.secrets").write_text("TF_VAR_mesh_router=false\n")
     result = rollout.run("_padc-destroy", "dev")
     assert result.returncode == 0, result.stderr
@@ -223,29 +221,8 @@ def test_destroy_dev_copies_both_buckets(rollout: Rollout) -> None:
         tofu_output("dev", "s3_host"),
         tofu_output("dev", "s3_region"),
         *bucket_steps("dev", "lake_bucket", "lake_owner"),
-        *bucket_steps("dev", "ducklake_bucket", "ducklake_writer"),
         "module padc_destroy_pr open",
     ]
-    log = (rollout.root / "log").read_text().splitlines()
-    copies = [line.split("padc_lake copy ")[-1] for line in log if "padc_lake copy " in line]
-    first, second = (copy.split()[0] for copy in copies)
-    assert first.endswith("/value-of-lake_bucket")
-    assert second.endswith("/value-of-ducklake_bucket")
-    assert Path(first).parent == Path(second).parent
-
-
-@pytest.mark.parametrize("module", ["padc_lake copy", "padc_lake empty"])
-def test_destroy_dev_names_copy_on_2nd(rollout: Rollout, module: str) -> None:
-    """A failure on the old bucket of dev still says where the copies are."""
-    (rollout.root / ".config" / "platform" / "ovhcloud-dev.secrets").write_text("TF_VAR_mesh_router=false\n")
-    result = rollout.run("_padc-destroy", "dev", FAIL_MODULE=module, FAIL_BUCKET="value-of-ducklake_bucket")
-    assert result.returncode != 0
-    (hint,) = re.findall(r"complete copy of: (.*), in ", result.stderr)
-    copied = ["value-of-lake_bucket"]
-    if module == "padc_lake empty":
-        copied.append("value-of-ducklake_bucket")
-    assert hint.split() == copied
-    assert "module padc_destroy_pr open" not in rollout.calls
 
 
 def test_destroy_hides_lake_key(rollout: Rollout) -> None:
@@ -430,60 +407,6 @@ def test_oidc_restarts_proxy_after_new_client(rollout: Rollout) -> None:
         read,
         "kubectl -n srdp rollout restart deployment/srdp-oauth2-proxy",
     ]
-
-
-SWITCH_OUTPUTS = [
-    tofu_output("dev", name)
-    for name in (
-        "s3_host",
-        "s3_region",
-        "ducklake_bucket",
-        "ducklake_reader_access_key_id",
-        "ducklake_reader_secret_access_key",
-        "lake_bucket",
-        "lake_owner_access_key_id",
-        "lake_owner_secret_access_key",
-    )
-]
-
-
-def test_switch_copy_reads_old_with_reader(rollout: Rollout) -> None:
-    """The old bucket is read with the reader key, the new bucket is written with the owner key."""
-    result = rollout.run("padc-lake-switch-copy", "dev")
-    assert result.returncode == 0, result.stderr
-    assert [line for line in rollout.calls if line.startswith("just ")] == SWITCH_OUTPUTS
-    assert set((rollout.root / "log.lake").read_text().splitlines()) == {
-        "PADC_OLD_LAKE_ENDPOINT=https://value-of-s3_host",
-        "PADC_OLD_LAKE_REGION=value-of-s3_region",
-        "PADC_OLD_LAKE_BUCKET=value-of-ducklake_bucket",
-        "PADC_OLD_LAKE_ACCESS_KEY_ID=value-of-ducklake_reader_access_key_id",
-        "PADC_OLD_LAKE_SECRET_ACCESS_KEY=value-of-ducklake_reader_secret_access_key",
-        "PADC_LAKE_ENDPOINT=https://value-of-s3_host",
-        "PADC_LAKE_REGION=value-of-s3_region",
-        "PADC_LAKE_BUCKET=value-of-lake_bucket",
-        "PADC_LAKE_ACCESS_KEY_ID=value-of-lake_owner_access_key_id",
-        "PADC_LAKE_SECRET_ACCESS_KEY=value-of-lake_owner_secret_access_key",
-    }
-
-
-def test_switch_copy_hides_keys(rollout: Rollout) -> None:
-    """No key shows in argv or in the output of the recipe."""
-    result = rollout.run("padc-lake-switch-copy", "dev")
-    assert result.returncode == 0, result.stderr
-    seen = (rollout.root / "log").read_text() + result.stdout + result.stderr
-    assert "srdp.setup.padc_lake_switch" in seen
-    for name in ("ducklake_reader", "lake_owner"):
-        for key in ("access_key_id", "secret_access_key"):
-            assert f"value-of-{name}_{key}" not in seen
-
-
-@pytest.mark.parametrize("env", ["stage", "prod", "test"])
-def test_switch_copy_refuses_other_env(rollout: Rollout, env: str) -> None:
-    """Only dev has an old bucket."""
-    result = rollout.run("padc-lake-switch-copy", env)
-    assert result.returncode != 0
-    assert env in result.stderr
-    assert rollout.calls == []
 
 
 @pytest.mark.parametrize("recipe", ["padc-up", "padc-down", "_padc-destroy", "padc-s3-key-check"])

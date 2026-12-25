@@ -5,7 +5,6 @@ metadata:
   namespace: srdp
 spec:
   # TODO(#134): prod pins a stable release; there is none yet.
-  # TODO(#388): before padc-up, remove the writer and reader ExternalSecrets. This environment does not make their Secret Manager paths.
   version: "0.1.0-rc.11"
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
