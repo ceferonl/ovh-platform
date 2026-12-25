@@ -7,6 +7,7 @@ Basis: `srdp-hub/srdp` @ `5512ad0` (tag `srdp-base-5512ad0`). Licentie van gewij
 | `.github/workflows/{images,mirror,publish,release,renovate,scans,docs}.yml` | uitgezet in de GitHub-instellingen, bestand ongewijzigd | publiceren naar `ghcr.io/srdp-hub` en vragen secrets van `srdp-hub`; de bestanden blijven omdat twee tests `images.yml` lezen | nee |
 | `README.md` | kop bovenaan | zeggen dat dit een kopie is | nee |
 | `README.md` | Nederlandse sectie "Over deze demo" vóór de kop | Een beoordelaar van de instelling leest bovenaan wat de demo is, dat hij in voorbereiding is en van wie hij is (#109). | nee |
+| `SECURITY.md`, `docs/security.md` | de link voor het melden van een kwetsbaarheid wijst naar `ceferonl/polder`, met een verwijzing naar SRDP voor fouten die ook daar zitten | Een melding over deze repo kwam bij de beheerders van SRDP terecht. Besloten meldingen staan sinds 2026-12-25 aan in de GitHub-instellingen van deze repo (#506). | nee |
 | `.github/dependabot.yml` | verwijderd | de demo blijft op `5512ad0`; Dependabot opende bij de eerste push zes bump-PR's (gesloten). `lighthouse init` en `init --upgrade` zetten hem terug; telkens weer verwijderd, het laatst na de upgrade naar v0.29.0-dev.152 (CorneeldH/lighthouse#1057) | nee |
 | `.github/pull_request_template.md` | vervangen door de lighthouse-template | `lighthouse init`; `/lighthouse-write-pr` schrijft de PR-body | nee |
 | `AGENTS.md` | blokken `lighthouse:core` en `lighthouse:python` onderaan | `lighthouse init` | nee |
