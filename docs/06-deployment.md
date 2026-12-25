@@ -2155,8 +2155,9 @@ The chart has these values for monitoring.
 | `monitoring.prometheus.remoteWriteReceiver` | `false` | Lets Prometheus accept metrics on `/api/v1/write`. |
 | `monitoring.postgresExporter.enabled` | `false` | Runs postgres-exporter for an external Postgres. |
 
-Dev raises the memory limit of Alloy to 192Mi and of Grafana to 512Mi.
+Dev raises the memory limit of Alloy to 256Mi and of Grafana to 512Mi.
 Each of the two used more than 80% of the limit of the chart.
+At a limit of 192Mi, Alloy still used 147 to 174Mi.
 
 The chart refuses `monitoring.postgresExporter.enabled` together with `zitadel-db.enabled`.
 For the bundled Postgres, set `zitadel-db.metrics.enabled` instead.
