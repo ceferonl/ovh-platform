@@ -2132,8 +2132,10 @@ Each node has 5912Mi for pods, and the limit is 85% of it (5025Mi).
 | dev, with the monitoring pods and the OpenMetadata server | 4755Mi | 80% |
 | `integration-dev` | 3135Mi | 53% |
 
-Each dev node was above 85% only in the first 7 minutes after the rollout at 17:06 UTC, with a peak of 86%.
-After 17:14 UTC, both dev nodes stayed under 85%, also during Dagster runs.
+The memory of the node with the search index passes 85% for a short time when Dagster runs overlap.
+This happened in 2 of 135 samples, at 17:12 UTC (5065Mi) and 18:12 UTC (5048Mi), and it can happen again each hour.
+The other dev node had a maximum of 4887Mi (83%).
+No node had memory pressure or disk pressure, and no pod was evicted or `Pending`.
 
 [Some panels have no data](#panels-without-data).
 
