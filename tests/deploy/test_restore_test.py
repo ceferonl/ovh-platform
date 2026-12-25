@@ -5933,9 +5933,14 @@ def test_wait_reports_a_dead_unit(tmp_path: Path) -> None:
     logs = tmp_path / ".config/platform/restore-test-logs"
     logs.mkdir(parents=True)
     (logs / "restore-test-up.current").write_text("restore-test-up-10")
-    done = just("_restore-test-wait", "restore-test-up", "5", env={**os.environ, "HOME": str(tmp_path)})
+    systemctl = tmp_path / "systemctl"
+    systemctl.write_text('#!/bin/sh\necho "$*" >> "$0.log"\nexit 3\n')
+    systemctl.chmod(0o755)
+    env = {**os.environ, "HOME": str(tmp_path), "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+    done = just("_restore-test-wait", "restore-test-up", "5", env=env)
     assert done.returncode == 1
     assert "without an exit code" in done.stderr
+    assert (tmp_path / "systemctl.log").read_text() == "--user --quiet is-active restore-test-up-10.service\n"
 
 
 def test_wait_reports_the_exit_code(tmp_path: Path) -> None:

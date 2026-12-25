@@ -114,7 +114,8 @@ def worktree(tmp_path: Path) -> Path:
     root = tmp_path / "worktree"
     (root / "tests").mkdir(parents=True)
     shutil.copy(PYPROJECT, root)
-    shutil.copy(Path(__file__).with_name("conftest.py"), root / "tests")
+    for name in ("conftest.py", "host_tools.py"):
+        shutil.copy(Path(__file__).with_name(name), root / "tests")
     (root / "tests/test_hold.py").write_text(HOLD_TEST)
     (root / "tests/test_quick.py").write_text("def test_quick():\n    pass\n")
     return root

@@ -37,6 +37,8 @@ FILE_NAME = re.compile(r"^hr-medewerkers-[0-9a-f-]+\.csv(\.done)?$")
 RUN_ID_LINE = re.compile(r"^run_id=(\S+)$", re.MULTILINE)
 COUNT_LINE = re.compile(r"^(\d+)$", re.MULTILINE)
 
+# The recipes of the stack tests use the containers of the running stack.
+pytestmark = pytest.mark.host_tools("docker")
 stack_only = pytest.mark.skipif(
     os.environ.get("SRDP_INTEGRATION_UC3") != "1" or shutil.which("docker") is None or shutil.which("just") is None,
     reason="set SRDP_INTEGRATION_UC3=1 and install docker and just, see docs/demo/uc3.md",
