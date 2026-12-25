@@ -223,7 +223,7 @@ def test_padd_dev_root_tests_pass() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b5 passed, 0 failed\b", result.stdout), result.stdout
+    assert re.search(r"\b6 passed, 0 failed\b", result.stdout), result.stdout
 
 
 @pytest.mark.parametrize("env", ENVS)

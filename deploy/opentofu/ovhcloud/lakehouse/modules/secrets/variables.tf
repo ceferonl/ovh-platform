@@ -9,18 +9,6 @@ variable "postgres" {
   description = "Managed Postgres admin login, host and CA certificate, from the postgres module outputs of the environment."
 }
 
-variable "ducklake_s3" {
-  type = object({
-    writer_access_key_id     = string
-    writer_secret_access_key = string
-    reader_access_key_id     = string
-    reader_secret_access_key = string
-  })
-  default     = null
-  sensitive   = true
-  description = "S3 access keys of the DuckLake writer and reader, from the object storage outputs of the environment. Null leaves out both paths, for an environment with a key per service."
-}
-
 variable "chart_values" {
   type = object({
     postgres_host      = string

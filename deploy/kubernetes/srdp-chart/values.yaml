@@ -1200,6 +1200,10 @@ hub:
   enabled: true
   # Name of the platform on the start page.
   platformName: Dataplatform
+  # Link the developer portal on portal.<domain>.
+  # The portal runs outside this chart, so turn this on only when its public entry exists.
+  portal:
+    enabled: false
   resources:
     requests:
       cpu: 10m
