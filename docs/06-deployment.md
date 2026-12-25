@@ -1405,7 +1405,7 @@ These steps are not tested on dev.
 
    ```bash
    kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
-     delete secrets kafka-cdc-reader kafka-publisher kafka-lineage --ignore-not-found
+     delete secrets kafka-cdc-reader kafka-publisher kafka-lineage kafka-subscriber --ignore-not-found
    kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
      rollout restart deployment/srdp-dagster-user-deployments-hr
    ```

@@ -2474,9 +2474,8 @@ padc_hr_deployment := "srdp-dagster-user-deployments-hr"
 
 # The ExternalSecrets and Secrets of Kafka in namespace integration of the integration cluster, and in namespace srdp of the data cluster.
 padd_kafka_secrets := "kafka-cdc-connect kafka-uc3 kafka-camel-soap kafka-verify"
-padc_kafka_secrets := "kafka-cdc-reader kafka-publisher kafka-lineage"
-# The integration layer in the cluster also copies the certificate of the access check.
-cluster_kafka_secrets := padc_kafka_secrets + " kafka-subscriber"
+# The integration layer in one cluster has the same Secrets in the namespace of the release. Only the access check of the test set reads kafka-subscriber.
+padc_kafka_secrets := "kafka-cdc-reader kafka-publisher kafka-lineage kafka-subscriber"
 
 # Shell lines of the recipes that turn Kafka on or off or check the chain. Needs _padc_prelude first. Refuses every env but dev and finds both kubeconfigs.
 # ki and kd run kubectl in namespace integration of the integration cluster and in namespace srdp of the data cluster.
@@ -5491,7 +5490,7 @@ _cluster-integration-up kubeconfig overlay domain accounts version:
 	kubectl wait kafkauser --all --namespace "$ns" --for=condition=Ready --timeout=300s
 	kubectl apply -k deploy/kubernetes/integration-in-cluster
 	platform_secrets=()
-	for name in {{cluster_kafka_secrets}}; do platform_secrets+=("externalsecret/$name"); done
+	for name in {{padc_kafka_secrets}}; do platform_secrets+=("externalsecret/$name"); done
 	# A second run can find new certificates, and an ExternalSecret reads its source only once an hour.
 	kubectl annotate externalsecret --all --namespace integration --overwrite "force-sync=$(date +%s)"
 	kubectl annotate "${platform_secrets[@]}" --namespace {{namespace}} --overwrite "force-sync=$(date +%s)"
@@ -5573,9 +5572,9 @@ _cluster-integration-down kubeconfig:
 	volumes="$(kubectl get pv -o json --request-timeout=60s | jq -r '.items[] | select(.spec.claimRef.namespace | IN("integration", "kafka-profile")) | "persistentvolume/" + .metadata.name')" \
 		|| { echo "cannot read the volumes of the cluster, nothing was removed" >&2; exit 1; }
 	remove_namespace integration
-	if [ -n "$(known externalsecrets.external-secrets.io)" ]; then remove {{namespace}} externalsecrets.external-secrets.io {{cluster_kafka_secrets}}; fi
+	if [ -n "$(known externalsecrets.external-secrets.io)" ]; then remove {{namespace}} externalsecrets.external-secrets.io {{padc_kafka_secrets}}; fi
 	if [ -n "$(known secretstores.external-secrets.io)" ]; then remove {{namespace}} secretstores.external-secrets.io kafka-clients; fi
-	remove {{namespace}} secret {{cluster_kafka_secrets}}
+	remove {{namespace}} secret {{padc_kafka_secrets}}
 	remove {{namespace}} rolebinding integration-platform
 	remove {{namespace}} role integration-platform
 	remove {{namespace}} serviceaccount kafka-clients
