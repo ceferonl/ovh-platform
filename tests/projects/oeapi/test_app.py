@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Tests of the hr API entry point."""
+"""Tests of the OEAPI API entry point."""
 
 import importlib
 import sys

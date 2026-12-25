@@ -1,2 +1,2 @@
 # SPDX-License-Identifier: MPL-2.0
-"""HR rules and models that the HR chain and the OEAPI API share."""
+"""HR rules for the HR chain and the OEAPI API, and the HR source of the API."""

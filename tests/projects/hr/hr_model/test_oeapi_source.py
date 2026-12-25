@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Tests of the OEAPI router: v6 contract, paging, filters and problem responses."""
+"""Tests of the OEAPI routes over the HR source: v6 contract, paging, filters and problem responses."""
 
 import logging
 import math
@@ -22,6 +22,7 @@ from tests.oeapi.conftest import ROLE_CLAIM, FakeKeys, mint, settings
 from tests.projects.hr.hr_model.conftest import project_gold
 
 import srdp.ods.reader as ods_module
+from hr_model.oeapi_source import HrOeapiSource
 from hr_model.rules import ORGANISATION_ID_NAMESPACE, PERSON_ID_NAMESPACE
 from seed.generate import REFERENCE_DATE
 from srdp.api import main
@@ -76,17 +77,17 @@ def ods(gold_tables, ods_roles: OdsRoles, monkeypatch) -> OdsSettings:
     return ods_roles.reader
 
 
-def reader_of(settings: OdsSettings) -> OdsReader:
-    """An `OdsReader` over a lazily built pool for the settings."""
-    return OdsReader(open_pool(settings), threading.BoundedSemaphore(POOL_SIZE))
+def source_of(settings: OdsSettings) -> HrOeapiSource:
+    """An `HrOeapiSource` over a lazily built pool for the settings."""
+    return HrOeapiSource(OdsReader(open_pool(settings), threading.BoundedSemaphore(POOL_SIZE)))
 
 
 @pytest.fixture
 def app(rsa_key: rsa.RSAPrivateKey, ods: OdsSettings) -> Iterator[FastAPI]:
     """Core app with the OEAPI router, a fake key source and the seed reference date."""
     pool = open_pool(ods)
-    reader = OdsReader(pool, threading.BoundedSemaphore(POOL_SIZE))
-    app = create_app(extra_routers=[build_router(TokenValidator(settings(), FakeKeys(rsa_key), REQUIRED_ROLE), reader)])
+    source = HrOeapiSource(OdsReader(pool, threading.BoundedSemaphore(POOL_SIZE)))
+    app = create_app(extra_routers=[build_router(TokenValidator(settings(), FakeKeys(rsa_key), REQUIRED_ROLE), source)])
     app.dependency_overrides[reference_date] = lambda: REFERENCE_DATE
     yield app
     pool().closeall()
@@ -136,6 +137,13 @@ def test_persons_page_validates_v6(client: Get, oeapi_schema):
     body = response.json()
     oeapi_schema("paths/PersonCollection.yaml", COLLECTION_SCHEMA).validate(body)
     assert len(body["items"]) == 10
+
+
+def test_person_response_has_ceda_hr(client: Get) -> None:
+    """The HTTP body holds the fte of the x-ceda-hr profile, which UC3 reads."""
+    items = client("/persons").json()["items"]
+    assert items
+    assert all(isinstance(item["ext"]["x-ceda-hr"]["fte"], float) for item in items)
 
 
 def test_person_by_id_validates_v6(client: Get, oeapi_schema):
@@ -285,8 +293,8 @@ class VanishingReader(OdsReader):
 def app_with_vanishing(rsa_key: rsa.RSAPrivateKey, ods: OdsSettings) -> Iterator[FastAPI]:
     """App whose by-key reads find no row, after the key lookup found one."""
     pool = open_pool(ods)
-    reader = VanishingReader(pool, threading.BoundedSemaphore(POOL_SIZE))
-    app = create_app(extra_routers=[build_router(TokenValidator(settings(), FakeKeys(rsa_key), REQUIRED_ROLE), reader)])
+    source = HrOeapiSource(VanishingReader(pool, threading.BoundedSemaphore(POOL_SIZE)))
+    app = create_app(extra_routers=[build_router(TokenValidator(settings(), FakeKeys(rsa_key), REQUIRED_ROLE), source)])
     app.dependency_overrides[reference_date] = lambda: REFERENCE_DATE
     yield app
     pool().closeall()
@@ -377,7 +385,7 @@ def test_ods_error_is_a_problem(oeapi_schema, rsa_key, caplog, monkeypatch):
     unreachable = OdsSettings(host="127.0.0.1", port=1, user="ods_reader", password=SecretStr("s3cret"))
     app = create_app(
         extra_routers=[
-            build_router(TokenValidator(settings(), FakeKeys(rsa_key), REQUIRED_ROLE), reader_of(unreachable))
+            build_router(TokenValidator(settings(), FakeKeys(rsa_key), REQUIRED_ROLE), source_of(unreachable))
         ]
     )
     token = "Bearer " + mint(None, rsa_key)
@@ -420,7 +428,7 @@ def test_core_routes_keep_their_errors(client: Get, core_catalog):
 def test_unreachable_keys_give_503_problem(ods, oeapi_schema):
     """A key source that cannot connect gives a 503 problem."""
     keys = FakeKeys(error=jwt.PyJWKClientConnectionError("down"))
-    app = create_app(extra_routers=[build_router(TokenValidator(settings(), keys, REQUIRED_ROLE), reader_of(ods))])
+    app = create_app(extra_routers=[build_router(TokenValidator(settings(), keys, REQUIRED_ROLE), source_of(ods))])
 
     async def run() -> httpx.Response:
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
@@ -438,7 +446,7 @@ def test_router_reads_with_reader_role(gold_tables, ods_roles: OdsRoles, rsa_key
         extra_routers=[
             build_router(
                 TokenValidator(settings(), FakeKeys(rsa_key), "hr-reader"),
-                OdsReader(pool, threading.BoundedSemaphore(POOL_SIZE)),
+                HrOeapiSource(OdsReader(pool, threading.BoundedSemaphore(POOL_SIZE))),
             )
         ]
     )
