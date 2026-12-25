@@ -26,9 +26,9 @@ from ps_scan import KINDS, decode_state, frame_text, to_text
 from ps_settings import SpikeSettings, run_paths
 from psycopg2 import sql
 
-from api.ods import POOL_SIZE, OdsReader, open_pool
 from srdp.io.dlt_ducklake import BRONZE_DATASET
 from srdp.layers import GOLD_SCHEMA, QUARANTINE_SCHEMA, SILVER_SCHEMA
+from srdp.ods.reader import POOL_SIZE, OdsReader, open_pool
 from srdp.ods.tables import OdsSettings, connect
 
 logger = logging.getLogger(__name__)

@@ -6,7 +6,6 @@ from decimal import Decimal
 import polars as pl
 from tests.projects.hr.etl.conftest import tied_version, with_unit_value, with_version
 
-from etl.rules import ORGANISATION_ID_NAMESPACE, PERSON_ID_NAMESPACE
 from etl.silver import (
     EMPLOYMENT_REFERENCE_RULES,
     EMPLOYMENT_ROW_RULES,
@@ -19,6 +18,7 @@ from etl.silver import (
     silver_hr_person,
     split_latest,
 )
+from hr_model.rules import ORGANISATION_ID_NAMESPACE, PERSON_ID_NAMESPACE
 from seed.bad_rows import BAD_CONTRACTS, ContractRow
 
 T1 = "2026-01-01"

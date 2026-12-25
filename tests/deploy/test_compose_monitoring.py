@@ -276,13 +276,13 @@ def test_alloy_reads_through_the_proxy() -> None:
 
 @needs_docker
 def test_alloy_is_hardened(services: dict[str, Any]) -> None:
-    """Alloy drops all capabilities, is read-only, publishes no port and joins only monitoring."""
+    """Alloy drops all capabilities, is read-only, publishes no port and joins only monitoring and socket."""
     alloy = services["alloy"]
     assert alloy["cap_drop"] == ["ALL"]
     assert "no-new-privileges:true" in alloy["security_opt"]
     assert alloy["read_only"] is True
     assert "ports" not in alloy
-    assert set(alloy["networks"]) == {"monitoring"}
+    assert set(alloy["networks"]) == {"monitoring", "socket"}
 
 
 def test_grafana_has_loki_datasource() -> None:
@@ -373,12 +373,23 @@ def test_monitoring_networks(services: dict[str, Any]) -> None:
     assert {name: set(services[name]["networks"]) for name in MONITORING_SERVICES} == {
         "prometheus": {"monitoring", "app"},
         "loki": {"monitoring"},
-        "alloy": {"monitoring"},
+        "alloy": {"monitoring", "socket"},
         "grafana": {"app", "monitoring"},
         "node-exporter": {"monitoring"},
         "postgres-exporter": {"monitoring", "db"},
-        "socket-proxy": {"monitoring"},
+        "socket-proxy": {"socket"},
     }
+
+
+@needs_docker
+def test_socket_network_is_isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With every profile on, the internal socket network joins only the socket proxy and Alloy."""
+    clear_env(monkeypatch)
+    project = render_project(tmp_path, {}, "*", files=BASE_FILES)
+    network = project["networks"]["socket"]
+    assert (network["name"], network.get("internal")) == ("srdp-socket", True)
+    members = {name for name, service in project["services"].items() if "socket" in (service.get("networks") or {})}
+    assert members == {"socket-proxy", "alloy"}
 
 
 def dashboard_panels(name: str) -> dict[str, str]:

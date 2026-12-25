@@ -611,7 +611,9 @@ Use `atlantis-prod` instead of `atlantis` for prod.
 
 The copy of the bucket holds the objects but no DuckLake catalog.
 A destroy that stops after the recipe empties the bucket and before the apply finishes leaves a catalog that points to objects that are gone.
-Restore the objects from the copy, as the recovery sections of this page describe.
+Copy the objects back into the bucket, as step 5 of [Restore in an empty environment](#restore-in-an-empty-environment) does.
+That step was tested on the cluster of the recovery test.
+Nobody has tested it for path C.
 
 If the guard stops the plan on a delete of `ovh_okms_secret`, run `tofu state rm <address>` for each secret on your own machine.
 Then comment `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>` on the pull request again.
@@ -852,6 +854,43 @@ After the destroy, `integration/api-address` is gone.
 Set `TF_VAR_integration_api=false` in the secrets file, or remove the line.
 The recipes read that file, so an inline variable does not override it.
 Then run `just padc-apply <env>`.
+
+### Resource requests and limits of the integration layer
+
+Every container of the chart `integration-chart` has requests and limits for CPU and memory.
+The defaults are in `deploy/kubernetes/integration-chart/values.yaml`.
+Each component has its own key: `kafkaConnect`, `uc3`, `camelSoap`, `soapStub`, `kafkaVerify`, `uc3SftpReceiver` and `graviteeSetup`.
+
+- Change one value in your values file, for example `kafkaConnect.resources.limits.memory`.
+  With Flux, change it in git, because Flux reverts a live edit.
+  Set it in `spec.values` of the HelmRelease `integration`.
+  For dev, edit `deploy/gitops/clusters/ovhcloud/integration-dev/apps/integration-values.yaml`.
+- Change the `uc3` key to change `uc3-replay`, because both use its resources and heap.
+- Change `<component>.javaOpts` together with `<component>.resources.limits.memory`.
+  Keep the Java heap (`-Xmx`) at half of the limit or less.
+
+A namespace with a `ResourceQuota` on CPU and memory needs no `LimitRange` for the pods of this chart.
+For example, use this quota:
+
+```yaml
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: integration
+  namespace: integration
+spec:
+  hard:
+    requests.cpu: "2"
+    requests.memory: 4Gi
+    limits.cpu: "10"
+    limits.memory: 8Gi
+```
+
+The chart ran under this quota on kind 0.33.0 with Kubernetes 1.37.0, without Gravitee.
+The run was a fresh install, followed by a `helm upgrade` that raised the memory request of Camel.
+The quota includes room for Gravitee.
+We computed that room from the requests and limits of chart `apim` 4.14.17.
+No test ran the Gravitee pods under this quota.
 
 ### Kafka on dev
 
@@ -2025,7 +2064,10 @@ Secrets are managed through environment-specific mechanisms and are never commit
 
 ## Backup and recovery
 
-PostgreSQL backups are automated via the Bitnami Helm chart's built-in CronJob, configured in `values.yaml`:
+### What the chart backs up
+
+The chart makes a dump of PostgreSQL each night with the CronJob of the Bitnami subchart.
+The settings are in `values.yaml`:
 
 ```yaml
 backup:
@@ -2037,17 +2079,265 @@ backup:
       resourcePolicy: "keep"   # PVC survives helm uninstall
 ```
 
-All four databases (Zitadel, Dagster, Marquez, DuckLake catalog) are backed up because they share the same PostgreSQL instance. The `resourcePolicy: keep` ensures backup PVCs survive accidental `helm uninstall`.
+The dump holds all roles and all six databases: `zitadel`, `dagster`, `marquez`, `ducklake`, `ods` and `hr`.
+The database `hr` exists only with the HR layer.
+The databases share one PostgreSQL instance.
 
-For DuckLake data files on object storage, bucket versioning on your provider allows file-level recovery.
+The dump stays on a volume in the same cluster.
+If you lose the cluster, you also lose this dump.
+The chart does not copy the data files of DuckLake.
+The chart alone therefore gives you no backup after the loss of the cluster.
+[#422](https://github.com/ceferonl/polder/issues/422) adds a nightly copy outside the cluster.
+Until then, make that copy yourself.
+
+The volume stays after `helm uninstall`.
+The recipe `just prod-uninstall` deletes the volume with the dumps.
+
 The OVHcloud demo stack does not version the DuckLake bucket.
 A versioned bucket keeps old object versions, and `tofu destroy` only deletes an empty bucket.
 
-| Scenario | Recovery |
+### What was tested
+
+The recovery test of [#383](https://github.com/ceferonl/polder/issues/383) ran on 2026-12-24 and 2026-12-25.
+It destroyed a cluster and its data bucket, and restored the platform in an empty environment.
+
+| Item | Value |
 |:---|:---|
-| Accidental table drop | Restore DuckLake catalog from `pg_dump`, re-attach Parquet files |
-| PostgreSQL PVC loss | Restore from backup PVC |
-| Full cluster loss | Re-provision with OpenTofu, restore PostgreSQL, data files on object storage |
+| Target | OVHcloud Managed Kubernetes Service in GRA11, Kubernetes v1.36.6, PostgreSQL 18.6 in the cluster |
+| Version | Chart `0.1.0-rc.7` with the platform layer and the HR layer |
+| Install | Fresh install, before the loss and at the restore |
+| Backup | OVHcloud Object Storage in region DE, and the Secrets on the host of the operator |
+| Data | Synthetic, 25 tables with 2189 rows, 38 data files and a dump of 4.9 MB |
+| Restore time | 15 min 36 s for the restore, and 18 min 12 s until the platform was usable |
+| Result | All 25 tables were equal to the backup, and the login, a new run and the OEAPI worked |
+
+The run used the recipes from before #467.
+Since then, the recipes use the new modules.
+A local rehearsal with containers tested the probes, the load of the dump and the HR chain with these modules.
+No run on a cluster has tested the recipes with them.
+
+The restore time starts at `just restore-test-restore`.
+It does not include the time to find the loss, to decide, or to clean up the old cluster.
+The [research note](research/2026-12-25-hersteltest-platform.md) gives all times, the data loss and the Secrets.
+
+The test does not cover these cases:
+
+- Managed PostgreSQL, such as path C.
+- The integration layer of path D.
+- Recovery to a point in time.
+- Kubernetes of another provider.
+
+### Make a backup outside the cluster
+
+The recipe `just restore-test-backup` did these steps on the test cluster.
+Nobody has done them by hand on another cluster.
+
+1. Write down which schedules and sensors of Dagster run.
+2. Stop these schedules and sensors.
+3. Wait until no Dagster run is active.
+4. Write down the suspend value of the CronJob of the chart.
+5. Suspend this CronJob, because two Jobs in the same minute can write to the same file.
+6. Wait until no Job of the CronJob runs.
+7. Start a Job from the CronJob with `kubectl create job --from=cronjob/<name>`.
+8. Wait until the new Job is `Complete`.
+9. Make sure that the dump ends with `-- PostgreSQL database cluster dump complete`.
+10. Copy the dump to a bucket outside the cluster.
+11. Compare the checksum of the copy with the checksum of the dump.
+12. Set the CronJob back to its old suspend value.
+13. Copy all data files of DuckLake to the same bucket.
+    Do this after the dump, so that the catalog is never newer than the files.
+    Do not run a cleanup of DuckLake between the two copies.
+14. Save the Secrets outside the cluster, with mode 600.
+    Do not put them in the bucket with the dump.
+15. Start the schedules and sensors from step 1 again.
+
+Save these Secrets and files:
+
+- Every Secret in `deploy/secrets.toml` without a `scope`, except `srdp-ducklake-s3-writer` and `srdp-ducklake-s3-reader`.
+- The key `replication-password` of `srdp-postgres`.
+- The Secrets `login-client`, `iam-admin-pat` and `iam-admin`, which Zitadel makes at the first install.
+- The file `zitadel-service-accounts-kind.secrets` with the service accounts of the OEAPI.
+
+The setup Job of Zitadel does not make its three Secrets again on a restored database.
+Without `login-client`, the login page does not start.
+Without `iam-admin-pat`, `just prod-demo-accounts` fails, and the API does not start.
+Keep the `masterkey` of `srdp-zitadel`, because Zitadel needs it to decrypt the secrets in its database.
+The need for the `masterkey` follows from the design, and no test left it out.
+
+### Restore in an empty environment
+
+On the test cluster, `just restore-test-lose` did step 1 and `just restore-test-restore` did steps 2 to 18.
+The recipe `just restore-test-check` did steps 19 and 20.
+Nobody has done them by hand on another cluster.
+
+1. Remove the load balancer, the volumes, the gateway and the private network of the old cluster.
+   The quota of a region can allow only one gateway and one load balancer.
+   [Clean up](#8-clean-up) describes what MKS leaves behind.
+2. Build the cluster and an empty data bucket with OpenTofu.
+3. Create the namespace `srdp`.
+4. Apply the saved Secrets.
+   Take the S3 keys of DuckLake from the new OpenTofu outputs.
+5. Copy the data files from the backup into the new data bucket.
+6. Apply the custom resource definitions of Traefik.
+7. Wait until these definitions are `Established`.
+8. Install only Traefik and PostgreSQL.
+   Set the other components to `enabled: false`.
+9. Point the DNS records of the old domain at the new load balancer.
+   Keep the old domain, because the restored Zitadel knows only that domain.
+10. Write down the suspend value of the CronJob of the chart.
+11. Suspend this CronJob, because a dump keeps the databases open.
+12. Wait until no Job of the CronJob runs.
+13. Make sure that no other pod uses the databases.
+14. Load the dump with `psql` as the user `postgres`.
+    Accept only the errors `current user cannot be dropped` and `role "postgres" already exists`.
+15. Set the CronJob back to its old suspend value.
+    Without this step, the new cluster can stay without nightly dumps.
+16. Set `data_path` in the DuckLake catalog to the new data bucket, before an app starts.
+
+    ```sql
+    UPDATE public.ducklake_metadata SET value = '<new path>' WHERE key = 'data_path' AND value = '<old path>';
+    ```
+
+    Make sure that `psql` reports `UPDATE 1`.
+17. Install the rest of the platform with the same chart version.
+    The Job `srdp-setup` sets the password of each database role to the value in its Secret.
+18. Run `just prod-demo-accounts <folder>` with the folder of the saved service accounts.
+    This creates the ConfigMap `srdp-oeapi` again.
+19. Compare the content of the tables with the backup.
+    A row count of DuckLake can come from the catalog, so read all columns.
+20. Start the schedules and sensors.
+
+Do not skip step 16.
+The platform code sets `OVERRIDE_DATA_PATH`, so it also runs while the catalog names the old bucket.
+A DuckLake client without that option stops with `does not match existing data path in the catalog`.
+The catalog would also name a bucket that is gone.
+
+With the HR layer, compare `hr` and `ods` with the backup before step 17.
+The Job `hr-source-seed` fills an empty HR source again, and that hides a failed restore.
+
+### Runbook: recovery test
+
+Run `just restore-test-down` on the same day as `just restore-test-up`.
+The cluster costs money until then, and no recipe stops it for you.
+
+Do this test each year.
+The recipes work only in the project `srdp-hhs-demo`, on a cluster that they build themselves.
+Start at most two new tests per week.
+Each new test has a new run ID and asks Let's Encrypt for about eight certificates.
+Let's Encrypt gives 50 certificates per week for `demo-platform.eu`, for all environments together.
+
+#### Before you start
+
+1. Make sure that these programs are on the host: `tofu`, `kubectl`, `helm`, `dig`, `just`, `uv`, `jq` and `curl`.
+2. Make sure that the files in the table below are in `~/.config/platform/` with mode 600.
+3. Make sure that GRA11 is empty in `srdp-hhs-demo`, also its quota.
+   The test needs the only gateway and the only load balancer of that region.
+4. Make sure that the zone `stage.hhs.demo-platform.eu` holds only its own `NS` and `SOA` records.
+
+| File | Keys |
+|:---|:---|
+| `ovhcloud.secrets` | `TF_VAR_service_name`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` |
+| `ovhcloud-dev.secrets` | `TF_VAR_service_name`, `OVH_PLAN_CLIENT_ID`, `OVH_PLAN_CLIENT_SECRET` |
+| `ovhcloud-admin.secrets` | `OVH_CLIENT_ID`, `OVH_CLIENT_SECRET` |
+| `ovhcloud-padc-dns.secrets` | `DNS_STAGE_CLIENT_ID`, `DNS_STAGE_CLIENT_SECRET` |
+| `ovhcloud-backend.hcl` | The backend of the state bucket, as [section 3](#3-configure-the-backend) describes |
+
+The recipe `just restore-test-up` checks the programs, the keys, the region and the zone.
+It stops when one of them is not correct.
+
+#### Run the test
+
+Run the recipes in this order.
+Each recipe checks that the previous one is complete.
+Only one recipe can run at a time.
+
+| Step | Command | What it does | Time in the run |
+|:---|:---|:---|:---|
+| 1 | `just restore-test-up <version>` | Creates the temporary client, the backup bucket, the cluster and the DNS records. Installs the chart, runs the HR chain and checks the platform | 35 min in three attempts |
+| 2 | `just restore-test-backup` | Records the state of all tables and makes the backup | 138 s |
+| 3 | `just restore-test-lose` | Changes data after the backup. Then it destroys the cluster and the data bucket | 361 s |
+| 4 | `just restore-test-restore` | Builds an empty cluster and restores the backup | 937 s |
+| 5 | `just restore-test-check` | Compares all tables with the backup, runs the HR chain, checks the OEAPI and the login, and writes the report | 159 s |
+| 6 | `just restore-test-down` | Removes everything and checks that nothing is left | 207 s |
+
+The recipe `just restore-test-lose` also removes the old load balancer, volumes, gateway and private network.
+The restore needs this, because GRA11 has room for only one gateway and one load balancer.
+
+For `<version>`, use a chart version that holds the same Python modules as your checkout.
+The recipes start these modules in the published images.
+The recipe refuses the versions `0.1.0-rc.1` to `0.1.0-rc.7`, because #467 moved modules after these releases.
+It also stops before it creates anything when the registry does not have the version.
+Use a release from after #467.
+If there is none, [make a release](#make-a-release) first.
+
+The recipes print long output, and a recipe can take 35 minutes.
+To run a recipe outside your terminal session, use these commands on a host with systemd:
+
+```bash
+just _restore-test-bg restore-test-up <version>
+just _restore-test-wait restore-test-up
+```
+
+The second command exits with 75 while the recipe still runs.
+Then run the second command again.
+
+The report is `~/.config/platform/restore-test-logs/<run ID>/report.md`.
+The report and the logs stay after `just restore-test-down`.
+The saved Secrets in `~/.config/platform/restore-test/` do not stay.
+
+To see what fails without the Secrets of Zitadel, run `just restore-test-restore omit-zitadel-secrets` after step 3.
+This took 1560 s in the run.
+Then run steps 3 and 4 again.
+The second `just restore-test-lose` took 213 s, because it only destroys.
+
+#### When a recipe fails
+
+| Recipe | What to do |
+|:---|:---|
+| `restore-test-up` | Run it again with the same version. It continues where it stopped. If the message names `restore-test-down`, run that recipe first |
+| `restore-test-backup` | Run it again. It makes the whole backup again |
+| `restore-test-lose` | Run it again |
+| `restore-test-restore` | Run `just restore-test-lose` first. Then run the restore again |
+| `restore-test-check` | Run it again. It does not repeat a comparison that succeeded |
+| `restore-test-down` | Run it again. It works from every phase. If the message holds `the project differs from before.json`, do the steps below first |
+
+If you press Ctrl-C while OpenTofu runs, wait until the recipe ends.
+OpenTofu then saves its state, and a second Ctrl-C can prevent this.
+If you stop the test, run `just restore-test-down`.
+If this recipe fails, something can be left that costs money.
+The temporary client and `~/.config/platform/restore-test/` then stay, so that you can run the recipe again.
+
+A message can ask you to delete a cluster or a load balancer by hand.
+Find that resource in the OVHcloud Control Panel.
+Delete it only when it belongs to this test.
+Then run `just restore-test-down` again.
+
+The recipe `just restore-test-down` can stop with `the project differs from before.json`.
+The file `~/.config/platform/restore-test/before.json` holds the clusters, networks, users and buckets from before the test.
+The recipe compares the whole project with this file, so a change for dev during the test also gives this message.
+The same change then stops each later run of the recipe.
+
+1. Read each item in the message.
+   If an item is an error of an API call, such as `GET /v1/...: status 500`, run `just restore-test-down` again.
+2. Find each other item in the OVHcloud Control Panel, and find out if it belongs to this test or to dev.
+   The message gives only the ID of a user.
+   The API call `GET /v1/cloud/project/<project ID>/user` gives the description of each ID.
+   The users of this test have a description that starts with `srdp-hhs`.
+   Their buckets start with `srdp-hhs-restore-test-` or `srdp-hhs-lakehouse-`.
+   Another environment can use the same names, so also compare the creation date with the start of the test.
+3. If the item belongs to this test, delete it by hand.
+4. If the item belongs to dev, change `before.json` as the table below shows.
+5. Run `jq . ~/.config/platform/restore-test/before.json`, and correct the file if this gives an error.
+6. Run `just restore-test-down` again.
+
+| Item in the message | Change in `before.json` |
+|:---|:---|
+| `cluster added: <ID> (<text>)` | Add `"<ID>": "<text>"` to `clusters` |
+| `network added: <ID> (<name> vlan <number>)` | Add `{"id": "<ID>", "name": "<name>", "vlan": <number>}` to `networks`. For `vlan None`, write `null` as the number |
+| `user added: <ID>` | Add `"<ID>"` to `user_ids`, with the quotes |
+| `bucket added: <name>` | Add `"<name>"` to `buckets` |
+| `<kind> removed: <ID>` | Delete the entry with this ID or name |
+| `<kind> changed: <ID> (<old> -> <new>)` | Replace the old values of this entry with the new ones |
 
 ## 8) Clean up
 

@@ -2,7 +2,9 @@
 import ast
 from pathlib import Path
 
-SRDP = Path(__file__).resolve().parents[1] / "src" / "srdp"
+ROOT = Path(__file__).resolve().parents[1]
+SRDP = ROOT / "src" / "srdp"
+HR_MODEL = ROOT / "projects" / "hr" / "src" / "hr_model"
 FORBIDDEN = {"etl", "seed", "hr_model", "report", "api"}
 
 
@@ -27,3 +29,12 @@ def test_package_inits_import_no_extra() -> None:
     """The __init__ of each package loads no module that needs an extra."""
     extras = {"confluent_kafka", "dlt", "openlineage", "fastapi", "psycopg2", "jwt"}
     assert {str(p) for p in SRDP.rglob("__init__.py") if imported_roots(p) & extras} == set()
+
+
+def test_hr_model_imports_no_etl() -> None:
+    """hr_model imports no etl, Dagster, seed, report or api, because of the API image and the layering."""
+    modules = list(HR_MODEL.rglob("*.py"))
+    assert modules
+    assert {
+        path.name for path in modules if imported_roots(path) & {"etl", "dagster", "seed", "report", "api"}
+    } == set()
