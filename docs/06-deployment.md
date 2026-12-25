@@ -277,6 +277,22 @@ This quota leaves room for a rollout and three Dagster runs with a memory limit 
 
 ## 7) Deploy with Helm (staged rollout)
 
+The `prod-*` recipes that upgrade the release `srdp` first apply the CRDs of the subcharts.
+Helm never updates a CRD that exists, and the middleware `no-encoded-slash` needs a field of the new Traefik CRD.
+
+The Let's Encrypt resolver is named in `global.certResolver`.
+If your `values-prod.yaml` has older Traefik keys, rename them before you deploy:
+
+| Old key | New key |
+|:---|:---|
+| `traefik.certResolver` | `global.certResolver` |
+| `traefik.service.type` | `traefik.service.spec.type` |
+| `traefik.service.loadBalancerSourceRanges` | `traefik.service.spec.loadBalancerSourceRanges` |
+| `traefik.ports.web.redirections` | `traefik.ports.web.http.redirections` |
+
+A release from before this change ignores `global.certResolver`.
+Deploy such an older release with the old values file, or it loses its Let's Encrypt certificates.
+
 ### A. Bring up Traefik only (to get the LB IP)
 
 ```bash
@@ -1269,6 +1285,8 @@ The files are in `deploy/gitops/srdp/`.
 The HelmChart `srdp` reads the chart from `oci://ghcr.io/ceferonl/charts` and checks its cosign signature.
 The HelmRelease `srdp` installs that HelmChart.
 The leaf `deploy/gitops/clusters/ovhcloud/<env>/apps` sets the chart version, the domain and the prefix.
+Flux replaces the CRDs of the chart on each upgrade, because the HelmRelease sets `upgrade.crds: CreateReplace`.
+A values patch of a leaf uses `global.certResolver` for the ACME resolver.
 Two external-dns releases create the DNS records, one for the ingress and one for Traefik.
 Each release has its own `txtOwnerId`.
 Each DNS record gets a TXT record with the owner, such as `extdns-a.<domain>`.
@@ -2410,10 +2428,12 @@ A custom `cbs-example` item in `values-prod.yaml` therefore has no effect.
 Keep `cbs-example` as the first item.
 Pad C adds its own layer, `values-padc.yaml`, for its environments.
 The files are part of the chart package.
-Pull the chart of the release to get the files that match it, then add them with `-f`:
+Pull the chart of the release to get the files that match it, then add them with `-f`.
+Apply the CRDs before the upgrade, because Helm never updates a CRD that exists:
 
 ```bash
 helm pull oci://ghcr.io/ceferonl/charts/srdp-chart --version <version> --untar
+helm show crds srdp-chart | kubectl apply --server-side --force-conflicts -f -
 helm upgrade --install srdp oci://ghcr.io/ceferonl/charts/srdp-chart \
   --version <version> --namespace srdp \
   -f srdp-chart/values-platform.yaml -f srdp-chart/values-hr.yaml

@@ -17,6 +17,8 @@ It links to each of them that has a page for a browser.
 
 Each service has its own `https://<service>.srdp.localhost` address, for example `https://dagster.srdp.localhost`.
 The `oauth2-proxy` router rule in `config/traefik/dynamic/srdp.yml` lists every protected host.
+Give each new route `no-encoded-slash` as its first middleware.
+This middleware refuses `%2F` in the path, as [Traefik](./04-architecture.md#traefik) describes.
 The Traefik dashboard at `http://localhost:8080` shows all routers and services, which helps when debugging routing.
 
 ### Manage the stack

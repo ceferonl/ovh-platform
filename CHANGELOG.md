@@ -18,6 +18,20 @@ All notable changes to SRDP are documented here. The format follows [Keep a Chan
 
 ### Changed
 
+- The chart uses the Traefik chart 43.4.0.
+  Rename these keys in `values-prod.yaml` before you upgrade.
+
+  | Before | Now |
+  |:---|:---|
+  | `traefik.certResolver` | `global.certResolver` |
+  | `traefik.service.type` | `traefik.service.spec.type` |
+  | `traefik.service.loadBalancerSourceRanges` | `traefik.service.spec.loadBalancerSourceRanges` |
+  | `traefik.ports.web.redirections` | `traefik.ports.web.http.redirections` |
+
+  Helm stops with a schema error on an old key.
+  A release from before this change ignores `global.certResolver`, so deploy such a release with the old values file.
+  Helm never updates a CRD that exists, so the `just` recipes that upgrade `srdp` apply the CRDs first, and Flux uses `upgrade.crds: CreateReplace`.
+  Run `helm show crds <chart> | kubectl apply --server-side --force-conflicts -f -` before a `helm upgrade` by hand.
 - The example project's code location and image are called `cbs-example` instead of `srdp-etl`.
   The default registry in `srdp.toml` and the chart is `ghcr.io/srdp-hub`.
   Every release now publishes the example images there too (`cbs-example`, `srdp-api`, `marimo` and `streamlit`), so a fresh install from the defaults pulls every image.
@@ -99,6 +113,11 @@ All notable changes to SRDP are documented here. The format follows [Keep a Chan
 
 ### Security
 
+- Every Traefik of the Compose stack, the Helm chart and pad C runs v3.8.3 and refuses encoded characters in the path (CVE-2025-66490).
+  The update alone refuses nothing, so SRDP sets `encodedCharacters`.
+  The entrypoints refuse `%5C`, `%00`, `%3B`, `%25`, `%3F` and `%23`, and the middleware `no-encoded-slash` refuses `%2F` on every route except the Marquez UI.
+  The private Traefik of pad C refuses all seven on its entrypoints.
+  A refused request gets `400 Bad Request`.
 - The first Zitadel admin must change the password at first login. Only `just docker-up` and `just local-deploy` skip this.
   An existing install keeps its admin, because Zitadel applies this setting only on a new database.
 - `deploy/opentofu/gcp/tofu.tfvars` is no longer tracked, because it held a real cookie secret. Rotate that secret where the GCP deploy ran.
