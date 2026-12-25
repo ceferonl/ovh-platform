@@ -214,6 +214,21 @@ class LakeCatalog(ABC):
         """
 
     @abstractmethod
+    def drop_dlt_tables(
+        self, conn: duckdb.DuckDBPyConnection, schema: str, tables: Sequence[str], pipeline_name: str
+    ) -> None:
+        """Drop ``tables`` and what the lake keeps of one dlt pipeline, so its next load starts from the beginning.
+
+        Tables that do not exist are skipped. Other tables and the state of other pipelines in ``schema`` stay.
+
+        Args:
+            conn: A connection with the catalog attached.
+            schema: Schema that the pipeline writes to.
+            tables: Names of the tables that the pipeline wrote.
+            pipeline_name: Name of the pipeline, which is also the name of its dlt schema.
+        """
+
+    @abstractmethod
     def dlt_credentials(self) -> DltLakeTarget:
         """Return what a dlt destination needs to write into this lake."""
 

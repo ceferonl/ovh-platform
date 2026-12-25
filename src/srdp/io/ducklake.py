@@ -26,6 +26,7 @@ from srdp.io.storage import (
     S3StorageSettings,
     StorageBackend,
     get_storage_backend,
+    sql_identifier,
     sql_string,
 )
 
@@ -34,6 +35,7 @@ logger = logging.getLogger("srdp.io.ducklake")
 _CATALOG_SECRET = "ducklake_catalog"  # noqa: S105  # the name of a DuckDB secret
 _SCHEMA_RACE_ERROR = "another transaction has created a schema with this name already"
 PG_POOL_MAX_CONNECTIONS = 64
+_DLT_STATE_COLUMNS = {"_dlt_pipeline_state": "pipeline_name", "_dlt_version": "schema_name"}
 MAX_TARGET_FILE_SIZE = 2**53  # DuckDB rounds a larger number of bytes
 
 
@@ -352,6 +354,29 @@ class DuckLakeCatalog(LakeCatalog):
         """
         for schema in schemas:
             conn.execute(f"DROP SCHEMA IF EXISTS {LAKE_ALIAS}.{schema} CASCADE")
+
+    def drop_dlt_tables(
+        self, conn: duckdb.DuckDBPyConnection, schema: str, tables: Sequence[str], pipeline_name: str
+    ) -> None:
+        """Drop ``tables``, and delete the rows of the pipeline from the state and version tables of dlt.
+
+        Args:
+            conn: A connection with the catalog attached.
+            schema: Schema that the pipeline writes to.
+            tables: Names of the tables that the pipeline wrote. A table that does not exist is skipped.
+            pipeline_name: Name of the pipeline, which is also the name of its dlt schema.
+
+        Raises:
+            duckdb.Error: If a table cannot be dropped or cleared.
+        """
+        schema_ref = f"{LAKE_ALIAS}.{sql_identifier(schema)}"
+        for table in tables:
+            conn.execute(f"DROP TABLE IF EXISTS {schema_ref}.{sql_identifier(table)}")
+        query = "SELECT table_name FROM duckdb_tables() WHERE database_name = ? AND schema_name = ?"
+        existing = {name for (name,) in conn.execute(query, [LAKE_ALIAS, schema]).fetchall()}
+        for table, column in _DLT_STATE_COLUMNS.items():
+            if table in existing:
+                conn.execute(f"DELETE FROM {schema_ref}.{table} WHERE {column} = ?", [pipeline_name])  # noqa: S608
 
     def dlt_credentials(self) -> DltDuckLakeTarget:
         """Return the Postgres catalog URL, the attach statements, the data location and the extension directory.

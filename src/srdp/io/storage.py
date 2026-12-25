@@ -229,6 +229,12 @@ def sql_string(value: str) -> str:
     return f"'{escaped}'"
 
 
+def sql_identifier(name: str) -> str:
+    """Quote ``name`` as a SQL identifier, doubling embedded quotes."""
+    escaped = name.replace('"', '""')
+    return f'"{escaped}"'
+
+
 def get_storage_backend(
     backend: Literal["local", "s3"], data_path: str, s3: S3StorageSettings | None
 ) -> StorageBackend:

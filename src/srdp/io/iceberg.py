@@ -9,7 +9,7 @@ from typing import NamedTuple, Self
 from urllib.parse import urlsplit
 
 import duckdb
-from pyarrow.fs import S3FileSystem
+from pyarrow.fs import FileSelector, FileSystem, S3FileSystem
 from pydantic import Secret, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -31,6 +31,7 @@ from srdp.io.storage import (
     S3StorageBackend,
     require_variables,
     required_fields,
+    sql_identifier,
     sql_string,
 )
 
@@ -192,21 +193,21 @@ def plan_alterations(ref: str, current: Sequence[Column], wanted: Sequence[Colum
         column = Column(name, _stored_type(source_type))
         old = existing.pop(name.lower(), None)
         if old is None:
-            added.append(f"ADD COLUMN {_quoted(name)} {column.type}")
+            added.append(f"ADD COLUMN {sql_identifier(name)} {column.type}")
         elif old != column:
             changed += _change_column(old, column)
-    dropped = [f"DROP COLUMN {_quoted(column.name)}" for column in existing.values()]
+    dropped = [f"DROP COLUMN {sql_identifier(column.name)}" for column in existing.values()]
     return [f"ALTER TABLE {ref} {action}" for action in (*added, *changed, *dropped)]
 
 
 def _change_column(old: Column, new: Column) -> list[str]:
     """Build the actions that widen a column, or replace it when Iceberg cannot widen it."""
     if old.name == new.name and _is_wider(old.type, new.type):
-        return [f"ALTER COLUMN {_quoted(old.name)} SET DATA TYPE {new.type}"]
-    replaced = _quoted(f"_replaced_{old.name}")
+        return [f"ALTER COLUMN {sql_identifier(old.name)} SET DATA TYPE {new.type}"]
+    replaced = sql_identifier(f"_replaced_{old.name}")
     return [
-        f"RENAME COLUMN {_quoted(old.name)} TO {replaced}",
-        f"ADD COLUMN {_quoted(new.name)} {new.type}",
+        f"RENAME COLUMN {sql_identifier(old.name)} TO {replaced}",
+        f"ADD COLUMN {sql_identifier(new.name)} {new.type}",
         f"DROP COLUMN {replaced}",
     ]
 
@@ -224,17 +225,13 @@ def _is_wider(old: str, new: str) -> bool:
     return (old, new) in _WIDER_TYPES
 
 
-def _quoted(name: str) -> str:
-    """Quote ``name`` as a SQL identifier."""
-    escaped = name.replace('"', '""')
-    return f'"{escaped}"'
-
-
 # ---------------------------------------------------------------------------
 # Files
 # ---------------------------------------------------------------------------
 
-_SCHEMA_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_PLAIN_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_DLT_STATE_DIRECTORIES = ("_dlt_pipeline_state", "_dlt_version")
+_DLT_STATE_FILE_PATTERN = re.compile(r"(?P<pipeline>.+)__[^_]+__[^_]+\.jsonl")
 
 
 def warehouse_filesystem(s3: IcebergS3Settings, ca_cert_file: str | None) -> S3FileSystem:
@@ -261,10 +258,39 @@ def _schema_directory(s3: IcebergS3Settings, schema: str) -> str:
     Raises:
         ValueError: If ``schema`` is not a plain name, because its files could then lie outside one directory.
     """
-    if not _SCHEMA_NAME_PATTERN.fullmatch(schema):
-        msg = f"not a schema name: {schema!r}"
+    return S3StorageBackend(s3).get_base_path().removeprefix("s3://") + _plain_name("schema", schema)
+
+
+def _plain_name(kind: str, name: str) -> str:
+    """Return ``name`` when it is one plain directory name.
+
+    Raises:
+        ValueError: If it is not. The message starts with ``not a <kind> name``.
+    """
+    if not _PLAIN_NAME_PATTERN.fullmatch(name):
+        msg = f"not a {kind} name: {name!r}"
         raise ValueError(msg)
-    return S3StorageBackend(s3).get_base_path().removeprefix("s3://") + schema
+    return name
+
+
+def _delete_directories(filesystem: FileSystem, directories: Sequence[str]) -> None:
+    """Delete each directory with its files. A directory without files is skipped."""
+    for directory in directories:
+        # PyArrow raises this when no object has the prefix.
+        with contextlib.suppress(FileNotFoundError):
+            filesystem.delete_dir(directory)
+
+
+def _delete_dlt_state(filesystem: FileSystem, directory: str, pipeline_name: str) -> None:
+    """Delete the state and version files of one dlt pipeline below the directory of a schema.
+
+    dlt names such a file ``<pipeline or dlt schema>__<load id>__<hash>.jsonl``.
+    """
+    for name in _DLT_STATE_DIRECTORIES:
+        for info in filesystem.get_file_info(FileSelector(f"{directory}/{name}", allow_not_found=True)):
+            match = _DLT_STATE_FILE_PATTERN.fullmatch(info.base_name)
+            if match and match["pipeline"] == pipeline_name:
+                filesystem.delete_file(info.path)
 
 
 # ---------------------------------------------------------------------------
@@ -442,11 +468,36 @@ class IcebergCatalog(LakeCatalog):
         directories = [_schema_directory(self._s3, schema) for schema in schemas]
         for schema in (TECHNICAL_SCHEMA, *schemas):
             _drop_schema(conn, schema)
+        _delete_directories(warehouse_filesystem(self._s3, self._settings.ca_cert_file), directories)
+
+    def drop_dlt_tables(
+        self, conn: duckdb.DuckDBPyConnection, schema: str, tables: Sequence[str], pipeline_name: str
+    ) -> None:
+        """Drop ``tables`` with their version registers and files, and the state and version files of the pipeline.
+
+        The registers go first, so an interrupted reset never leaves versions of a dropped table.
+        dlt keeps a table below ``<warehouse>/<schema>/<table>/`` and registers it again when it finds its files.
+
+        Args:
+            conn: A connection with the catalog attached.
+            schema: Schema that the pipeline writes to.
+            tables: Names of the tables that the pipeline wrote. A table that does not exist is skipped.
+            pipeline_name: Name of the pipeline, which is also the name of its dlt schema.
+
+        Raises:
+            ValueError: If a schema or table name is not a plain name. Nothing is dropped then.
+            duckdb.Error: If a table cannot be dropped.
+            OSError: If the files cannot be deleted.
+        """
+        directory = _schema_directory(self._s3, schema)
+        table_directories = [f"{directory}/{_plain_name('table', table)}" for table in tables]
+        for table in tables:
+            _drop_table(conn, TECHNICAL_SCHEMA, _register_name(schema, table))
+        for table in tables:
+            _drop_table(conn, schema, table)
         filesystem = warehouse_filesystem(self._s3, self._settings.ca_cert_file)
-        for directory in directories:
-            # PyArrow raises this when no object has the prefix.
-            with contextlib.suppress(FileNotFoundError):
-                filesystem.delete_dir(directory)
+        _delete_directories(filesystem, table_directories)
+        _delete_dlt_state(filesystem, directory, pipeline_name)
 
     def dlt_credentials(self) -> DltIcebergTarget:
         """Return the REST catalog with its login, and the root of the warehouse with the S3 key."""
@@ -489,7 +540,7 @@ def _register_name(schema: str, table: str) -> str:
 
 def _register_ref(register: str) -> str:
     """Return the fully-qualified reference of a register."""
-    return f"{LAKE_ALIAS}.{TECHNICAL_SCHEMA}.{_quoted(register)}"
+    return f"{LAKE_ALIAS}.{TECHNICAL_SCHEMA}.{sql_identifier(register)}"
 
 
 def _table_exists(conn: duckdb.DuckDBPyConnection, schema: str, table: str) -> bool:
@@ -533,7 +584,7 @@ def _create_if_missing(conn: duckdb.DuckDBPyConnection, statement: str) -> None:
 
 def _drop_table(conn: duckdb.DuckDBPyConnection, schema: str, table: str) -> None:
     """Drop a table if it exists."""
-    conn.execute(f"DROP TABLE IF EXISTS {LAKE_ALIAS}.{schema}.{_quoted(table)}")
+    conn.execute(f"DROP TABLE IF EXISTS {LAKE_ALIAS}.{schema}.{sql_identifier(table)}")
 
 
 def _drop_schema(conn: duckdb.DuckDBPyConnection, schema: str) -> None:

@@ -2,7 +2,7 @@ from typing import cast
 
 import duckdb
 import pytest
-from pyarrow.fs import S3FileSystem
+from pyarrow.fs import LocalFileSystem, S3FileSystem, SubTreeFileSystem
 from pydantic import ValidationError
 
 from srdp.io.extensions import EXTENSIONS
@@ -327,6 +327,78 @@ def test_interrupted_drop_leaves_no_versions():
         _catalog().drop_schemas(cast("duckdb.DuckDBPyConnection", conn), ["gold", "silver"])
 
     assert conn.tables == {"_lake": [], "gold": [], "silver": ["b"]}
+
+
+# Tables of dlt
+
+
+@pytest.fixture
+def warehouse(monkeypatch, tmp_path):
+    """A local directory in place of the location of the warehouse in the bucket."""
+    bucket = SubTreeFileSystem(str(tmp_path), LocalFileSystem())
+    monkeypatch.setattr("srdp.io.iceberg.warehouse_filesystem", lambda _s3, _ca_cert_file: bucket)
+    return tmp_path / "lake" / "warehouse"
+
+
+@pytest.fixture
+def lake():
+    """An in-memory database under the alias of the lake."""
+    with duckdb.connect() as conn:
+        conn.execute("ATTACH ':memory:' AS ducklake")
+        yield conn
+
+
+def test_drop_dlt_tables_keeps_the_rest(warehouse, lake):
+    """The tables go with their registers, files and pipeline state. Another table and pipeline keep theirs."""
+    lake.execute("CREATE SCHEMA ducklake.bronze; CREATE SCHEMA ducklake._lake")
+    for table in ("cdc_a", "cdc_ab"):
+        lake.execute(f"CREATE TABLE ducklake.bronze.{table} (id INT)")
+        lake.execute(f"CREATE TABLE ducklake._lake.bronze__{table} (id INT)")
+    dropped = [
+        "bronze/cdc_a/data/1.parquet",
+        "bronze/cdc_a/metadata/v1.metadata.json",
+        "bronze/_dlt_pipeline_state/cdc__1797000000.1__ab12.jsonl",
+        "bronze/_dlt_pipeline_state/cdc__1797000000.2__cd34.jsonl",
+        "bronze/_dlt_version/cdc__1797000000.1__ab12.jsonl",
+    ]
+    kept = [
+        "bronze/cdc_ab/data/1.parquet",
+        "bronze/_dlt_pipeline_state/ingest__1797000000.1__ab12.jsonl",
+        "bronze/_dlt_pipeline_state/cdc__old__1797000000.1__ab12.jsonl",
+        "bronze/_dlt_version/ingest__1797000000.1__ab12.jsonl",
+        "bronze/_dlt_version/init",
+        "silver/cdc_a/data/1.parquet",
+    ]
+    for key in (*dropped, *kept):
+        (warehouse / key).parent.mkdir(parents=True, exist_ok=True)
+        (warehouse / key).touch()
+
+    _catalog().drop_dlt_tables(lake, "bronze", ["cdc_a", "cdc_missing"], "cdc")
+
+    assert lake.execute("SELECT schema_name, table_name FROM duckdb_tables() ORDER BY ALL").fetchall() == [
+        ("_lake", "bronze__cdc_ab"),
+        ("bronze", "cdc_ab"),
+    ]
+    files = {str(path.relative_to(warehouse)) for path in warehouse.rglob("*") if path.is_file()}
+    assert files == set(kept)
+
+
+def test_drop_dlt_tables_on_empty_lake(warehouse, lake):
+    """Without a schema, a table or a file there is nothing to drop, and that succeeds."""
+    _catalog().drop_dlt_tables(lake, "bronze", ["cdc_a"], "cdc")
+
+    assert not warehouse.exists()
+
+
+@pytest.mark.parametrize(("schema", "table"), [("bronze", ""), ("bronze", ".."), ("bronze", "a/b"), ("..", "cdc_a")])
+def test_drop_dlt_refuses_an_odd_name(schema, table):
+    """A name that is not one plain directory is refused before anything is dropped, also after a good one."""
+    conn = _FailingConnection(duckdb.Error("reached the catalog"))
+
+    with pytest.raises(ValueError, match=r"not a (schema|table) name"):
+        _catalog().drop_dlt_tables(cast("duckdb.DuckDBPyConnection", conn), schema, ["cdc_a", table], "cdc")
+
+    assert conn.statements == []
 
 
 # Overwrite

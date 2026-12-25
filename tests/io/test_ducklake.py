@@ -316,3 +316,35 @@ def test_an_invalid_target_file_size_is_named(monkeypatch, value):
 
     assert [error["loc"] for error in exc.value.errors()] == [("target_file_size",)]
     assert f"got '{value}'" in str(exc.value)
+
+
+# Tables of dlt
+
+
+def test_drop_dlt_tables_keeps_the_rest(ducklake_settings):
+    """The tables go with the state and version rows of the pipeline. Another table and pipeline keep theirs."""
+    catalog = DuckLakeCatalog(ducklake_settings, storage_backend_from_env(ducklake_settings))
+    with catalog.connect(writer=True) as conn:
+        conn.execute("CREATE SCHEMA ducklake.bronze")
+        for table in ("cdc_a", "cdc_ab"):
+            conn.execute(f"CREATE TABLE ducklake.bronze.{table} (id INT)")
+        for table, column in (("_dlt_pipeline_state", "pipeline_name"), ("_dlt_version", "schema_name")):
+            conn.execute(f"CREATE TABLE ducklake.bronze.{table} AS SELECT unnest(['cdc', 'ingest']) AS {column}")
+
+        catalog.drop_dlt_tables(conn, "bronze", ["cdc_a", "cdc_missing"], "cdc")
+
+        tables = conn.execute(
+            "SELECT table_name FROM duckdb_tables() WHERE database_name = 'ducklake' ORDER BY table_name"
+        ).fetchall()
+        assert tables == [("_dlt_pipeline_state",), ("_dlt_version",), ("cdc_ab",)]
+        assert conn.execute("SELECT * FROM ducklake.bronze._dlt_pipeline_state").fetchall() == [("ingest",)]
+        assert conn.execute("SELECT * FROM ducklake.bronze._dlt_version").fetchall() == [("ingest",)]
+
+
+def test_drop_dlt_tables_on_empty_lake(ducklake_settings):
+    """Without the schema there is nothing to drop, and that succeeds."""
+    catalog = DuckLakeCatalog(ducklake_settings, storage_backend_from_env(ducklake_settings))
+    with catalog.connect(writer=True) as conn:
+        catalog.drop_dlt_tables(conn, "bronze", ["cdc_a"], "cdc")
+
+        assert conn.execute("SELECT * FROM duckdb_tables() WHERE schema_name = 'bronze'").fetchall() == []

@@ -469,6 +469,10 @@ When it fails, the asset fails with `LakeRegisterError`, and the snapshot does n
 `drop_schemas` drops all registers, the given schemas and the files that dlt keeps below `<warehouse>/<schema>/`.
 The files of tables that DuckDB wrote stay in the bucket as orphans, and maintenance has to remove them.
 
+`drop_dlt_tables` resets one dlt pipeline, for example with `just hr-seed cdc-reset`.
+It drops the given tables with their registers and files, and it deletes the state and version files of that pipeline.
+Other tables in the same schema stay, and other pipelines keep their state.
+
 DuckDB cannot add a nested column to an existing Iceberg table.
 An asset with a new or changed struct or list column therefore fails, and the old version stays.
 Drop the table to continue, which also ends its history.
