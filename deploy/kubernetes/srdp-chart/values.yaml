@@ -1055,6 +1055,9 @@ monitoring:
   # srdp-postgres-monitoring. The bundled Postgres uses zitadel-db.metrics instead.
   postgresExporter:
     enabled: false
+    # False for a managed Postgres whose admin cannot grant pg_monitor, such as OVHcloud.
+    # The exporter then skips the collectors database and wal.
+    pgMonitor: true
     resources:
       requests:
         cpu: 10m
