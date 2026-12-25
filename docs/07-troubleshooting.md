@@ -183,6 +183,9 @@ Its init container `check-encryption-key` fails with `The key encryption-key of 
 - Fix for cause 2: Follow the steps below, only when you can lose the lake.
 - To prevent this, do the first start with `authorization = true`.
 
+Do not use these steps on the shared Beelink stack, because only the `beelink-*` recipes may change it.
+Follow the section "Terug naar DuckLake" in `docs/demo/beelink-runbook.md` there.
+
 **Warning:** Steps 2 and 4 delete the catalog and the files of all Iceberg tables, and you cannot undo that.
 Do these steps for the Compose stack in this order.
 They follow from a test on a separate Lakekeeper, and nobody has done them on the full stack.
@@ -225,8 +228,6 @@ They follow from a test on a separate Lakekeeper, and nobody has done them on th
 8. Run `just hr-seed reset` and then `just hr-seed init`, because dlt still has its local state of the old lake.
 9. Run the pipelines again.
 
-On the shared Beelink stack, take the lease first and use `just beelink-up` with the options of `docs/demo/beelink-runbook.md` in step 6.
-Run the recipes of step 8 there through `just beelink-run`.
 On Kubernetes, do the same actions on the Deployments and the Postgres server of your install.
 
 ### A table exists, but the writer and the reader get `does not exist`

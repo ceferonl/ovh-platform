@@ -768,6 +768,8 @@ Push niet tussen de commits van stap 3 en stap 6, zodat `authorization = false` 
 ### Terug naar DuckLake
 
 1. Pauzeer de schedule en wacht op de laatste run, zoals in [De keten met de hand draaien](#de-keten-met-de-hand-draaien).
+   Sla deze stap over als de laatste `just beelink-up` faalde, want `just beelink-run` weigert dan.
+   Doe de stap in dat geval direct na stap 4.
 2. Start de stack zonder opties met `just beelink-up 9`.
 3. Controleer dat dit commando geen uitvoer geeft.
 
