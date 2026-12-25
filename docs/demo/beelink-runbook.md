@@ -523,9 +523,9 @@ De testset van `docs/demo/testset-cloudrun.md` draait ook op de Beelink.
 De Beelink gebruikt een mkcert-certificaat, dus geef het CA-bestand mee.
 De set wist de demodata.
 Het profiel `lakehouse` draait op beide standen van de stack.
-Start voor het bewijs zonder Kafka de stack met `SRDP_STACK_PROFILE=lakehouse just beelink-up`.
-Zet dan `SRDP_STACK_PROFILE=lakehouse` ook voor elke `beelink-run`.
 Het profiel `integratie` vraagt een stack met de integratielaag.
+De genummerde stappen hieronder zijn voor de stack met de integratielaag.
+Volg voor het bewijs zonder Kafka de sectie [Testset zonder de integratielaag](#testset-zonder-de-integratielaag).
 
 1. Zet de commit van je worktree op de stack.
    Het recept neemt ook de lease.
@@ -549,6 +549,32 @@ Het profiel `integratie` vraagt een stack met de integratielaag.
    Controleer dat beide runs met code 0 eindigen.
 
 4. Geef de lease vrij met `just beelink-release`.
+
+### Testset zonder de integratielaag
+
+1. Zet de commit van je worktree op de stack zonder de integratielaag.
+   Het recept neemt ook de lease.
+
+   ```bash
+   SRDP_STACK_PROFILE=lakehouse just beelink-up
+   ```
+
+2. Draai het profiel `lakehouse`.
+
+   ```bash
+   SRDP_STACK_PROFILE=lakehouse just beelink-run testset "$(just --evaluate domain)" lakehouse compose "$(mkcert -CAROOT)/rootCA.pem"
+   ```
+
+   Controleer dat de run met code 0 eindigt.
+
+3. Sla het profiel `integratie` over.
+4. Zet de stack terug met de integratielaag.
+
+   ```bash
+   just beelink-up
+   ```
+
+5. Geef de lease vrij met `just beelink-release`.
 
 ## De stack delen
 
