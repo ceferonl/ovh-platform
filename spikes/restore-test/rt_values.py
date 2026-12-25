@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 Layer = Literal["traefik", "database", "auth", "full"]
 LAKE_PREFIX = "restore-test"
+OFFSITE_SCHEDULE = "*/15 * * * *"
 PLACEHOLDER_DOMAIN = "LOAD_BALANCER_IP.nip.io"
 ACME_EMAIL_FLAG = "--certificatesresolvers.le.acme.email"
 FULL_VALUES = ("values-platform.yaml", "values-hr.yaml", "values-ovhcloud-hr.yaml")
@@ -34,6 +35,9 @@ class ValuesParams(BaseModel):
     bucket: str = Field(min_length=1)
     s3_host: str = Field(min_length=1)
     s3_region: str = Field(min_length=1)
+    backup_bucket: str = Field(min_length=1)
+    backup_s3_host: str = Field(min_length=1)
+    backup_s3_region: str = Field(min_length=1)
 
 
 class _Deploy(BaseModel):
@@ -63,8 +67,14 @@ def render_values(example: str, params: ValuesParams) -> str:
         "region": params.s3_region,
         "prefix": LAKE_PREFIX,
     }
+    backup_s3: dict[str, JsonValue] = {
+        "bucket": params.backup_bucket,
+        "endpoint": params.backup_s3_host,
+        "region": params.backup_s3_region,
+    }
     overlay: dict[str, JsonValue] = {
         "ducklakeStorage": {"s3": s3},
+        "offsiteBackup": {"enabled": True, "schedule": OFFSITE_SCHEDULE, "s3": backup_s3},
         "setup": {"image": {"tag": params.version}},
     }
     return yaml.safe_dump(_merge(yaml.safe_load(text), overlay), sort_keys=False)

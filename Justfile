@@ -3822,7 +3822,7 @@ kafka-profile-spike-access-check:
 restore-test-up version stop_after="":
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py up {{quote(version)}} {{quote(stop_after)}}
 
-# Recovery test (#383): stop the schedules and sensors of Dagster, make a backup in the backup bucket and in ~/.config/platform/restore-test, and start them again. After a failure, a second call makes the whole backup again.
+# Recovery test (#383, #422): prove that the key of the nightly backup cannot delete or read, stop the schedules and sensors of Dagster, wait up to 30 minutes for the next Job of the CronJob srdp-offsite-backup, check its folder in the backup bucket, save the Secrets in ~/.config/platform/restore-test, and start the schedules and sensors again. After a failure, a second call waits for a new Job.
 restore-test-backup:
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py backup
 

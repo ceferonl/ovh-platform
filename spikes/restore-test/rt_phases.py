@@ -270,9 +270,10 @@ def apply_secrets(ctx: Context, saved: Sequence[SavedSecret], omit: frozenset[st
     _apply(ctx, manifests(saved, omit))
 
 
-def s3_secrets(platform: TofuState) -> list[SavedSecret]:
-    """Return the two Secrets with the S3 keys of the data bucket."""
-    return [
+def s3_secrets(platform: TofuState, backup: TofuState) -> list[SavedSecret]:
+    """Return the two Secrets with the S3 keys of the data bucket, and the one that only writes backups."""
+    writer = {"key-id": backup.output("writer_access_key_id"), "secret": backup.output("writer_secret_access_key")}
+    data = [
         _opaque(
             f"srdp-ducklake-s3-{role}",
             {
@@ -282,6 +283,7 @@ def s3_secrets(platform: TofuState) -> list[SavedSecret]:
         )
         for role in ("writer", "reader")
     ]
+    return [*data, _opaque("srdp-backup-s3-writer", writer)]
 
 
 class _SecretData(BaseModel):
@@ -314,7 +316,7 @@ def create_secrets(ctx: Context) -> None:
     Generated values that exist stay.
     """
     create_namespace(ctx)
-    apply_secrets(ctx, s3_secrets(read_tofu(ctx, PLATFORM)))
+    apply_secrets(ctx, s3_secrets(read_tofu(ctx, PLATFORM), read_tofu(ctx, BACKUP)))
     _local_secrets(ctx, "kind", NAMESPACE)
     if not _secret_value(ctx, "srdp-postgres", "replication-password"):
         letters = string.ascii_letters + string.digits
@@ -337,13 +339,16 @@ def prepare_chart(ctx: Context) -> None:
     ref = rt_values.chart_ref(_srdp_toml(ctx))
     pull = ("helm", "pull", ref, "--version", state.version, "--untar", "--untardir", str(chart))
     ctx.shell.run(Call(argv=pull, show_output=True, hold_lock=True))
-    platform = read_tofu(ctx, PLATFORM)
+    platform, backup = read_tofu(ctx, PLATFORM), read_tofu(ctx, BACKUP)
     params = rt_values.ValuesParams(
         domain=domain(state.run_id),
         version=state.version,
         bucket=platform.output("ducklake_bucket"),
         s3_host=platform.output("s3_host"),
         s3_region=platform.output("s3_region"),
+        backup_bucket=backup.output("bucket"),
+        backup_s3_host=backup.output("s3_host"),
+        backup_s3_region=backup.output("s3_region"),
     )
     example = (chart / CHART_NAME / "values-prod.example.yaml").read_text(encoding="utf-8")
     write_private(ctx.state_dir / VALUES_FILE, rt_values.render_values(example, params))

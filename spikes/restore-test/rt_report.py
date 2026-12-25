@@ -186,6 +186,7 @@ def render(report: Report) -> str:
         *(f"- `{name}`" for name in report.secrets),
         "",
         "De S3-sleutels van DuckLake zijn nieuw en komen uit OpenTofu.",
+        "De sleutel waarmee de nachtelijke back-up schrijft, komt ook uit OpenTofu.",
     ]
     sections = [
         *_section("Versies en omgeving", _table(("Onderdeel", "Versie"), versions)),

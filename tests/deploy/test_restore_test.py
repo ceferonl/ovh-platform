@@ -34,6 +34,7 @@ from pydantic import SecretStr
 from tests.conftest import docker
 from tests.deploy.test_kafka_profile_spike import run_tofu
 
+from srdp.backup.job import Manifest
 from srdp.orchestration.check import OrchestrationCheckError
 
 if TYPE_CHECKING:
@@ -431,25 +432,6 @@ def test_lost_connection_is_unexpected(line: str) -> None:
 def test_truncated_dump_is_incomplete(tail: str, *, complete: bool) -> None:
     """A dump is complete only with the closing line of the cluster dump."""
     assert rt_dump.is_complete(tail) is complete
-
-
-def test_nightly_dump_is_not_picked() -> None:
-    """Only a dump written after the start of the job is picked."""
-    start = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
-    files = {
-        "pg_dumpall-2026-12-24-02-00.pgdump": start - timedelta(hours=10),
-        "pg_dumpall-2026-12-24-12-01.pgdump": start + timedelta(minutes=1),
-    }
-    assert rt_dump.pick_dump(files, start) == "pg_dumpall-2026-12-24-12-01.pgdump"
-    with pytest.raises(rt_dump.DumpError):
-        rt_dump.pick_dump({"pg_dumpall-2026-12-24-02-00.pgdump": start - timedelta(hours=10)}, start)
-
-
-def test_newest_dump_of_job_is_picked() -> None:
-    """With two dumps after the start of the job, the newest one is picked."""
-    start = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
-    files = {"b.pgdump": start + timedelta(minutes=1), "a.pgdump": start + timedelta(minutes=2)}
-    assert rt_dump.pick_dump(files, start) == "a.pgdump"
 
 
 def test_lake_path_has_one_trailing_slash() -> None:
@@ -960,6 +942,9 @@ PARAMS = {
     "bucket": "rt-bucket",
     "s3_host": "s3.gra.example.test",
     "s3_region": "gra",
+    "backup_bucket": "rt-backup",
+    "backup_s3_host": "s3.de.example.test",
+    "backup_s3_region": "de",
 }
 
 
@@ -982,6 +967,18 @@ def test_values_hold_no_placeholder() -> None:
     assert "--certificatesresolvers.le.acme.tlschallenge=true" in values["traefik"]["additionalArguments"]
     for unwanted in ("LOAD_BALANCER_IP", "john@doe.com", "acme.email"):
         assert unwanted not in text
+
+
+def test_values_turn_on_offsite_backup() -> None:
+    """The CronJob runs each quarter to the backup bucket, with keys that the chart knows."""
+    example = (CHART / "values-prod.example.yaml").read_text(encoding="utf-8")
+    values = yaml.safe_load(rt_values.render_values(example, rt_values.ValuesParams(**PARAMS)))
+    offsite = values["offsiteBackup"]
+    s3 = {"bucket": "rt-backup", "endpoint": "s3.de.example.test", "region": "de"}
+    assert offsite == {"enabled": True, "schedule": "*/15 * * * *", "s3": s3}
+    known = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))["offsiteBackup"]
+    assert offsite.keys() <= known.keys()
+    assert s3.keys() <= known["s3"].keys()
 
 
 def justfile_variable(name: str) -> list[str]:
@@ -1689,24 +1686,41 @@ def test_repeated_page_cursor_raises() -> None:
 
 
 class MemoryStore:
-    """Objects in a dict; `cut` shortens each written body by that many bytes."""
+    """Objects in a dict; `cut` shortens each written body by that many bytes.
+
+    Each write makes a version. Without `keeps_versions`, a write also changes the old versions.
+    """
 
     def __init__(self, objects: dict[str, bytes], cut: int = 0) -> None:
         """Keep the objects and the number of bytes to cut."""
         self.objects = dict(objects)
+        self.versions: dict[str, tuple[str, bytes]] = {}
+        self.keeps_versions = True
         self._cut = cut
 
     def sizes(self, prefix: str) -> dict[str, int]:
         """Return the size of each object under a prefix."""
         return {key: len(body) for key, body in self.objects.items() if key.startswith(prefix)}
 
-    def read(self, key: str) -> bytes:
-        """Return one object."""
-        return self.objects[key]
+    def read(self, key: str, version: str = "") -> bytes:
+        """Return one object, or one version of it."""
+        return self.versions[version][1] if version else self.objects[key]
 
-    def write(self, key: str, body: bytes) -> None:
-        """Store one object."""
+    def write(self, key: str, body: bytes) -> str:
+        """Store one object and return its version."""
         self.objects[key] = body[: len(body) - self._cut]
+        if not self.keeps_versions:
+            self.versions = {name: (old, body if old == key else kept) for name, (old, kept) in self.versions.items()}
+        version = f"v{len(self.versions) + 1}"
+        self.versions[version] = (key, body)
+        return version
+
+    def delete(self, key: str, version: str = "") -> None:
+        """Delete one object, or one version of it."""
+        if version:
+            del self.versions[version]
+        else:
+            del self.objects[key]
 
 
 ROUTE = rt_lake.Route(source_prefix="lake/", target_prefix="copy/")
@@ -1813,6 +1827,7 @@ class FakeS3:
     def __init__(self, objects: dict[str, bytes]) -> None:
         """Keep the objects."""
         self.objects = objects
+        self.requests: list[dict[str, object]] = []
 
     def get_paginator(self, operation_name: str) -> "FakeS3":
         """Return itself as the paginator of the listing."""
@@ -1830,11 +1845,18 @@ class FakeS3:
 
     def get_object(self, **request: str) -> dict[str, object]:
         """Return one object as a stream."""
+        self.requests.append(request)
         return {"Body": io.BytesIO(self.objects[request["Key"]])}
 
-    def put_object(self, **request: object) -> None:
+    def put_object(self, **request: object) -> dict[str, str]:
         """Store one object."""
         self.objects[request["Key"]] = request["Body"]
+        return {"VersionId": "v7"}
+
+    def delete_object(self, **request: str) -> dict[str, object]:
+        """Record the request."""
+        self.requests.append(request)
+        return {}
 
 
 def test_s3_store_reads_every_page() -> None:
@@ -1842,8 +1864,79 @@ def test_s3_store_reads_every_page() -> None:
     client = FakeS3({"lake/a": b"1", "lake/b": b"22", "x": b""})
     store = rt_lake.S3Store(client, "bucket")
     assert store.sizes("lake/") == {"lake/a": 1, "lake/b": 2}
-    store.write("lake/c", b"333")
+    assert store.write("lake/c", b"333") == "v7"
     assert store.read("lake/c") == b"333"
+
+
+def test_s3_store_names_the_version() -> None:
+    """A read and a delete send a version only when they get one."""
+    client = FakeS3({"a": b"1"})
+    store = rt_lake.S3Store(client, "bucket")
+    for call in (store.read, store.delete):
+        client.requests.clear()
+        call("a")
+        call("a", "v1")
+        assert client.requests == [
+            {"Bucket": "bucket", "Key": "a"},
+            {"Bucket": "bucket", "Key": "a", "VersionId": "v1"},
+        ]
+
+
+class VersionS3:
+    """The S3 calls of a versioned bucket that holds versions and delete markers, with one entry per page."""
+
+    def __init__(self, versions: list[tuple[str, str]], markers: list[tuple[str, str]]) -> None:
+        """Keep the key and the ID of each version and delete marker."""
+        self.entries = {"Versions": versions, "DeleteMarkers": markers}
+        self.kept: set[str] = set()
+        self.batches: list[int] = []
+
+    def get_paginator(self, operation_name: str) -> "VersionS3":
+        """Return itself as the paginator of the listing."""
+        assert operation_name == "list_object_versions"
+        return self
+
+    def paginate(self, **listing: str) -> list[dict[str, object]]:
+        """Return the pages, and an empty page."""
+        assert listing == {"Bucket": "lake"}
+        pages = [
+            {kind: [{"Key": key, "VersionId": version, "IsLatest": True}]}
+            for kind, entries in self.entries.items()
+            for key, version in entries
+        ]
+        return [*pages, {}]
+
+    def delete_objects(self, **request: object) -> dict[str, object]:
+        """Delete exactly the named versions, and refuse those in `kept`."""
+        objects = request["Delete"]["Objects"]
+        assert all(entry.keys() == {"Key", "VersionId"} for entry in objects)
+        self.batches.append(len(objects))
+        gone = {(entry["Key"], entry["VersionId"]) for entry in objects if entry["VersionId"] not in self.kept}
+        self.entries = {kind: [item for item in items if item not in gone] for kind, items in self.entries.items()}
+        return {"Errors": [{"Key": "a", "Code": "AccessDenied"}]} if self.kept else {}
+
+
+def version_client(monkeypatch: pytest.MonkeyPatch, client: VersionS3) -> object:
+    """Patch make_client to return the client, and return the settings to use."""
+    monkeypatch.setattr(rt_lake.padc_lake, "make_client", lambda _settings: client)
+    return rt_lake.padc_lake.LakeSettings("lake", "https://s3.example.org", "gra", "id", "secret")
+
+
+def test_empty_deletes_every_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Old versions and delete markers go too, over more pages and more than one delete request."""
+    versions = [("a", f"v{number}") for number in range(1200)]
+    client = VersionS3(versions, [("a", "m1"), ("b", "m2")])
+    assert rt_lake.empty_versions(version_client(monkeypatch, client)) == 1202
+    assert client.entries == {"Versions": [], "DeleteMarkers": []}
+    assert client.batches == [1000, 202]
+
+
+def test_kept_version_fails_the_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A version that S3 does not delete ends in an error with its key and the reason."""
+    client = VersionS3([("a", "v1"), ("b", "v2")], [])
+    client.kept = {"v1"}
+    with pytest.raises(RuntimeError, match=r"1 versions remain, first: \['a'\].*AccessDenied"):
+        rt_lake.empty_versions(version_client(monkeypatch, client))
 
 
 class BucketS3:
@@ -1923,6 +2016,8 @@ BUCKET_OUTPUTS = {
     "s3_region": "de",
     "access_key_id": "backup-id-1",
     "secret_access_key": "backup-secret-1",
+    "writer_access_key_id": "nightly-id-1",
+    "writer_secret_access_key": "nightly-secret-1",
 }
 NEW_PLATFORM_OUTPUTS = PLATFORM_OUTPUTS | {
     "ducklake_bucket": "rt-lake-2",
@@ -1965,18 +2060,41 @@ class LoggedStore(MemoryStore):
         self._name = name
         self._events = events
 
-    def write(self, key: str, body: bytes) -> None:
-        """Store one object."""
+    def write(self, key: str, body: bytes) -> str:
+        """Store one object and return its version."""
         self._events.append(f"put {self._name} {key}")
-        super().write(key, body)
+        return super().write(key, body)
+
+
+class NightlyStore:
+    """The backup bucket for the key of the nightly Job, which can only list and write, plus the `extra` rights."""
+
+    def __init__(self, store: LoggedStore, extra: set[str]) -> None:
+        """Keep the bucket and the extra rights."""
+        self._store = store
+        self._extra = extra
+        self.sizes = store.sizes
+        self.write = store.write
+
+    def _need(self, right: str) -> None:
+        """Refuse a call without its right."""
+        if right not in self._extra:
+            code = "AccessDenied"
+            raise KeyRefusedError(code)
+
+    def read(self, key: str, version: str = "") -> bytes:
+        """Return one object."""
+        self._need("read")
+        return self._store.read(key, version)
+
+    def delete(self, key: str, version: str = "") -> None:
+        """Delete one object, or one version of it."""
+        self._need("delete version" if version else "delete")
+        self._store.delete(key, version)
 
 
 class World:
     """A fake project, cluster, DNS zone and set of tofu states that keep one list of events."""
-
-    NEW_DUMP = "pg_dumpall-2026-12-24-10-00.pgdump"
-    OLD_DUMP = "pg_dumpall-2026-12-24-02-00.pgdump"
-    DUMP_IMAGE = "registry.example.test/postgresql@sha256:1"
 
     def __init__(self) -> None:
         """Start with the dev cluster and its network, and nothing of the test."""
@@ -2022,20 +2140,23 @@ class World:
         self.runs = ["run-1"]
         self.tables = {name: {"rows": 3, "checksum": "a"} for name in TABLES}
         self.sql_errors: dict[str, str] = {}
-        old = datetime(2026, 12, 24, 2, 0, tzinfo=UTC)
-        self.dumps = {self.OLD_DUMP: (old.timestamp(), DUMP_BODY)}
-        self.dump_body: bytes | None = DUMP_BODY
-        self.on_dump: Callable[[], object] = lambda: None
         self.on_stand: Callable[[], object] = lambda: None
-        self.job_started: datetime | None = None
-        self.job_result = "Complete"
         self.cron_suspended = False
         self.nightly = 0
         self.lost_answers: list[str] = []
         self.on_active: Callable[[], object] = lambda: None
-        self.pod = False
-        self.lost_bytes = 0
+        self._prepare_offsite()
         self._prepare_restore()
+
+    def _prepare_offsite(self) -> None:
+        """Set what the CronJob of the off-site backup reads and leaves; without `offsite` it is not installed."""
+        self.offsite = False
+        self.offsite_jobs: list[tuple[str, datetime, str]] = []
+        self.offsite_result = "Complete"
+        self.offsite_manifest = True
+        self.dump_body = DUMP_BODY
+        self.on_dump: Callable[[], object] = lambda: None
+        self.nightly_rights: set[str] = set()
 
     def _prepare_restore(self) -> None:
         """Set what only a restore and its check read."""
@@ -2085,8 +2206,12 @@ class World:
         self.new_platform = ("c2", NEW_PLATFORM_OUTPUTS)
 
     def load_dump(self, script: str) -> str:
-        """Load a dump, which needs the CronJob to be off, and return the last line when the script asks for it."""
+        """Load a dump and return the last line when the script asks for it.
+
+        The load needs the CronJob to be off and no Job of it to run.
+        """
         assert self.cron_suspended
+        assert not self.nightly
         self.databases = set(self.loaded_databases)
         return "restore-test-loaded\n" if self.load_reaches_end and "\\echo restore-test-loaded" in script else "\n"
 
@@ -2094,9 +2219,13 @@ class World:
         """Return the names of the schedules and sensors that are on."""
         return [item["name"] for item in self.instigators if item["status"] == "RUNNING"]
 
-    def open_store(self, settings: object) -> LoggedStore:
-        """Return the objects of a bucket."""
-        return self.stores[settings.bucket]
+    def open_store(self, settings: object) -> LoggedStore | NightlyStore:
+        """Return the objects of a bucket, with the rights of the key."""
+        store = self.stores[settings.bucket]
+        if settings.access_key_id == BUCKET_OUTPUTS["writer_access_key_id"]:
+            assert settings.secret_access_key == BUCKET_OUTPUTS["writer_secret_access_key"]
+            return NightlyStore(store, self.nightly_rights)
+        return store
 
     def probe(self, command: str, items: str = "[]") -> str:
         """Answer probe_dagster.py."""
@@ -2162,18 +2291,38 @@ class World:
         if not self.tables.get("hr.public.contract", {"rows": 0})["rows"]:
             self.tables["hr.public.contract"] = {"rows": 3, "checksum": "a"}
 
-    def run_dump_job(self) -> None:
-        """Start the Job, which needs the volume that the reader can hold, and no nightly Job beside it."""
-        if self.job_started:
-            msg = 'error: failed to create job: jobs.batch "restore-test-dump" already exists'
-            raise rt_shell.ShellError(msg)
-        assert not self.pod
-        assert self.cron_suspended
-        assert not self.nightly
-        self.job_started = self.now()
-        if self.dump_body is not None:
-            self.dumps[self.NEW_DUMP] = (self.now().timestamp() + 0.5, self.dump_body)
-        self.on_dump()
+    def run_offsite(self, created: datetime) -> None:
+        """Run the Job of the off-site CronJob; without data files it fails and writes no folder."""
+        name = f"srdp-offsite-backup-{len(self.offsite_jobs) + 1}"
+        source = self.stores[self.new_platform[1]["ducklake_bucket"]]
+        result = self.offsite_result if source.objects else "Failed"
+        self.offsite_jobs.append((name, created, result))
+        if result == "Complete":
+            self.write_folder(created, source)
+            self.on_dump()
+
+    def write_folder(self, started: datetime, source: LoggedStore) -> str:
+        """Write one backup folder with the key of the nightly Job, the manifest last, and return its prefix."""
+        stamp = f"{started:%Y%m%dT%H%M%SZ}"
+        folder, dump = f"{stamp}-{len(self.offsite_jobs):08x}/", f"pg_dumpall-{stamp}.pgdump"
+        digest = hashlib.sha256(self.dump_body).hexdigest()
+        lake = {key.removeprefix("restore-test/"): body for key, body in source.objects.items()}
+        manifest = Manifest(
+            started_at=started,
+            finished_at=started,
+            data_path=self.data_path,
+            dump_name=dump,
+            dump_sha256=digest,
+            lake_objects=len(lake),
+            lake_bytes=sum(map(len, lake.values())),
+        )
+        files = {f"dump/{dump}": self.dump_body, f"dump/{dump}.sha256": f"{digest}  {dump}\n".encode()}
+        files |= {f"lake/{key}": body for key, body in lake.items()}
+        if self.offsite_manifest:
+            files["manifest.json"] = manifest.model_dump_json().encode()
+        for key, body in files.items():
+            self.stores["rt-backup"].write(f"{folder}{key}", body)
+        return folder
 
     def fails(self, event: str) -> bool:
         """Record an event and tell whether it has to fail this time."""
@@ -2221,11 +2370,19 @@ class World:
             del self.clusters[cluster_id]
         self.region["instance"] = []
         self.service = False
+        self.offsite = False
+        self.offsite_jobs.clear()
 
     def sleep(self, seconds: float) -> None:
-        """Count the seconds; a deleted cluster and a load balancer without its Service leave meanwhile."""
+        """Count the seconds; a deleted cluster and a load balancer without its Service leave meanwhile.
+
+        The off-site CronJob runs at each quarter of an hour that passes.
+        """
         self.events.append(f"sleep {seconds:g}")
+        quarter, start = int(self.slept // 900), self.now() - timedelta(seconds=self.slept)
         self.slept += seconds
+        while self.offsite and (quarter := quarter + 1) * 900 <= self.slept:
+            self.run_offsite(start + timedelta(seconds=quarter * 900))
         self.clusters = {key: value for key, value in self.clusters.items() if value["status"] != "DELETING"}
         if not self.service and self.lb_leaves:
             self.region["loadbalancer"] = []
@@ -2239,16 +2396,24 @@ class World:
             raise rt_ovh.OvhError(msg, 400)
         return self
 
-    def empty(self, settings: object, prefix: str) -> int:
-        """Empty a bucket, or only a prefix of it."""
-        self.events.append(f"empty {settings.bucket} {prefix}".strip())
-        if not prefix:
-            self.emptied.append(settings.bucket)
+    def empty(self, settings: object) -> int:
+        """Empty a bucket without versions."""
+        self.events.append(f"empty {settings.bucket}")
+        self.emptied.append(settings.bucket)
+        objects = self.stores[settings.bucket].objects
+        count = len(objects)
+        objects.clear()
+        return count
+
+    def empty_versions(self, settings: object) -> int:
+        """Empty a bucket with versions."""
+        self.events.append(f"empty versions of {settings.bucket}")
+        self.emptied.append(settings.bucket)
         store = self.stores[settings.bucket]
-        gone = list(store.sizes(prefix))
-        for key in gone:
-            del store.objects[key]
-        return len(gone)
+        count = len(store.versions)
+        store.objects.clear()
+        store.versions.clear()
+        return count
 
     def status(self, url: str) -> int:
         """Answer an anonymous GET."""
@@ -2412,8 +2577,8 @@ class FakeShell(rt_shell.Shell):
             return json.dumps({"status": {"loadBalancer": {"ingress": [{"ip": LB_IP}]}}}) if world.service else ""
         if (answer := self._installed(call, text)) is not None:
             return answer
-        if any(part in text for part in (" job ", " jobs ", "cronjob", "pod", "apply -n srdp -f -")):
-            return self._dump_objects(text)
+        if " jobs " in text or " cronjob " in text:
+            return self._cronjobs(text)
         if "get secret" in text:
             return self._secret(call.argv)
         if "get deployment" in text:
@@ -2451,50 +2616,53 @@ class FakeShell(rt_shell.Shell):
         data = secrets.get(name) if secrets or self._world.lost else {"pat": base64.b64encode(b"admin-pat-1").decode()}
         return json.dumps({"metadata": {"name": name}, "type": "Opaque", "data": data}) if data else ""
 
-    def _dump_objects(self, text: str) -> str:
-        """Answer a command on the CronJob, the Job or the reader of the dump."""
+    def _cronjobs(self, text: str) -> str:
+        """Answer a command on the CronJob of the subchart, on the off-site one or on the Jobs."""
         world = self._world
-        if "create job" in text:
-            assert "--from=cronjob/db-postgresql-primary-pgdumpall" in text
-            world.run_dump_job()
-        elif "delete job" in text:
-            world.job_started = None
-        elif "delete pod" in text or "apply" in text:
-            world.pod = "apply" in text
-        elif "patch cronjob" in text:
-            world.cron_suspended = json.loads(text.rsplit(" -p ", 1)[1])["spec"]["suspend"]
-        elif "get cronjob" in text:
-            return str(world.cron_suspended).lower() if "suspend" in text else world.DUMP_IMAGE
-        elif "get jobs" in text:
+        if "srdp-offsite-backup" in text and not world.offsite:
+            msg = 'Error from server (NotFound): cronjobs.batch "srdp-offsite-backup" not found'
+            raise rt_shell.ShellError(msg)
+        if "get jobs" in text:
             return self._jobs()
-        elif "get job" in text:
-            ended = world.job_result and world.now() > world.job_started
-            conditions = [{"type": world.job_result, "status": "True"}] if ended else []
-            created = world.job_started.strftime("%Y-%m-%dT%H:%M:%SZ")
-            metadata = {"name": "restore-test-dump", "creationTimestamp": created}
-            return json.dumps({"metadata": metadata, "status": {"conditions": conditions}})
-        return ""
+        if "patch cronjob" in text:
+            world.cron_suspended = json.loads(text.rsplit(" -p ", 1)[1])["spec"]["suspend"]
+            return ""
+        assert "get cronjob" in text
+        return str(world.cron_suspended).lower()
 
     def _jobs(self) -> str:
-        """Return a finished nightly Job, a running one while `nightly` is not 0, and a running Job of another owner."""
+        """Return the Jobs of the off-site CronJob, and Jobs of others.
+
+        These are a finished nightly Job, a running one while `nightly` is not 0, and a running and a new failed Job.
+        """
         world = self._world
         done = {"conditions": [{"type": "Complete", "status": "True"}]}
-        jobs = [("db-postgresql-primary-pgdumpall", "nightly-1", done), ("other", "other-1", {"active": 1})]
+        failed = {"conditions": [{"type": "Failed", "status": "True"}]}
+        created = "2026-12-24T02:00:00Z"
+        now = f"{world.now():%Y-%m-%dT%H:%M:%SZ}"
+        jobs = [
+            ("db-postgresql-primary-pgdumpall", "nightly-1", created, done),
+            ("other", "other-1", created, {"active": 1}),
+            ("other", "other-2", now, failed),
+        ]
         if world.nightly:
             world.nightly -= 1
             # A new Job has no status yet.
-            jobs.append(("db-postgresql-primary-pgdumpall", "nightly-2", {}))
-        created = "2026-12-24T02:00:00Z"
+            jobs.append(("db-postgresql-primary-pgdumpall", "nightly-2", created, {}))
+        for name, moment, result in world.offsite_jobs:
+            ended = result and world.now() > moment
+            status = {"conditions": [{"type": result, "status": "True"}]} if ended else {}
+            jobs.append(("srdp-offsite-backup", name, f"{moment:%Y-%m-%dT%H:%M:%SZ}", status))
         items = [
             {
                 "metadata": {
                     "name": name,
-                    "creationTimestamp": created,
+                    "creationTimestamp": moment,
                     "ownerReferences": [{"kind": "CronJob", "name": owner}],
                 },
                 "status": status,
             }
-            for owner, name, status in jobs
+            for owner, name, moment, status in jobs
         ]
         return json.dumps({"items": [*items, {"metadata": {"name": "free", "creationTimestamp": created}}]})
 
@@ -2521,19 +2689,8 @@ class FakeShell(rt_shell.Shell):
             return world.query(rest[0], call.stdin.decode(errors="replace"), variables)
         if command[:2] == ("python", "-c"):
             return {"dagster": "1.13.20", "duckdb": "2.0.0", "dlt": "1.33.0"}[command[-1]] + "\n"
-        return self._read_dump(command, call.stdout_path)
-
-    def _read_dump(self, command: tuple[str, ...], target: Path | None) -> str:
-        """Answer a program in the reader of the dump."""
-        world = self._world
-        assert world.pod
-        if command[0] == "find":
-            return "".join(f"{written:.10f} {name}\n" for name, (written, _) in world.dumps.items())
-        body = world.dumps[Path(command[-1]).name][1]
-        if command[0] == "sha256sum":
-            return f"{hashlib.sha256(body).hexdigest()}  {command[-1]}\n"
-        target.write_bytes(body[: len(body) - world.lost_bytes])
-        return ""
+        msg = f"unexpected program in a pod: {command}"
+        raise AssertionError(msg)
 
     def _recipe(self, argv: tuple[str, ...]) -> None:
         """Run a recipe of the Justfile."""
@@ -2557,8 +2714,13 @@ class FakeShell(rt_shell.Shell):
             chart = Path(call.argv[call.argv.index("--untardir") + 1]) / "srdp-chart"
             chart.mkdir(parents=True)
             shutil.copy(CHART / "values-prod.example.yaml", chart)
-        if text.startswith("helm upgrade") and not self._world.service:
-            self._world.add_service()
+        if text.startswith("helm upgrade"):
+            values = yaml.safe_load(Path(call.argv[call.argv.index("-f") + 1]).read_text())
+            offsite = values["offsiteBackup"]
+            assert offsite["s3"]["bucket"] == "rt-backup"
+            self._world.offsite = offsite["enabled"] and "offsiteBackup.enabled=false" not in call.argv
+            if not self._world.service:
+                self._world.add_service()
         if text.startswith("helm upgrade") and "values-platform.yaml" in text and self._world.lost:
             self._world.seed_source()
         if text.startswith("helm list"):
@@ -2597,6 +2759,7 @@ def ctx(tmp_path: Path, world: World) -> "rt_cluster.Context":
             connect=world.connect,
             status=world.status,
             empty=world.empty,
+            empty_versions=world.empty_versions,
             open_store=world.open_store,
             sleep=world.sleep,
             now=world.now,
@@ -2650,7 +2813,8 @@ def test_up_keeps_secrets_out_of_argv(ctx: "rt_cluster.Context", world: World) -
     """No secret and no project ID is an argument of a program."""
     rt_phases.up(ctx, "0.1.0-rc.8", "")
     text = "\n".join(shlex.join(call.argv) for call in world.calls)
-    hidden = (*VALUES_IN_FILES, "rt-secret-1", "writer-secret-1", "reader-secret-1", "backup-secret-1", "admin-pat-1")
+    keys = ("writer-secret-1", "reader-secret-1", "backup-secret-1", "nightly-id-1", "nightly-secret-1")
+    hidden = (*VALUES_IN_FILES, "rt-secret-1", *keys, "admin-pat-1")
     assert not [value for value in hidden if value in text]
     files = [path for path in ctx.settings.config_dir.rglob("*") if path.is_file()]
     written = [path for path in files if path.name not in SETTINGS_FILES and path.suffix != ".tfstate"]
@@ -3176,7 +3340,34 @@ def test_destroy_empties_module_bucket(built: "rt_cluster.Context", world: World
     """A bucket in a module is emptied before `tofu destroy`."""
     rt_cluster.destroy_root(built, rt_cluster.BACKUP)
     assert world.emptied == ["rt-backup"]
-    assert world.index("empty rt-backup") < world.index("tofu bucket destroy")
+    assert world.index("empty versions of rt-backup") < world.index("tofu bucket destroy")
+
+
+@pytest.mark.parametrize(
+    ("root", "operations"),
+    [("PLATFORM", {"list_objects_v2"}), ("BACKUP", {"list_object_versions"})],
+)
+def test_lake_bucket_is_emptied_without_versions(
+    built: "rt_cluster.Context", monkeypatch: pytest.MonkeyPatch, root: str, operations: set[str]
+) -> None:
+    """Only the backup bucket is emptied by version, because the key of the data bucket has no right to versions."""
+    seen: set[str] = set()
+
+    class EmptyS3:
+        """An empty bucket that records the list operations."""
+
+        def get_paginator(self, operation_name: str) -> "EmptyS3":
+            seen.add(operation_name)
+            return self
+
+        def paginate(self, **_listing: str) -> list[dict[str, object]]:
+            return [{}]
+
+    monkeypatch.setattr(rt_lake.padc_lake, "make_client", lambda _settings: EmptyS3())
+    real = {"empty": rt_lake.empty_lake, "empty_versions": rt_lake.empty_versions}
+    ctx = built.model_copy(update={"effects": built.effects.model_copy(update=real)})
+    rt_cluster.destroy_root(ctx, getattr(rt_cluster, root))
+    assert seen == operations
 
 
 def test_access_uses_admin_only(ctx: "rt_cluster.Context", world: World) -> None:
@@ -3412,7 +3603,7 @@ def test_refused_delete_times_out(built: "rt_cluster.Context", world: World) -> 
 def test_full_bucket_keeps_its_keys(built: "rt_cluster.Context", world: World) -> None:
     """When the data bucket cannot be emptied, only the cluster is destroyed and the error says so."""
 
-    def refuse(_settings: object, _prefix: str) -> int:
+    def refuse(_settings: object) -> int:
         msg = "1 object is left"
         raise RuntimeError(msg)
 
@@ -3502,27 +3693,6 @@ def test_psql_reads_password_in_pod(built: "rt_cluster.Context", world: World) -
 
 
 # Backup and loss
-
-
-def test_stdout_file_keeps_every_byte(tmp_path: Path) -> None:
-    """Stdout that is not text reaches a private file unchanged, and stays out of the log."""
-    target = tmp_path / "out"
-    target.write_bytes(b"old and longer than the new content")
-    target.chmod(0o644)
-    script = f"import sys; sys.stdout.buffer.write({NOT_TEXT!r}); sys.stderr.write('note')"
-    call = rt_shell.Call(argv=(sys.executable, "-c", script), stdout_path=target)
-    assert rt_shell.Shell(tmp_path / "x.log").run_split(call) == ("", "note")
-    assert target.read_bytes() == NOT_TEXT
-    assert target.stat().st_mode & 0o777 == 0o600
-    assert f"stdout {len(NOT_TEXT)} bytes" in (tmp_path / "x.log").read_text()
-
-
-def test_empty_lake_keeps_other_prefixes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With a prefix, only the objects under it go."""
-    client, _, settings = lake_client(monkeypatch)
-    client.buckets["lake"] = ["lake/a", "lake/b", "dump/c", "lakes"]
-    assert rt_lake.empty_lake(settings, "lake/") == 2
-    assert client.buckets["lake"] == ["dump/c", "lakes"]
 
 
 def test_saved_secrets_survive_the_file() -> None:
@@ -3765,7 +3935,15 @@ def in_order(world: World, *texts: str) -> bool:
     return positions == sorted(positions) and len(set(positions)) == len(positions)
 
 
-SAVED_DUMP = f"dump/{World.NEW_DUMP}"
+def saved_dump(ctx: "rt_cluster.Context") -> str:
+    """Return the key of the dump of the backup."""
+    state = ctx.store.load()
+    return f"{state.backup_folder}dump/{state.dump_name}"
+
+
+def saved_file(ctx: "rt_cluster.Context", name: str) -> str:
+    """Return the key of a data file in the backup."""
+    return f"{ctx.store.load().backup_folder}lake/{name}"
 
 
 def test_film_starts_the_recorder(
@@ -3814,43 +3992,173 @@ def test_backup_order(ready: "rt_cluster.Context", world: World) -> None:
     """A backup runs its steps in the order of the plan."""
     rt_backup.backup(ready)
     order = [
+        "put rt-backup probe/original",
         "python - stop",
         "sleep 30",
         "python - active",
         "probe_stand",
-        "create job restore-test-dump",
-        f"put rt-backup {SAVED_DUMP}",
-        "put rt-backup lake/",
+        "get jobs",
         "get secret srdp-zitadel",
         "python - start",
     ]
     assert in_order(world, *order)
     state = ready.store.load()
-    assert (state.phase, state.lake_bucket, state.dump_name) == ("backed_up", "rt-lake", World.NEW_DUMP)
+    assert (state.phase, state.lake_bucket, state.lake_objects, state.lake_bytes) == ("backed_up", "rt-lake", 2, 5)
+    stored = world.stores["rt-backup"].objects
+    manifest = Manifest.model_validate_json(stored[f"{state.backup_folder}manifest.json"])
+    assert state.dump_name == manifest.dump_name
+    assert stored[saved_dump(ready)] == DUMP_BODY
     stamps = state.stamps
+    assert stamps["backup_dump"] == manifest.started_at
     assert stamps["backup_started"] <= stamps["backup_dump"] < stamps["backup_ended"]
 
 
-def test_backup_holds_dump_and_lake(ready: "rt_cluster.Context", world: World) -> None:
-    """The bucket gets the exact bytes of the dump, its checksum and every object of the lake."""
+def test_backup_waits_for_scheduled_job(ready: "rt_cluster.Context", world: World) -> None:
+    """The backup makes no Job and waits for the one of the CronJob, also when an older one failed."""
+    failed = ("srdp-offsite-backup-old", world.now(), "Failed")
+    world.offsite_jobs = [failed]
     rt_backup.backup(ready)
-    body = world.dumps[World.NEW_DUMP][1]
-    assert NOT_TEXT in body
-    assert world.stores["rt-backup"].objects == {
-        SAVED_DUMP: body,
-        f"{SAVED_DUMP}.sha256": f"{hashlib.sha256(body).hexdigest()}  {World.NEW_DUMP}\n".encode(),
-        "lake/bronze/a.parquet": b"a1",
-        "lake/gold/b.parquet": b"b22",
-    }
-    assert not (ready.state_dir / rt_backup.DUMP_FILE).exists()
+    assert world.count("create job") == world.count("cronjob") == 0
+    (_, created, _) = world.offsite_jobs[-1]
+    t1 = rt_stand.Stand.model_validate_json((ready.state_dir / "stand-t1.json").read_text()).taken_at
+    assert len(world.offsite_jobs) == 2
+    assert t1 < created <= ready.store.load().stamps["backup_dump"]
 
 
-def test_backup_streams_dump_to_private_file(ready: "rt_cluster.Context", world: World) -> None:
-    """The dump goes to a file in the state directory and not through the text of the shell."""
+def test_backup_before_t1_is_not_used(ready: "rt_cluster.Context", world: World) -> None:
+    """The folder of an earlier Job does not count, and the newest one of after T1 does."""
+    old = world.write_folder(world.now(), world.stores["rt-lake"])
     rt_backup.backup(ready)
-    (call,) = [call for call in world.calls if call.stdout_path]
-    assert call.stdout_path == ready.state_dir / rt_backup.DUMP_FILE
-    assert call.argv[-2:] == ("cat", f"/backup/{World.NEW_DUMP}")
+    folder = ready.store.load().backup_folder
+    assert folder != old
+    assert folder.endswith("/")
+
+
+def test_only_old_backup_stops(ready: "rt_cluster.Context", world: World) -> None:
+    """A Job that ends well without a folder of after T1 stops the backup, also when an older folder is there."""
+    world.write_folder(world.now(), world.stores["rt-lake"])
+    world.write_folder = lambda *_args: ""
+    with pytest.raises(rt_cluster.StepError, match="no complete backup"):
+        rt_backup.backup(ready)
+    assert ready.store.load().backup_folder == ""
+
+
+def test_folder_without_manifest_is_not_used(ready: "rt_cluster.Context", world: World) -> None:
+    """A folder with a dump and data files but without a manifest is no backup."""
+    world.offsite_manifest = False
+    with pytest.raises(rt_cluster.StepError, match="no complete backup"):
+        rt_backup.backup(ready)
+    assert [key for key in world.stores["rt-backup"].objects if "/lake/" in key]
+    assert ready.store.load().phase == "backup_started"
+
+
+def test_failed_offsite_job_stops_backup(ready: "rt_cluster.Context", world: World) -> None:
+    """A Job of after T1 that fails stops the wait at once and is named."""
+    world.offsite_result = "Failed"
+    with pytest.raises(rt_cluster.StepError, match="srdp-offsite-backup-1 failed"):
+        rt_backup.backup(ready)
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_endless_offsite_job_times_out(ready: "rt_cluster.Context", world: World, *, installed: bool) -> None:
+    """A Job that does not end, or no Job at all, stops the backup after the timeout."""
+    world.offsite, world.offsite_result = installed, ""
+    with pytest.raises(rt_cluster.StepError, match=r"srdp-offsite-backup .*1800 s"):
+        rt_backup.backup(ready)
+
+
+@pytest.mark.parametrize("damage", ["dump", "checksum", "both", "lake", "size"])
+def test_damaged_folder_stops_backup(ready: "rt_cluster.Context", world: World, damage: str) -> None:
+    """A dump or data files that differ from the manifest stop the backup."""
+    objects = world.stores["rt-backup"].objects
+
+    def change() -> None:
+        dump = next(key for key in objects if key.endswith(".pgdump"))
+        data = next(key for key in objects if key.endswith("gold/b.parquet"))
+        if damage == "dump":
+            objects[dump] += b"x"
+        elif damage == "checksum":
+            objects[f"{dump}.sha256"] = b"0  other\n"
+        elif damage == "both":
+            objects[dump] += b"x"
+            name = dump.rsplit("/", 1)[1]
+            objects[f"{dump}.sha256"] = f"{hashlib.sha256(objects[dump]).hexdigest()}  {name}\n".encode()
+        elif damage == "lake":
+            del objects[data]
+        else:
+            objects[data] += b"x"
+
+    world.on_dump = change
+    with pytest.raises((rt_cluster.StepError, rt_dump.DumpError), match=r"checksum|copy of the lake"):
+        rt_backup.backup(ready)
+    state = ready.store.load()
+    assert (state.phase, state.backup_folder) == ("backup_started", "")
+
+
+def test_cut_dump_fails(ready: "rt_cluster.Context", world: World) -> None:
+    """A dump without its closing line stops the backup."""
+    world.dump_body = b"-- half a dump\n"
+    with pytest.raises(rt_dump.DumpError, match="closing line"):
+        rt_backup.backup(ready)
+
+
+def test_retry_replaces_the_folder(ready: "rt_cluster.Context", world: World) -> None:
+    """An attempt after a failure takes a new T1 and a new folder, and not the folder of the first attempt."""
+    del world.secrets["login-client"]
+    with pytest.raises(rt_secrets.SecretsError):
+        rt_backup.backup(ready)
+    first = ready.store.load()
+    assert (first.phase, first.backup_folder != "") == ("backup_started", True)
+    world.secrets["login-client"] = {"pat": base64.b64encode(b"pat-value").decode()}
+    rt_backup.backup(ready)
+    second = ready.store.load()
+    assert (second.phase, second.backup_folder > first.backup_folder) == ("backed_up", True)
+    assert second.stamps["backup_dump"] > first.stamps["backup_dump"]
+
+
+def test_nightly_key_is_proven(ready: "rt_cluster.Context", world: World, caplog: pytest.LogCaptureFixture) -> None:
+    """The backup tries the key of the nightly Job, logs the outcome, and leaves the first version in place."""
+    with caplog.at_level("INFO"):
+        rt_backup.backup(ready)
+    kept = [body for key, body in world.stores["rt-backup"].versions.values() if key == "probe/original"]
+    assert len(set(kept)) == 2
+    assert "cannot read or delete" in caplog.text
+    assert "nightly-id-1" not in caplog.text
+
+
+@pytest.mark.parametrize("fault", ["delete", "delete version", "read", "overwrite"])
+def test_nightly_key_cannot_delete_or_replace(ready: "rt_cluster.Context", world: World, fault: str) -> None:
+    """A key with one right too many, or a bucket that changes an old version, stops before the schedules stop."""
+    if fault == "overwrite":
+        world.stores["rt-backup"].keeps_versions = False
+    else:
+        world.nightly_rights = {fault}
+    with pytest.raises(rt_cluster.StepError, match="old version" if fault == "overwrite" else "nightly backup can"):
+        rt_backup.backup(ready)
+    assert world.count("python - stop") == 0
+
+
+def test_other_refusal_is_no_proof(ready: "rt_cluster.Context", world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A key that does not work at all proves nothing about its rights, and its ID stays out of the error."""
+
+    def unknown(_store: NightlyStore, _right: str) -> None:
+        error = KeyRefusedError("InvalidAccessKeyId")
+        error.args = ("The key nightly-id-1 does not exist",)
+        raise error
+
+    monkeypatch.setattr(NightlyStore, "_need", unknown)
+    with pytest.raises(rt_cluster.StepError, match="InvalidAccessKeyId") as error:
+        rt_backup.backup(ready)
+    assert "nightly-id-1" not in str(error.value)
+    assert error.value.__cause__ is None
+    assert world.count("python - stop") == 0
+
+
+def test_bucket_without_versions_stops(ready: "rt_cluster.Context", world: World) -> None:
+    """A bucket that gives no version for a new object stops the backup."""
+    world.stores["rt-backup"].write = lambda _key, _body: ""
+    with pytest.raises(rt_cluster.StepError, match="keeps no versions"):
+        rt_backup.backup(ready)
 
 
 def test_backup_writes_private_files(ready: "rt_cluster.Context", world: World) -> None:
@@ -3928,15 +4236,13 @@ def test_backup_retry_keeps_schedules(ready: "rt_cluster.Context", world: World)
 def test_failed_backup_starts_schedules(ready: "rt_cluster.Context", world: World) -> None:
     """A failure in between starts the schedules again, and a second attempt finishes."""
     before = world.running()
-    world.job_result = "Failed"
-    with pytest.raises(rt_cluster.StepError, match="restore-test-dump failed"):
+    world.offsite_result = "Failed"
+    with pytest.raises(rt_cluster.StepError, match="failed"):
         rt_backup.backup(ready)
     assert world.running() == before
     assert ready.store.load().phase == "backup_started"
-    world.job_result = "Complete"
-    world.stores["rt-backup"].objects["lake/stale.parquet"] = b"old"
+    world.offsite_result = "Complete"
     rt_backup.backup(ready)
-    assert "lake/stale.parquet" not in world.stores["rt-backup"].objects
     assert ready.store.load().phase == "backed_up"
     assert world.running() == before
 
@@ -3962,123 +4268,9 @@ def test_secrets_never_reach_bucket(backed_up: "rt_cluster.Context", world: Worl
     assert not [key for key, body in objects.items() if key.startswith("secrets") or any(v in body for v in values)]
 
 
-def test_dump_checksum_mismatch_fails(ready: "rt_cluster.Context", world: World) -> None:
-    """A dump that changes on its way stops the backup before any upload, and leaves no file."""
-    world.lost_bytes = 1
-    with pytest.raises(rt_dump.DumpError, match="checksum"):
-        rt_backup.backup(ready)
-    assert world.stores["rt-backup"].objects == {}
-    assert not (ready.state_dir / rt_backup.DUMP_FILE).exists()
-    assert not world.pod
-
-
-def test_cut_dump_fails(ready: "rt_cluster.Context", world: World) -> None:
-    """A dump without its closing line stops the backup before any upload."""
-    world.dump_body = b"-- half a dump\n"
-    with pytest.raises(rt_dump.DumpError, match="closing line"):
-        rt_backup.backup(ready)
-    assert world.stores["rt-backup"].objects == {}
-
-
-def test_old_dump_is_not_uploaded(ready: "rt_cluster.Context", world: World) -> None:
-    """A Job that writes nothing stops the backup, also when the nightly dump is there."""
-    world.dump_body = None
-    with pytest.raises(rt_dump.DumpError, match="no dump"):
-        rt_backup.backup(ready)
-    assert world.stores["rt-backup"].objects == {}
-
-
-def test_damaged_upload_fails(ready: "rt_cluster.Context", world: World) -> None:
-    """An object that reads back differently stops the backup before the copy of the lake."""
-    store = world.stores["rt-backup"]
-    store.write = lambda key, body: store.objects.update({key: body[:-1] + b"?"})
-    with pytest.raises(rt_dump.DumpError, match="reads back"):
-        rt_backup.backup(ready)
-    assert not [key for key in store.objects if key.startswith("lake/")]
-    assert ready.store.load().phase == "backup_started"
-
-
-def test_dump_job_starts_clean(ready: "rt_cluster.Context", world: World) -> None:
-    """The reader and the Job of an earlier attempt go first, because the reader holds the volume."""
-    rt_backup.backup(ready)
-    assert in_order(world, "delete pod", "delete job restore-test-dump", "create job restore-test-dump")
-    assert in_order(world, "get job restore-test-dump", "apply -n srdp -f -", "wait --for=condition=Ready")
-    assert not world.pod
-
-
-def test_dump_reader_has_few_rights(ready: "rt_cluster.Context", world: World) -> None:
-    """The reader runs the image of the CronJob as its user and mounts the volume read-only."""
-    rt_backup.backup(ready)
-    (call,) = [call for call in world.calls if "apply -n srdp -f -" in " ".join(call.argv)]
-    spec = json.loads(call.stdin)["spec"]
-    (container,) = spec["containers"]
-    assert container["image"] == World.DUMP_IMAGE
-    assert (spec["securityContext"]["runAsUser"], spec["securityContext"]["fsGroup"]) == (1001, 1001)
-    assert container["volumeMounts"] == [{"name": "dumps", "mountPath": "/backup", "readOnly": True}]
-    claim = spec["volumes"][0]["persistentVolumeClaim"]["claimName"]
-    assert claim == "db-postgresql-primary-pgdumpall"
-    assert spec["activeDeadlineSeconds"] > 0
-
-
-def test_backup_waits_for_nightly_job(ready: "rt_cluster.Context", world: World) -> None:
-    """The own Job starts only when no Job of the CronJob runs, because both can write to one file."""
-    world.nightly = 2
-    rt_backup.backup(ready)
-    assert world.count("get jobs") == 3
-    assert in_order(world, "patch cronjob", "get jobs", "create job restore-test-dump")
-    assert not world.cron_suspended
-    assert ready.store.load().cron_suspended is None
-
-
-def test_endless_nightly_job_stops_backup(ready: "rt_cluster.Context", world: World) -> None:
-    """A Job of the CronJob that does not end stops the backup before the own Job."""
-    world.nightly = 10_000
-    with pytest.raises(rt_cluster.StepError, match="nightly-2"):
-        rt_backup.backup(ready)
-    assert world.count("create job") == 0
-    assert not world.cron_suspended
-
-
-@pytest.mark.parametrize("before", [False, True])
-@pytest.mark.parametrize("result", ["Complete", "Failed"])
-def test_cronjob_gets_old_value_back(ready: "rt_cluster.Context", world: World, result: str, *, before: bool) -> None:
-    """After success and after a failure, the CronJob is suspended only when it was before."""
-    world.cron_suspended = before
-    world.job_result = result
-    if result == "Failed":
-        with pytest.raises(rt_cluster.StepError):
-            rt_backup.backup(ready)
-    else:
-        rt_backup.backup(ready)
-    assert world.count("patch cronjob") == 2
-    assert world.cron_suspended == before
-
-
-def test_retry_after_kill_resumes_cronjob(ready: "rt_cluster.Context", world: World) -> None:
-    """A CronJob that a killed attempt left suspended runs again after the next one."""
-    world.cron_suspended = True
-    set_state(ready, phase="backup_started", cron_suspended=False)
-    rt_backup.backup(ready)
-    assert not world.cron_suspended
-
-
-def test_job_survives_lost_answer(ready: "rt_cluster.Context", world: World) -> None:
-    """When the answer on the creation of the Job is lost, the Job that exists is the own one."""
-    world.lost_answers = ["create job restore-test-dump"]
-    rt_backup.backup(ready)
-    assert world.count("create job") == 2
-    assert ready.store.load().phase == "backed_up"
-
-
-def test_stuck_dump_job_times_out(ready: "rt_cluster.Context", world: World) -> None:
-    world.job_result = ""
-    with pytest.raises(rt_cluster.StepError, match="restore-test-dump"):
-        rt_backup.backup(ready)
-
-
 @pytest.mark.parametrize("moment", ["on_stand", "on_dump"])
 def test_run_during_backup_fails(ready: "rt_cluster.Context", world: World, moment: str) -> None:
-    """A run that starts during T1 or later can make the dump differ from T1, so the backup does not count."""
+    """A run that starts during T1 or during the Job can make the dump differ from T1, so the backup does not count."""
     setattr(world, moment, lambda: world.runs.append("run-late"))
     with pytest.raises(rt_cluster.StepError, match="run-late"):
         rt_backup.backup(ready)
@@ -4094,13 +4286,6 @@ def test_run_after_quiet_fails(ready: "rt_cluster.Context", world: World) -> Non
 
     world.on_active = start_late
     with pytest.raises(rt_cluster.StepError, match="run-late"):
-        rt_backup.backup(ready)
-
-
-def test_object_outside_prefix_fails(ready: "rt_cluster.Context", world: World) -> None:
-    """An object that the copy would miss stops the backup."""
-    world.stores["rt-lake"].objects["elsewhere/c.parquet"] = b"c"
-    with pytest.raises(rt_cluster.StepError, match=re.escape("elsewhere/c.parquet")):
         rt_backup.backup(ready)
 
 
@@ -4318,11 +4503,11 @@ def test_lose_needs_the_backup(backed_up: "rt_cluster.Context", world: World, da
     """Without a usable backup, the loss changes and destroys nothing."""
     objects = world.stores["rt-backup"].objects
     if damage == "dump":
-        objects[SAVED_DUMP] += b"x"
+        objects[saved_dump(backed_up)] += b"x"
     elif damage == "lake":
-        del objects["lake/gold/b.parquet"]
+        del objects[saved_file(backed_up, "gold/b.parquet")]
     elif damage == "size":
-        objects["lake/gold/b.parquet"] += b"x"
+        objects[saved_file(backed_up, "gold/b.parquet")] += b"x"
     else:
         (backed_up.state_dir / damage).unlink()
     with pytest.raises((rt_cluster.StepError, rt_dump.DumpError)):
@@ -4464,6 +4649,32 @@ def test_restore_uses_new_s3_keys(lost: "rt_cluster.Context", world: World) -> N
     assert world.count("secret srdp-ducklake-s3-writer") == 1
 
 
+def test_nightly_key_comes_from_tofu(ctx: "rt_cluster.Context", world: World) -> None:
+    """`up` and a restore put the key of the backup bucket in the Secret of the CronJob, and no backup saves it."""
+    rt_phases.up(ctx, "0.1.0-rc.8", "network")
+    expected = {"key-id": b"nightly-id-1", "secret": b"nightly-secret-1"}
+    applied = [
+        item
+        for call in world.calls
+        if "apply --server-side" in " ".join(call.argv) and call.stdin
+        for item in yaml.safe_load_all(call.stdin)
+        if item["metadata"]["name"] == "srdp-backup-s3-writer"
+    ]
+    assert [{key: base64.b64decode(value) for key, value in item["data"].items()} for item in applied] == [expected]
+    assert "srdp-backup-s3-writer" in rt_secrets.S3_SECRETS
+
+
+def test_restore_gives_back_the_nightly_key(lost: "rt_cluster.Context", world: World) -> None:
+    """The Secret of the CronJob is there before the layer `full` needs it."""
+    rt_restore.restore(lost, "full")
+    data = world.secrets["srdp-backup-s3-writer"]
+    assert {key: base64.b64decode(value) for key, value in data.items()} == {
+        "key-id": b"nightly-id-1",
+        "secret": b"nightly-secret-1",
+    }
+    assert in_order(world, "secret srdp-backup-s3-writer", "values-platform.yaml")
+
+
 def test_restore_gives_back_saved_secrets(lost: "rt_cluster.Context", world: World) -> None:
     """Every saved Secret is in the cluster with its old value before helm runs."""
     saved = {item["name"]: item["data"] for item in json.loads((lost.state_dir / "secrets.json").read_text())}
@@ -4490,14 +4701,78 @@ def test_restored_lake_equals_backup(lost: "rt_cluster.Context", world: World) -
     assert world.stores["rt-lake"].objects == {}
 
 
+def test_restore_reads_the_backup_folder(lost: "rt_cluster.Context", world: World) -> None:
+    """The dump and the data files come from the saved folder, also when a newer backup is there."""
+    world.dump_body = DUMP_BODY.replace(b"--\n", b"-- newer\n", 1)
+    newer = LoggedStore("newer", [])
+    newer.objects = {"restore-test/gold/newer.parquet": b"newer"}
+    assert world.write_folder(world.now(), newer) > lost.store.load().backup_folder
+    rt_restore.restore(lost, "full")
+    assert "restore-test/gold/newer.parquet" not in world.stores["rt-lake-2"].objects
+    assert "restore-test/gold/b.parquet" in world.stores["rt-lake-2"].objects
+    loads = [call.stdin for call in world.calls if b"restore-test-loaded" in (call.stdin or b"")]
+    assert loads == [rt_dump.load_script(DUMP_BODY)]
+
+
+def test_load_needs_no_offsite_cronjob(lost: "rt_cluster.Context", world: World) -> None:
+    """The layer `database` has no off-site CronJob, so the load only suspends the one of the subchart."""
+    seen: list[bool] = []
+    load = world.load_dump
+    world.load_dump = lambda script: seen.append(world.offsite) or load(script)
+    rt_restore.restore(lost, "full")
+    assert seen == [False]
+    changed = [event for event in world.events if "cronjob" in event and "deployment," not in event]
+    assert len(changed) == 3
+    assert all("cronjob db-postgresql-primary-pgdumpall" in event for event in changed)
+
+
+def test_load_waits_for_nightly_job(lost: "rt_cluster.Context", world: World) -> None:
+    """The dump loads only when no Job of the CronJob runs, because a dump keeps the databases open."""
+    world.nightly = 2
+    rt_restore.restore(lost, "full")
+    assert world.count("get jobs") == 3
+    assert in_order(world, "patch cronjob", "get jobs")
+    assert world.databases == set(DATABASES)
+
+
+def test_endless_nightly_job_stops_load(lost: "rt_cluster.Context", world: World) -> None:
+    """A Job of the CronJob that does not end stops the restore before the load."""
+    world.nightly = 10_000
+    with pytest.raises(rt_cluster.StepError, match="nightly-2"):
+        rt_restore.restore(lost, "full")
+    assert world.databases == set()
+    assert not world.cron_suspended
+
+
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize("loads", [True, False])
+def test_cronjob_gets_old_value_back(lost: "rt_cluster.Context", world: World, *, loads: bool, before: bool) -> None:
+    """After success and after a failure, the CronJob is suspended only when it was before."""
+    world.cron_suspended = before
+    world.load_reaches_end = loads
+    with contextlib.nullcontext() if loads else pytest.raises(rt_dump.DumpError):
+        rt_restore.restore(lost, "full")
+    assert world.count("patch cronjob") == 2
+    assert world.cron_suspended == before
+    assert lost.store.load().cron_suspended is None
+
+
+def test_retry_after_kill_resumes_cronjob(lost: "rt_cluster.Context", world: World) -> None:
+    """A CronJob that a killed attempt left suspended runs again after the next one."""
+    world.cron_suspended = True
+    set_state(lost, cron_suspended=False)
+    rt_restore.restore(lost, "full")
+    assert not world.cron_suspended
+
+
 @pytest.mark.parametrize("damage", ["object", "dump", "used-bucket", "stand-t1.json", "secrets.json"])
 def test_unusable_backup_stops_restore(lost: "rt_cluster.Context", world: World, damage: str) -> None:
     """A backup that is not whole, or a new bucket that is not empty, stops the restore before helm."""
     objects = world.stores["rt-backup"].objects
     if damage == "object":
-        del objects["lake/gold/b.parquet"]
+        del objects[saved_file(lost, "gold/b.parquet")]
     elif damage == "dump":
-        objects[SAVED_DUMP] += b"x"
+        objects[saved_dump(lost)] += b"x"
     elif damage == "used-bucket":
         world.stores["rt-lake-2"].objects["restore-test/old.parquet"] = b"old"
     else:
@@ -4515,7 +4790,7 @@ def test_changed_copy_stops_restore(lost: "rt_cluster.Context", world: World) ->
 
     def open_store(settings: object) -> LoggedStore:
         if settings.bucket == "rt-lake-2":
-            world.stores["rt-backup"].objects["lake/late.parquet"] = b"late"
+            world.stores["rt-backup"].objects[saved_file(lost, "late.parquet")] = b"late"
         return real(settings)
 
     ctx = lost.model_copy(update={"effects": lost.effects.model_copy(update={"open_store": open_store})})

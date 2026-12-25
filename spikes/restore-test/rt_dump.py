@@ -2,8 +2,7 @@
 """Judge a PostgreSQL cluster dump and the output of its restore."""
 
 import re
-from collections.abc import Mapping, Sequence
-from datetime import datetime
+from collections.abc import Sequence
 
 from srdp.backup.job import COMPLETE_LINE, is_complete
 
@@ -13,7 +12,6 @@ __all__ = [
     "is_complete",
     "lake_path",
     "load_script",
-    "pick_dump",
     "require_data_path",
     "unexpected_errors",
 ]
@@ -39,26 +37,6 @@ def unexpected_errors(stderr: str) -> list[str]:
 def load_script(dump: bytes) -> bytes:
     """Return the script for psql that loads a dump and then writes `LOADED_LINE` to stdout."""
     return dump + f"\n\\echo {LOADED_LINE}\n".encode()
-
-
-def pick_dump(files: Mapping[str, datetime], job_started: datetime) -> str:
-    """Return the newest dump that was written after the backup job started.
-
-    Args:
-        files: Modification time per file name.
-        job_started: Start time of the backup job.
-
-    Returns:
-        The file name.
-
-    Raises:
-        DumpError: No file is as new as the job.
-    """
-    fresh = {name: written for name, written in files.items() if written >= job_started}
-    if not fresh:
-        msg = f"no dump written since {job_started.isoformat()} among: {', '.join(sorted(files))}"
-        raise DumpError(msg)
-    return max(fresh, key=fresh.__getitem__)
 
 
 def lake_path(bucket: str, prefix: str) -> str:

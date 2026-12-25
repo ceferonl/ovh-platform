@@ -89,7 +89,8 @@ class Effects(BaseModel):
 
     connect: Callable[[SecretStr, SecretStr], rt_ovh.Api] = _connect
     status: Callable[[str], int] = _http_status
-    empty: Callable[[LakeSettings, str], int] = rt_lake.empty_lake
+    empty: Callable[[LakeSettings], int] = rt_lake.empty_lake
+    empty_versions: Callable[[LakeSettings], int] = rt_lake.empty_versions
     open_store: Callable[[LakeSettings], rt_lake.Store] = rt_lake.open_store
     sleep: Callable[[float], None] = time.sleep
     now: Callable[[], datetime] = _now
@@ -357,10 +358,12 @@ def _empty_bucket(ctx: Context, root: Root, state: TofuState) -> str:
     has_bucket = any(item.type == BUCKET_TYPE for item in state.resources)
     if not has_bucket or not {*root.lake_outputs, "s3_host", "s3_region"} <= state.outputs.keys():
         return ""
-    lake = lake_settings(state, root)
+    bucket = lake_settings(state, root)
+    # The key of the data bucket has no right to versions, and that bucket keeps none.
+    empty = ctx.effects.empty_versions if root == BACKUP else ctx.effects.empty
 
     def probe() -> None:
-        ctx.effects.empty(lake, "")
+        empty(bucket)
 
     try:
         rt_lake.wait_for_key(probe, ctx.effects.sleep)
@@ -433,10 +436,10 @@ def kubeconfig(ctx: Context) -> Path:
     return ctx.state_dir / KUBECONFIG_FILE
 
 
-def kubectl_once(ctx: Context, *args: str, stdin: bytes | None = None, stdout_path: Path | None = None) -> str:
-    """Run kubectl one time on the test cluster and return its stdout, or write it to a private file."""
+def kubectl_once(ctx: Context, *args: str, stdin: bytes | None = None) -> str:
+    """Run kubectl one time on the test cluster and return its stdout."""
     env = {"KUBECONFIG": str(kubeconfig(ctx))}
-    call = Call(argv=("kubectl", *args), stdin=stdin, env=env, timeout=KUBECTL_TIMEOUT, stdout_path=stdout_path)
+    call = Call(argv=("kubectl", *args), stdin=stdin, env=env, timeout=KUBECTL_TIMEOUT)
     return ctx.shell.run(call)
 
 
@@ -459,15 +462,15 @@ def redial[T](ctx: Context, run: Callable[[], T]) -> T:
     return run()
 
 
-def kubectl(ctx: Context, *args: str, stdin: bytes | None = None, stdout_path: Path | None = None) -> str:
-    """Run kubectl on the test cluster and return its stdout, or write it to a private file.
+def kubectl(ctx: Context, *args: str, stdin: bytes | None = None) -> str:
+    """Run kubectl on the test cluster and return its stdout.
 
     A command that loses the connection runs again, so it must be safe to repeat.
 
     Raises:
         ShellError: kubectl fails, or loses the connection in every attempt.
     """
-    return redial(ctx, lambda: kubectl_once(ctx, *args, stdin=stdin, stdout_path=stdout_path))
+    return redial(ctx, lambda: kubectl_once(ctx, *args, stdin=stdin))
 
 
 class _SecretName(_Shown):
