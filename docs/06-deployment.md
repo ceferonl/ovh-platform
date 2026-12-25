@@ -2131,7 +2131,10 @@ From v0.4.0, it also publishes the example project images (`cbs-example`, `srdp-
 Each image is scanned for critical vulnerabilities before it gets a version tag, signed with cosign through GitHub's OIDC identity, and carries a build provenance attestation and an SBOM.
 Each image gets its exact version as a tag, which never moves, and `latest` points at the newest stable release.
 Use `latest` for trying SRDP out, and pin the exact version (or the digest) in a deployment, so it only changes when you change it.
-The Helm chart pulls these images from `ghcr.io/srdp-hub` at its `appVersion`, which is the release version, and the Dagster webserver and daemon run the same `dagster-webserver` image.
+The Helm chart pulls `dagster-webserver`, `duckdb-ui` and the example project images from `ghcr.io/srdp-hub` at its `appVersion`, which is the release version.
+The Dagster webserver and daemon run the same `dagster-webserver` image.
+The chart does not take `hub` and `srdp-setup` from there.
+It pulls `platform-hub` and `srdp-platform-setup` from the project registry at the chart version, as [Tags and versions](#tags-and-versions) describes.
 `just docker-up-release <version>` starts Compose with the published images of that release, the example project images included, and `just docker-up` builds them all from source and tags them `dev`.
 With `just docker-up-release`, the hub is the upstream nginx image `ghcr.io/srdp-hub/hub`.
 That image shows the old start page and ignores the `HUB_*` variables.
@@ -2182,7 +2185,8 @@ Set `setup.image.tag` in `values-prod.yaml` to a published platform version befo
 The hub needs `hub.image.tag` for the same reason.
 Set it next to `setup.image.tag`.
 The image `platform-hub` exists from the first release after `0.1.0-rc.9`.
-Until that release exists, the hub pod of a deploy from a checkout cannot pull its image.
+Until that release exists, the hub pod of a `prod-*` deploy from a checkout cannot pull its image.
+A kind deploy builds and loads `platform-hub:dev`.
 
 The Dagster subchart does not use the helper and takes explicit tags from the `dagster` values, so `global.imageTag` does not reach it.
 

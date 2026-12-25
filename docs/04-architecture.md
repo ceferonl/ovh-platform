@@ -318,7 +318,7 @@ Local development uses `*.srdp.localhost` with mkcert certificates:
 | `api.srdp.localhost` | API |
 | `duckdb.srdp.localhost` | DuckDB UI |
 | `marquez.srdp.localhost` | Marquez |
-| `srdp.localhost` | Hub page |
+| `srdp.localhost` | Start page |
 
 ### Databases
 
@@ -546,7 +546,7 @@ Three containers, two images:
 
 ### Apps
 
-Marimo, Streamlit, the DuckDB UI and the hub page need no database of their own.
+Marimo, Streamlit, the DuckDB UI and the start page need no database of their own.
 Traefik routes them through the same OAuth2-Proxy auth chain as Dagster.
 Quarto is a generic runtime in `services/quarto/`.
 The Helm chart can run it, and it is off by default.
