@@ -5396,6 +5396,7 @@ integration-mvn *args:
 
 # Install Strimzi, Kafka, Gravitee and the integration chart next to a running lakehouse, on any cloud. A second run is safe.
 # overlay is a folder in deploy/kubernetes/kafka-profile/overlays, accounts the file with the UC3 client, version a platform release.
+# The caller first turns on logical WAL and fills srdp-hr-source/cdc-password and srdp-gravitee/properties-encryption-secret.
 # Env INTEGRATION_KAFKA_TIMEOUT (seconds) overrides the wait for Kafka.
 [positional-arguments]
 _cluster-integration-up kubeconfig overlay domain accounts version:
@@ -5416,6 +5417,10 @@ _cluster-integration-up kubeconfig overlay domain accounts version:
 	seed_hr() { kubectl --namespace {{namespace}} exec "deploy/{{padc_hr_deployment}}" -c dagster-user-deployments -- python -m seed "$1"; }
 	work="$(mktemp -d)"
 	trap 'rm -rf "$work"' EXIT
+	kubectl delete job hr-cdc-role --namespace {{namespace}} --ignore-not-found --timeout=120s
+	kubectl apply -f deploy/kubernetes/integration-in-cluster/hr-cdc-role-job.yaml
+	kubectl wait --for=condition=Complete job/hr-cdc-role --namespace {{namespace}} --timeout=300s \
+		|| { echo "job hr-cdc-role is not complete, read its log with kubectl -n {{namespace}} logs job/hr-cdc-role" >&2; exit 1; }
 	helm upgrade --install strimzi oci://quay.io/strimzi-helm/strimzi-kafka-operator --version {{kafka_profile_spike_strimzi_version}} --namespace "$ns" --create-namespace --wait
 	kubectl apply -k "$overlay"
 	wait_kafka "${INTEGRATION_KAFKA_TIMEOUT:-1800}"
@@ -5732,10 +5737,6 @@ azure-integration-up:
 	}
 	wait_key srdp-hr-source cdc-password
 	wait_key srdp-gravitee properties-encryption-secret
-	kubectl delete job hr-cdc-role --namespace {{namespace}} --ignore-not-found --timeout=120s
-	kubectl apply -f deploy/kubernetes/azure/hr-cdc-role-job.yaml
-	kubectl wait --for=condition=Complete job/hr-cdc-role --namespace {{namespace}} --timeout=300s \
-		|| { echo "job hr-cdc-role is not complete, read its log with kubectl -n {{namespace}} logs job/hr-cdc-role" >&2; exit 1; }
 	{{_azure_just}} _cluster-integration-up "$kubeconfig_file" azure "$domain" "$accounts" "{{azure_platform_version}}"
 
 # Tear down the Azure testrun, also after a failed azure-up, and fail when a resource is left.

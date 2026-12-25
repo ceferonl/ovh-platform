@@ -1,4 +1,4 @@
-# Make role hr_cdc for Debezium in database hr. `just azure-integration-up` replaces the Job on each run, so a new password reaches the role.
+# Make role hr_cdc for Debezium in database hr. `just _cluster-integration-up` replaces the Job on each run, so a new password reaches the role.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -38,12 +38,15 @@ spec:
               psql -X <<'SQL'
               \set ON_ERROR_STOP on
               \getenv cdc_password HR_SOURCE_CDC_PASSWORD
-              -- Microsoft asks this for logical decoding. Without it the admin cannot give REPLICATION to a role.
+              -- A managed server can ask this before the admin can give REPLICATION to a role.
+              -- It can also give the right already and refuse this change. CREATE ROLE fails when the right is missing.
+              \set ON_ERROR_STOP off
               ALTER ROLE CURRENT_USER WITH REPLICATION;
+              \set ON_ERROR_STOP on
               SELECT format('CREATE ROLE hr_cdc LOGIN REPLICATION PASSWORD %L', :'cdc_password')
               WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hr_cdc') \gexec
               SELECT format('ALTER ROLE hr_cdc LOGIN REPLICATION PASSWORD %L', :'cdc_password') \gexec
-              -- azure_pg_admin owns schema public, so the owner of database hr cannot give this right.
+              -- The owner of database hr does not always own schema public, so the admin gives this right.
               GRANT USAGE ON SCHEMA public TO hr_cdc;
               SQL
           securityContext:
@@ -69,6 +72,11 @@ spec:
                 secretKeyRef:
                   name: srdp-postgres
                   key: password
+            - name: PGPORT
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-chart-values
+                  key: postgres-port
             - name: PGDATABASE
               value: hr
             - name: PGCONNECT_TIMEOUT

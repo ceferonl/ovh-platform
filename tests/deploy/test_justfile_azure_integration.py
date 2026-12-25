@@ -36,7 +36,7 @@ __all__ = ["stubs"]
 
 pytestmark = pytest.mark.skipif(JUST is None, reason="just is not installed")
 
-ROLE_JOB = REPO_ROOT / "deploy" / "kubernetes" / "azure" / "hr-cdc-role-job.yaml"
+ROLE_JOB = REPO_ROOT / "deploy" / "kubernetes" / "integration-in-cluster" / "hr-cdc-role-job.yaml"
 PADC_VALUES = REPO_ROOT / "deploy" / "kubernetes" / "srdp-chart" / "values-padc.yaml"
 INTEGRATION_CHART = REPO_ROOT / "deploy" / "kubernetes" / "integration-chart"
 INTEGRATION_VALUES = "deploy/kubernetes/integration-in-cluster/values.yaml"
@@ -856,6 +856,7 @@ def test_role_job_reads_only_secrets() -> None:
         "PGHOST": ("srdp-postgres", "host"),
         "PGUSER": ("srdp-postgres", "username"),
         "PGPASSWORD": ("srdp-postgres", "password"),
+        "PGPORT": ("srdp-chart-values", "postgres-port"),
         "HR_SOURCE_CDC_PASSWORD": ("srdp-hr-source", "cdc-password"),
     }
     assert env["PGDATABASE"]["value"] == "hr"
@@ -869,21 +870,68 @@ def test_role_job_reads_only_secrets() -> None:
     assert pod["volumes"] == [{"name": "db-ssl-ca-crt", "secret": {"secretName": "postgres-ca"}}]
 
 
-def test_role_job_script_makes_the_role(postgres_cluster: Postgres) -> None:
-    """On a real Postgres two runs give hr_cdc the replication right and the last password, and print no password."""
+def psql(server: Postgres, statement: str) -> str:
+    """Run one statement as the superuser and return its output."""
+    run = docker("exec", server.name, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-tAc", statement)
+    assert run.returncode == 0, run.stderr.decode()
+    return run.stdout.decode().strip()
+
+
+@pytest.fixture
+def role_job_server(postgres_cluster: Postgres) -> Postgres:
+    """Give the Job an empty database hr, without the roles of an earlier test."""
+    psql(postgres_cluster, "DROP DATABASE IF EXISTS hr WITH (FORCE)")
+    psql(postgres_cluster, "DROP ROLE IF EXISTS hr_cdc, limited_admin, other_admin")
     postgres_cluster.createdb("hr")
+    return postgres_cluster
+
+
+def run_role_job(server: Postgres, admin: str, password: str) -> subprocess.CompletedProcess[bytes]:
+    """Run the command of the Job in the Postgres container, as an admin with password pw."""
+    env = {
+        "PGHOST": "127.0.0.1",
+        "PGPORT": "5432",
+        "PGDATABASE": "hr",
+        "PGUSER": admin,
+        "PGPASSWORD": "pw",
+        "HR_SOURCE_CDC_PASSWORD": password,
+    }
+    flags = [part for name, value in env.items() for part in ("-e", f"{name}={value}")]
     command = role_job()["spec"]["template"]["spec"]["containers"][0]["command"]
-    connection = ["-e", "PGHOST=127.0.0.1", "-e", "PGDATABASE=hr"]
+    return docker("exec", *flags, server.name, *command)
+
+
+def test_role_job_works_for_a_limited_admin(role_job_server: Postgres) -> None:
+    """An admin with CREATEROLE and REPLICATION, without superuser, runs the Job twice."""
+    psql(role_job_server, "CREATE ROLE limited_admin LOGIN CREATEROLE REPLICATION PASSWORD 'pw'")
+    for password in ("first-example", "second-example"):
+        run = run_role_job(role_job_server, "limited_admin", password)
+        assert run.returncode == 0, run.stderr.decode()
+        assert password.encode() not in run.stdout + run.stderr
+    assert psql(role_job_server, "SELECT rolreplication FROM pg_roles WHERE rolname = 'hr_cdc'") == "t"
+
+
+def test_role_job_fails_without_replication(role_job_server: Postgres) -> None:
+    """An admin without the replication right fails on CREATE ROLE and leaves no role."""
+    psql(role_job_server, "CREATE ROLE other_admin LOGIN CREATEROLE PASSWORD 'pw'")
+    run = run_role_job(role_job_server, "other_admin", "first-example")
+    assert run.returncode != 0
+    assert "permission denied to create role" in run.stderr.decode()
+    assert b"first-example" not in run.stdout + run.stderr
+    assert psql(role_job_server, "SELECT count(*) FROM pg_roles WHERE rolname = 'hr_cdc'") == "0"
+
+
+def test_role_job_script_makes_the_role(role_job_server: Postgres) -> None:
+    """On a real Postgres two runs give hr_cdc the replication right and the last password, and print no password."""
     for password in ("first-example", "it's-second"):
-        env = ["-e", "PGUSER=postgres", "-e", "PGPASSWORD=pw", "-e", f"HR_SOURCE_CDC_PASSWORD={password}"]
-        run = docker("exec", *connection, *env, postgres_cluster.name, *command)
+        run = run_role_job(role_job_server, "postgres", password)
         assert run.returncode == 0, run.stderr.decode()
         assert password.encode() not in run.stdout + run.stderr
     query = "SELECT rolreplication, has_schema_privilege('public', 'USAGE') FROM pg_roles WHERE rolname = current_user"
     login = ["-e", "PGUSER=hr_cdc", "-e", "PGPASSWORD=it's-second"]
     # The image trusts 127.0.0.1, so the login goes to the address of the container, which asks for the password.
-    hostname = docker("exec", postgres_cluster.name, "hostname", "-i").stdout.decode().split()[0]
+    hostname = docker("exec", role_job_server.name, "hostname", "-i").stdout.decode().split()[0]
     shown = docker(
-        "exec", "-e", f"PGHOST={hostname}", "-e", "PGDATABASE=hr", *login, postgres_cluster.name, "psql", "-tAc", query
+        "exec", "-e", f"PGHOST={hostname}", "-e", "PGDATABASE=hr", *login, role_job_server.name, "psql", "-tAc", query
     )
     assert shown.stdout.decode().strip() == "t|t", shown.stderr.decode()
