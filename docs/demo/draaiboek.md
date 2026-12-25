@@ -651,11 +651,13 @@ Wat de demo niet dekt, per usecase:
   De demo draait als één stack op één machine (zie `docs/reference/keuzes-nu-en-later.md`).
 - **Toegang tot de opslag:** De demo op Compose heeft één schrijf- en één leessleutel voor de opslag.
   De code van pad C geeft elke dienst een eigen sleutel, die alleen de lagen van die dienst opent.
-  Dev gebruikt de gedeelde sleutels tot de bucketwissel van #388, en de sleutels per dienst zijn alleen offline getest.
+  Dev gebruikt deze sleutels sinds 25 december 2026, en de sleutelcontrole slaagde daar.
+  Stage en prod zijn niet live getest.
   De sleutel van `hr` opent alle lagen, omdat `hr` de hele keten schrijft en het onderhoud draait.
   OVHcloud geeft geen tijdelijke sleutels, dus elke route gebruikt vaste sleutels per dienst of per rol.
   Een ingetrokken sleutel werkte in spike #164 nog ongeveer 25 minuten.
-  Pas het verwijderen van de S3-gebruiker weigerde de sleutel binnen ongeveer 3 minuten (zie `docs/research/2026-12-23-toegang-opslag-ovhcloud.md`).
+  Pas het verwijderen van de S3-gebruiker weigerde de sleutel in die spike binnen ongeveer 3 minuten (zie `docs/research/2026-12-23-toegang-opslag-ovhcloud.md`).
+  Bij de oefening op dev op 25 december 2026 kreeg elk verzoek met de oude sleutel vanaf 151 s een weigering op rechten, terwijl S3 de sleutel op 632 s nog kende.
   Alleen diensten krijgen een sleutel, en eindgebruikers lezen via de API of een engine.
   Het runbook voor een gelekte sleutel staat in `docs/12-leaked-s3-key.md`.
 
