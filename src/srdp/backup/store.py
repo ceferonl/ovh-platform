@@ -5,8 +5,8 @@ import base64
 import hashlib
 import importlib
 import shutil
-from collections.abc import Iterable
-from contextlib import closing
+from collections.abc import Generator, Iterable
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import IO, Protocol, TypedDict, runtime_checkable
 
@@ -63,10 +63,30 @@ class Paginator(Protocol):
         ...
 
 
+class ErrorDetail(TypedDict, total=False):
+    """The error in the response of a failed operation."""
+
+    Code: str
+
+
+class ErrorResponse(TypedDict):
+    """The response of a failed operation."""
+
+    Error: ErrorDetail
+
+
+class ClientFailureError(Exception):
+    """The shape of ``botocore.exceptions.ClientError``."""
+
+    response: ErrorResponse
+    operation_name: str
+
+
 class S3Errors(Protocol):
     """The exception classes of a boto3 S3 client that ``S3ObjectStore`` uses."""
 
     NoSuchKey: type[Exception]
+    ClientError: type[ClientFailureError]
 
 
 class S3Client(Protocol):
@@ -95,22 +115,39 @@ class S3ObjectStore:
         self._client = client
         self._bucket = bucket
 
+    @contextmanager
+    def _without_server_message(self) -> Generator[None]:
+        """Turn a ``ClientError`` into a ``BackupError`` with operation, bucket and error code only."""
+        try:
+            yield
+        except self._client.exceptions.ClientError as err:
+            code = err.response["Error"].get("Code", "no error code")
+            msg = f"{err.operation_name} on bucket {self._bucket} failed with {code}"
+            # The server message can hold the key id, and a chained traceback prints it.
+            raise BackupError(msg) from None
+
     def sizes(self, prefix: str) -> dict[str, int]:
-        """Return the size in bytes of every object whose key starts with ``prefix``, over all pages."""
-        pages = self._client.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix)
-        return {entry["Key"]: entry["Size"] for page in pages for entry in page.get("Contents", [])}
+        """Return the size in bytes of every object whose key starts with ``prefix``, over all pages.
+
+        Raises:
+            BackupError: If the server refuses the listing.
+        """
+        with self._without_server_message():
+            pages = self._client.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix)
+            return {entry["Key"]: entry["Size"] for page in pages for entry in page.get("Contents", [])}
 
     def download(self, key: str, target: Path) -> None:
         """Download one object to ``target``.
 
         Raises:
-            BackupError: If there is no object with this key.
+            BackupError: If there is no object with this key, or the server refuses the download.
         """
-        try:
-            response = self._client.get_object(Bucket=self._bucket, Key=key)
-        except self._client.exceptions.NoSuchKey as err:
-            msg = f"object {key} is gone from bucket {self._bucket}"
-            raise BackupError(msg) from err
+        with self._without_server_message():
+            try:
+                response = self._client.get_object(Bucket=self._bucket, Key=key)
+            except self._client.exceptions.NoSuchKey as err:
+                msg = f"object {key} is gone from bucket {self._bucket}"
+                raise BackupError(msg) from err
         with closing(response["Body"]) as body, target.open("wb") as handle:
             shutil.copyfileobj(body, handle)
 
@@ -118,13 +155,13 @@ class S3ObjectStore:
         """Upload the file ``source`` with one PUT that carries its MD5.
 
         Raises:
-            BackupError: If the file is larger than one PUT takes.
+            BackupError: If the file is larger than one PUT takes, or the server refuses the upload.
         """
         size = source.stat().st_size
         if size > MAX_PUT_BYTES:
             msg = f"object {key} has {size} bytes, over the limit of {MAX_PUT_BYTES} of one PUT"
             raise BackupError(msg)
-        with source.open("rb") as handle:
+        with source.open("rb") as handle, self._without_server_message():
             digest = hashlib.file_digest(handle, lambda: hashlib.md5(usedforsecurity=False)).digest()
             handle.seek(0)
             self._client.put_object(

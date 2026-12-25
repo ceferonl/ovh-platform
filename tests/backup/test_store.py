@@ -3,12 +3,14 @@ import base64
 import hashlib
 import io
 import time
+import traceback
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from botocore.exceptions import ClientError
 from pydantic import SecretStr
 from tests.conftest import docker
 
@@ -27,8 +29,8 @@ def host_port(name: str, port: int) -> str:
 
 
 @pytest.fixture(scope="module")
-def garage() -> Iterator[S3ObjectStore]:
-    """A store on a bucket of a throwaway Garage."""
+def garage_endpoint() -> Iterator[str]:
+    """The S3 endpoint of a throwaway Garage with the bucket `backup`."""
     name = f"srdp-test-garage-{uuid.uuid4().hex[:8]}"
     created = docker(
         "create", "--rm", "--name", name, "-p", "127.0.0.1::3900", "-p", "127.0.0.1::3903",
@@ -53,19 +55,66 @@ def garage() -> Iterator[S3ObjectStore]:
                 reader_secret=SecretStr("d" * 64),
             )
         )
-        yield open_store(
-            BackupBucketSettings(
-                bucket="backup",
-                endpoint=host_port(name, 3900),
-                url_style="path",
-                region="garage",
-                use_ssl=False,
-                key_id=KEY_ID,
-                secret=SECRET,
-            )
-        )
+        yield host_port(name, 3900)
     finally:
         docker("rm", "-f", "-v", name)
+
+
+def store_with_key(endpoint: str, key_id: str) -> S3ObjectStore:
+    return open_store(
+        BackupBucketSettings(
+            bucket="backup",
+            endpoint=endpoint,
+            url_style="path",
+            region="garage",
+            use_ssl=False,
+            key_id=key_id,
+            secret=SECRET,
+        )
+    )
+
+
+@pytest.fixture(scope="module")
+def garage(garage_endpoint) -> S3ObjectStore:
+    """A store with the writer key of the throwaway Garage."""
+    return store_with_key(garage_endpoint, KEY_ID)
+
+
+@pytest.mark.parametrize(
+    ("method", "operation"), [("sizes", "ListObjectsV2"), ("download", "GetObject"), ("upload", "PutObject")]
+)
+def test_rejected_key_is_not_in_error(garage_endpoint, tmp_path, method, operation):
+    """A key that the server rejects gives a BackupError with operation, bucket and code, without the key id."""
+    unknown = "GK" + "f" * 24
+    store = store_with_key(garage_endpoint, unknown)
+    source = tmp_path / "in"
+    source.write_bytes(b"synthetic")
+    calls = {
+        "sizes": lambda: store.sizes("run/"),
+        "download": lambda: store.download("run/a", tmp_path / "out"),
+        "upload": lambda: store.upload("run/a", source),
+    }
+    with pytest.raises(BackupError) as error:
+        calls[method]()
+    assert str(error.value) == f"{operation} on bucket backup failed with AccessDenied"
+    assert unknown not in "".join(traceback.format_exception(error.value))
+
+
+def test_error_on_later_page_is_cleaned():
+    """A ClientError on the second page of a listing gives a BackupError without the server message."""
+
+    def pages(**_arguments: str) -> Iterator[dict[str, list[dict[str, object]]]]:
+        yield {"Contents": [{"Key": "p/a", "Size": 1}]}
+        response = {"Error": {"Code": "SlowDown", "Message": "server text"}}
+        raise ClientError(response, "ListObjectsV2")
+
+    client = MagicMock()
+    client.exceptions.ClientError = ClientError
+    client.get_paginator.return_value.paginate.side_effect = pages
+    with pytest.raises(BackupError) as error:
+        S3ObjectStore(client, "bucket").sizes("p/")
+    assert str(error.value) == "ListObjectsV2 on bucket bucket failed with SlowDown"
+    assert "server text" not in "".join(traceback.format_exception(error.value))
 
 
 def test_round_trip_keeps_bytes(garage, tmp_path):
