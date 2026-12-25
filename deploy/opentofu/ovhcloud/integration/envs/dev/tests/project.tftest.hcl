@@ -21,7 +21,16 @@ mock_provider "dns" {
 
 mock_provider "helm" {}
 
-mock_provider "kubernetes" {}
+mock_provider "kubernetes" {
+  mock_data "kubernetes_nodes" {
+    defaults = {
+      nodes = [
+        { metadata = [], spec = [], status = [{ addresses = [{ type = "InternalIP", address = "10.10.12.9" }, { type = "Hostname", address = "node-b" }], allocatable = {}, capacity = {}, conditions = [], node_info = [] }] },
+        { metadata = [], spec = [], status = [{ addresses = [{ type = "InternalIP", address = "10.10.12.10" }], allocatable = {}, capacity = {}, conditions = [], node_info = [] }] },
+      ]
+    }
+  }
+}
 
 # Without a fixed external IP the mock returns random text, which the api_allowed_cidrs validation of the cluster module rejects.
 override_resource {
@@ -162,4 +171,28 @@ run "kafka_port_fraction" {
   }
 
   expect_failures = [var.kafka_port]
+}
+
+run "gateway_entry" {
+  command = apply
+
+  assert {
+    condition     = yamldecode(jsondecode(ovh_okms_secret.gateway_entry.version.data)["helm-values"]) == { global = { integrationNodeAddresses = ["10.10.12.10", "10.10.12.9"] } }
+    error_message = "gateway-entry must hold the sorted internal addresses of every node."
+  }
+
+  assert {
+    condition     = ovh_okms_secret.gateway_entry.okms_id == "okms-data" && toset(keys(jsondecode(ovh_okms_secret.gateway_entry.version.data))) == toset(["ca-crt", "client-crt", "client-key", "helm-values"])
+    error_message = "The data domain must hold the client side only."
+  }
+
+  assert {
+    condition     = ovh_okms_secret.gateway_edge.okms_id == "okms-integration" && toset(keys(jsondecode(ovh_okms_secret.gateway_edge.version.data))) == toset(["ca-crt", "server-crt", "server-key"])
+    error_message = "The integration domain must hold the server side only."
+  }
+
+  assert {
+    condition     = tls_cert_request.gateway["server"].dns_names == tolist(["gateway-edge.internal"]) && tls_locally_signed_cert.gateway["server"].allowed_uses == tolist(["digital_signature", "server_auth"]) && tls_locally_signed_cert.gateway["client"].allowed_uses == tolist(["digital_signature", "client_auth"])
+    error_message = "Each certificate must serve one side only."
+  }
 }
