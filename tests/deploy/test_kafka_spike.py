@@ -350,7 +350,7 @@ def stub_curl(home: Path, body: str) -> dict[str, str]:
 
 
 def test_destroy_keeps_files_on_api_error(tmp_path: Path) -> None:
-    """A failing list call makes kafka-spike-destroy exit non-zero and keep the tfvars file."""
+    """A failing list call makes kafka-spike-destroy exit non-zero and keep the tfvars file, with docker stubbed."""
     if shutil.which("jq") is None:
         pytest.skip("needs jq")
     env = stub_curl(
@@ -360,12 +360,17 @@ def test_destroy_keeps_files_on_api_error(tmp_path: Path) -> None:
     tofu = tmp_path / "bin" / "tofu"
     tofu.write_text("#!/bin/sh\nexit 0\n")
     tofu.chmod(0o755)
+    docker = tmp_path / "bin" / "docker"
+    docker.write_text(f'#!/bin/sh\necho "$*" >> "{tmp_path / "docker.log"}"\n')
+    docker.chmod(0o755)
     tfvars = tfvars_path(tmp_path)
     tfvars.write_text(TFVARS_DEFAULT)
     result = run_just("kafka-spike-destroy", env=env)
     assert result.returncode != 0
     assert tfvars.exists()
     assert "no spike resource left" not in result.stdout
+    compose = COMPOSE.relative_to(REPO_ROOT)
+    assert (tmp_path / "docker.log").read_text() == f"compose -f {compose} --profile run down -v\n"
 
 
 def test_files_keep_secret_out_of_argv() -> None:

@@ -265,6 +265,56 @@ def test_dns_variables_have_no_default() -> None:
     assert re.search(r'output "domain" \{.*?"\$\{var\.dns_subdomain\}\.\$\{var\.dns_zone\}"', outputs, re.DOTALL)
 
 
+def resource_body(file_name: str, kind: str, name: str) -> str:
+    """Return the body of one resource block of the Azure root."""
+    text = (AZURE_DIR / file_name).read_text()
+    match = re.search(rf'^resource "{kind}" "{name}" \{{(.*?)^\}}', text, re.DOTALL | re.MULTILINE)
+    assert match, (kind, name)
+    return match[1]
+
+
+def test_kafka_pool_follows_the_switch() -> None:
+    """The pool of the brokers has three nodes with label workload=kafka, only with integration_enabled."""
+    pool = resource_body("aks.tf", "azurerm_kubernetes_cluster_node_pool", "kafka")
+    assert re.search(r"^\s*count\s*=\s*var\.integration_enabled \? 1 : 0$", pool, re.MULTILINE)
+    assert re.search(r'^\s*name\s*=\s*"kafka"$', pool, re.MULTILINE)
+    assert re.search(r'^\s*mode\s*=\s*"User"$', pool, re.MULTILINE)
+    assert re.search(r"^\s*node_count\s*=\s*3$", pool, re.MULTILINE)
+    assert re.search(r"^\s*vm_size\s*=\s*var\.node_vm_size$", pool, re.MULTILINE)
+    assert re.search(r"^\s*vnet_subnet_id\s*=\s*azurerm_subnet\.aks\.id$", pool, re.MULTILINE)
+    assert re.search(r'upgrade_settings \{\s*max_surge\s*=\s*"10%"', pool)
+    assert re.search(r'node_labels\s*=\s*\{\s*workload\s*=\s*"kafka"\s*\}', pool)
+    assert "node_taints" not in pool
+
+
+def test_logical_wal_follows_the_switch() -> None:
+    """The server writes logical WAL for Debezium, only with integration_enabled."""
+    wal = resource_body("postgres.tf", "azurerm_postgresql_flexible_server_configuration", "wal_level")
+    assert re.search(r"^\s*count\s*=\s*var\.integration_enabled \? 1 : 0$", wal, re.MULTILINE)
+    assert re.search(r"^\s*server_id\s*=\s*azurerm_postgresql_flexible_server\.main\.id$", wal, re.MULTILINE)
+    assert re.search(r'^\s*name\s*=\s*"wal_level"$', wal, re.MULTILINE)
+    assert re.search(r'^\s*value\s*=\s*"logical"$', wal, re.MULTILINE)
+
+
+def test_integration_is_off_by_default() -> None:
+    """The lakehouse run of azure-up gets no node pool for Kafka."""
+    text = (AZURE_DIR / "variables.tf").read_text()
+    body = re.search(r'^variable "integration_enabled" \{(.*?)^\}', text, re.DOTALL | re.MULTILINE)
+    assert body
+    assert re.search(r"^\s*type\s*=\s*bool$", body[1], re.MULTILINE)
+    assert re.search(r"^\s*default\s*=\s*false$", body[1], re.MULTILINE)
+
+
+def test_keyvault_holds_integration_keys() -> None:
+    """Key Vault generates the CDC password and the four keys that Gravitee reads from integration-gravitee."""
+    declared = json.loads((AZURE_DIR / "keyvault-secrets.json").read_text())
+    assert "cdc-password" in declared["srdp-hr-source"]
+    gravitee = declared["srdp-gravitee"]
+    assert {"admin-password", "jwt-secret", "node-password", "properties-encryption-secret"} <= gravitee.keys()
+    # Gravitee uses the value as an AES key of 32 bytes.
+    assert gravitee["properties-encryption-secret"] == "alnum:32"
+
+
 # The code locations of path C each name their own S3 Secret. Both read the one writer key of this cloud.
 WRITER_ALIASES = {"srdp-ducklake-s3-cbs-example", "srdp-ducklake-s3-hr"}
 

@@ -90,6 +90,25 @@ finally:
     consumer.close()
 """
 
+# A reset drops the source tables, and a publication FOR TABLE then stays empty. The script publishes empty tables,
+# so that the rows of a later `seed init` reach the CDC topics. It does nothing for a publication FOR ALL TABLES.
+PUBLISH_EMPTY_SOURCE_SCRIPT = """
+from contextlib import closing
+import psycopg2
+from seed import source
+from seed.generate import SourceTables, generate
+from seed.settings import SourceSettings
+with closing(psycopg2.connect(SourceSettings().dsn.get_secret_value())) as conn:
+    with conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM pg_publication WHERE pubname = %s AND NOT puballtables", (source.CDC_PUBLICATION,)
+        )
+        table_list = cur.fetchone() is not None
+    if table_list:
+        source.load(conn, SourceTables(*(frame.head(0) for frame in generate())))
+        source.ensure_cdc_publication(conn)
+"""
+
 NOW_SCRIPT = "from datetime import UTC, datetime; print(datetime.now(UTC).isoformat())"
 
 LAUNCH_RUN = """
@@ -312,9 +331,12 @@ def docker_runner(timeout_seconds: float = 120) -> Runner:
     return command_runner("docker", timeout_seconds)
 
 
+def _exit_code(err: StackError) -> int | str:
+    return err.exit_code if isinstance(err, CommandError) else "timeout"
+
+
 def _seed_failure(command: str, err: StackError) -> StackError:
-    code = err.exit_code if isinstance(err, CommandError) else "timeout"
-    msg = f"seed {command} failed with exit code {code}. Run `just hr-seed {command}` to see the error."
+    msg = f"seed {command} failed with exit code {_exit_code(err)}. Run `just hr-seed {command}` to see the error."
     return StackError(msg)
 
 
@@ -429,6 +451,40 @@ def wait_for_cdc(runner: Runner, clock: Clock, before: int) -> None:
             msg = f"the CDC topics did not {verb} within {CDC_WAIT_SECONDS} s after the seed command"
             raise StackError(msg)
         clock.sleep(CDC_POLL_SECONDS)
+
+
+def publish_empty_source(runner: Runner) -> None:
+    """Create the source tables without rows and publish them, if the CDC publication has a list of tables.
+
+    Args:
+        runner: Runner that calls `docker`.
+
+    Raises:
+        StackError: The script failed. The message names the exit code only.
+    """
+    try:
+        runner(["exec", DAGSTER_CONTAINER, "python", "-c", PUBLISH_EMPTY_SOURCE_SCRIPT], None)
+    except StackError as err:
+        msg = f"publish_empty_source failed with exit code {_exit_code(err)}"
+        raise StackError(msg) from err
+
+
+def seed_with_cdc(runner: Runner, clock: Clock, command: str) -> None:
+    """Run a seed command and wait until its changes are in the CDC topics.
+
+    Args:
+        runner: Runner that calls `docker`.
+        clock: Clock that waits between the polls.
+        command: Seed command, such as `init`.
+
+    Raises:
+        StackError: The publication or the seed command failed, or the topics did not grow and settle in time.
+    """
+    before = cdc_offsets(runner)
+    if command == "init":
+        publish_empty_source(runner)
+    seed(runner, command)
+    wait_for_cdc(runner, clock, before)
 
 
 def docker_graphql(runner: Runner) -> GraphQL:

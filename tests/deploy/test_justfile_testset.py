@@ -134,7 +134,7 @@ def test_integratie_kubernetes_skips_soap(stubs: tuple[dict[str, str], Path]) ->
     env, log = stubs
     result = run_recipe(env, "x.example", "integratie", "kubernetes")
     assert result.returncode == 0, result.stderr
-    assert "NOT RUN: SOAP case valid, the soap-stub is a Compose run only" in result.stderr
+    assert "NOT RUN: SOAP case valid, the recipe of the environment sends it" in result.stderr
     assert "SRDP_TESTSET_TARGET=kubernetes" in read_log(log)
     assert not any(line.startswith("docker ") for line in read_log(log))
 

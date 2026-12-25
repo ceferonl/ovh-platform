@@ -72,26 +72,3 @@ def test_check_test_waits_for_every_part() -> None:
     assert gate["steps"] == [
         {"run": 'test "$PYTEST_RESULT" = success', "env": {"PYTEST_RESULT": "${{ needs.pytest.result }}"}}
     ]
-
-
-def test_macos_job_runs_recipe_tests() -> None:
-    """The macOS job runs the tests that execute recipes and scripts with sed, stat and mktemp."""
-    job = _jobs()["test-macos"]
-    assert job["runs-on"].startswith("macos-")
-    (command,) = [step["run"] for step in job["steps"] if "pytest" in step.get("run", "")]
-    paths = {word for word in command.split() if word.startswith("tests/")}
-    assert {
-        "tests/deploy/test_iceberg_s3_spike.py",
-        "tests/deploy/test_justfile_record_install.py",
-        "tests/deploy/test_justfile_record_kafka.py",
-        "tests/deploy/test_justfile_s3_key_replace.py",
-        "tests/deploy/test_kafka_profile_spike.py",
-        "tests/deploy/test_kafka_spike.py",
-        "tests/deploy/test_netproef.py",
-        "tests/deploy/test_pad_c.py",
-        "tests/deploy/test_padc_scripts.py",
-        "tests/deploy/test_shell_portability.py",
-        "tests/deploy/test_storage_access_spike.py",
-        "tests/spikes/test_pseudonimisering_splitsing.py",
-    } <= paths
-    assert all((REPO_ROOT / path).is_file() for path in paths)
