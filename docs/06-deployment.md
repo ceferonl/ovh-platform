@@ -601,7 +601,9 @@ Use `atlantis-prod` instead of `atlantis` for prod.
 
 The copy of the bucket holds the objects but no DuckLake catalog.
 A destroy that stops after the recipe empties the bucket and before the apply finishes leaves a catalog that points to objects that are gone.
-Restore the objects from the copy, as the recovery sections of this page describe.
+Copy the objects back into the bucket, as step 5 of [Restore in an empty environment](#restore-in-an-empty-environment) does.
+That step was tested on the cluster of the recovery test.
+Nobody has tested it for path C.
 
 If the guard stops the plan on a delete of `ovh_okms_secret`, run `tofu state rm <address>` for each secret on your own machine.
 Then comment `atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/<env>` on the pull request again.
@@ -1835,6 +1837,11 @@ It destroyed a cluster and its data bucket, and restored the platform in an empt
 | Restore time | 15 min 36 s for the restore, and 18 min 12 s until the platform was usable |
 | Result | All 25 tables were equal to the backup, and the login, a new run and the OEAPI worked |
 
+The run used the recipes from before #467.
+Since then, the recipes use the new modules.
+A local rehearsal with containers tested the probes, the load of the dump and the HR chain with these modules.
+No run on a cluster has tested the recipes with them.
+
 The restore time starts at `just restore-test-restore`.
 It does not include the time to find the loss, to decide, or to clean up the old cluster.
 The [research note](research/2026-12-25-hersteltest-platform.md) gives all times, the data loss and the Secrets.
@@ -1854,16 +1861,21 @@ Nobody has done them by hand on another cluster.
 1. Write down which schedules and sensors of Dagster run.
 2. Stop these schedules and sensors.
 3. Wait until no Dagster run is active.
-4. Suspend the CronJob of the chart, because two Jobs in the same minute can write to the same file.
-5. Start a Job from the CronJob with `kubectl create job --from=cronjob/<name>`.
-6. Copy the dump to a bucket outside the cluster and compare the checksum.
-7. Set the CronJob back to its old suspend value.
-8. Copy all data files of DuckLake to the same bucket.
-   Do this after the dump, so that the catalog is never newer than the files.
-   Do not run a cleanup of DuckLake between the two copies.
-9. Save the Secrets outside the cluster, with mode 600.
-   Do not put them in the bucket with the dump.
-10. Start the schedules and sensors from step 1 again.
+4. Write down the suspend value of the CronJob of the chart.
+5. Suspend this CronJob, because two Jobs in the same minute can write to the same file.
+6. Wait until no Job of the CronJob runs.
+7. Start a Job from the CronJob with `kubectl create job --from=cronjob/<name>`.
+8. Wait until the new Job is `Complete`.
+9. Make sure that the dump ends with `-- PostgreSQL database cluster dump complete`.
+10. Copy the dump to a bucket outside the cluster.
+11. Compare the checksum of the copy with the checksum of the dump.
+12. Set the CronJob back to its old suspend value.
+13. Copy all data files of DuckLake to the same bucket.
+    Do this after the dump, so that the catalog is never newer than the files.
+    Do not run a cleanup of DuckLake between the two copies.
+14. Save the Secrets outside the cluster, with mode 600.
+    Do not put them in the bucket with the dump.
+15. Start the schedules and sensors from step 1 again.
 
 Save these Secrets and files:
 
@@ -1880,42 +1892,53 @@ The need for the `masterkey` follows from the design, and no test left it out.
 
 ### Restore in an empty environment
 
-On the test cluster, `just restore-test-lose` did step 1 and `just restore-test-restore` did steps 2 to 11.
-The recipe `just restore-test-check` did steps 12 and 13.
+On the test cluster, `just restore-test-lose` did step 1 and `just restore-test-restore` did steps 2 to 18.
+The recipe `just restore-test-check` did steps 19 and 20.
 Nobody has done them by hand on another cluster.
 
 1. Remove the load balancer, the volumes, the gateway and the private network of the old cluster.
    The quota of a region can allow only one gateway and one load balancer.
    [Clean up](#8-clean-up) describes what MKS leaves behind.
 2. Build the cluster and an empty data bucket with OpenTofu.
-3. Create the namespace `srdp` and apply the saved Secrets.
+3. Create the namespace `srdp`.
+4. Apply the saved Secrets.
    Take the S3 keys of DuckLake from the new OpenTofu outputs.
-4. Copy the data files from the backup into the new data bucket.
-5. Apply the custom resource definitions of Traefik and wait until they are `Established`.
-6. Install only Traefik and PostgreSQL.
+5. Copy the data files from the backup into the new data bucket.
+6. Apply the custom resource definitions of Traefik.
+7. Wait until these definitions are `Established`.
+8. Install only Traefik and PostgreSQL.
    Set the other components to `enabled: false`.
-7. Point the DNS records of the old domain at the new load balancer.
+9. Point the DNS records of the old domain at the new load balancer.
    Keep the old domain, because the restored Zitadel knows only that domain.
-8. Load the dump with `psql` as the user `postgres`.
-   Make sure that no other pod uses the databases, and suspend the CronJob of the chart during the load.
-   Accept only the errors `current user cannot be dropped` and `role "postgres" already exists`.
-9. Set `data_path` in the DuckLake catalog to the new data bucket, before an app starts.
-   dlt refuses a data path that differs from the catalog.
+10. Write down the suspend value of the CronJob of the chart.
+11. Suspend this CronJob, because a dump keeps the databases open.
+12. Wait until no Job of the CronJob runs.
+13. Make sure that no other pod uses the databases.
+14. Load the dump with `psql` as the user `postgres`.
+    Accept only the errors `current user cannot be dropped` and `role "postgres" already exists`.
+15. Set the CronJob back to its old suspend value.
+    Without this step, the new cluster can stay without nightly dumps.
+16. Set `data_path` in the DuckLake catalog to the new data bucket, before an app starts.
 
-   ```sql
-   UPDATE public.ducklake_metadata SET value = '<new path>' WHERE key = 'data_path' AND value = '<old path>';
-   ```
+    ```sql
+    UPDATE public.ducklake_metadata SET value = '<new path>' WHERE key = 'data_path' AND value = '<old path>';
+    ```
 
-   Make sure that `psql` reports `UPDATE 1`.
-10. Install the rest of the platform with the same chart version.
+    Make sure that `psql` reports `UPDATE 1`.
+17. Install the rest of the platform with the same chart version.
     The Job `srdp-setup` sets the password of each database role to the value in its Secret.
-11. Run `just prod-demo-accounts <folder>` with the folder of the saved service accounts.
+18. Run `just prod-demo-accounts <folder>` with the folder of the saved service accounts.
     This creates the ConfigMap `srdp-oeapi` again.
-12. Compare the content of the tables with the backup.
+19. Compare the content of the tables with the backup.
     A row count of DuckLake can come from the catalog, so read all columns.
-13. Start the schedules and sensors.
+20. Start the schedules and sensors.
 
-With the HR layer, compare `hr` and `ods` with the backup before step 10.
+Do not skip step 16.
+The platform code sets `OVERRIDE_DATA_PATH`, so it also runs while the catalog names the old bucket.
+A DuckLake client without that option stops with `does not match existing data path in the catalog`.
+The catalog would also name a bucket that is gone.
+
+With the HR layer, compare `hr` and `ods` with the backup before step 17.
 The Job `hr-source-seed` fills an empty HR source again, and that hides a failed restore.
 
 ### Runbook: recovery test
@@ -1963,8 +1986,14 @@ Only one recipe can run at a time.
 | 5 | `just restore-test-check` | Compares all tables with the backup, runs the HR chain, checks the OEAPI and the login, and writes the report | 159 s |
 | 6 | `just restore-test-down` | Removes everything and checks that nothing is left | 207 s |
 
-For `<version>`, use the version of a platform release.
-Only `0.1.0-rc.7` was tested.
+The recipe `just restore-test-lose` also removes the old load balancer, volumes, gateway and private network.
+The restore needs this, because GRA11 has room for only one gateway and one load balancer.
+
+For `<version>`, use a chart version that holds the same Python modules as your checkout.
+The recipes start these modules in the published images.
+Version `0.1.0-rc.7` does not work with the current recipes, because #467 moved modules after that release.
+Use a release from after #467.
+If there is none, [make a release](#make-a-release) first.
 
 The recipes print long output, and a recipe can take 35 minutes.
 To run a recipe outside your terminal session, use these commands on a host with systemd:

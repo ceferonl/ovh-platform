@@ -48,6 +48,11 @@ De geheimen stonden op de host in `~/.config/platform/restore-test/` met mode 60
 - Herstel na het verlies van het hele OVHcloud-project, want de back-upbucket stond in hetzelfde project als het cluster.
 - Herstel met een dump die de nachtelijke CronJob op zijn eigen moment maakte.
   De test startte dezelfde Job met de hand.
+- De recepten na het samenvoegen met `main` op een echt cluster.
+  De live run gebruikte de code van de branch van voor die samenvoeging.
+  Daarna verhuisden modules van `projects/hr` naar `src/srdp` (#467), en de probes van de test volgen sindsdien de nieuwe modules.
+  Dat is alleen getest in de lokale repetitie met containers.
+  Chart 0.1.0-rc.7 bevat de oude modules, dus een nieuwe run vraagt een latere chartversie.
 
 ## Verloop en tijden
 
@@ -99,7 +104,8 @@ De controle slaagde in één poging.
 
 De bouw van het cluster, de database en het netwerk kost samen ruim 12 van de 15,6 minuten.
 Het kopiëren van de data en het laden van de dump kosten samen 29 seconden.
-Die 29 seconden gelden voor 38 objecten en 4,9 MB, dus een instelling met echte data moet deze twee stappen zelf meten.
+Die 29 seconden gelden voor 38 objecten van samen ongeveer 0,4 MB en een dump van 4,9 MB.
+Een instelling met echte data moet deze twee stappen dus zelf meten.
 
 ### Wat de controle bewees
 
@@ -189,9 +195,12 @@ Deze punten kwamen naar voren bij de bouw en bij de uitvoering van de test.
    Het recept probeert een mislukte verbinding nu opnieuw.
 4. De test typte de naam in de browser voordat de loginpagina geladen was.
    Dat is hersteld in `e2e/record.py`, en het lag niet aan het platform.
-5. De nieuwe databucket heeft een andere naam, en dlt weigert dan het oude `data_path` in de catalogus.
-   Een lokale repetitie bewees dat (`tests/spikes/test_restore_rehearsal.py`).
+5. De nieuwe databucket heeft een andere naam, en in 0.1.0-rc.7 weigerde dlt het oude `data_path` in de catalogus.
    Het herstel past daarom één rij in `ducklake_metadata` aan voordat een app start.
+   Sinds #455 koppelt dlt met de `ATTACH` van SRDP, die `OVERRIDE_DATA_PATH` zet, dus op `main` draait de keten ook met het oude pad.
+   De stap blijft nodig voor een DuckLake-client zonder die optie, want die weigert met `does not match existing data path in the catalog`.
+   Zonder de stap noemt de catalogus ook een bucket die weg is.
+   De lokale repetitie (`tests/spikes/test_restore_rehearsal.py`) test nu die weigering, en dat dezelfde client na de aanpassing wel koppelt.
 6. De volle installatie draait de Job `hr-source-seed`, die een lege HR-bron vult met precies de data van de back-up.
    Een mislukt herstel van `hr` zou dan niet opvallen.
    Het recept vergelijkt `hr` en `ods` daarom met de back-up voordat het de rest installeert.

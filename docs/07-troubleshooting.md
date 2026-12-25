@@ -83,8 +83,11 @@ icon: lucide/life-buoy
   The pod of the login page then waits with `secret "login-client" not found`.
 - Fix after a restore: Apply the saved Secret `login-client`.
   Apply `iam-admin-pat` and `iam-admin` from the same backup too.
+  Then run `just prod-demo-accounts <folder>` with the folder of the saved service accounts.
+  This creates the ConfigMap `srdp-oeapi`, and without it the API does not start.
   [Backup and recovery](06-deployment.md#backup-and-recovery) lists all Secrets to save.
-- Fix in an environment without data: Use an empty database and run the chart again.
+- Fix in an environment without data: Use an empty database.
+  Then run the chart again.
   Do not do this in an environment with data, because it deletes all users and apps in Zitadel.
 
 ### Dagster or Zitadel fails with `password authentication failed`
