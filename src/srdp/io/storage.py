@@ -2,11 +2,12 @@
 
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Literal
 
 import duckdb
-from pydantic import Field, Secret, StringConstraints, field_validator
+from pydantic import BaseModel, Field, Secret, StringConstraints, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.io.extensions import load_extension
@@ -15,21 +16,21 @@ logger = logging.getLogger(__name__)
 
 
 class StorageBackend(ABC):
-    """Base class for DuckLake storage backends.
+    """Base class for lake storage backends.
 
-    Each backend defines where DuckLake stores its Parquet data files
+    Each backend defines where the lake stores its Parquet data files
     and how DuckDB connects to that storage.
     """
 
     @abstractmethod
     def get_base_path(self) -> str:
-        """Return the root path for DuckLake file storage.
+        """Return the root path of the data files.
 
         For local storage this is a filesystem path.
         For cloud storage this is a URI (e.g. ``s3://bucket/prefix/``).
 
         Returns:
-            The root path or URI used as DuckLake's DATA_PATH.
+            The root path or URI of the data files.
         """
 
     @abstractmethod
@@ -47,15 +48,16 @@ class StorageBackend(ABC):
 # Compose turns an unset ``${VAR:-}`` into an empty string, which DuckDB would
 # read as "use the AWS default". ``env_ignore_empty`` makes an empty variable
 # count as unset, and this type also rejects a blank value passed in directly.
-_Required = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+RequiredStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class S3StorageSettings(BaseSettings):
-    """Where and how to reach the bucket that holds the DuckLake data files.
+    """Where and how to reach the bucket that holds the data files of the lake.
 
-    Read only when ``DUCKLAKE_STORAGE_BACKEND=s3``. Every field can be set via
-    an environment variable prefixed with ``DUCKLAKE_S3_`` (e.g.
-    ``DUCKLAKE_S3_BUCKET``). Endpoint, URL style and region have no AWS
+    This class reads the settings of DuckLake, only when ``DUCKLAKE_STORAGE_BACKEND=s3``.
+    Every field can be set via an environment variable prefixed with
+    ``DUCKLAKE_S3_`` (e.g. ``DUCKLAKE_S3_BUCKET``). ``IcebergS3Settings`` has
+    the same fields under another prefix. Endpoint, URL style and region have no AWS
     fallback on purpose: AWS defaults do not work against Scaleway, Hetzner
     or Garage.
 
@@ -72,23 +74,63 @@ class S3StorageSettings(BaseSettings):
         hide_input_in_errors=True,  # errors end up in logs and must not echo a password or key
     )
 
-    bucket: _Required
+    bucket: RequiredStr
     prefix: str = ""
-    endpoint: _Required = Field(description="Bare host[:port], e.g. s3.nl-ams.scw.cloud or garage:3900.")
+    endpoint: RequiredStr = Field(description="Bare host[:port], e.g. s3.nl-ams.scw.cloud or garage:3900.")
     url_style: Literal["path", "vhost"]
-    region: _Required = Field(description="Region used to sign requests, e.g. nl-ams.")
+    region: RequiredStr = Field(description="Region used to sign requests, e.g. nl-ams.")
     use_ssl: bool = True
-    key_id: _Required
-    secret: Secret[_Required]
+    key_id: RequiredStr
+    secret: Secret[RequiredStr]
 
     @field_validator("endpoint")
     @classmethod
     def _bare_host(cls, endpoint: str) -> str:
         """Refuse a scheme, because DuckDB builds the URL from ``endpoint`` and ``use_ssl``."""
         if "://" in endpoint:
-            msg = "takes a bare host[:port]; choose http or https with DUCKLAKE_S3_USE_SSL"
+            msg = f"takes a bare host[:port]; choose http or https with {cls.model_config.get('env_prefix')}USE_SSL"
             raise ValueError(msg)
         return endpoint
+
+
+class IcebergS3Settings(S3StorageSettings):
+    """Where and how to reach the bucket that holds the Iceberg warehouse.
+
+    Every field can be set via an environment variable prefixed with ``ICEBERG_S3_`` (e.g. ``ICEBERG_S3_BUCKET``).
+    ``prefix`` is the key prefix of the warehouse in Lakekeeper.
+    """
+
+    model_config = SettingsConfigDict(env_prefix="ICEBERG_S3_")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _name_missing(cls, data: dict[str, object]) -> dict[str, object]:
+        """Name the variables of missing fields, because the default error names only the fields."""
+        require_variables("LAKE_FORMAT=iceberg", "ICEBERG_S3_", required_fields(cls), data)
+        return data
+
+
+def required_fields(model: type[BaseModel]) -> list[str]:
+    """Return the names of the fields of ``model`` that have no default."""
+    return [name for name, field in model.model_fields.items() if field.is_required()]
+
+
+def require_variables(setting: str, env_prefix: str, fields: Sequence[str], values: Mapping[str, object]) -> None:
+    """Refuse ``values`` that lack one of ``fields``, and name the environment variables to set.
+
+    Args:
+        setting: The setting that needs the fields, for the message.
+        env_prefix: Prefix of the environment variables.
+        fields: Names of the fields that must have a value.
+        values: Values by field name.
+
+    Raises:
+        ValueError: If a field has no value.
+    """
+    missing = [f"{env_prefix}{field.upper()}" for field in fields if values.get(field) is None]
+    if missing:
+        msg = f"{setting} needs {', '.join(missing)}"
+        raise ValueError(msg)
 
 
 # ---------------------------------------------------------------------------
@@ -131,7 +173,7 @@ class LocalStorageBackend(StorageBackend):
 
 
 class S3StorageBackend(StorageBackend):
-    """Store DuckLake data files in an S3-compatible bucket.
+    """Store the data files of the lake in an S3-compatible bucket.
 
     Args:
         settings: Bucket, endpoint and key to use.
@@ -185,6 +227,12 @@ def sql_string(value: str) -> str:
     """Quote ``value`` as a SQL string literal, doubling embedded quotes."""
     escaped = value.replace("'", "''")
     return f"'{escaped}'"
+
+
+def sql_identifier(name: str) -> str:
+    """Quote ``name`` as a SQL identifier, doubling embedded quotes."""
+    escaped = name.replace('"', '""')
+    return f'"{escaped}"'
 
 
 def get_storage_backend(

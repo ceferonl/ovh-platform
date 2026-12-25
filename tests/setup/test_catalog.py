@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Self
 
 import duckdb
 import pytest
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from srdp.setup import catalog
 from srdp.setup.bootstrap import DatabaseTarget, SetupSettings
@@ -221,3 +221,24 @@ def test_grants_run_in_one_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
     assert conn.committed
     assert conn.closed
     assert not conn.autocommit
+
+
+def test_iceberg_makes_no_ducklake_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Iceberg the access step still runs, and no DuckLake tables appear."""
+    monkeypatch.setattr(catalog, "create_catalog", lambda *_a: pytest.fail("created"))
+    conn = FakeConnection()
+    monkeypatch.setattr(catalog, "_connect_with_retry", lambda *_a, **_k: conn)
+
+    catalog.setup_catalogs(_settings(TARGET), "iceberg")
+
+    assert conn.committed
+
+
+def test_iceberg_needs_no_ducklake_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Iceberg an incomplete DUCKLAKE_S3 setting does not stop setup."""
+    monkeypatch.setenv("DUCKLAKE_STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("DUCKLAKE_S3_BUCKET", "lake")
+    with pytest.raises(ValidationError):
+        catalog.check_catalogs(_settings(TARGET))
+
+    catalog.check_catalogs(_settings(TARGET), "iceberg")

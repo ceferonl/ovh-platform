@@ -57,13 +57,23 @@ def test_chain_job_runs_cdc_in_pad_d(cdc_env):
     assert defs.resolve_job_def(CHAIN_JOB_NAME).asset_layer.selected_asset_keys == set(graph.get_all_asset_keys())
 
 
-@pytest.mark.parametrize("env", ["minimal_env", "cdc_env"])
+@pytest.mark.parametrize("env", ["minimal_env", "cdc_env", "iceberg_env"])
 def test_chain_and_maintenance_per_path(env, request):
     """Each path has exactly the chain and maintenance job, each with its schedule."""
     request.getfixturevalue(env)
     defs = _load_defs()
     assert [job.name for job in defs.jobs or []] == [CHAIN_JOB_NAME, MAINTENANCE_JOB_NAME]
     assert [schedule.name for schedule in defs.schedules or []] == [CHAIN_SCHEDULE_NAME, MAINTENANCE_SCHEDULE_NAME]
+
+
+@pytest.mark.parametrize(("env", "outcome"), [("minimal_env", dg.RunRequest), ("iceberg_env", dg.SkipReason)])
+def test_maintenance_tick_per_format(env, outcome, request):
+    """The maintenance schedule of hr requests a run on DuckLake and skips on Iceberg."""
+    request.getfixturevalue(env)
+    schedule = _load_defs().resolve_schedule_def(MAINTENANCE_SCHEDULE_NAME)
+    with dg.instance_for_test() as instance:
+        result = schedule(dg.build_schedule_context(instance=instance))
+    assert isinstance(result, outcome)
 
 
 def test_hr_keeps_the_lookback_of_the_report(minimal_env, monkeypatch):

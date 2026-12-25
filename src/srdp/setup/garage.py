@@ -9,6 +9,9 @@ usable and keeps an existing one in line with the configured keys:
 - import the writer and the reader key from their configured id and secret,
 - grant the writer read and write, and the reader read only.
 
+With Lakekeeper it does the same for the bucket of the Iceberg warehouse, with
+three keys of its own: a writer, a reader and the key of Lakekeeper itself.
+
 The key ids and secrets are the same values the DuckLake consumers get as
 ``DUCKLAKE_S3_KEY_ID`` and ``DUCKLAKE_S3_SECRET``, so Garage accepts exactly
 the keys the deployment hands out. Garage wants an id of ``GK`` plus 24 hex
@@ -66,6 +69,14 @@ class GarageTarget(BaseModel):
     writer_secret: SecretStr = SecretStr("")
     reader_key_id: str = ""
     reader_secret: SecretStr = SecretStr("")
+    # The bucket of the Iceberg warehouse and its keys, only used with Lakekeeper.
+    iceberg_bucket: str = ""
+    iceberg_writer_key_id: str = ""
+    iceberg_writer_secret: SecretStr = SecretStr("")
+    iceberg_reader_key_id: str = ""
+    iceberg_reader_secret: SecretStr = SecretStr("")
+    lakekeeper_key_id: str = ""
+    lakekeeper_secret: SecretStr = SecretStr("")
     # A single-node layout only needs some capacity; Garage uses it as a weight.
     capacity_bytes: int = 1_000_000_000
 
@@ -74,34 +85,46 @@ class GarageTarget(BaseModel):
         if not self.enabled:
             return self
         # Name the env var or table key, never the value: these are secrets.
-        problems = [f"Set {name}." for name, value in self._required() if not value]
-        for name, key_id in (
-            ("SETUP_GARAGE__WRITER_KEY_ID", self.writer_key_id),
-            ("SETUP_GARAGE__READER_KEY_ID", self.reader_key_id),
-        ):
-            if key_id and not _KEY_ID.fullmatch(key_id):
-                problems.append(f"{name} must be GK followed by 24 hex characters.")
-        for name, secret in (
-            ("SETUP_GARAGE__WRITER_SECRET", self.writer_secret),
-            ("SETUP_GARAGE__READER_SECRET", self.reader_secret),
-        ):
-            if secret.get_secret_value() and not _SECRET.fullmatch(secret.get_secret_value()):
-                problems.append(f"{name} must be 64 hex characters.")
+        required = [
+            ("admin_url in [setup.garage]", self.admin_url),
+            ("bucket in [setup.garage]", self.bucket),
+            ("SETUP_GARAGE__ADMIN_TOKEN", self.admin_token.get_secret_value()),
+        ]
+        problems = [f"Set {name}." for name, value in required if not value.strip()]
+        problems += _key_problems("WRITER", self.writer_key_id, self.writer_secret)
+        problems += _key_problems("READER", self.reader_key_id, self.reader_secret)
         if problems:
             msg = "Garage step enabled, but: " + " ".join(problems)
             raise ValueError(msg)
         return self
 
-    def _required(self) -> list[tuple[str, str]]:
-        return [
-            ("admin_url in [setup.garage]", self.admin_url.strip()),
-            ("bucket in [setup.garage]", self.bucket.strip()),
-            ("SETUP_GARAGE__ADMIN_TOKEN", self.admin_token.get_secret_value().strip()),
-            ("SETUP_GARAGE__WRITER_KEY_ID", self.writer_key_id),
-            ("SETUP_GARAGE__WRITER_SECRET", self.writer_secret.get_secret_value()),
-            ("SETUP_GARAGE__READER_KEY_ID", self.reader_key_id),
-            ("SETUP_GARAGE__READER_SECRET", self.reader_secret.get_secret_value()),
-        ]
+    def check_iceberg(self) -> None:
+        """Refuse a missing or malformed bucket or key of the Iceberg warehouse.
+
+        Raises:
+            ValueError: If there is one. The message names the variable and never the value.
+        """
+        problems = [] if self.iceberg_bucket.strip() else ["Set iceberg_bucket in [setup.garage]."]
+        problems += _key_problems("ICEBERG_WRITER", self.iceberg_writer_key_id, self.iceberg_writer_secret)
+        problems += _key_problems("ICEBERG_READER", self.iceberg_reader_key_id, self.iceberg_reader_secret)
+        problems += _key_problems("LAKEKEEPER", self.lakekeeper_key_id, self.lakekeeper_secret)
+        if problems:
+            msg = "Garage step enabled with Lakekeeper, but: " + " ".join(problems)
+            raise ValueError(msg)
+
+
+def _key_problems(name: str, key_id: str, secret: SecretStr) -> list[str]:
+    """Return what is wrong with a key pair, by the names of its variables."""
+    problems = []
+    for variable, value, pattern, form in (
+        (f"SETUP_GARAGE__{name}_KEY_ID", key_id, _KEY_ID, "GK followed by 24 hex characters"),
+        (f"SETUP_GARAGE__{name}_SECRET", secret.get_secret_value(), _SECRET, "64 hex characters"),
+    ):
+        if not value:
+            problems.append(f"Set {variable}.")
+        elif not pattern.fullmatch(value):
+            problems.append(f"{variable} must be {form}.")
+    return problems
 
 
 class GarageAdmin:
@@ -226,12 +249,13 @@ def _grant(admin: GarageAdmin, bucket_id: str, key_id: str, *, write: bool) -> N
     )
 
 
-def setup_garage(target: GarageTarget, admin: GarageAdmin | None = None) -> None:
-    """Make Garage ready for DuckLake: layout, bucket, and the writer and reader key.
+def setup_garage(target: GarageTarget, admin: GarageAdmin | None = None, *, iceberg: bool = False) -> None:
+    """Make Garage ready: layout, the DuckLake bucket with its writer and reader key, and optionally the Iceberg bucket.
 
     Args:
         target: The validated, enabled ``[setup.garage]`` config.
         admin: Admin API client; built from ``target`` if not provided.
+        iceberg: Whether to make the bucket of the Iceberg warehouse and its three keys too.
     """
     if admin is None:
         admin = GarageAdmin(target.admin_url, target.admin_token)
@@ -247,3 +271,18 @@ def setup_garage(target: GarageTarget, admin: GarageAdmin | None = None) -> None
         target.writer_key_id,
         target.reader_key_id,
     )
+    if iceberg:
+        _setup_iceberg_bucket(target, admin)
+
+
+def _setup_iceberg_bucket(target: GarageTarget, admin: GarageAdmin) -> None:
+    """Make the bucket of the Iceberg warehouse, with write access for the writer and for Lakekeeper."""
+    bucket_id = _ensure_bucket(admin, target.iceberg_bucket)
+    for name, key_id, secret, write in (
+        ("iceberg-writer", target.iceberg_writer_key_id, target.iceberg_writer_secret, True),
+        ("iceberg-reader", target.iceberg_reader_key_id, target.iceberg_reader_secret, False),
+        ("lakekeeper", target.lakekeeper_key_id, target.lakekeeper_secret, True),
+    ):
+        _ensure_key(admin, name, key_id, secret)
+        _grant(admin, bucket_id, key_id, write=write)
+        logger.info("Garage ready: bucket '%s', %s %s.", target.iceberg_bucket, name, key_id)

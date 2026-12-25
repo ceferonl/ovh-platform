@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from tests.deploy.test_pinning import ComposeLoader
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCKER_DIR = REPO_ROOT / "deploy" / "docker"
@@ -15,7 +16,7 @@ DOMAIN = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["domain"
 
 def compose(name: str) -> dict[str, Any]:
     """Load a compose file from deploy/docker without interpolating it."""
-    return yaml.safe_load((DOCKER_DIR / name).read_text())
+    return yaml.load((DOCKER_DIR / name).read_text(), Loader=ComposeLoader)  # noqa: S506 -- a SafeLoader with the merge tags of Compose
 
 
 def test_compose_requires_srdp_domain() -> None:

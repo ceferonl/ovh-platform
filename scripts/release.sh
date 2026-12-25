@@ -105,8 +105,8 @@ CHART_DIR="deploy/kubernetes/srdp-chart"
 sed -i.bak -E "s/^version: .*/version: $VERSION/; s/^appVersion: .*/appVersion: \"$VERSION\"/" "$CHART_DIR/Chart.yaml"
 rm "$CHART_DIR/Chart.yaml.bak"
 # Only lines marked "# release-tag" move, other tags are third-party versions.
-sed -i.bak -E "s/tag: \"[^\"]+\" # release-tag/tag: \"$VERSION\" # release-tag/" "$CHART_DIR/values.yaml" "$CHART_DIR/values-prod.example.yaml" "$CHART_DIR/values-hr.yaml" "$CHART_DIR/values-ovhcloud-hr.yaml" "$CHART_DIR/values-external-postgres.example.yaml"
-rm "$CHART_DIR/values.yaml.bak" "$CHART_DIR/values-prod.example.yaml.bak" "$CHART_DIR/values-hr.yaml.bak" "$CHART_DIR/values-ovhcloud-hr.yaml.bak" "$CHART_DIR/values-external-postgres.example.yaml.bak"
+sed -i.bak -E "s/tag: \"[^\"]+\" # release-tag/tag: \"$VERSION\" # release-tag/" "$CHART_DIR/values.yaml" "$CHART_DIR/values-prod.example.yaml" "$CHART_DIR/values-hr.yaml" "$CHART_DIR/values-ovhcloud-hr.yaml" "$CHART_DIR/values-external-postgres.example.yaml" "$CHART_DIR/values-iceberg.yaml"
+rm "$CHART_DIR/values.yaml.bak" "$CHART_DIR/values-prod.example.yaml.bak" "$CHART_DIR/values-hr.yaml.bak" "$CHART_DIR/values-ovhcloud-hr.yaml.bak" "$CHART_DIR/values-external-postgres.example.yaml.bak" "$CHART_DIR/values-iceberg.yaml.bak"
 
 info "Updating uv.lock..."
 if ! uv lock; then

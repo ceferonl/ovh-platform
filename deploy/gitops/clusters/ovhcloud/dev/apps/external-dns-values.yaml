@@ -4,6 +4,7 @@ metadata:
   name: external-dns-ingress
   namespace: external-dns
 spec:
+  interval: 10m
   values:
     txtOwnerId: padc-dev-ingress
     domainFilters:
@@ -15,6 +16,7 @@ metadata:
   name: external-dns-traefik
   namespace: external-dns
 spec:
+  interval: 10m
   values:
     txtOwnerId: padc-dev-traefik
     domainFilters:

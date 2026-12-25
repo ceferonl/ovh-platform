@@ -18,9 +18,12 @@ x-ducklake-depends: &ducklake-depends
       condition: service_completed_successfully
     postgres:
       condition: service_healthy
+    lakekeeper-init:
+      condition: service_completed_successfully
 
-# DuckLake storage, the same for every consumer. Defaults point to the bundled Garage.
+# The table format, and DuckLake storage, the same for every consumer. Defaults point to the bundled Garage.
 x-ducklake-storage: &ducklake-storage
+  LAKE_FORMAT: "${LAKE_FORMAT:-ducklake}"
   DUCKLAKE_STORAGE_BACKEND: "${DUCKLAKE_STORAGE_BACKEND:-local}"
   DUCKLAKE_S3_BUCKET: "${DUCKLAKE_S3_BUCKET:-ducklake}"
   DUCKLAKE_S3_PREFIX: "${DUCKLAKE_S3_PREFIX:-compose}"
@@ -42,6 +45,61 @@ x-ducklake-reader: &ducklake-reader
   DUCKLAKE_READ_ONLY: "true"
   DUCKLAKE_S3_KEY_ID: "${DUCKLAKE_S3_READER_KEY_ID:-}"
   DUCKLAKE_S3_SECRET: "${DUCKLAKE_S3_READER_SECRET:-}"
+
+# The place of the Iceberg warehouse. srdp-setup refuses it when it overlaps with the bucket and prefix of DuckLake.
+x-iceberg-location: &iceberg-location
+  ICEBERG_S3_BUCKET: "${ICEBERG_S3_BUCKET:-iceberg}"
+  ICEBERG_S3_PREFIX: "${ICEBERG_S3_PREFIX:-compose}"
+
+# The Iceberg catalog and the bucket of its warehouse, the same for every client. Only LAKE_FORMAT=iceberg reads them.
+# The CA file replaces the public CAs. The issuer is Traefik, through its alias on the networks app and issuer.
+x-iceberg: &iceberg
+  <<: *iceberg-location
+  ICEBERG_CATALOG_URL: http://lakekeeper:8181/catalog
+  # Equal to warehouse in [setup.lakekeeper] of srdp.toml.
+  ICEBERG_WAREHOUSE: lake
+  ICEBERG_AUTHORIZATION: "true"
+  ICEBERG_OAUTH2_TOKEN_URL: "https://auth.${SRDP_DOMAIN:?set it in srdp.toml, use just docker-up}/oauth/v2/token"
+  ICEBERG_OAUTH2_SCOPE: "openid urn:zitadel:iam:org:project:id:${LAKEKEEPER_PROJECT_ID:-}:aud"
+  ICEBERG_CA_CERT_FILE: /etc/certs/mkcert-root-ca.pem
+  ICEBERG_S3_ENDPOINT: "${ICEBERG_S3_ENDPOINT:-garage:3900}"
+  ICEBERG_S3_URL_STYLE: "${ICEBERG_S3_URL_STYLE:-path}"
+  ICEBERG_S3_REGION: "${ICEBERG_S3_REGION:-garage}"
+  ICEBERG_S3_USE_SSL: "${ICEBERG_S3_USE_SSL:-false}"
+
+# Merge exactly one next to ducklake-writer or ducklake-reader. Each has its own account and S3 key.
+x-iceberg-writer: &iceberg-writer
+  <<: *iceberg
+  ICEBERG_CLIENT_ID: "${LAKEKEEPER_WRITER_CLIENT_ID:-}"
+  ICEBERG_CLIENT_SECRET: "${LAKEKEEPER_WRITER_CLIENT_SECRET:-}"
+  ICEBERG_S3_KEY_ID: "${ICEBERG_S3_WRITER_KEY_ID:-}"
+  ICEBERG_S3_SECRET: "${ICEBERG_S3_WRITER_SECRET:-}"
+
+x-iceberg-reader: &iceberg-reader
+  <<: *iceberg
+  ICEBERG_CLIENT_ID: "${LAKEKEEPER_READER_CLIENT_ID:-}"
+  ICEBERG_CLIENT_SECRET: "${LAKEKEEPER_READER_CLIENT_SECRET:-}"
+  ICEBERG_S3_KEY_ID: "${ICEBERG_S3_READER_KEY_ID:-}"
+  ICEBERG_S3_SECRET: "${ICEBERG_S3_READER_SECRET:-}"
+
+# The database of Lakekeeper and OpenFGA, for the migration and the server.
+x-lakekeeper-env: &lakekeeper-env
+  LAKEKEEPER__PG_HOST_W: postgres
+  LAKEKEEPER__PG_PORT: 5432
+  LAKEKEEPER__PG_USER: lakekeeper
+  LAKEKEEPER__PG_PASSWORD: "${LAKEKEEPER_DB_PASSWORD:-}"
+  LAKEKEEPER__PG_DATABASE: lakekeeper
+  LAKEKEEPER__PG_ENCRYPTION_KEY: "${LAKEKEEPER_ENCRYPTION_KEY:-}"
+  # srdp-setup refuses allowall while authorization is on in [setup.lakekeeper] of srdp.toml.
+  LAKEKEEPER__AUTHZ_BACKEND: "${LAKEKEEPER_AUTHZ_BACKEND:-openfga}"
+  LAKEKEEPER__OPENFGA__ENDPOINT: http://openfga:8081
+  LAKEKEEPER__OPENFGA__API_KEY: "${OPENFGA_PRESHARED_KEY:-}"
+
+x-openfga-datastore: &openfga-datastore
+  OPENFGA_DATASTORE_ENGINE: postgres
+  OPENFGA_DATASTORE_URI: postgres://postgres:5432/openfga?sslmode=disable
+  OPENFGA_DATASTORE_USERNAME: openfga
+  OPENFGA_DATASTORE_PASSWORD: "${OPENFGA_DB_PASSWORD:-}"
 
 # Every pulled image is pinned to an exact version and digest. The chart
 # runs the same versions of these, and tests/deploy fails until they match.
@@ -91,8 +149,16 @@ services:
       SETUP_PASSWORDS__ODS_WRITER: "${ODS_PG_WRITER_PASSWORD}"
       SETUP_PASSWORDS__ODS_READER: "${ODS_PG_READER_PASSWORD}"
       SETUP_PASSWORDS__MONITORING: "${POSTGRES_MONITORING_PASSWORD}"
+      # Only the profile iceberg needs these. Setup refuses LAKE_FORMAT=iceberg without the profiles iceberg and s3.
+      COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"
+      LAKEKEEPER_AUTHZ_BACKEND: "${LAKEKEEPER_AUTHZ_BACKEND:-openfga}"
+      # Only whether each key has a value, never the key.
+      LAKEKEEPER_ENCRYPTION_KEY_SET: "${LAKEKEEPER_ENCRYPTION_KEY:+true}"
+      OPENFGA_PRESHARED_KEY_SET: "${OPENFGA_PRESHARED_KEY:+true}"
+      SETUP_PASSWORDS__LAKEKEEPER: "${LAKEKEEPER_DB_PASSWORD:-}"
+      SETUP_PASSWORDS__OPENFGA: "${OPENFGA_DB_PASSWORD:-}"
       # The catalog keeps the data path it is created with, so this must match the services.
-      <<: *ducklake-storage
+      <<: [*ducklake-storage, *iceberg-location]
       DUCKLAKE_DATA_PATH: /data/ducklake
       # The optional Garage step ([setup.garage] in srdp.toml,
       # src/srdp/setup/garage.py) runs only with SETUP_GARAGE_ENABLED=true,
@@ -106,6 +172,13 @@ services:
       SETUP_GARAGE__WRITER_SECRET: "${DUCKLAKE_S3_WRITER_SECRET:-}"
       SETUP_GARAGE__READER_KEY_ID: "${DUCKLAKE_S3_READER_KEY_ID:-}"
       SETUP_GARAGE__READER_SECRET: "${DUCKLAKE_S3_READER_SECRET:-}"
+      SETUP_GARAGE__ICEBERG_BUCKET: "${ICEBERG_S3_BUCKET:-iceberg}"
+      SETUP_GARAGE__ICEBERG_WRITER_KEY_ID: "${ICEBERG_S3_WRITER_KEY_ID:-}"
+      SETUP_GARAGE__ICEBERG_WRITER_SECRET: "${ICEBERG_S3_WRITER_SECRET:-}"
+      SETUP_GARAGE__ICEBERG_READER_KEY_ID: "${ICEBERG_S3_READER_KEY_ID:-}"
+      SETUP_GARAGE__ICEBERG_READER_SECRET: "${ICEBERG_S3_READER_SECRET:-}"
+      SETUP_GARAGE__LAKEKEEPER_KEY_ID: "${LAKEKEEPER_S3_KEY_ID:-}"
+      SETUP_GARAGE__LAKEKEEPER_SECRET: "${LAKEKEEPER_S3_SECRET:-}"
     volumes:
       - "../../srdp.toml:/etc/srdp/srdp.toml:ro"
       - ducklake-data:/data/ducklake
@@ -151,6 +224,9 @@ services:
       retries: 5
     networks:
       app:
+        aliases:
+          - auth.${SRDP_DOMAIN:?set it in srdp.toml, use just docker-up}
+      issuer:
         aliases:
           - auth.${SRDP_DOMAIN:?set it in srdp.toml, use just docker-up}
     depends_on:
@@ -378,7 +454,7 @@ services:
       DUCKLAKE_PG_PASSWORD: "${DUCKLAKE_PG_WRITER_PASSWORD}"
       DUCKLAKE_PG_DB: ducklake
       DUCKLAKE_DATA_PATH: /data/ducklake
-      <<: *ducklake-writer
+      <<: [*ducklake-writer, *iceberg-writer]
       MARQUEZ_URL: http://marquez:5000
     healthcheck:
       test: ["CMD", "dagster", "api", "grpc-health-check", "-p", "3030"]
@@ -386,16 +462,21 @@ services:
       timeout: 5s
       start_period: 10s
       retries: 10
+    # On issuer it reaches the login of Iceberg. It stays off app, because its gRPC port has no login.
     networks:
       - db
+      - issuer
     volumes:
       - ducklake-data:/data/ducklake
       - dagster-compute-logs:/app/compute_logs
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
     depends_on:
       srdp-setup:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy
+      lakekeeper-init:
+        condition: service_completed_successfully
     command:
       [
         "dagster", "code-server", "start",
@@ -420,12 +501,13 @@ services:
       DUCKLAKE_PG_PASSWORD: "${DUCKLAKE_PG_READER_PASSWORD}"
       DUCKLAKE_PG_DB: ducklake
       DUCKLAKE_DATA_PATH: /data/ducklake
-      <<: *ducklake-reader
+      <<: [*ducklake-reader, *iceberg-reader]
     networks:
       - app
       - db
     volumes:
       - ducklake-data:/data/ducklake:ro
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
 
   # ---------------------------------------------
   # Streamlit Dashboard
@@ -443,12 +525,13 @@ services:
       DUCKLAKE_PG_PASSWORD: "${DUCKLAKE_PG_READER_PASSWORD}"
       DUCKLAKE_PG_DB: ducklake
       DUCKLAKE_DATA_PATH: /data/ducklake
-      <<: *ducklake-reader
+      <<: [*ducklake-reader, *iceberg-reader]
     networks:
       - app
       - db
     volumes:
       - ducklake-data:/data/ducklake:ro
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
 
   # ---------------------------------------------
   # FastAPI — basic read-only info on the catalog and Dagster
@@ -466,13 +549,14 @@ services:
       DUCKLAKE_PG_PASSWORD: "${DUCKLAKE_PG_READER_PASSWORD}"
       DUCKLAKE_PG_DB: ducklake
       DUCKLAKE_DATA_PATH: /data/ducklake
-      <<: *ducklake-reader
+      <<: [*ducklake-reader, *iceberg-reader]
       DAGSTER_GRAPHQL_URL: http://dagster-webserver:3000/graphql
     networks:
       - app
       - db
     volumes:
       - ducklake-data:/data/ducklake:ro
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
 
   # ---------------------------------------------
   # DuckDB UI — ad hoc queries against the DuckLake catalog
@@ -492,15 +576,16 @@ services:
       DUCKLAKE_PG_PASSWORD: "${DUCKLAKE_PG_READER_PASSWORD}"
       DUCKLAKE_PG_DB: ducklake
       DUCKLAKE_DATA_PATH: /data/ducklake
-      <<: *ducklake-reader
+      <<: [*ducklake-reader, *iceberg-reader]
     networks:
       - app
       - db
     volumes:
       - ducklake-data:/data/ducklake:ro
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
 
   # ---------------------------------------------
-  # Garage: S3-compatible server for DuckLake on S3, only with the s3 profile
+  # Garage: S3-compatible server for DuckLake on S3 and for Iceberg, only with the s3 profile
   # (COMPOSE_PROFILES=s3). For local testing, not production storage.
   # ---------------------------------------------
   garage:
@@ -527,6 +612,146 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  # ---------------------------------------------
+  # Lakekeeper: the Iceberg catalog for LAKE_FORMAT=iceberg, with OpenFGA for
+  # its privileges. Only with the profile iceberg, next to s3
+  # (COMPOSE_PROFILES=iceberg,s3 and SETUP_GARAGE_ENABLED=true). No service
+  # has a host port or a route, so only the networks issuer and db reach them.
+  # lakekeeper-init runs in every deploy, because the clients wait for it.
+  # ---------------------------------------------
+  openfga-migrate:
+    profiles: [iceberg]
+    image: docker.io/openfga/openfga:v1.14.0@sha256:f0d5591d7ddda326ac4b84dbc9d9192cb13e97f79957749006ef0774b0d818f6
+    container_name: srdp-openfga-migrate
+    command: migrate
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment: *openfga-datastore
+    networks:
+      - db
+    depends_on:
+      srdp-setup:
+        condition: service_completed_successfully
+
+  openfga:
+    profiles: [iceberg]
+    image: docker.io/openfga/openfga:v1.14.0@sha256:f0d5591d7ddda326ac4b84dbc9d9192cb13e97f79957749006ef0774b0d818f6
+    container_name: srdp-openfga
+    command: run
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    environment:
+      <<: *openfga-datastore
+      OPENFGA_AUTHN_METHOD: preshared
+      OPENFGA_AUTHN_PRESHARED_KEYS: "${OPENFGA_PRESHARED_KEY:-}"
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+    networks:
+      - db
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=localhost:8081"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      openfga-migrate:
+        condition: service_completed_successfully
+
+  # The migration also writes the authorization model to OpenFGA.
+  lakekeeper-migrate:
+    profiles: [iceberg]
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    container_name: srdp-lakekeeper-migrate
+    command: migrate
+    # The image runs as root without this.
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment: *lakekeeper-env
+    networks:
+      - db
+    depends_on:
+      srdp-setup:
+        condition: service_completed_successfully
+      openfga:
+        condition: service_healthy
+
+  # It reads the discovery document of the issuer and the model in OpenFGA once, at its start, and stops when that fails.
+  lakekeeper:
+    profiles: [iceberg]
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    container_name: srdp-lakekeeper
+    command: serve
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    environment:
+      <<: *lakekeeper-env
+      LAKEKEEPER__OPENID_PROVIDER_URI: "https://auth.${SRDP_DOMAIN:?set it in srdp.toml, use just docker-up}"
+      # Lakekeeper checks no audience when this is empty, so without a project ID it is a value that no token has.
+      LAKEKEEPER__OPENID_AUDIENCE: "${LAKEKEEPER_PROJECT_ID:-unset}"
+      LAKEKEEPER__OPENID_SUBJECT_CLAIM: sub
+      # The CA of the issuer. This file replaces the public CAs of the image.
+      SSL_CERT_FILE: /etc/certs/mkcert-root-ca.pem
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
+    networks:
+      - db
+      - issuer
+    healthcheck:
+      # The image has no shell, so the exec form calls the binary directly.
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      lakekeeper-migrate:
+        condition: service_completed_successfully
+      openfga:
+        condition: service_healthy
+      traefik:
+        condition: service_healthy
+
+  # Bootstrap, warehouse and privileges, on each start (src/srdp/setup/lakekeeper.py). It gets the
+  # account of the administrator, and of the writer and the reader only the user ID.
+  # Without the profile iceberg it ends at once with code 0.
+  lakekeeper-init:
+    image: ${SRDP_PLATFORM_REGISTRY:-ghcr.io/srdp-hub}/srdp-setup:${SRDP_VERSION:-dev}
+    build:
+      context: ../../
+      dockerfile: deploy/docker/srdp-setup.Dockerfile
+    container_name: srdp-lakekeeper-init
+    entrypoint: ["python", "-m", "srdp.setup.lakekeeper"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      <<: *iceberg
+      COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"
+      LAKEKEEPER_AUTHZ_BACKEND: "${LAKEKEEPER_AUTHZ_BACKEND:-openfga}"
+      LAKEKEEPER_WRITER_USER_ID: "${LAKEKEEPER_WRITER_USER_ID:-}"
+      LAKEKEEPER_READER_USER_ID: "${LAKEKEEPER_READER_USER_ID:-}"
+      ICEBERG_CLIENT_ID: "${LAKEKEEPER_ADMIN_CLIENT_ID:-}"
+      ICEBERG_CLIENT_SECRET: "${LAKEKEEPER_ADMIN_CLIENT_SECRET:-}"
+      ICEBERG_S3_KEY_ID: "${LAKEKEEPER_S3_KEY_ID:-}"
+      ICEBERG_S3_SECRET: "${LAKEKEEPER_S3_SECRET:-}"
+    volumes:
+      - "../../srdp.toml:/etc/srdp/srdp.toml:ro"
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
+    networks:
+      - db
+      - issuer
+    depends_on:
+      # Absent without the profile. The step waits for the health of Lakekeeper itself.
+      lakekeeper:
+        condition: service_healthy
+        required: false
 
   # ---------------------------------------------
   # Optional monitoring, only with the monitoring profile
@@ -771,6 +996,9 @@ networks:
     name: srdp-app
   db:
     name: srdp-db
+  # The way of the code servers, Lakekeeper and lakekeeper-init to the issuer, which is Traefik.
+  issuer:
+    name: srdp-issuer
   monitoring:
     name: srdp-monitoring
   # Only socket-proxy and alloy join it, because the proxy has no login.

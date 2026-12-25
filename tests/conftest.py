@@ -19,8 +19,10 @@ from srdp.io.lake import LakeSettings, get_lake_catalog
 from srdp.lineage import column_lineage_metadata
 
 if TYPE_CHECKING:
+    from iceberg_probe_client import ProbeSettings
     from tests.events.fakes import ProducerFactory
     from tests.fakes import FakeConsumer
+    from tests.lakekeeper import IcebergLake
 
     from srdp.events.model import GoldEventSettings
 
@@ -38,11 +40,11 @@ def pytest_xdist_auto_num_workers() -> Generator[None, int, int]:
 
 
 @pytest.fixture(autouse=True)
-def _clean_ducklake_env(monkeypatch, tmp_path):
-    """Keep the developer's own DUCKLAKE_* variables and any .env file out of the settings under test."""
+def _clean_lake_env(monkeypatch, tmp_path):
+    """Keep the developer's own DUCKLAKE_* and ICEBERG_* variables and any .env file out of the settings under test."""
     monkeypatch.chdir(tmp_path)
     for name in list(os.environ):
-        if name.startswith("DUCKLAKE_"):
+        if name.startswith(("DUCKLAKE_", "ICEBERG_")):
             monkeypatch.delenv(name)
 
 
@@ -165,6 +167,52 @@ def postgres_cluster() -> Iterator[Postgres]:
     """Start a throwaway Postgres for one module that creates a fixed database or cluster-wide roles."""
     with _run_postgres() as server:
         yield server
+
+
+def _probe_settings(url_variable: str) -> "ProbeSettings":
+    """Return the settings of the Iceberg probe stack for the server in a variable, or skip the test without it.
+
+    The other settings come only from the secret file that ``just iceberg-probe-up`` writes.
+    """
+    url = os.environ.get(url_variable)
+    if not url:
+        pytest.skip(f"needs {url_variable}, see just iceberg-probe-test")
+    from iceberg_probe_client import SECRET_FILE, ProbeSettings
+    from pydantic import ValidationError
+    from tests.lakekeeper import missing_settings
+
+    try:
+        settings = ProbeSettings(lakekeeper_url=url)
+        missing = missing_settings(settings)
+    except ValidationError as err:
+        missing = ["ICEBERG_PROBE_" + "__".join(str(part) for part in error["loc"]).upper() for error in err.errors()]
+    if missing:
+        pytest.fail(f"{SECRET_FILE} has no {', '.join(missing)}. Run: just iceberg-probe-up")
+    return settings
+
+
+@pytest.fixture
+def lakekeeper() -> "ProbeSettings":
+    """Return the settings of the Iceberg probe stack, with the Lakekeeper that checks privileges."""
+    return _probe_settings("LAKEKEEPER_TEST_URL")
+
+
+@pytest.fixture
+def iceberg_lake(lakekeeper: "ProbeSettings") -> Iterator["IcebergLake"]:
+    """Create an empty Iceberg warehouse for one test, and remove it afterwards."""
+    from tests.lakekeeper import temporary_warehouse
+
+    with temporary_warehouse(lakekeeper) as lake:
+        yield lake
+
+
+@pytest.fixture
+def iceberg_lake_allowall() -> Iterator["IcebergLake"]:
+    """Create an empty warehouse on the Lakekeeper that checks no privileges, and remove it afterwards."""
+    from tests.lakekeeper import temporary_warehouse
+
+    with temporary_warehouse(_probe_settings("LAKEKEEPER_ALLOWALL_TEST_URL"), with_grants=False) as lake:
+        yield lake
 
 
 @pytest.fixture

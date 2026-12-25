@@ -153,10 +153,11 @@ def load_report(catalog: LakeCatalog, conn: duckdb.DuckDBPyConnection) -> Report
     Raises:
         ValueError: If the current state does not hold exactly one root unit.
     """
+    # List the versions first. A write between the two queries then leaves out only the newest version,
+    # and no version is newer than the current rows. The newest one can be the previous state, so keep it.
+    versions = platinum_versions(catalog, conn)
     current = read_fte_per_ou(conn, None)
-    # The first version is the current state, so it is not a candidate.
-    older = platinum_versions(catalog, conn)[1:]
-    candidates = ((version, read_fte_per_ou(conn, version)) for version in older)
+    candidates = ((version, read_fte_per_ou(conn, version)) for version in versions)
     chosen = previous_differing(current, candidates)
     previous_version, previous = chosen or (None, None)
     rows = build_report(current, previous)
