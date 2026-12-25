@@ -13,7 +13,7 @@ import dlt
 import polars as pl
 from confluent_kafka import Consumer, KafkaException, Message, TopicPartition
 from confluent_kafka.admin import ClusterMetadata
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY
 from srdp.io.lake import LakeCatalog
@@ -38,6 +38,10 @@ EPOCH = date(1970, 1, 1)
 DATE_TYPE = "io.debezium.time.Date"
 ZONED_TIMESTAMP_TYPE = "io.debezium.time.ZonedTimestamp"
 DECIMAL_TYPE = "org.apache.kafka.connect.data.Decimal"
+
+
+class ChangeError(ValueError):
+    """A CDC message that cannot be read. Its text holds no value from the message."""
 
 
 class FieldSchema(BaseModel):
@@ -94,9 +98,52 @@ def _convert(value: JsonValue, field: FieldSchema) -> object:
     return value
 
 
+def _convert_column(value: JsonValue, field: FieldSchema) -> object:
+    """Convert the value of one column, or raise a `ChangeError` that names the column."""
+    try:
+        return _convert(value, field)
+    except (ValueError, ArithmeticError, LookupError) as err:
+        problem = type(err).__name__
+    # Raised outside the except block: inside it, `__context__` keeps the error with the value.
+    msg = f"column {field.field} does not convert from {field.name}: {problem}"
+    raise ChangeError(msg)
+
+
+def _read_envelope(value: bytes) -> Envelope:
+    """Parse the envelope, or raise a `ChangeError` with the path and error type of each wrong field."""
+    try:
+        return Envelope.model_validate_json(value)
+    except ValidationError as err:
+        problems = [
+            f"{'.'.join(str(part) for part in error['loc']) or 'message'}: {error['type']}"
+            for error in err.errors(include_url=False, include_context=False, include_input=False)
+        ]
+    # Raised outside the except block: inside it, `__context__` keeps the error with the value.
+    msg = f"invalid envelope, {', '.join(problems)}"
+    raise ChangeError(msg)
+
+
 def _row_fields(envelope: Envelope) -> list[FieldSchema]:
     """Return the field schemas of the `after` struct."""
-    return next(field.fields for field in envelope.value_schema.fields if field.field == "after")
+    for field in envelope.value_schema.fields:
+        if field.field == "after":
+            return field.fields
+    msg = "the schema has no after struct"
+    raise ChangeError(msg)
+
+
+def _source_row(envelope: Envelope, key_column: str) -> dict[str, object]:
+    """Return the converted source columns; a delete has only the key."""
+    payload = envelope.payload
+    fields = _row_fields(envelope)
+    if payload.op == DELETE_OP and payload.before is not None and payload.before.get(key_column) is not None:
+        # The message key is empty when the table was dropped in the transaction of the delete.
+        key = payload.before[key_column]
+        return {field.field: _convert_column(key, field) if field.field == key_column else None for field in fields}
+    if payload.op in ROW_OPS and payload.after is not None:
+        return {field.field: _convert_column(payload.after.get(field.field), field) for field in fields}
+    msg = "unknown op, or no row or key for the op"
+    raise ChangeError(msg)
 
 
 def parse_change(value: bytes, key_column: str, partition: int, offset: int) -> dict[str, object]:
@@ -113,22 +160,16 @@ def parse_change(value: bytes, key_column: str, partition: int, offset: int) -> 
         A delete has ``key_column`` from ``before`` and null for every other column.
 
     Raises:
-        ValueError: If the op is unknown or the event has no row or, for a delete, no key.
+        ChangeError: If the envelope is invalid, a value does not convert, the op is unknown, or the event
+            has no row or, for a delete, no key. The text has the position and no value from the message.
     """
-    envelope = Envelope.model_validate_json(value)
+    try:
+        envelope = _read_envelope(value)
+        row = _source_row(envelope, key_column)
+    except ChangeError as err:
+        msg = f"cannot read the message at partition {partition} offset {offset}: {err}"
+        raise ChangeError(msg) from err
     payload = envelope.payload
-    fields = _row_fields(envelope)
-    if payload.op == DELETE_OP and payload.before is not None and payload.before.get(key_column) is not None:
-        # The message key is empty when the table was dropped in the transaction of the delete.
-        before = payload.before
-        row = {
-            field.field: _convert(before[key_column], field) if field.field == key_column else None for field in fields
-        }
-    elif payload.op in ROW_OPS and payload.after is not None:
-        row = {field.field: _convert(payload.after.get(field.field), field) for field in fields}
-    else:
-        msg = f"cannot read op {payload.op!r} at partition {partition} offset {offset}"
-        raise ValueError(msg)
     return {
         **row,
         OP_COLUMN: payload.op,
@@ -327,10 +368,15 @@ def _change_resource(source: CdcSource, reader: KafkaChangeReader, table: str): 
         start = {int(partition): offset for partition, offset in offsets.items()}
         # dlt runs the resources round-robin and they share one consumer, so each topic
         # is read to its end before the first yield, and no assign interrupts another.
-        raws = list(reader.read(source.topic_name(table), start))
+        topic = source.topic_name(table)
+        raws = list(reader.read(topic, start))
         for raw in raws:
             offsets[str(raw.partition)] = raw.offset + 1
-        yield from (parse_change(raw.value, source.keys[table], raw.partition, raw.offset) for raw in raws)
+        try:
+            yield from (parse_change(raw.value, source.keys[table], raw.partition, raw.offset) for raw in raws)
+        except ChangeError as err:
+            msg = f"{topic}: {err}"
+            raise ChangeError(msg) from err
 
     return changes
 
