@@ -434,6 +434,16 @@ def test_platform_rates_use_rate_interval() -> None:
             assert "$__rate_interval" in expr, title
 
 
+def test_platform_dashboard_shows_firing_alerts() -> None:
+    """The platform dashboard shows the firing alerts as a table, and shows None when there are none."""
+    dashboard = json.loads((DASHBOARD_DIR / "platform.json").read_text())
+    (panel,) = [p for p in dashboard["panels"] if p["title"] == "Firing alerts"]
+    (target,) = panel["targets"]
+    assert (panel["type"], target["expr"], target["instant"]) == ("table", 'ALERTS{alertstate="firing"}', True)
+    assert target["format"] == "table"
+    assert panel["fieldConfig"]["defaults"]["noValue"] == "None"
+
+
 def test_logs_dashboard_per_container() -> None:
     """The logs dashboard filters a Loki log panel on the container variable."""
     dashboard = json.loads((DASHBOARD_DIR / "logs.json").read_text())
