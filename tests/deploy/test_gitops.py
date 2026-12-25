@@ -28,7 +28,7 @@ PADC_ENVS = ("dev", "stage", "prod")
 PRIVATE_CLASS = "srdp-traefik-private"
 OKMS_SERVER = "https://eu-west-rbx.okms.ovh.net"
 PAD_C_PROD_FILES = {
-    "deploy/opentofu/ovhcloud/pad-c/envs/prod/main.tf",
+    "deploy/opentofu/ovhcloud/lakehouse/envs/prod/main.tf",
     "docs/specs/2026-12-22-pad-c-ovhcloud-productie-design.md",
     "tests/deploy/test_gitops.py",
 }
@@ -137,7 +137,7 @@ def test_no_leaf_holds_a_secret_value() -> None:
 
 
 SRDP_BASE = GITOPS / "srdp/base"
-SECRETS_TF = REPO_ROOT / "deploy/opentofu/ovhcloud/pad-c/modules/secrets/main.tf"
+SECRETS_TF = REPO_ROOT / "deploy/opentofu/ovhcloud/lakehouse/modules/secrets/main.tf"
 PADC_VALUES = REPO_ROOT / "deploy/kubernetes/srdp-chart/values-padc.yaml"
 
 

@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-PAD_C = Path(__file__).resolve().parents[2] / "deploy/opentofu/ovhcloud/pad-c"
-ENVS_DIR = "deploy/opentofu/ovhcloud/pad-c/envs"
+PAD_C = Path(__file__).resolve().parents[2] / "deploy/opentofu/ovhcloud/lakehouse"
+ENVS_DIR = "deploy/opentofu/ovhcloud/lakehouse/envs"
 REPO_FILES = ("atlantis-nonprod.yaml", "atlantis-prod.yaml")
 
 
@@ -47,8 +47,8 @@ def test_repo_configs_skip_hub(name: str) -> None:
     for project in load_projects(name):
         assert not str(project["dir"]).startswith(
             (
-                "deploy/opentofu/ovhcloud/pad-c/hub",
-                "deploy/opentofu/ovhcloud/pad-c/access",
+                "deploy/opentofu/ovhcloud/lakehouse/hub",
+                "deploy/opentofu/ovhcloud/lakehouse/access",
             )
         )
 

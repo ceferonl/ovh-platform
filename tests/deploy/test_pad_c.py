@@ -21,7 +21,7 @@ from srdp.setup.okms_secrets import SKIPPED_SECRETS
 pytestmark = pytest.mark.xdist_group("tofu")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PAD_C_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "pad-c"
+PAD_C_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "lakehouse"
 MODULES_DIR = PAD_C_DIR / "modules"
 ENVS = ("dev", "stage", "prod")
 OPENTOFU_SECRETS = frozenset({"srdp-postgres", "srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader"})
@@ -256,7 +256,7 @@ def test_dev_pool_leaves_integration_quarter() -> None:
 
 
 def test_dev_postgres_has_replication_user() -> None:
-    """pad-c/envs/dev makes hr_cdc with the role replication."""
+    """lakehouse/envs/dev makes hr_cdc with the role replication."""
     text = (PAD_C_DIR / "envs" / "dev" / "main.tf").read_text()
     block = re.search(r'resource "ovh_cloud_project_database_postgresql_user" "hr_cdc" \{(.*?)\n\}', text, re.DOTALL)
     assert block, "envs/dev/main.tf has no user hr_cdc"
@@ -407,7 +407,7 @@ def sandbox(tmp_path: Path) -> Sandbox:
         pytest.skip("needs just")
     for name in ("Justfile", "srdp.toml"):
         shutil.copy(REPO_ROOT / name, tmp_path / name)
-    for sub in ("bootstrap", "pad-c/access", "pad-c/envs/dev"):
+    for sub in ("bootstrap", "lakehouse/access", "lakehouse/envs/dev"):
         (tmp_path / STACK_REL / sub).mkdir(parents=True)
     (tmp_path / STACK_REL / "secrets.sh").touch()
     (tmp_path / ".config" / "platform").mkdir(parents=True)
@@ -435,9 +435,9 @@ def test_padc_bootstrap_has_own_state(sandbox: Sandbox) -> None:
     """A project gets its own state file and loads its secrets with set -a."""
     install_stub_uv(sandbox)
     sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
-    result = sandbox.just("prod-bootstrap", "srdp-hhs-dev")
+    result = sandbox.just("prod-bootstrap", "platform-dev")
     assert result.returncode == 0, result.stderr
-    assert f"-backend-config=path={sandbox.cfg}/ovhcloud-bootstrap-srdp-hhs-dev.tfstate" in sandbox.log
+    assert f"-backend-config=path={sandbox.cfg}/ovhcloud-bootstrap-platform-dev.tfstate" in sandbox.log
     assert not [line for line in sandbox.log if line.endswith("/ovhcloud-bootstrap.tfstate")]
     assert "service_name=test-project" in sandbox.log
 
@@ -457,6 +457,7 @@ def test_padc_bootstrap_writes_state_bucket(sandbox: Sandbox) -> None:
     assert key_lines(secrets, "TF_VAR_break_glass_cidr") == ["TF_VAR_break_glass_cidr=203.0.113.7/32"]
     backend = sandbox.cfg / "ovhcloud-dev-backend.hcl"
     assert 'bucket = "fake-state_bucket"' in backend.read_text()
+    assert f"-backend-config=path={sandbox.cfg}/ovhcloud-bootstrap-platform-dev.tfstate" in sandbox.log
     assert stat.S_IMODE(backend.stat().st_mode) == 0o600
     assert stat.S_IMODE(secrets.stat().st_mode) == 0o600
     assert "fake-state_access_key_id" not in result.stdout + result.stderr
@@ -650,6 +651,51 @@ def test_padc_access_uses_admin_and_own_state(sandbox: Sandbox) -> None:
         assert call["ambient"] == "", call
 
 
+@pytest.mark.parametrize("env", ENVS)
+def test_env_has_own_state_key(env: str) -> None:
+    """The backend key of each root is lakehouse/<env>.tfstate."""
+    text = (PAD_C_DIR / "envs" / env / "versions.tf").read_text()
+    assert re.findall(r'^\s*key\s*=\s*"([^"]+)"', text, re.MULTILINE) == [f"lakehouse/{env}.tfstate"]
+
+
+def test_bootstrap_uses_platform_names() -> None:
+    """The bootstrap names its state bucket and state user after the platform."""
+    text = (REPO_ROOT / "deploy/opentofu/ovhcloud/bootstrap/main.tf").read_text()
+    assert re.search(r'state_bucket\s*=\s*"platform-tfstate-\$\{random_id\.suffix\.hex\}"', text)
+    assert re.search(r'description\s*=\s*"platform OpenTofu state"', text)
+
+
+@pytest.mark.parametrize("name", ["lakehouse/modules/network/.terraform.lock.hcl"])
+def test_module_lock_file_is_ignored(name: str) -> None:
+    """Git ignores the lock file that `tofu init` writes in a module."""
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("needs git")
+    # Fixed argv, no shell: the path comes from this test module.
+    result = subprocess.run([git, "check-ignore", "-q", f"{STACK_REL}/{name}"], cwd=REPO_ROOT, check=False)  # noqa: S603
+    assert result.returncode == 0
+
+
+@pytest.mark.parametrize(
+    "args", [("padc-plan", "dev"), ("_ops-lb-tofu", "dev", "APPLY", "plan")], ids=["lakehouse", "ops-lb"]
+)
+def test_stack_init_reconfigures(sandbox: Sandbox, args: tuple[str, ...]) -> None:
+    """A stack init takes a new state bucket without `Backend configuration changed`."""
+    (sandbox.root / STACK_REL / "ops-lb/envs/dev").mkdir(parents=True)
+    (sandbox.cfg / "ovhcloud-dev-backend.hcl").write_text(
+        'bucket = "state-test"\nregion = "gra"\nendpoints = {\n  s3 = "https://s3.gra.example"\n}\n'
+    )
+    sandbox.write_secrets(
+        "ovhcloud-dev.secrets",
+        KEYED_SECRETS
+        + "OKMS_ID=okms-data\nINTEGRATION_OKMS_ID=okms-integration\nTF_VAR_integration_service_name=demo-project\n",
+    )
+    result = sandbox.just(*args)
+    assert result.returncode == 0, result.stderr
+    assert sandbox.log[: sandbox.log.index("-input=false")] == ["init", "-reconfigure"]
+    assert "-migrate-state" not in sandbox.log
+
+
 def test_padc_access_needs_vrack_id(sandbox: Sandbox) -> None:
     """Access stops before tofu runs when the secrets file has no TF_VAR_vrack_id."""
     sandbox.write_secrets("ovhcloud-admin.secrets", "")
@@ -660,10 +706,11 @@ def test_padc_access_needs_vrack_id(sandbox: Sandbox) -> None:
     assert not sandbox.calls("init", "apply")
 
 
-@pytest.mark.parametrize("project", ["dev", "srdp-hhs-test", "srdp-hhs-dev2"])
+@pytest.mark.parametrize("project", ["dev", "platform-test", "platform-dev2", "srdp-hhs-dev"])
 def test_prod_bootstrap_rejects_unknown_project(sandbox: Sandbox, project: str) -> None:
-    """A project outside srdp-hhs-dev, -stage and -prod stops before tofu and writes no state."""
-    sandbox.write_secrets(f"ovhcloud-{project.removeprefix('srdp-hhs-')}.secrets", KEYED_SECRETS)
+    """A project outside platform-dev, -stage and -prod stops before tofu and writes no state."""
+    env = project.removeprefix("platform-").removeprefix("srdp-hhs-")
+    sandbox.write_secrets(f"ovhcloud-{env}.secrets", KEYED_SECRETS)
     result = sandbox.just("prod-bootstrap", project)
     assert result.returncode != 0
     assert not sandbox.log
@@ -674,7 +721,7 @@ def test_prod_bootstrap_needs_apply_key(sandbox: Sandbox, missing: str) -> None:
     """Without an apply key the project bootstrap stops before tofu runs."""
     lines = [line for line in KEYED_SECRETS.splitlines() if not line.startswith(f"{missing}=")]
     sandbox.write_secrets("ovhcloud-dev.secrets", "\n".join(lines) + "\n")
-    result = sandbox.just("prod-bootstrap", "srdp-hhs-dev", extra_env={"OVH_CLIENT_ID": "ambient-id"})
+    result = sandbox.just("prod-bootstrap", "platform-dev", extra_env={"OVH_CLIENT_ID": "ambient-id"})
     assert result.returncode != 0
     assert "padc-access" in result.stderr
     assert not sandbox.log
@@ -697,7 +744,7 @@ def test_failed_kubeconfig_leaves_no_tmp(sandbox: Sandbox) -> None:
 
 def test_hub_plan_loads_router_keys(sandbox: Sandbox) -> None:
     """padc-hub-plan hands every router key file to tofu in TF_VAR_router_auth_keys, not in argv."""
-    hub = sandbox.root / STACK_REL / "pad-c" / "hub"
+    hub = sandbox.root / STACK_REL / "lakehouse" / "hub"
     hub.mkdir(parents=True)
     sandbox.write_secrets("ovhcloud-hub.secrets", "")
     sandbox.write_secrets("ovhcloud-padc-router-dev.key", "ROUTER_DEV_AUTH_KEY=hskey-test-1\n")
@@ -716,7 +763,7 @@ def test_hub_plan_loads_router_keys(sandbox: Sandbox) -> None:
 
 def test_hub_plan_passes_extra_args(sandbox: Sandbox) -> None:
     """padc-hub-plan hands extra arguments to tofu plan."""
-    hub = sandbox.root / STACK_REL / "pad-c" / "hub"
+    hub = sandbox.root / STACK_REL / "lakehouse" / "hub"
     hub.mkdir(parents=True)
     sandbox.write_secrets("ovhcloud-hub.secrets", "")
     stub = sandbox.root / "tofu"
@@ -735,7 +782,7 @@ def test_env_postgres_allows_destroy(env: str) -> None:
     assert re.search(r"deletion_protection\s*=\s*false", block.group(1))
 
 
-GUARDED = ("_ovhcloud-guarded-apply", "pad-c", "dev", "-target=module.cluster")
+GUARDED = ("_ovhcloud-guarded-apply", "lakehouse", "dev", "-target=module.cluster")
 
 
 def tofu_subcommands(sandbox: Sandbox) -> list[str]:
@@ -820,7 +867,7 @@ def test_guarded_apply_removes_plan(sandbox: Sandbox) -> None:
 def test_guarded_apply_pad_d(sandbox: Sandbox) -> None:
     """Pad D runs through _padd-tofu and the check has no protected prefix."""
     install_stub_uv(sandbox)
-    (sandbox.root / STACK_REL / "pad-d/envs/dev").mkdir(parents=True)
+    (sandbox.root / STACK_REL / "integration/envs/dev").mkdir(parents=True)
     (sandbox.cfg / "ovhcloud-dev-backend.hcl").write_text(
         'bucket = "state-test"\nregion = "gra"\nendpoints = {\n  s3 = "https://s3.gra.example"\n}\n'
     )
@@ -829,7 +876,7 @@ def test_guarded_apply_pad_d(sandbox: Sandbox) -> None:
         KEYED_SECRETS
         + "OKMS_ID=okms-data\nINTEGRATION_OKMS_ID=okms-integration\nTF_VAR_integration_service_name=demo-project\n",
     )
-    result = sandbox.just("_ovhcloud-guarded-apply", "pad-d", "dev")
+    result = sandbox.just("_ovhcloud-guarded-apply", "integration", "dev")
     assert result.returncode == 0, result.stderr
     (guard,) = [line for line in sandbox.log if "srdp.setup.plan_guard" in line]
     assert "just padd-apply dev  client=" in guard
@@ -837,10 +884,10 @@ def test_guarded_apply_pad_d(sandbox: Sandbox) -> None:
 
 def test_guarded_apply_rejects_stack(sandbox: Sandbox) -> None:
     """An unknown stack stops the recipe before any tofu call."""
-    result = sandbox.just("_ovhcloud-guarded-apply", "pad-x", "dev")
+    result = sandbox.just("_ovhcloud-guarded-apply", "pad-c", "dev")
     assert result.returncode != 0
-    assert "unknown stack 'pad-x'" in result.stderr
-    assert "use pad-c, pad-d, pad-d-kafka or ops-lb" in result.stderr
+    assert "unknown stack 'pad-c'" in result.stderr
+    assert "use lakehouse, integration, integration-kafka or ops-lb" in result.stderr
     assert not sandbox.log
 
 

@@ -15,7 +15,7 @@ data "terraform_remote_state" "padc" {
 
   config = {
     bucket                      = var.state_bucket
-    key                         = "pad-c/dev.tfstate"
+    key                         = "lakehouse/dev.tfstate"
     region                      = var.state_s3_region
     endpoints                   = { s3 = var.state_s3_endpoint }
     skip_credentials_validation = true
@@ -31,7 +31,7 @@ data "terraform_remote_state" "padd" {
 
   config = {
     bucket                      = var.state_bucket
-    key                         = "pad-d/dev.tfstate"
+    key                         = "integration/dev.tfstate"
     region                      = var.state_s3_region
     endpoints                   = { s3 = var.state_s3_endpoint }
     skip_credentials_validation = true

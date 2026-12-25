@@ -5,7 +5,7 @@
 # Usage: gh pr diff --name-only | sh scripts/atlantis-plan-commands.sh
 set -eu
 
-PAD_C='deploy/opentofu/ovhcloud/pad-c'
+PAD_C='deploy/opentofu/ovhcloud/lakehouse'
 MODULES="^${PAD_C}/modules/.+\\.tf\$"
 # An env root plans on a change of a .tf file or of its DESTROY marker (#337).
 ROOT_FILE='/([^/]+\.tf|DESTROY)$'

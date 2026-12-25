@@ -148,7 +148,7 @@ def test_down_order(rollout: Rollout) -> None:
     result = rollout.run("padc-down")
     assert result.returncode == 0, result.stderr
     assert rollout.calls == [
-        "just _ovhcloud-tofu pad-d stage PLAN state list",
+        "just _ovhcloud-tofu integration stage PLAN state list",
         "just padc-use-kubeconfig stage",
         "module drain",
         "just _padc-destroy stage",
@@ -175,7 +175,7 @@ DESTROY_STEPS = [
     "module padc_lake empty",
     "module padc_destroy_pr open",
 ]
-MARKER = "deploy/opentofu/ovhcloud/pad-c/envs/stage/DESTROY"
+MARKER = "deploy/opentofu/ovhcloud/lakehouse/envs/stage/DESTROY"
 
 
 def test_destroy_runs_through_atlantis(rollout: Rollout) -> None:
@@ -185,8 +185,8 @@ def test_destroy_runs_through_atlantis(rollout: Rollout) -> None:
     assert rollout.calls == DESTROY_STEPS
     assert rollout.git_calls[:2] == ["git fetch --quiet origin main", f"git cat-file -e origin/main:{MARKER}"]
     assert "https://github.com/example/demo/pull/7" in result.stdout
-    assert "atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/stage" in result.stdout
-    assert "atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/stage" in result.stdout
+    assert "atlantis plan -d deploy/opentofu/ovhcloud/lakehouse/envs/stage" in result.stdout
+    assert "atlantis apply -d deploy/opentofu/ovhcloud/lakehouse/envs/stage" in result.stdout
 
 
 def test_destroy_copies_to_dated_dir(rollout: Rollout) -> None:
@@ -260,8 +260,8 @@ def test_destroy_prod_names_atlantis_prod(rollout: Rollout) -> None:
     (rollout.root / ".config" / "platform" / "ovhcloud-prod.secrets").write_text("TF_VAR_mesh_router=false\n")
     result = rollout.run("_padc-destroy", "prod")
     assert result.returncode == 0, result.stderr
-    assert "atlantis-prod plan -d deploy/opentofu/ovhcloud/pad-c/envs/prod" in result.stdout
-    assert "atlantis-prod apply -d deploy/opentofu/ovhcloud/pad-c/envs/prod" in result.stdout
+    assert "atlantis-prod plan -d deploy/opentofu/ovhcloud/lakehouse/envs/prod" in result.stdout
+    assert "atlantis-prod apply -d deploy/opentofu/ovhcloud/lakehouse/envs/prod" in result.stdout
 
 
 def test_up_stops_on_marker_on_main(rollout: Rollout) -> None:
@@ -272,7 +272,7 @@ def test_up_stops_on_marker_on_main(rollout: Rollout) -> None:
     assert rollout.calls == []
 
 
-GUARDED = "just _ovhcloud-guarded-apply pad-c stage"
+GUARDED = "just _ovhcloud-guarded-apply lakehouse stage"
 
 
 def test_apply_builds_cluster_first(rollout: Rollout) -> None:

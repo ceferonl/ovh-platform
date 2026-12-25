@@ -1479,7 +1479,7 @@ destroy_on_main() {
     echo "${2:-cannot fetch origin/main, so the DESTROY file of $env is not checked}" >&2
     exit 1
   fi
-  if git cat-file -e "origin/main:deploy/opentofu/ovhcloud/pad-c/envs/$env/DESTROY" 2>/dev/null; then
+  if git cat-file -e "origin/main:deploy/opentofu/ovhcloud/lakehouse/envs/$env/DESTROY" 2>/dev/null; then
     echo "$1" >&2
     exit 1
   fi
@@ -1532,7 +1532,7 @@ export TF_VAR_state_s3_region="${region:?region missing in $backend, run padc-bo
 export TF_VAR_state_s3_endpoint="${endpoint:?s3 endpoint missing in $backend, run padc-bootstrap}"
 '''
 
-# Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/platform. A project such as srdp-hhs-dev gets its own state and secrets file. Apply a saved plan after the plan guard (#286).
+# Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/platform. A project such as platform-dev gets its own state and secrets file. Apply a saved plan after the plan guard (#286).
 prod-bootstrap project="":
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -1549,8 +1549,8 @@ prod-bootstrap project="":
 	  source ../secrets.sh
 	  state="$cfg/ovhcloud-bootstrap.tfstate"
 	else
-	  case "$project" in srdp-hhs-dev|srdp-hhs-stage|srdp-hhs-prod) ;; *) echo "unknown project '$project', use srdp-hhs-dev, srdp-hhs-stage or srdp-hhs-prod" >&2; exit 1;; esac
-	  env="${project#srdp-hhs-}"
+	  case "$project" in platform-dev|platform-stage|platform-prod) ;; *) echo "unknown project '$project', use platform-dev, platform-stage or platform-prod" >&2; exit 1;; esac
+	  env="${project#platform-}"
 	  retry="just padc-bootstrap $env"
 	  unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
 	  f="$cfg/ovhcloud-$env.secrets"
@@ -1569,7 +1569,7 @@ padc-bootstrap env:
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
-	just prod-bootstrap "srdp-hhs-$env"
+	just prod-bootstrap "platform-$env"
 	cd deploy/opentofu/ovhcloud/bootstrap
 	put_output PADC_APPLY_S3_ACCESS_KEY_ID state_access_key_id
 	put_output PADC_APPLY_S3_SECRET_ACCESS_KEY state_secret_access_key
@@ -1591,7 +1591,7 @@ padc-access env:
 	root="$PWD"
 	tf=(tofu)
 	{{_tofu_guarded_apply}}
-	cd deploy/opentofu/ovhcloud/pad-c/access
+	cd deploy/opentofu/ovhcloud/lakehouse/access
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-access-srdp-hhs-$env.tfstate"
 	guarded_apply "just padc-access $env" "" "$PWD"
 	put_output TF_VAR_vrack_id vrack_id
@@ -1617,7 +1617,7 @@ padc-access env:
 	fi
 	echo "keys written to $secrets"
 
-# Owner recipe of _padc-tofu, _padd-tofu, _padd-kafka-tofu and _ops-lb-tofu. Run tofu in <stack>/envs/<env> (pad-c, pad-d or ops-lb) or in pad-d/envs/<env>-kafka (pad-d-kafka) with the keys of an account (PLAN or APPLY).
+# Owner recipe of _padc-tofu, _padd-tofu, _padd-kafka-tofu and _ops-lb-tofu. Run tofu in <stack>/envs/<env> (lakehouse, integration or ops-lb) or in integration/envs/<env>-kafka (integration-kafka) with the keys of an account (PLAN or APPLY).
 _ovhcloud-tofu stack env account *args:
 	#!/usr/bin/env bash
 	stack={{quote(stack)}}
@@ -1626,16 +1626,16 @@ _ovhcloud-tofu stack env account *args:
 	umask 077
 	{{_padc_prelude}}
 	case "$stack" in
-	  pad-c|pad-d|ops-lb) root_dir="$stack/envs/$env";;
-	  pad-d-kafka) root_dir="pad-d/envs/$env-kafka";;
-	  *) echo "unknown stack '$stack', use pad-c, pad-d, pad-d-kafka or ops-lb" >&2; exit 1;;
+	  lakehouse|integration|ops-lb) root_dir="$stack/envs/$env";;
+	  integration-kafka) root_dir="integration/envs/$env-kafka";;
+	  *) echo "unknown stack '$stack', use lakehouse, integration, integration-kafka or ops-lb" >&2; exit 1;;
 	esac
 	set -a; . "$secrets"; set +a
 	# Each stack keeps only its own ESO token. The Kafka root and the ops load balancer need none.
 	case "$stack" in
-	  pad-c) unset TF_VAR_integration_eso_okms_token;;
-	  pad-d) unset TF_VAR_eso_okms_token;;
-	  pad-d-kafka|ops-lb) unset TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token;;
+	  lakehouse) unset TF_VAR_integration_eso_okms_token;;
+	  integration) unset TF_VAR_eso_okms_token;;
+	  integration-kafka|ops-lb) unset TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token;;
 	esac
 	key_id="OVH_${account}_CLIENT_ID"; key_secret="OVH_${account}_CLIENT_SECRET"
 	s3_id="PADC_${account}_S3_ACCESS_KEY_ID"; s3_secret="PADC_${account}_S3_SECRET_ACCESS_KEY"
@@ -1644,12 +1644,12 @@ _ovhcloud-tofu stack env account *args:
 	export AWS_ACCESS_KEY_ID="${!s3_id:?$s3_id missing in $secrets, run padc-access}" AWS_SECRET_ACCESS_KEY="${!s3_secret:?$s3_secret missing in $secrets, run padc-access}"
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
 	cd "deploy/opentofu/ovhcloud/$root_dir"
-	tofu init -input=false -backend-config="$cfg/ovhcloud-$env-backend.hcl" >&2
+	tofu init -reconfigure -input=false -backend-config="$cfg/ovhcloud-$env-backend.hcl" >&2
 	tofu {{args}}
 
-# Owner recipe of padc-plan, padc-apply and padc-use-kubeconfig. Run tofu in pad-c/envs/<env> with the keys of an account (PLAN or APPLY).
+# Owner recipe of padc-plan, padc-apply and padc-use-kubeconfig. Run tofu in lakehouse/envs/<env> with the keys of an account (PLAN or APPLY).
 _padc-tofu env account *args:
-	@just _ovhcloud-tofu pad-c {{quote(env)}} {{quote(account)}} {{args}}
+	@just _ovhcloud-tofu lakehouse {{quote(env)}} {{quote(account)}} {{args}}
 
 # Owner recipe of padc-apply, padd-apply, padd-kafka-up and ops-lb-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes protected storage (#261).
 _ovhcloud-guarded-apply stack env *plan_args:
@@ -1659,11 +1659,11 @@ _ovhcloud-guarded-apply stack env *plan_args:
 	umask 077
 	{{_padc_prelude}}
 	case "$stack" in
-	  pad-c) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage."; where="pad-c/envs/$env";;
-	  pad-d) wrapper=_padd-tofu; retry="just padd-apply $env"; prefix=""; where="pad-d/envs/$env";;
-	  pad-d-kafka) wrapper=_padd-kafka-tofu; retry="just padd-kafka-up $env --yes"; prefix=""; where="pad-d/envs/$env-kafka";;
+	  lakehouse) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage."; where="lakehouse/envs/$env";;
+	  integration) wrapper=_padd-tofu; retry="just padd-apply $env"; prefix=""; where="integration/envs/$env";;
+	  integration-kafka) wrapper=_padd-kafka-tofu; retry="just padd-kafka-up $env --yes"; prefix=""; where="integration/envs/$env-kafka";;
 	  ops-lb) wrapper=_ops-lb-tofu; retry="just ops-lb-apply $env"; prefix=""; where="ops-lb/envs/$env";;
-	  *) echo "unknown stack '$stack', use pad-c, pad-d, pad-d-kafka or ops-lb" >&2; exit 1;;
+	  *) echo "unknown stack '$stack', use lakehouse, integration, integration-kafka or ops-lb" >&2; exit 1;;
 	esac
 	root="$PWD"
 	tf=(just "$wrapper" "$env" APPLY)
@@ -1680,8 +1680,8 @@ padc-apply env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	{{_padc_prelude}}
-	just _ovhcloud-guarded-apply pad-c "$env" -target=module.cluster
-	just _ovhcloud-guarded-apply pad-c "$env"
+	just _ovhcloud-guarded-apply lakehouse "$env" -target=module.cluster
+	just _ovhcloud-guarded-apply lakehouse "$env"
 
 # Pad C: write the kubeconfig of one environment to ~/.config/platform/kubeconfig-padc-<env>.yaml
 padc-use-kubeconfig env:
@@ -1704,16 +1704,16 @@ export TF_VAR_integration_okms_id="${INTEGRATION_OKMS_ID:?INTEGRATION_OKMS_ID mi
 [ "$env" != dev ] || : "${TF_VAR_integration_service_name:?TF_VAR_integration_service_name missing in $secrets, set the project ID of srdp-hhs-demo, then run just padc-access dev}"
 '''
 
-# Owner recipe of padd-plan, padd-apply and padd-use-kubeconfig. Run tofu in pad-d/envs/<env> with both OKMS IDs and the region and endpoint of the state bucket.
+# Owner recipe of padd-plan, padd-apply and padd-use-kubeconfig. Run tofu in integration/envs/<env> with both OKMS IDs and the region and endpoint of the state bucket.
 _padd-tofu env account *args:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
 	{{_padd_tfvars}}
-	just _ovhcloud-tofu pad-d {{quote(env)}} {{quote(account)}} {{args}}
+	just _ovhcloud-tofu integration {{quote(env)}} {{quote(account)}} {{args}}
 
-# Owner recipe of padd-kafka-plan, padd-kafka-up, padd-kafka-down, padd-down and padd-kafka-probe. Run tofu in pad-d/envs/dev-kafka with the same TF_VAR_* as _padd-tofu. Only dev has a Kafka root.
+# Owner recipe of padd-kafka-plan, padd-kafka-up, padd-kafka-down, padd-down and padd-kafka-probe. Run tofu in integration/envs/dev-kafka with the same TF_VAR_* as _padd-tofu. Only dev has a Kafka root.
 _padd-kafka-tofu env account *args:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1721,7 +1721,7 @@ _padd-kafka-tofu env account *args:
 	{{_padc_prelude}}
 	[ "$env" = dev ] || { echo "only dev has a Kafka root, got '$env'" >&2; exit 1; }
 	{{_padd_tfvars}}
-	just _ovhcloud-tofu pad-d-kafka {{quote(env)}} {{quote(account)}} {{args}}
+	just _ovhcloud-tofu integration-kafka {{quote(env)}} {{quote(account)}} {{args}}
 
 # Pad D: plan the integration cluster of one environment with the plan account.
 padd-plan env:
@@ -1729,7 +1729,7 @@ padd-plan env:
 
 # Pad D: apply the integration cluster of one environment with the apply account. The recipe applies a checked saved plan (#261).
 padd-apply env:
-	just _ovhcloud-guarded-apply pad-d {{quote(env)}}
+	just _ovhcloud-guarded-apply integration {{quote(env)}}
 
 # Pad D: write the kubeconfig of the integration cluster of one environment to ~/.config/platform/kubeconfig-padd-<env>.yaml
 padd-use-kubeconfig env:
@@ -1788,7 +1788,7 @@ padd-down env:
 	fi
 	# Kafka is on the network of the integration cluster, and its slot drop needs a pod in that cluster, so Kafka goes before the cluster. Only dev has a Kafka root.
 	if [ "$env" = dev ]; then
-		read_state "$dir/kafka-state" "cannot read the state of pad-d/envs/dev-kafka, padd-down stopped before any change" just _padd-kafka-tofu "$env" PLAN state list
+		read_state "$dir/kafka-state" "cannot read the state of integration/envs/dev-kafka, padd-down stopped before any change" just _padd-kafka-tofu "$env" PLAN state list
 		[ ! -s "$dir/kafka-state" ] || just padd-kafka-down "$env"
 	fi
 	# The state tells whether the cluster exists. A failure here stops the recipe, so it never reads as "no cluster".
@@ -2104,17 +2104,17 @@ padd-kafka-up env *flags:
 	  command -v "$tool" >/dev/null || { echo "$tool not found, nothing was changed" >&2; exit 1; }
 	done
 	policy_port="$(just _padd-tofu "$env" PLAN output -raw kafka_port)" && [[ "$policy_port" =~ ^[0-9]+$ ]] \
-	  || { echo "cannot read the output kafka_port of pad-d/envs/$env, which the network policy uses. Nothing was changed: run just padd-apply $env with that output first" >&2; exit 1; }
+	  || { echo "cannot read the output kafka_port of integration/envs/$env, which the network policy uses. Nothing was changed: run just padd-apply $env with that output first" >&2; exit 1; }
 	# Each successful sync gives an ExternalSecret a new refreshTime, so a Secret of an earlier Kafka does not count.
 	refresh_times() { local k="$1"; shift; "$k" get externalsecrets.external-secrets.io "$@" -o jsonpath='{range .items[*]}{.metadata.name}={.status.refreshTime}{"\n"}{end}'; }
 	{ refresh_times ki {{padd_kafka_secrets}} && refresh_times kd {{padc_kafka_secrets}}; } >/dev/null \
 	  || { echo "cannot read the ExternalSecrets of Kafka in both clusters. Nothing was changed: check the API of the cluster and the Flux Kustomization apps first" >&2; exit 1; }
 	trap '[ "$?" = 0 ] || echo "padd-kafka-up stopped. Kafka may be on and cost EUR {{padd_kafka_price}} per month: fix the error and run the recipe again, or run just padd-kafka-down dev" >&2' EXIT
 	started="$(date -u '+%Y-%m-%d %H:%M UTC')"
-	just _ovhcloud-guarded-apply pad-d-kafka "$env"
+	just _ovhcloud-guarded-apply integration-kafka "$env"
 	port="$(just _padd-kafka-tofu "$env" PLAN output -raw kafka_port)"
 	if [ "$port" != "$policy_port" ]; then
-	  echo "Kafka listens on port '$port', but kafka_port of pad-d/envs/$env is $policy_port, so the network policy blocks Kafka" >&2
+	  echo "Kafka listens on port '$port', but kafka_port of integration/envs/$env is $policy_port, so the network policy blocks Kafka" >&2
 	  exit 1
 	fi
 	wait_secrets() {
@@ -2192,7 +2192,7 @@ padd-kafka-down env:
 	  [ "$rc" = 0 ] || [ "$kafka_on" = no ] || echo "padd-kafka-down stopped. Kafka may still be on and cost EUR {{padd_kafka_price}} per month: fix the error and run just padd-kafka-down $env again" >&2
 	}
 	trap cleanup EXIT
-	read_state "$dir/state" "cannot read the state of pad-d/envs/$env-kafka, nothing was changed" just _padd-kafka-tofu "$env" PLAN state list
+	read_state "$dir/state" "cannot read the state of integration/envs/$env-kafka, nothing was changed" just _padd-kafka-tofu "$env" PLAN state list
 	[ ! -s "$dir/state" ] || kafka_on=yes
 	ki delete configmap integration-kafka-replicas --ignore-not-found
 	# Helm sets the Deployments to 0 replicas before it runs the hook gravitee-setup. So a failed upgrade can still stop the pods, and only the pods decide.
@@ -2274,14 +2274,14 @@ padd-kafka-down env:
 	  just _padd-kafka-tofu "$env" APPLY destroy -input=false -auto-approve
 	  kafka_on=no
 	else
-	  echo "pad-d/envs/$env-kafka has no resources, skip the destroy"
+	  echo "integration/envs/$env-kafka has no resources, skip the destroy"
 	fi
 	# ESO keeps the Secrets (deletionPolicy Retain), and hr reads Kafka as long as they exist.
 	ki delete secrets {{padd_kafka_secrets}} --ignore-not-found
 	kd delete secrets {{padc_kafka_secrets}} --ignore-not-found
 	restart_hr
 	remaining="$(just _padd-tofu "$env" PLAN state list)"
-	echo "Kafka of $env is off. These resources of pad-d/envs/$env still exist:"
+	echo "Kafka of $env is off. These resources of integration/envs/$env still exist:"
 	echo "${remaining:-none}"
 
 # Pad D: send one signed SOAP message in dev, and check as the Kafka user verify that srdp.hr.contract.changed has an event with a timestamp from the send or later, with 5 seconds for clock skew. The check reads only timestamps, so it does not show which message made that event. Env PADD_SOAP_READY_TIMEOUT and PADD_JOB_TIMEOUT (seconds) override the waits.
@@ -3759,7 +3759,7 @@ netproef-watch:
 	date -u +%Y-%m-%dT%H:%M:%SZ
 	if diff <(grep -v '^srdp_not_running' "$base") <(grep -v '^srdp_not_running' <<< "$now") && [ "$n" -le "$b" ]; then echo "dev unchanged, srdp pods not running: $n (baseline $b)"; else echo "dev CHANGED, srdp pods not running: $n (baseline $b): stop and clean up" >&2; exit 1; fi
 
-# Netwerkproef (#274): plan the subnet of dev in four variants (base, pool, route, both) in a temporary copy of pad-c, with the plan account and without a state lock. Shows the actions on module.network and changes nothing.
+# Netwerkproef (#274): plan the subnet of dev in four variants (base, pool, route, both) in a temporary copy of lakehouse/, with the plan account and without a state lock. Shows the actions on module.network and changes nothing.
 netproef-dev-plan:
 	#!/usr/bin/env bash
 	env=dev
@@ -3772,9 +3772,9 @@ netproef-dev-plan:
 	unset TF_VAR_integration_eso_okms_token OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
 	work=$(mktemp -d)
 	trap 'rm -rf "$work"' EXIT
-	cp -r deploy/opentofu/ovhcloud/pad-c "$work/pad-c"
-	root="$work/pad-c/envs/dev"
-	override="$work/pad-c/modules/network/zz_netproef_override.tf"
+	cp -r deploy/opentofu/ovhcloud/lakehouse "$work/lakehouse"
+	root="$work/lakehouse/envs/dev"
+	override="$work/lakehouse/modules/network/zz_netproef_override.tf"
 	pool='allocation_pools = [{ start = "10.10.0.2", end = "10.10.11.254" }]'
 	route='host_routes = [{ destination = "10.10.16.0/20", next_hop = "10.10.15.1" }]'
 	tofu -chdir="$root" init -reconfigure -input=false -backend-config="$cfg/ovhcloud-dev-backend.hcl" >&2
@@ -3851,7 +3851,7 @@ padc-hub-plan *args:
 			printf '%s\t%s\n' "${name%.key}" "$(sed -n 's/^ROUTER_[A-Z]*_AUTH_KEY=//p' "$f")"
 		done | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {(.[0]): .[1]}) | add // {}'
 	)"
-	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/platform/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-padc-hub.tfstate" && tofu plan -input=false -var="parent_zone={{padc_zone}}" -out="$HOME/.config/platform/ovhcloud-padc-hub.tfplan" {{args}}
+	umask 077 && cd deploy/opentofu/ovhcloud/lakehouse/hub && source "$HOME/.config/platform/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-padc-hub.tfstate" && tofu plan -input=false -var="parent_zone={{padc_zone}}" -out="$HOME/.config/platform/ovhcloud-padc-hub.tfplan" {{args}}
 
 # Pad C hub (#125): create a reusable pre-auth key for the mesh router of one environment, store it and write it to OKMS
 padc-mesh-key env:
@@ -3863,7 +3863,7 @@ padc-mesh-key env:
 	cfg="$HOME/.config/platform"
 	mkdir -p "$cfg" && chmod 700 "$cfg"
 	f="$cfg/ovhcloud-padc-router-$env.key"
-	hub=deploy/opentofu/ovhcloud/pad-c/hub
+	hub=deploy/opentofu/ovhcloud/lakehouse/hub
 	ip="$(cd "$hub" && source "$cfg/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null && tofu output -raw mesh_public_ip)"
 	# The key leaves the VM on stdout of ssh and goes straight into a variable, never into an argument.
 	key="$(ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$ip" sudo headscale preauthkeys create --reusable --expiration 2160h --tags "tag:router-$env" -o json | jq -er .key)"
@@ -3882,7 +3882,7 @@ padc-atlantis-mesh-key server:
 	cfg="$HOME/.config/platform"
 	mkdir -p "$cfg" && chmod 700 "$cfg"
 	f="$cfg/ovhcloud-padc-atlantis-$server.key"
-	hub=deploy/opentofu/ovhcloud/pad-c/hub
+	hub=deploy/opentofu/ovhcloud/lakehouse/hub
 	ip="$(cd "$hub" && source "$cfg/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null && tofu output -raw mesh_public_ip)"
 	# The key leaves the VM on stdout of ssh and goes straight into a variable, never into an argument.
 	key="$(ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$ip" sudo headscale preauthkeys create --reusable --expiration 2160h --tags "tag:atlantis-$server" -o json | jq -er .key)"
@@ -3899,7 +3899,7 @@ padc-mesh-probe env:
 	env={{quote(env)}}
 	case "$env" in dev|stage|prod) ;; *) echo "env must be dev, stage or prod" >&2; exit 2;; esac
 	cfg="$HOME/.config/platform"
-	hub=deploy/opentofu/ovhcloud/pad-c/hub
+	hub=deploy/opentofu/ovhcloud/lakehouse/hub
 	tmp="$(mktemp -d)"
 	sock="$tmp/ts.sock"
 	proxy=localhost:1055
@@ -4034,7 +4034,7 @@ padc-atlantis-probe server:
 	esac
 	host="atlantis.$zone_env.hhs.{{padc_zone}}"
 	cfg="$HOME/.config/platform"
-	hub=deploy/opentofu/ovhcloud/pad-c/hub
+	hub=deploy/opentofu/ovhcloud/lakehouse/hub
 	tmp="$(mktemp -d)"
 	sock="$tmp/ts.sock"
 	proxy=localhost:1055
@@ -4176,7 +4176,7 @@ padc-hub-apply:
 	trap 'rm -rf "$dir"' EXIT
 	{{_tofu_guarded_apply}}
 	(
-	  cd deploy/opentofu/ovhcloud/pad-c/hub
+	  cd deploy/opentofu/ovhcloud/lakehouse/hub
 	  source "$HOME/.config/platform/ovhcloud-hub.secrets"
 	  tofu init -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-padc-hub.tfstate"
 	  read_state "$dir/state" "cannot read the hub state, nothing was applied" tofu state list
@@ -4185,7 +4185,7 @@ padc-hub-apply:
 	  tofu apply -input=false "$HOME/.config/platform/ovhcloud-padc-hub.tfplan"
 	  rm -f "$HOME/.config/platform/ovhcloud-padc-hub.tfplan"
 	)
-	umask 077 && set -o pipefail && cd deploy/opentofu/ovhcloud/pad-c/hub && f="$HOME/.config/platform/ovhcloud-padc-dns.secrets" && tofu output -json | jq -r '. as $o | ("dev", "stage", "prod") as $e | "DNS_\($e | ascii_upcase)_CLIENT_ID=\($o.dns_client_ids.value[$e] // error("no client ID for \($e)"))", "DNS_\($e | ascii_upcase)_CLIENT_SECRET=\($o.dns_client_secrets.value[$e] // error("no client secret for \($e)"))"' > "$f.new" && mv "$f.new" "$f" && echo "keys written to $f" || exit 1
+	umask 077 && set -o pipefail && cd deploy/opentofu/ovhcloud/lakehouse/hub && f="$HOME/.config/platform/ovhcloud-padc-dns.secrets" && tofu output -json | jq -r '. as $o | ("dev", "stage", "prod") as $e | "DNS_\($e | ascii_upcase)_CLIENT_ID=\($o.dns_client_ids.value[$e] // error("no client ID for \($e)"))", "DNS_\($e | ascii_upcase)_CLIENT_SECRET=\($o.dns_client_secrets.value[$e] // error("no client secret for \($e)"))"' > "$f.new" && mv "$f.new" "$f" && echo "keys written to $f" || exit 1
 	tofu output parent_name_servers
 
 # Pad C hub (#123): prove that the dev DNS key writes only in its own zone (OVHcloud answers 404 for a zone without rights)
@@ -4243,7 +4243,7 @@ padc-up env:
 	umask 077
 	{{_padc_prelude}}
 	{{_padc_destroy_on_main}}
-	destroy_on_main "origin/main has deploy/opentofu/ovhcloud/pad-c/envs/$env/DESTROY: merge the PR that removes it, then run just padc-up $env again"
+	destroy_on_main "origin/main has deploy/opentofu/ovhcloud/lakehouse/envs/$env/DESTROY: merge the PR that removes it, then run just padc-up $env again"
 	just padc-apply "$env"
 	just padc-use-kubeconfig "$env"
 	just padc-secrets "$env"
@@ -4264,7 +4264,7 @@ padc-up env:
 	  just padc-openmetadata-setup "$env"
 	fi
 
-# Pad C: remove SRDP, its load balancers, DNS records and volumes from one environment, then open the destroy PR for Atlantis. Secret Manager keeps its values. Stops while pad-d/envs/<env> has resources.
+# Pad C: remove SRDP, its load balancers, DNS records and volumes from one environment, then open the destroy PR for Atlantis. Secret Manager keeps its values. Stops while integration/envs/<env> has resources.
 padc-down env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -4275,13 +4275,13 @@ padc-down env:
 	trap 'rm -rf "$dir"' EXIT
 	{{_tofu_guarded_apply}}
 	# state list needs none of the TF_VAR_* of _padd-tofu, so a secrets file without INTEGRATION_OKMS_ID still works.
-	read_state "$dir/padd-state" "cannot read the state of pad-d/envs/$env, padc-down stopped before any change; run just padc-access $env first if its access state predates the pad D policy" just _ovhcloud-tofu pad-d "$env" PLAN state list
+	read_state "$dir/padd-state" "cannot read the state of integration/envs/$env, padc-down stopped before any change; run just padc-access $env first if its access state predates the pad D policy" just _ovhcloud-tofu integration "$env" PLAN state list
 	if [ "$state_missing" = yes ]; then
-	  echo "pad-d/envs/$env has no state, go on"
+	  echo "integration/envs/$env has no state, go on"
 	fi
 	padd_state="$(cat "$dir/padd-state")"
 	if [ -n "$padd_state" ]; then
-	  echo "pad-d/envs/$env still has resources: run just padd-down $env first, then run just padc-down $env again" >&2
+	  echo "integration/envs/$env still has resources: run just padd-down $env first, then run just padc-down $env again" >&2
 	  exit 1
 	fi
 	just padc-use-kubeconfig "$env"
@@ -4289,7 +4289,7 @@ padc-down env:
 	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_env drain "$env" "$env.hhs.{{padc_zone}}" "$cfg/ovhcloud-padc-dns.secrets"
 	just _padc-destroy "$env"
 
-# Owner recipe of padc-down: open the destroy PR of pad-c/envs/<env> for Atlantis (#337).
+# Owner recipe of padc-down: open the destroy PR of lakehouse/envs/<env> for Atlantis (#337).
 # Step 1 stops when a destroy of the env is not finished, or its branch is on origin. Step 2 copies the lake bucket to ~/.local/share/srdp-hhs. Step 3 empties the bucket. Step 4 opens the PR as the agent App.
 # Atlantis plans and applies after a comment in the PR. The recipe prints those commands.
 _padc-destroy env:
@@ -4301,7 +4301,7 @@ _padc-destroy env:
 	fail() { echo "_padc-destroy: step $1 ($2) of $env failed; run just padc-down $env again after the fix$3" >&2; exit 1; }
 	destroy_pr() { PYTHONPATH=src uv run --no-project --with 'pyjwt[crypto]==2.15.0' python -m srdp.setup.padc_destroy_pr "$@"; }
 	lake() { PYTHONPATH=src uv run --no-project --with 'boto3==1.44.21' python -m srdp.setup.padc_lake "$@"; }
-	destroy_on_main "an earlier destroy of $env is not finished: origin/main has deploy/opentofu/ovhcloud/pad-c/envs/$env/DESTROY" "_padc-destroy: step 1 (check) of $env failed; run just padc-down $env again after the fix"
+	destroy_on_main "an earlier destroy of $env is not finished: origin/main has deploy/opentofu/ovhcloud/lakehouse/envs/$env/DESTROY" "_padc-destroy: step 1 (check) of $env failed; run just padc-down $env again after the fix"
 	origin=$(git remote get-url origin) || fail 1 check ""
 	destroy_pr check "$env" "$origin" "$cfg" || fail 1 check ""
 	copy="$HOME/.local/share/srdp-hhs/lake-$env-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -4317,9 +4317,9 @@ _padc-destroy env:
 	url=$(destroy_pr open "$env" "$origin" "$cfg") || fail 4 open "; the copy of the bucket is in $copy"
 	case "$env" in prod) atlantis=atlantis-prod;; *) atlantis=atlantis;; esac
 	echo "Destroy PR of $env: $url"
-	echo "Wait for green checks and the plan of Atlantis. Without a plan, comment: $atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/$env"
+	echo "Wait for green checks and the plan of Atlantis. Without a plan, comment: $atlantis plan -d deploy/opentofu/ovhcloud/lakehouse/envs/$env"
 	echo "Read the plan in the PR."
-	echo "Then comment: $atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/$env"
+	echo "Then comment: $atlantis apply -d deploy/opentofu/ovhcloud/lakehouse/envs/$env"
 
 # Provision the OVHcloud cluster with OpenTofu
 prod-apply:

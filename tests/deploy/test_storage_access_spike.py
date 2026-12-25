@@ -117,7 +117,7 @@ def test_access_recipes_use_prelude(recipe: str) -> None:
     assert "_spike_access_prelude" in text
     assert "deploy/opentofu/ovhcloud/storage-access-spike" in text
     assert "ovhcloud-storage-access-spike.tfstate" in text
-    assert "pad-c/envs" not in text
+    assert "lakehouse/envs" not in text
 
 
 def test_access_prelude_uses_dev_apply_account() -> None:

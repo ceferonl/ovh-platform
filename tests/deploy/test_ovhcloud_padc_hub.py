@@ -15,7 +15,7 @@ pytestmark = pytest.mark.xdist_group("tofu")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OVHCLOUD_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud"
-HUB_DIR = OVHCLOUD_DIR / "pad-c" / "hub"
+HUB_DIR = OVHCLOUD_DIR / "lakehouse" / "hub"
 
 PLACEHOLDER = re.compile(r"CHANGE_ME_[A-Z0-9_]+")
 ENVIRONMENTS = ("dev", "stage", "prod")
@@ -155,7 +155,7 @@ def test_hub_secrets_example_has_placeholders() -> None:
 def test_hub_plan_state_is_private() -> None:
     """padc-hub-plan keeps state and plan in ~/.config/platform with umask 077."""
     shown = run_just("--show", "padc-hub-plan")
-    assert "umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub" in shown
+    assert "umask 077 && cd deploy/opentofu/ovhcloud/lakehouse/hub" in shown
     assert "$HOME/.config/platform/ovhcloud-padc-hub.tfstate" in shown
     assert "$HOME/.config/platform/ovhcloud-hub.secrets" in shown
     assert '-out="$HOME/.config/platform/ovhcloud-padc-hub.tfplan"' in shown
@@ -671,7 +671,7 @@ def test_probe_cleans_up_node_and_user() -> None:
 def test_env_roots_output_router_private_ip() -> None:
     """Each env root exposes the router private IP, so the probe can test port 22 on it."""
     for env in ENVIRONMENTS:
-        outputs = (OVHCLOUD_DIR / "pad-c" / "envs" / env / "outputs.tf").read_text()
+        outputs = (OVHCLOUD_DIR / "lakehouse" / "envs" / env / "outputs.tf").read_text()
         assert 'output "mesh_router_private_ip"' in outputs
         assert "one(module.mesh_router[*].private_ip)" in outputs
 
@@ -843,7 +843,7 @@ def test_headscale_files_sync_firewall() -> None:
 
 def test_security_groups_default_to_null() -> None:
     """Each VM sets security_group_ids to null when the switch is off, never to []."""
-    pad_c = OVHCLOUD_DIR / "pad-c"
+    pad_c = OVHCLOUD_DIR / "lakehouse"
     files = [
         pad_c / "hub" / "mesh.tf",
         pad_c / "hub" / "atlantis.tf",

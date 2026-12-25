@@ -23,7 +23,7 @@ from tests.deploy.test_pad_c import (
 pytestmark = pytest.mark.xdist_group("tofu")
 
 ACCESS_MAIN = PAD_C_DIR / "access" / "main.tf"
-PAD_D_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "pad-d"
+PAD_D_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "integration"
 ENVS = ("dev", "stage", "prod")
 IP_LITERAL = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?\b")
 KUSTOMIZATION_ORDER = ("infra", "config", "network", "apps")
@@ -67,14 +67,14 @@ def test_apply_writes_both_domains(name: str) -> None:
 
 
 def test_plan_state_reads_padd_key() -> None:
-    """The plan S3 policy reads pad-d/<env>.tfstate and holds its lock."""
+    """The plan S3 policy reads integration/<env>.tfstate and holds its lock."""
     block = hcl_block(ACCESS_MAIN.read_text(), 'resource "ovh_cloud_project_user_s3_policy" "plan_state"')
     assert "local.padd_state_key" in block
     assert "${local.padd_state_key}.tflock" in block
 
 
 def test_plan_state_reads_padd_kafka_key() -> None:
-    """The plan S3 policy reads pad-d/<env>-kafka.tfstate and holds its lock."""
+    """The plan S3 policy reads integration/<env>-kafka.tfstate and holds its lock."""
     block = hcl_block(ACCESS_MAIN.read_text(), 'resource "ovh_cloud_project_user_s3_policy" "plan_state"')
     assert "local.padd_kafka_state_key" in block
     assert "${local.padd_kafka_state_key}.tflock" in block
@@ -116,7 +116,7 @@ def test_apply_secrets_deletes_only_on_api() -> None:
 
 
 def test_padd_dev_outputs_network_ids() -> None:
-    """pad-d/envs/dev gives the network and subnet ID to the Kafka root."""
+    """integration/envs/dev gives the network and subnet ID to the Kafka root."""
     outputs = root_text("dev", "outputs.tf")
     assert 'output "network_id"' in outputs
     assert 'output "subnet_id"' in outputs
@@ -156,11 +156,11 @@ def test_padd_envs_validate(env: str) -> None:
 
 @pytest.mark.parametrize("env", ENVS)
 def test_padd_state_key_is_own(env: str) -> None:
-    """The backend key is pad-d/<env>.tfstate and the remote state reads pad-c/<env>.tfstate."""
+    """The backend key is integration/<env>.tfstate and the remote state reads lakehouse/<env>.tfstate."""
     key = re.compile(r'^\s*key\s*=\s*"([^"]+)"', re.MULTILINE)
-    assert key.findall(root_text(env, "versions.tf")) == [f"pad-d/{env}.tfstate"]
+    assert key.findall(root_text(env, "versions.tf")) == [f"integration/{env}.tfstate"]
     remote = hcl_block(root_text(env, "main.tf"), 'data "terraform_remote_state" "padc"')
-    assert key.findall(remote) == [f"pad-c/{env}.tfstate"]
+    assert key.findall(remote) == [f"lakehouse/{env}.tfstate"]
 
 
 @pytest.mark.parametrize("env", ENVS)
@@ -258,12 +258,12 @@ def test_padc_api_does_not_allow_integration() -> None:
     """No pad C root references the pad D gateway or state."""
     for main in sorted((PAD_C_DIR / "envs").glob("*/main.tf")):
         text = main.read_text()
-        assert "pad-d" not in text, main
+        assert "integration/" not in text, main
         assert "integration.current_state" not in text, main
 
 
-# KAFKA_STATE is the state list of pad-d/envs/dev-kafka, which is empty by default.
-STUB_PADD = """case "$1 $(pwd)" in "state "*/pad-d/envs/dev-kafka)
+# KAFKA_STATE is the state list of integration/envs/dev-kafka, which is empty by default.
+STUB_PADD = """case "$1 $(pwd)" in "state "*/integration/envs/dev-kafka)
   echo "kafka-state" >> "$LOG"
   [ -n "$KAFKA_STATE_MISSING" ] && { echo "Error: No state file was found" >&2; exit 1; }
   [ -n "$KAFKA_STATE_FAIL" ] && { echo "Error: access denied" >&2; exit 1; }
@@ -301,7 +301,7 @@ def padd_calls(sandbox: Sandbox) -> list[dict[str, str]]:
     ],
 )
 def test_padd_recipe_uses_its_account(padd_sandbox: Sandbox, recipe: str, client: str, aws: str, count: int) -> None:
-    """Each padd recipe runs in pad-d/envs/dev with its account, both OKMS IDs and the state region and endpoint."""
+    """Each padd recipe runs in integration/envs/dev with its account, both OKMS IDs and the state region and endpoint."""
     install_stub_uv(padd_sandbox)
     padd_sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + PADD_SECRETS)
     result = padd_sandbox.just(recipe, "dev", extra_env=AMBIENT)
@@ -314,7 +314,7 @@ def test_padd_recipe_uses_its_account(padd_sandbox: Sandbox, recipe: str, client
     inputs = padd_calls(padd_sandbox)
     assert len(inputs) == count, inputs
     for call in inputs:
-        assert call["dir"] == str(padd_sandbox.root / STACK_REL / "pad-d" / "envs" / "dev"), call
+        assert call["dir"] == str(padd_sandbox.root / STACK_REL / "integration" / "envs" / "dev"), call
         assert (call["okms"], call["iokms"]) == ("okms-data", "okms-integration"), call
         assert (call["region"], call["endpoint"]) == ("gra", "https://s3.gra.example"), call
 
@@ -350,7 +350,7 @@ def test_padd_dev_needs_demo_project(padd_sandbox: Sandbox) -> None:
 
 def test_padd_stage_needs_no_demo_project(padd_sandbox: Sandbox) -> None:
     """Stage runs without TF_VAR_integration_service_name."""
-    (padd_sandbox.root / STACK_REL / "pad-d/envs/stage").mkdir(parents=True)
+    (padd_sandbox.root / STACK_REL / "integration/envs/stage").mkdir(parents=True)
     (padd_sandbox.cfg / "ovhcloud-stage-backend.hcl").write_text(PADD_BACKEND)
     padd_sandbox.write_secrets("ovhcloud-stage.secrets", KEYED_SECRETS + PADD_SECRETS.replace(DEMO_PROJECT, ""))
     result = padd_sandbox.just("padd-plan", "stage")
@@ -369,7 +369,7 @@ def test_padd_recipe_rejects_unknown_env(padd_sandbox: Sandbox, recipe: str) -> 
 
 @pytest.mark.parametrize(
     ("recipe", "stack", "tokens"),
-    [("padd-plan", "pad-d", ("", "eso-integration")), ("padc-plan", "pad-c", ("eso-data", ""))],
+    [("padd-plan", "integration", ("", "eso-integration")), ("padc-plan", "lakehouse", ("eso-data", ""))],
 )
 def test_stack_sees_only_own_eso_token(padd_sandbox: Sandbox, recipe: str, stack: str, tokens: tuple[str, str]) -> None:
     """With both ESO tokens in the secrets file, tofu of each stack sees only its own token."""
@@ -468,7 +468,7 @@ def test_padd_down_skips_kafka_without_state(down_sandbox: Sandbox, state: dict[
 @pytest.mark.parametrize(
     ("failure", "message"),
     [
-        ({"KAFKA_STATE_FAIL": "1"}, "cannot read the state of pad-d/envs/dev-kafka, padd-down stopped"),
+        ({"KAFKA_STATE_FAIL": "1"}, "cannot read the state of integration/envs/dev-kafka, padd-down stopped"),
         ({"KAFKA_STATE": "ovh_cloud_project_database.kafka", "SLOT_FAIL": "1"}, "pg_drop_replication_slot"),
     ],
 )
@@ -484,7 +484,7 @@ def test_padd_down_stops_when_kafka_stays(down_sandbox: Sandbox, failure: dict[s
 
 def test_padd_down_stage_has_no_kafka(down_sandbox: Sandbox) -> None:
     """Only dev has a Kafka root, so padd-down of stage does not read its state."""
-    (down_sandbox.root / STACK_REL / "pad-d/envs/stage").mkdir(parents=True)
+    (down_sandbox.root / STACK_REL / "integration/envs/stage").mkdir(parents=True)
     (down_sandbox.cfg / "ovhcloud-stage-backend.hcl").write_text(PADD_BACKEND)
     down_sandbox.write_secrets("ovhcloud-stage.secrets", KEYED_SECRETS + PADD_SECRETS)
     result = down_sandbox.just("padd-down", "stage", extra_env={"LB_POLLS": "0"})
@@ -535,8 +535,8 @@ def test_padd_down_stops_when_svc_poll_fails(down_sandbox: Sandbox) -> None:
 
 
 def padc_calls(sandbox: Sandbox) -> list[dict[str, str]]:
-    """Return the logged tofu calls in pad-c/envs/dev."""
-    padc_dir = str(sandbox.root / STACK_REL / "pad-c" / "envs" / "dev")
+    """Return the logged tofu calls in lakehouse/envs/dev."""
+    padc_dir = str(sandbox.root / STACK_REL / "lakehouse" / "envs" / "dev")
     return [call for call in padd_calls(sandbox) if call["dir"] == padc_dir]
 
 
@@ -556,7 +556,7 @@ def test_padc_down_dev_stops_on_padd_in_demo(down_sandbox: Sandbox, demo_key: st
     down_sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + secrets)
     result = down_sandbox.just("padc-down", "dev")
     assert result.returncode == 1
-    assert "pad-d/envs/dev still has resources" in result.stderr
+    assert "integration/envs/dev still has resources" in result.stderr
     assert "call=destroy" not in "\n".join(down_sandbox.log)
     assert padc_calls(down_sandbox) == []
 
@@ -565,7 +565,7 @@ def test_padc_down_stops_on_padd_state_error(down_sandbox: Sandbox) -> None:
     """A failing read of the pad D state stops padc-down before pad C is touched."""
     result = down_sandbox.just("padc-down", "dev", extra_env={"STATE_FAIL": "1", "STATE_EMPTY": "1"})
     assert result.returncode == 1
-    assert "cannot read the state of pad-d/envs/dev" in result.stderr
+    assert "cannot read the state of integration/envs/dev" in result.stderr
     assert padc_calls(down_sandbox) == []
 
 
@@ -589,7 +589,7 @@ def test_padc_down_needs_no_integration_okms_id(down_sandbox: Sandbox) -> None:
 def test_padc_down_says_padd_has_no_state(down_sandbox: Sandbox) -> None:
     """A missing pad D state gives one line on stdout."""
     result = down_sandbox.just("padc-down", "dev", extra_env={"STATE_MISSING": "1", "TOFU_FAIL": "output"})
-    assert "pad-d/envs/dev has no state, go on" in result.stdout
+    assert "integration/envs/dev has no state, go on" in result.stdout
 
 
 def test_padc_down_stops_without_backend(down_sandbox: Sandbox) -> None:
@@ -597,7 +597,7 @@ def test_padc_down_stops_without_backend(down_sandbox: Sandbox) -> None:
     (down_sandbox.cfg / "ovhcloud-dev-backend.hcl").unlink()
     result = down_sandbox.just("padc-down", "dev", extra_env={"STATE_EMPTY": "1", "TOFU_FAIL": "init"})
     assert result.returncode == 1
-    assert "cannot read the state of pad-d/envs/dev" in result.stderr
+    assert "cannot read the state of integration/envs/dev" in result.stderr
     assert padc_calls(down_sandbox) == []
 
 

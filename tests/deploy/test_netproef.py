@@ -173,8 +173,8 @@ def test_dev_plan_works_on_a_copy_only() -> None:
     recipe = run_just("--show", "netproef-dev-plan").stdout
     assert not re.search(r"\bapply\b", recipe)
     assert "work=$(mktemp -d)" in recipe
-    assert 'cp -r deploy/opentofu/ovhcloud/pad-c "$work/pad-c"' in recipe
-    assert 'root="$work/pad-c/envs/dev"' in recipe
+    assert 'cp -r deploy/opentofu/ovhcloud/lakehouse "$work/lakehouse"' in recipe
+    assert 'root="$work/lakehouse/envs/dev"' in recipe
     calls = re.findall(r"\btofu (\S+) (\S+)", recipe)
     assert {target for target, _ in calls} == {'-chdir="$root"'}
     assert {command for _, command in calls} == {"init", "plan", "show"}
