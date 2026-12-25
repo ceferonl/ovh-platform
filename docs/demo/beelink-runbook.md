@@ -313,6 +313,54 @@ De proxy logde 11 regels: 10 weigeringen en 1 keer `<BADREQ>` met status 400.
 De geweigerde `HEAD /_ping` staat volgens de configuratie niet in dat log.
 Alloy gaf een minuut na de start één waarschuwing, `could not transfer logs`.
 
+### Meting van het eigen netwerk
+
+De meting is van 2026-12-25, op de Beelink met Podman 5.8.4.
+De stack ging van commit `6c9bdef` naar commit `9e6e3504`.
+De uitrol eindigde om 02:08:38 UTC met exitcode 0.
+De oude stack had geen `srdp-socket-proxy`, niet in Compose en niet als container.
+De overgang van een bestaande proxy is daarom niet gemeten.
+De meting van 2026-12-24 hierboven beschrijft het oude netwerk, waarop een curl-container op `srdp-monitoring` nog antwoord kreeg.
+
+`srdp-socket` is een intern netwerk met alleen `srdp-alloy` en `srdp-socket-proxy` als leden.
+`srdp-socket-proxy` zit alleen op `srdp-socket`.
+`srdp-alloy` zit op `srdp-monitoring` en `srdp-socket`.
+Beide containers hadden 0 herstarts en geen OOM.
+
+Voor de isolatiemeting deelde een curl-container de netwerk-namespace van de genoemde container.
+Elk verzoek was `GET /_ping` op poort 2375 van de proxy, op naam en op IP-adres.
+
+| Container | Op naam | Op IP-adres |
+|---|---|---|
+| `srdp-prometheus` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-loki` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-grafana` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-node-exporter` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-postgres-exporter` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-alloy` (controle) | HTTP 200, exitcode 0 | HTTP 200, exitcode 0 |
+
+De nulmeting is van 2026-12-25, rond 01:05 UTC, op de stack met commit `15db1d1`.
+Dezelfde opdracht gaf toen op naam HTTP 200 en exitcode 0 voor alle vijf containers en voor `srdp-alloy`.
+
+De Loki-meting begon om 02:09:42 UTC, met 34 draaiende containers met het projectlabel `srdp`.
+
+| Venster | Met logregels | In Loki | Met logregels, niet in Loki |
+|---|---|---|---|
+| Sinds de start van elke container | 34 | 34 | 0 |
+| Sinds de start van `srdp-alloy`, of later de start van de container | 29 | 29 | 0 |
+
+In het tweede venster hadden deze 5 containers geen logregels:
+
+- `srdp-gravitee-db`
+- `srdp-gravitee-portal`
+- `srdp-hub`
+- `srdp-postgres`
+- `srdp-uc3-sftp-receiver`
+
+Een eerdere meting begon om 02:09:00 UTC, 22 seconden na de uitrol.
+Toen stonden in Loki 15 van de 34 containers uit het eerste venster en 10 van de 29 uit het tweede.
+Wacht daarom na een uitrol minstens 60 seconden met deze meting.
+
 ## Pad D: monitoring van de API-gateway
 
 `docker-compose.integration.yml` breidt alleen `prometheus` uit.
