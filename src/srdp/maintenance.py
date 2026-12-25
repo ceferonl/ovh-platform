@@ -9,20 +9,12 @@ from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.io.lake import LakeCatalog
+from srdp.orchestration.chain import ACTIVE_RUN_STATUSES, BACKGROUND_PRIORITY, TIMEZONE
 
 MAINTENANCE_JOB_NAME = "lake_maintenance_job"
 MAINTENANCE_SCHEDULE_NAME = "lake_maintenance_schedule"
 FILE_GRACE = timedelta(days=2)
 DAILY_AT_0430 = "30 4 * * *"
-TIMEZONE = "Europe/Amsterdam"
-BACKGROUND_PRIORITY = "-1"
-ACTIVE_RUN_STATUSES = [
-    dg.DagsterRunStatus.QUEUED,
-    dg.DagsterRunStatus.NOT_STARTED,
-    dg.DagsterRunStatus.STARTING,
-    dg.DagsterRunStatus.STARTED,
-    dg.DagsterRunStatus.CANCELING,
-]
 COMMIT_RETRY = dg.RetryPolicy(max_retries=2, delay=60)
 
 

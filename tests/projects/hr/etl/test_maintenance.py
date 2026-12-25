@@ -56,15 +56,19 @@ def _run_twice(job: dg.JobDefinition, conn: duckdb.DuckDBPyConnection, tmp_path:
     job.execute_in_process()
 
 
-def _standstill(job: dg.JobDefinition, conn: duckdb.DuckDBPyConnection, tmp_path: Path) -> set[str]:
-    """Age the lake 30 days and maintain it. Returns the files from before the maintenance."""
-    # No kept version refers to the first of these two, so its file must go.
-    for value in range(2):
-        conn.execute(f"CREATE OR REPLACE TABLE ducklake.bronze.scratch AS SELECT {value} AS v FROM range(1000)")
-    files = _files(tmp_path)
+def _write_scratch(conn: duckdb.DuckDBPyConnection, value: int) -> None:
+    conn.execute(f"CREATE OR REPLACE TABLE ducklake.bronze.scratch AS SELECT {value} AS v FROM range(1000)")
+
+
+def _standstill(job: dg.JobDefinition, conn: duckdb.DuckDBPyConnection, tmp_path: Path) -> str:
+    """Age the lake 30 days and maintain it. Returns the file of a table that was replaced before that."""
+    before = _files(tmp_path)
+    _write_scratch(conn, 0)
+    (replaced,) = _files(tmp_path) - before
+    _write_scratch(conn, 1)
     _age_lake(conn, tmp_path)
     _run_twice(job, conn, tmp_path)
-    return files
+    return replaced
 
 
 def test_report_keeps_previous_after_standstill(chain_defs, source_dsn, tmp_path):
@@ -73,11 +77,11 @@ def test_report_keeps_previous_after_standstill(chain_defs, source_dsn, tmp_path
     catalog = get_lake_catalog(LakeSettings())
     with catalog.connect(writer=True) as conn:
         before = load_report(catalog, conn)
-        files = _standstill(chain_defs.resolve_job_def("lake_maintenance_job"), conn, tmp_path)
+        replaced = _standstill(chain_defs.resolve_job_def("lake_maintenance_job"), conn, tmp_path)
         after = load_report(catalog, conn)
         assert after.rows.equals(before.rows)
         assert after.totals.total_fte - after.totals.previous_total_fte == Decimal("0.4")
-        assert files - _files(tmp_path)
+        assert replaced not in _files(tmp_path)
         assert _catalog_files(conn) <= _files(tmp_path)
 
 

@@ -18,6 +18,9 @@
 {{- fail "ducklakeStorage.s3.prefix may only hold letters, digits, dots, underscores, hyphens and slashes" }}
 {{- end }}
 {{- end }}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString .Values.ducklakeMaintenance.retentionDays)) }}
+{{- fail "ducklakeMaintenance.retentionDays must be a whole number of at least 1" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
