@@ -72,6 +72,8 @@ ROLLOUT_TIMEOUT = "900s"
 PASSWORD_LENGTH = 24
 LOGIN_EXTRAS = ("--group", "recording", "--extra", "api", "--extra", "ducklake", "--extra", "platform")
 LOGIN_SCRIPT = "spikes/restore-test/rt_login.py"
+LOGIN_RETRIES = 4
+LOGIN_PAUSE = 20
 OK = 200
 NOT_FOUND = 404
 SERVER_ERROR = 500
@@ -491,9 +493,24 @@ def ensure_viewer(ctx: Context) -> None:
 
 
 def check_login(ctx: Context) -> None:
-    """Log in on Dagster in a browser with the test user."""
+    """Log in on Dagster in a browser with the test user.
+
+    A platform that has just started can refuse the first logins, so a failed login is tried again.
+
+    Raises:
+        ShellError: No attempt succeeds.
+    """
     _run_login(ctx, "playwright", "install", "chromium")
-    _run_login(ctx, "python", str(ctx.repo_root / LOGIN_SCRIPT), "login")
+    command = ("python", str(ctx.repo_root / LOGIN_SCRIPT), "login")
+    for _ in range(LOGIN_RETRIES):
+        try:
+            _run_login(ctx, *command)
+        except ShellError:
+            logger.warning("The login failed, trying again.")
+            ctx.effects.sleep(LOGIN_PAUSE)
+        else:
+            return
+    _run_login(ctx, *command)
 
 
 def check_oeapi(ctx: Context) -> None:
