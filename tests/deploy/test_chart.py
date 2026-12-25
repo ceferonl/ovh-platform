@@ -3802,8 +3802,14 @@ def test_ingresses_refuse_encoded_slash() -> None:
         if m["kind"] == "Ingress"
     }
     assert {name for name, middleware in first.items() if middleware != NO_SLASH} == {"marquez-ingress"}
-    route = find(manifests, "IngressRoute", "zitadel-ingressroute")
-    assert all(r["middlewares"][0] == {"name": "no-encoded-slash"} for r in route["spec"]["routes"])
+    routes = [
+        (m["metadata"]["name"], route)
+        for m in manifests
+        if m["kind"] == "IngressRoute"
+        for route in m["spec"]["routes"]
+    ]
+    assert routes, "no IngressRoute in the render"
+    assert not [name for name, r in routes if r.get("middlewares", [None])[0] != {"name": "no-encoded-slash"}]
     middleware = find(manifests, "Middleware", "no-encoded-slash")
     assert middleware["spec"] == {"encodedCharacters": {"allowEncodedSlash": False}}
 

@@ -280,7 +280,7 @@ This quota leaves room for a rollout and three Dagster runs with a memory limit 
 The `prod-*` recipes that upgrade the release `srdp` first apply the CRDs of the subcharts.
 Helm never updates a CRD that exists, and the middleware `no-encoded-slash` needs a field of the new Traefik CRD.
 
-The Let's Encrypt resolver is named in `global.certResolver`.
+Name the Let's Encrypt resolver in `global.certResolver`.
 If your `values-prod.yaml` has older Traefik keys, rename them before you deploy:
 
 | Old key | New key |

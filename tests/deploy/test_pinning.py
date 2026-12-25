@@ -305,4 +305,10 @@ def test_traefik_pins_are_equal() -> None:
     text = "\n".join(p.read_text() for p in (REPO_ROOT / "deploy").rglob("*.y*ml") if "charts" not in p.parts)
     versions = set(re.findall(r"traefik:v?(\d[\d.]*)@", text))
     versions |= {v.lstrip("v") for v in re.findall(r'tag: "?(v3\.\d+\.\d+)"?', text)}
+    tofu = "\n".join(
+        p.read_text() for p in (REPO_ROOT / "deploy/opentofu").rglob("*.tf") if ".terraform" not in p.parts
+    )
+    vm_pins = re.findall(r'traefik_version\s*=\s*"([^"]+)"', tofu)
+    assert vm_pins, "no traefik_version found under deploy/opentofu"
+    versions |= set(vm_pins)
     assert versions == {"3.8.3"}

@@ -14,9 +14,9 @@ icon: lucide/life-buoy
 
 ### A request returns `400 Bad Request`
 
-- Cause: the path holds an encoded character that Traefik refuses (CVE-2025-66490).
-- The refused characters are `%5C`, `%00`, `%3B`, `%25`, `%3F` and `%23` on every route.
-- `%2F` is refused on every route except the Marquez UI.
+- Possible cause: the path holds an encoded character that Traefik refuses (CVE-2025-66490).
+- Traefik refuses `%5C`, `%00`, `%3B`, `%25`, `%3F` and `%23` on every route.
+- Traefik refuses `%2F` on every route except the Marquez UI.
 - Fix: send the request without the encoded character in the path.
   [Traefik](04-architecture.md#traefik) describes the filter.
 

@@ -14,7 +14,7 @@ fi
 domain="$1"
 shift
 
-paths=(/ /oauth2%2Fx /oauth2%2f..%2fx /a%5Cb /a%00b /a%3Bb /a%25b /a%3Fb /a%23b)
+paths=(/ /oauth2%2Fx /oauth2%2f..%2fx /a%2Fb /a%5Cb /a%00b /a%3Bb /a%25b /a%3Fb /a%23b)
 
 # Print the encoded paths for the routes of a host that have a path rule.
 rule_paths() {

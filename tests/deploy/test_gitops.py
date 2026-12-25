@@ -14,6 +14,8 @@ from tests.deploy.hub_env import hub_active, serves
 from tests.deploy.test_chart import (
     CHART_DIR,
     CLASS_ANNOTATION,
+    MIDDLEWARES,
+    NO_SLASH,
     PADC_FILES,
     PADC_SCALARS,
     containers,
@@ -66,6 +68,19 @@ def manifests(path: Path) -> list[dict]:
     for file in sorted([*path.rglob("*.yaml"), *path.rglob("*.yml")]):
         documents.extend(d for d in yaml.safe_load_all(file.read_text()) if isinstance(d, dict))
     return documents
+
+
+def test_public_ingresses_refuse_encoded_slash() -> None:
+    """A GitOps Ingress outside the private class refuses %2F first."""
+    ingresses = [d for d in manifests(GITOPS) if d.get("kind") == "Ingress"]
+    assert ingresses, "no Ingress found under deploy/gitops"
+    open_ingresses = [
+        ingress["metadata"]["name"]
+        for ingress in ingresses
+        if ingress["spec"].get("ingressClassName") != PRIVATE_CLASS
+        and ingress["metadata"].get("annotations", {}).get(MIDDLEWARES, "").split(",")[0] != NO_SLASH
+    ]
+    assert not open_ingresses, open_ingresses
 
 
 def test_eso_pin_is_at_least_2_3() -> None:
