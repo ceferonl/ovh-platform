@@ -24,6 +24,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PAD_C_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "lakehouse"
 MODULES_DIR = PAD_C_DIR / "modules"
 ENVS = ("dev", "stage", "prod")
+GITOPS_DIR = REPO_ROOT / "deploy" / "gitops" / "clusters" / "ovhcloud"
+PROTECTED_BUCKETS = (
+    "module.storage.ovh_cloud_storage_object_bucket.ducklake",
+    "module.storage_per_service.ovh_cloud_storage_object_bucket.lake",
+)
+SHARED_KEY_OUTPUTS = tuple(
+    f"ducklake_{role}_{part}" for role in ("writer", "reader") for part in ("access_key_id", "secret_access_key")
+)
 OPENTOFU_SECRETS = frozenset({"srdp-postgres", "srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader"})
 MKS_INTERNAL = (ipaddress.ip_network("10.2.0.0/16"), ipaddress.ip_network("10.3.0.0/16"))
 SHARED_OUTPUTS = ("network_id", "region", "gateway_ip", "kubernetes_version", "subnet_cidr")
@@ -74,10 +82,10 @@ def test_postgres_module_tests_pass() -> None:
 
 
 def test_secrets_module_tests_pass() -> None:
-    """The secrets module outputs five paths with their keys and the optional ops-lb-source-cidr key."""
+    """The secrets module outputs five paths, or three without DuckLake S3 keys."""
     result = run_module_tests("secrets")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b7 passed\b", result.stdout)
+    assert re.search(r"\b8 passed\b", result.stdout)
 
 
 def test_secrets_output_is_sensitive() -> None:
@@ -182,9 +190,54 @@ def test_env_manages_no_okms_secret(env: str) -> None:
     assert re.search(r"sensitive\s*=\s*true", block.group())
 
 
+def hcl_block(env: str, file: str, header: str) -> str:
+    """Return the top-level block of a root file that starts with the header."""
+    text = (PAD_C_DIR / "envs" / env / file).read_text()
+    block = re.search(rf"^{re.escape(header)} \{{.*?\n\}}", text, re.DOTALL | re.MULTILINE)
+    assert block, f"envs/{env}/{file} has no {header}"
+    return block.group()
+
+
 @pytest.mark.parametrize("env", ENVS)
+def test_env_lake_prefix_matches_leaf(env: str) -> None:
+    """The lake prefix of each root is the DuckLake S3 prefix of its GitOps leaf."""
+    values = (GITOPS_DIR / env / "apps" / "srdp-values.yaml").read_text()
+    (prefix,) = re.findall(r"ducklakeStorage:\s*\n\s*s3:\s*\n\s*prefix: (\S+)", values)
+    module = hcl_block(env, "main.tf", 'module "storage_per_service"')
+    assert re.search(rf'lake_prefix\s*=\s*"{prefix}"', module)
+    assert re.search(rf'value\s*=\s*"{prefix}"', hcl_block(env, "outputs.tf", 'output "lake_prefix"'))
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_env_service_secrets_need_only_storage(env: str) -> None:
+    """The service secrets come from the storage module alone and are sensitive."""
+    block = hcl_block(env, "outputs.tf", 'output "lake_service_secrets"')
+    assert set(re.findall(r"\bmodule\.(\w+)\.", block)) == {"storage_per_service"}
+    assert re.search(r"sensitive\s*=\s*true", block)
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_env_owner_key_stays_out_of_okms(env: str) -> None:
+    """No root puts the key of the bucket owner in a Secret Manager path."""
+    assert "owner_" not in (PAD_C_DIR / "envs" / env / "main.tf").read_text()
+    for name in ("okms_secrets", "lake_service_secrets"):
+        assert "owner_" not in hcl_block(env, "outputs.tf", f'output "{name}"')
+
+
+def test_only_dev_keeps_shared_keys() -> None:
+    """Only dev keeps the shared storage module and its writer and reader outputs."""
+    for env in ENVS:
+        main = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
+        outputs = (PAD_C_DIR / "envs" / env / "outputs.tf").read_text()
+        names = set(re.findall(r'^output "(\w+)"', outputs, re.MULTILINE))
+        shared = {*SHARED_KEY_OUTPUTS, "ducklake_bucket"}
+        assert ('module "storage" {' in main) is (env == "dev"), env
+        assert names & shared == (shared if env == "dev" else set()), env
+
+
+@pytest.mark.parametrize("env", ["dev"])
 def test_env_maps_ducklake_roles(env: str) -> None:
-    """Each root maps every writer and reader S3 key to the same role of the storage module."""
+    """Dev maps every writer and reader S3 key to the same role of the storage module."""
     text = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
     block = re.search(r'module "secrets" \{(.*?)\n\}', text, re.DOTALL)
     assert block, f"envs/{env}/main.tf has no module secrets"
@@ -843,7 +896,7 @@ def test_guarded_apply_order(sandbox: Sandbox) -> None:
     assert [line for line in sandbox.log if line.endswith(".tfplan")]
     (guard,) = [line for line in sandbox.log if "srdp.setup.plan_guard" in line]
     assert "just padc-apply dev" in guard
-    assert "module.storage." in guard
+    assert guard.split(" client=")[0].endswith(" module.storage")
 
 
 def test_guarded_apply_stops_on_guard(sandbox: Sandbox) -> None:
@@ -875,12 +928,13 @@ def test_guarded_apply_fresh_state(sandbox: Sandbox) -> None:
     assert [line for line in sandbox.log if "srdp.setup.plan_guard" in line]
 
 
-def test_guarded_apply_feeds_state_to_guard(sandbox: Sandbox) -> None:
-    """The real guard stops a plan that creates an address from the state list."""
+@pytest.mark.parametrize("bucket", PROTECTED_BUCKETS)
+@pytest.mark.parametrize("action", ["create", "delete"])
+def test_guarded_apply_feeds_state_to_guard(sandbox: Sandbox, bucket: str, action: str) -> None:
+    """The real guard stops a plan that creates a state address again or deletes a bucket."""
     install_stub_uv(sandbox)
     sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
-    bucket = "module.storage.ovh_cloud_storage_object_bucket.ducklake"
-    plan = json.dumps({"resource_changes": [{"address": bucket, "change": {"actions": ["create"]}}]})
+    plan = json.dumps({"resource_changes": [{"address": bucket, "change": {"actions": [action]}}]})
     result = sandbox.just(
         *GUARDED,
         extra_env={

@@ -39,6 +39,7 @@ PLAN_BYTES = b"PLAN\x00\xffbytes"
 SUMMARY = "Plan: 1 to add, 0 to change, 0 to destroy."
 PLAN_MAX_BYTES = 1024
 BUCKET = "module.storage.ovh_cloud_storage_object_bucket.ducklake"
+BUCKETS = (BUCKET, "module.storage_per_service.ovh_cloud_storage_object_bucket.lake")
 CREATE_BUCKET = {"resource_changes": [{"address": BUCKET, "change": {"actions": ["create"]}}]}
 
 # The fake tofu logs one key=value line per item, so a test can read each call.
@@ -503,16 +504,18 @@ def test_padc_run_apply_failure_shows_rc(padc_vm: PadcVm) -> None:
     assert b"padc-run: apply of dev failed (rc 3)" in result.stderr
 
 
-def prepare_false_recreate(vm: PadcVm) -> None:
+def prepare_false_recreate(vm: PadcVm, bucket: str = BUCKET) -> None:
     """Give apply a plan file, a state with the bucket, and a plan that creates the bucket again."""
     plan_file(vm).write_bytes(PLAN_BYTES)
-    vm.state.write_text(f"{BUCKET}\n")
-    vm.plan_json.write_text(json.dumps(CREATE_BUCKET))
+    vm.state.write_text(f"{bucket}\n")
+    change = {"address": bucket, "change": {"actions": ["create"]}}
+    vm.plan_json.write_text(json.dumps({"resource_changes": [change]}))
 
 
-def test_padc_tofu_guard_stops_apply(padc_vm: PadcVm) -> None:
+@pytest.mark.parametrize("bucket", BUCKETS)
+def test_padc_tofu_guard_stops_apply(padc_vm: PadcVm, bucket: str) -> None:
     """A plan that creates an object of the state stops before apply, with #261."""
-    prepare_false_recreate(padc_vm)
+    prepare_false_recreate(padc_vm, bucket)
     result = run_padc_run(padc_vm, "dev", "apply")
     assert result.returncode == 1
     assert b"#261" in result.stderr
@@ -618,11 +621,12 @@ def test_padc_tofu_destroy_stops_secret_delete(padc_vm: PadcVm) -> None:
     assert not any(a.startswith("apply") for a in log_values(padc_vm, "args"))
 
 
-def test_padc_tofu_storage_guard_without_marker(padc_vm: PadcVm) -> None:
+@pytest.mark.parametrize("bucket", BUCKETS)
+def test_padc_tofu_storage_guard_without_marker(padc_vm: PadcVm, bucket: str) -> None:
     """Without DESTROY, a delete of the bucket still stops with rc 5."""
     plan_file(padc_vm).write_bytes(PLAN_BYTES)
-    padc_vm.state.write_text(f"{BUCKET}\n")
-    padc_vm.plan_json.write_text(json.dumps(delete_plan(BUCKET, "ovh_cloud_storage_object_bucket")))
+    padc_vm.state.write_text(f"{bucket}\n")
+    padc_vm.plan_json.write_text(json.dumps(delete_plan(bucket, "ovh_cloud_storage_object_bucket")))
     result = run_padc_run(padc_vm, "dev", "apply")
     assert b"(rc 5)" in result.stderr
     assert not any(a.startswith("apply") for a in log_values(padc_vm, "args"))

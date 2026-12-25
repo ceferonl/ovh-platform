@@ -24,7 +24,7 @@ from srdp.setup.plan_guard import (
 )
 
 BUCKET = "module.storage.ovh_cloud_storage_object_bucket.ducklake"
-PREFIX = "module.storage."
+PREFIX = "module.storage"
 RETRY = "just padc-apply dev"
 
 
@@ -74,6 +74,12 @@ def test_whole_address_match() -> None:
 def test_storage_delete_stops(actions: list[str]) -> None:
     """A delete under the protected prefix gives a finding, also with an empty state."""
     assert len(find_false_recreates(frozenset(), [_change(BUCKET, actions)], PREFIX)) == 1
+
+
+def test_per_service_user_delete_stops() -> None:
+    """The prefix without a dot also covers a user of module.storage_per_service."""
+    address = 'module.storage_per_service.ovh_cloud_project_user.service["hr"]'
+    assert len(find_false_recreates(frozenset(), [_change(address, ["delete"])], PREFIX)) == 1
 
 
 @pytest.mark.parametrize("actions", [["delete", "create"], ["create", "delete"]])
@@ -201,7 +207,7 @@ def test_destroy_stops_secret_delete(mode: str | None) -> None:
 
 
 def test_destroy_allows_storage_delete() -> None:
-    """The destroy mode lets module.storage. go."""
+    """The destroy mode lets module.storage go."""
     assert find_destroy_violations([_change(BUCKET, ["delete"])]) == []
 
 

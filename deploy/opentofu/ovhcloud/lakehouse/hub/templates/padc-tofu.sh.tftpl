@@ -120,7 +120,8 @@ case "$account" in
     fi
     ${tofu_bin} show -json -no-color "$work/padc.plan" > "$work/padc.json"
     # The guard comes from the VM: -I ignores the environment and the directory of the PR.
-    guard_mode="module.storage."
+    # No trailing dot: the prefix covers module.storage and module.storage_per_service.
+    guard_mode="module.storage"
     if [ "$destroy" = yes ]; then guard_mode=--destroy; fi
     rc=0
     ${python_bin} -I ${plan_guard} "$work/padc.state" "$work/padc.json" "atlantis plan, then atlantis apply" "$guard_mode" >&2 || rc=$?

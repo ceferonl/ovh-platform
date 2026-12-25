@@ -1761,8 +1761,9 @@ _ovhcloud-guarded-apply stack env *plan_args:
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
+	# No trailing dot: the prefix covers module.storage and module.storage_per_service.
 	case "$stack" in
-	  lakehouse) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage."; where="lakehouse/envs/$env";;
+	  lakehouse) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage"; where="lakehouse/envs/$env";;
 	  integration) wrapper=_padd-tofu; retry="just padd-apply $env"; prefix=""; where="integration/envs/$env";;
 	  integration-kafka) wrapper=_padd-kafka-tofu; retry="just padd-kafka-up $env --yes"; prefix=""; where="integration/envs/$env-kafka";;
 	  ops-lb) wrapper=_ops-lb-tofu; retry="just ops-lb-apply $env"; prefix=""; where="ops-lb/envs/$env";;

@@ -101,6 +101,41 @@ output "ducklake_reader_secret_access_key" {
   sensitive   = true
 }
 
+output "lake_bucket" {
+  description = "Bucket of the lake data files with a key per service."
+  value       = module.storage_per_service.bucket
+}
+
+output "lake_prefix" {
+  description = "Prefix of the lake data files, for ducklakeStorage.s3.prefix."
+  value       = "dev"
+}
+
+output "lake_services" {
+  description = "Layers and write right of each service."
+  value       = module.storage_per_service.services
+}
+
+output "lake_service_secrets" {
+  description = "Secret Manager path of each service to its key-id and secret."
+  value = {
+    for name, key in module.storage_per_service.service_keys : "srdp/srdp-ducklake-s3-${name}" => key
+  }
+  sensitive = true
+}
+
+output "lake_owner_access_key_id" {
+  description = "Access key ID of the lake bucket owner."
+  value       = module.storage_per_service.owner_access_key_id
+  sensitive   = true
+}
+
+output "lake_owner_secret_access_key" {
+  description = "Secret access key of the lake bucket owner."
+  value       = module.storage_per_service.owner_secret_access_key
+  sensitive   = true
+}
+
 output "mesh_routes" {
   description = "CIDRs that the mesh router advertises, empty without mesh_router."
   value       = local.mesh_routes
