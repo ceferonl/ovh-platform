@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# The admin account has no read right on srdp-hhs-demo, so the URN follows the EU format
+# The admin account has no read right on platform-demo, so the URN follows the EU format
 # instead of the ovh_cloud_project data source.
 locals {
   urn_prefix       = "urn:v1:eu:"
@@ -26,14 +26,14 @@ locals {
 }
 
 resource "ovh_me_api_oauth2_client" "restore_test" {
-  name        = "srdp-hhs-restore-test"
+  name        = "platform-restore-test"
   description = "Temporary client of the recovery test #383"
   flow        = "CLIENT_CREDENTIALS"
 }
 
 resource "ovh_iam_policy" "demo_project" {
-  name        = "srdp-hhs-restore-test-demo"
-  description = "Recovery test #383: cluster, user, bucket and cleanup in srdp-hhs-demo"
+  name        = "platform-restore-test-demo"
+  description = "Recovery test #383: cluster, user, bucket and cleanup in platform-demo"
   identities  = [ovh_me_api_oauth2_client.restore_test.identity]
   resources   = [local.demo_project_urn]
   allow       = [for action in local.actions : "publicCloudProject:apiovh:${action}"]

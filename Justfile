@@ -3771,7 +3771,7 @@ kafka-profile-spike-access-check:
 	}
 	check 2>&1 | mask | tee "$log"
 
-# Recovery test (#383): build the platform on a temporary cluster in GRA11 of srdp-hhs-demo, fill it and check it. It costs money until restore-test-down. With stop_after=network it stops after the check of the cluster network. A second call goes on where the first stopped.
+# Recovery test (#383): build the platform on a temporary cluster in GRA11 of platform-demo, fill it and check it. It costs money until restore-test-down. With stop_after=network it stops after the check of the cluster network. A second call goes on where the first stopped.
 restore-test-up version stop_after="":
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py up {{quote(version)}} {{quote(stop_after)}}
 

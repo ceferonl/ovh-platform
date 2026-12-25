@@ -2236,7 +2236,7 @@ Run `just restore-test-down` on the same day as `just restore-test-up`.
 The cluster costs money until then, and no recipe stops it for you.
 
 Do this test each year.
-The recipes work only in the project `srdp-hhs-demo`, on a cluster that they build themselves.
+The recipes work only in the project `platform-demo`, on a cluster that they build themselves.
 Start at most two new tests per week.
 Each new test has a new run ID and asks Let's Encrypt for about eight certificates.
 Let's Encrypt gives 50 certificates per week for `demo-platform.eu`, for all environments together.
@@ -2245,7 +2245,7 @@ Let's Encrypt gives 50 certificates per week for `demo-platform.eu`, for all env
 
 1. Make sure that these programs are on the host: `tofu`, `kubectl`, `helm`, `dig`, `just`, `uv`, `jq` and `curl`.
 2. Make sure that the files in the table below are in `~/.config/platform/` with mode 600.
-3. Make sure that GRA11 is empty in `srdp-hhs-demo`, also its quota.
+3. Make sure that GRA11 is empty in `platform-demo`, also its quota.
    The test needs the only gateway and the only load balancer of that region.
 4. Make sure that the zone `stage.hhs.demo-platform.eu` holds only its own `NS` and `SOA` records.
 
@@ -2319,6 +2319,8 @@ The second `just restore-test-lose` took 213 s, because it only destroys.
 If you press Ctrl-C while OpenTofu runs, wait until the recipe ends.
 OpenTofu then saves its state, and a second Ctrl-C can prevent this.
 If you stop the test, run `just restore-test-down`.
+Run it from the checkout that started the test.
+A test from before #356 has its state under another key, and a newer checkout does not find its cluster.
 If this recipe fails, something can be left that costs money.
 The temporary client and `~/.config/platform/restore-test/` then stay, so that you can run the recipe again.
 
@@ -2337,9 +2339,17 @@ The same change then stops each later run of the recipe.
 2. Find each other item in the OVHcloud Control Panel, and find out if it belongs to this test or to dev.
    The message gives only the ID of a user.
    The API call `GET /v1/cloud/project/<project ID>/user` gives the description of each ID.
-   The users of this test have a description that starts with `srdp-hhs`.
-   Their buckets start with `srdp-hhs-restore-test-` or `srdp-hhs-lakehouse-`.
+   The users of this test have the description `platform restore test`, `platform DuckLake writer (Dagster)` or `platform DuckLake reader (apps)`.
+   The buckets of this test are `platform-restore-test-<suffix>` and `platform-lakehouse-<suffix>`.
    Another environment can use the same names, so also compare the creation date with the start of the test.
+   Compare the full name, because the resources of dev have almost the same names.
+   Never delete these resources, because they are not of this test:
+
+   - The state user `platform OpenTofu state` and the state bucket `platform-tfstate-<suffix>`.
+     Before the rename of #356, their names were `srdp-hhs OpenTofu state` and `srdp-hhs-tfstate-<suffix>`.
+   - The integration cluster of dev, its network and its gateway.
+     Their name is `platform-dev-integration`, or `srdp-hhs-dev-integration` before the rename of #356.
+
 3. If the item belongs to this test, delete it by hand.
 4. If the item belongs to dev, change `before.json` as the table below shows.
 5. Run `jq . ~/.config/platform/restore-test/before.json`, and correct the file if this gives an error.
