@@ -36,7 +36,7 @@ beelink_default_files := if beelink_profile == "integratie" { "docker-compose.ym
 # Only the private _beelink-* recipes use this list. In a public recipe, the variable would come from the shell of the caller.
 beelink_compose_files := beelink_default_files + (if env("SRDP_EXTRA_COMPOSE_FILE", "") == "" { "" } else { ":" + env("SRDP_EXTRA_COMPOSE_FILE") })
 # Staged prod rollout: apps that every partial stage leaves off.
-prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false --set lakekeeper.enabled=false --set lake.format=ducklake"
+prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false --set offsiteBackup.enabled=false --set lakekeeper.enabled=false --set lake.format=ducklake"
 prod_traefik_only_args := "--set zitadel.enabled=false --set zitadel-db.enabled=false --set oauth2-proxy.enabled=false --set setup.enabled=false --set hub.enabled=false " + prod_apps_off
 # Traefik, the hub page and the auth stack (Zitadel, its database, OAuth2-Proxy).
 prod_auth_only_args := "--set zitadel.enabled=true --set oauth2-proxy.enabled=true " + prod_apps_off
@@ -565,6 +565,19 @@ demo-record-kafka variant stage retake="":
 	extras=(--group recording --extra api --extra ducklake --extra platform --extra openlineage)
 	uv run "${extras[@]}" playwright install chromium
 	exec uv run --no-sync "${extras[@]}" python e2e/record_kafka.py "$variant" "$stage" ${retake:+"$retake"}
+
+# Film one stage of video 7, the integration layer on dev: rollout, uc3, soap, and then finish. Give retake as second argument to film a stage again.
+# Needs Kafka on. The stages uc3 and soap run padd-uc3-check and padd-soap-send themselves, so uc3 changes one surname in the HR source of dev.
+demo-record-integration stage retake="":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	stage={{quote(stage)}}
+	retake={{quote(retake)}}
+	unset SSL_CERT_FILE
+	export PYTHONPATH=projects/hr/src:e2e
+	extras=(--group recording --extra api --extra ducklake --extra platform --extra openlineage)
+	uv run "${extras[@]}" playwright install chromium
+	exec uv run --no-sync "${extras[@]}" python e2e/record_integration.py "$stage" ${retake:+"$retake"}
 
 # Pack demo/presentatie with a recording into presentatie.zip next to the video. Pass the demo date as YYYY-MM-DD, or nothing.
 demo-presentation video date="":
@@ -4088,7 +4101,7 @@ kafka-profile-spike-access-check:
 restore-test-up version stop_after="":
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py up {{quote(version)}} {{quote(stop_after)}}
 
-# Recovery test (#383): stop the schedules and sensors of Dagster, make a backup in the backup bucket and in ~/.config/platform/restore-test, and start them again. After a failure, a second call makes the whole backup again.
+# Recovery test (#383, #422): prove that the key of the nightly backup cannot delete or read, stop the schedules and sensors of Dagster, wait up to 30 minutes for the next Job of the CronJob srdp-offsite-backup, check its folder in the backup bucket, save the Secrets in ~/.config/platform/restore-test, and start the schedules and sensors again. After a failure, a second call waits for a new Job.
 restore-test-backup:
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py backup
 
@@ -4710,6 +4723,10 @@ _padc-destroy env:
 # Provision the OVHcloud cluster with OpenTofu
 prod-apply:
 	cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -backend-config=backend.hcl && tofu apply -auto-approve
+
+# Create or update the off-site backup bucket; its state stays when the cluster goes
+prod-backup-bucket:
+	cd deploy/opentofu/ovhcloud/backup && source ../secrets.sh && tofu init -backend-config=../backend.hcl && tofu apply -auto-approve
 
 # List the resources in the OpenTofu state of the OVHcloud cluster. A state that does not exist yet gives no lines. Run tofu init first.
 prod-state-list:

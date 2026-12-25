@@ -1,0 +1,113 @@
+# Nightly off-site backup (src/srdp/backup/). The container `backup` takes the file lock of the lake,
+# asks `dump` for a Postgres dump and copies the dump and the data files to the backup bucket.
+# Both talk through files in the work volume.
+{{- if .Values.offsiteBackup.enabled }}
+{{- $b := .Values.offsiteBackup }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: srdp-offsite-backup
+spec:
+  schedule: {{ $b.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      # A killed `backup` container leaves `dump` waiting, so this ends the Job.
+      activeDeadlineSeconds: {{ $b.activeDeadlineSeconds }}
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          {{- include "srdp.imagePullSecrets" . | nindent 10 }}
+          {{- include "srdp.podSecurityContext" . | nindent 10 }}
+          containers:
+            - name: backup
+              {{- include "srdp.containerSecurityContext" . | nindent 14 }}
+              resources:
+                {{- toYaml $b.resources | nindent 16 }}
+              image: {{ include "srdp.image" (list . .Values.setup.image) }}
+              imagePullPolicy: {{ .Values.setup.image.pullPolicy }}
+              command: ["python", "-m", "srdp.backup"]
+              envFrom:
+                {{- include "srdp.ducklakeEnvFrom" . | nindent 16 }}
+              env:
+                {{- include "srdp.ducklakeEnv" . | nindent 16 }}
+                - name: TMPDIR
+                  value: /work
+                - name: BACKUP_S3_BUCKET
+                  value: {{ $b.s3.bucket | quote }}
+                - name: BACKUP_S3_PREFIX
+                  value: {{ $b.s3.prefix | quote }}
+                - name: BACKUP_S3_ENDPOINT
+                  value: {{ required "offsiteBackup.s3.endpoint must be set" $b.s3.endpoint | quote }}
+                - name: BACKUP_S3_URL_STYLE
+                  value: {{ $b.s3.urlStyle | quote }}
+                - name: BACKUP_S3_REGION
+                  value: {{ required "offsiteBackup.s3.region must be set" $b.s3.region | quote }}
+                - name: BACKUP_S3_USE_SSL
+                  value: {{ $b.s3.useSsl | quote }}
+                - name: BACKUP_S3_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: srdp-backup-s3-writer
+                      key: key-id
+                - name: BACKUP_S3_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: srdp-backup-s3-writer
+                      key: secret
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+                {{- include "srdp.postgresCaVolumeMount" . | nindent 16 }}
+            - name: dump
+              {{- include "srdp.containerSecurityContext" . | nindent 14 }}
+              resources:
+                {{- toYaml $b.dumpResources | nindent 16 }}
+              image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+              command:
+                - sh
+                - -c
+                - |
+                  while [ ! -e "$WORK_DIR/locked" ] && [ ! -e "$WORK_DIR/stop" ]; do
+                    sleep 1
+                  done
+                  if [ -e "$WORK_DIR/stop" ]; then
+                    echo "the backup ended, no dump" >&2
+                    exit 1
+                  fi
+                  # `backup` reads dump.pgdump as soon as it exists, so the rename comes last.
+                  if pg_dumpall --clean --if-exists --load-via-partition-root --quote-all-identifiers --no-password \
+                      --file="$WORK_DIR/dump.part" && mv "$WORK_DIR/dump.part" "$WORK_DIR/dump.pgdump"; then
+                    exit 0
+                  fi
+                  touch "$WORK_DIR/dump.failed"
+                  exit 1
+              env:
+                - name: WORK_DIR
+                  value: /work
+                - name: PGHOST
+                  value: {{ .Values.global.postgresqlHost | quote }}
+                - name: PGPORT
+                  value: {{ .Values.global.postgresqlPort | default 5432 | quote }}
+                - name: PGUSER
+                  value: {{ .Values.setup.pgUser | quote }}
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: srdp-postgres
+                      key: password
+                {{- include "srdp.postgresTlsEnv" . | nindent 16 }}
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+                {{- include "srdp.postgresCaVolumeMount" . | nindent 16 }}
+          volumes:
+            - name: work
+              emptyDir:
+                sizeLimit: {{ $b.workSize }}
+            {{- include "srdp.postgresCaVolume" . | nindent 12 }}
+{{- end }}

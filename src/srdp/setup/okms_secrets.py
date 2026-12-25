@@ -26,7 +26,9 @@ from srdp.setup.local_secrets import LocalSecret, env_value, load_secrets, make_
 
 logger = logging.getLogger(__name__)
 
-SKIPPED_SECRETS = frozenset({"srdp-postgres", "srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader", "srdp-garage"})
+SKIPPED_SECRETS = frozenset(
+    {"srdp-postgres", "srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader", "srdp-garage", "srdp-backup-s3-writer"}
+)
 # Pad C runs DuckLake, so it has no Lakekeeper and no bucket for an Iceberg warehouse.
 LAKEKEEPER_SECRETS = frozenset(
     {
@@ -99,7 +101,7 @@ class _ReadAhead:
 
 
 def platform_secrets(specs: tuple[LocalSecret, ...]) -> tuple[LocalSecret, ...]:
-    """Drop the Secrets that OpenTofu or Garage own, those of Lakekeeper, and the OIDC client keys that Zitadel makes.
+    """Drop the Secrets that OpenTofu or Garage own, the backup key, those of Lakekeeper and the OIDC client keys.
 
     Args:
         specs: The credentials from ``deploy/secrets.toml``.

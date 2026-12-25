@@ -8,10 +8,8 @@ import os
 import re
 import shlex
 import subprocess
-from collections.abc import Generator, Iterable
-from contextlib import contextmanager
+from collections.abc import Iterable
 from pathlib import Path
-from typing import BinaryIO
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -61,7 +59,6 @@ class Call(BaseModel):
     timeout: float = Field(default=1800, gt=0)
     show_output: bool = False
     hold_lock: bool = False
-    stdout_path: Path | None = None
     stderr_lines: re.Pattern[str] | None = None
 
 
@@ -216,8 +213,6 @@ class Shell:
     def run_split(self, call: Call) -> tuple[str, str]:
         """Run a command and return its stdout and stderr, both unmasked.
 
-        With `call.stdout_path`, the bytes of stdout go to that file and the returned stdout is empty.
-
         The command gets the environment without `OVH_*`, `AWS_*`, `TF_VAR_*` and `KUBECONFIG`, plus `call.env`.
         The log holds the output only with `call.show_output`, and the last lines of stderr of a failed command.
         With `call.stderr_lines`, the log and the error only hold the lines of stderr that match it.
@@ -236,16 +231,15 @@ class Shell:
         command = shlex.join(self.clean(arg) for arg in call.argv)
         kept = self._lock if call.hold_lock else ()
         try:
-            with _stdout_target(call.stdout_path) as target:
-                process = subprocess.Popen(  # noqa: S603
-                    call.argv,
-                    stdin=None if call.stdin is None else subprocess.PIPE,
-                    env=env,
-                    stdout=target,
-                    stderr=subprocess.PIPE,
-                    pass_fds=kept,
-                )
-                done = _finish(process, call)
+            process = subprocess.Popen(  # noqa: S603
+                call.argv,
+                stdin=None if call.stdin is None else subprocess.PIPE,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                pass_fds=kept,
+            )
+            done = _finish(process, call)
         except subprocess.TimeoutExpired as expired:
             status = f"timed out after {call.timeout:g} s"
             code, stdout, stderr = None, expired.stdout or b"", expired.stderr or b""
@@ -259,8 +253,7 @@ class Shell:
         out, err_text = _decode(stdout), _decode(stderr)
         err_shown = _matching(err_text, call.stderr_lines)
         if code == 0:
-            written = call.stdout_path.stat().st_size if call.stdout_path else len(stdout)
-            sizes = f"stdout {written} bytes, stderr {len(stderr)} bytes"
+            sizes = f"stdout {len(stdout)} bytes, stderr {len(stderr)} bytes"
             full = f"--- stdout\n{out}\n--- stderr\n{err_shown}"
             self._log(f"{head}\n{full if call.show_output else sizes}\n")
             return out, err_text
@@ -310,18 +303,6 @@ def _finish(process: subprocess.Popen[bytes], call: Call) -> subprocess.Complete
             process.kill()
             raise
     return subprocess.CompletedProcess(call.argv, process.returncode, stdout, stderr)
-
-
-@contextmanager
-def _stdout_target(path: Path | None) -> Generator[BinaryIO | int]:
-    """Yield a new file with mode 600, or a pipe without a path."""
-    if path is None:
-        yield subprocess.PIPE
-        return
-    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(handle, "wb") as file:
-        os.fchmod(file.fileno(), 0o600)
-        yield file
 
 
 def _matching(text: str, pattern: re.Pattern[str] | None) -> str:

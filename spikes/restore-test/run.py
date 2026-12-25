@@ -67,7 +67,7 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     up = commands.add_parser("up", help="build the platform on a new cluster")
     up.add_argument("version", help="version of the published chart, as X.Y.Z or X.Y.Z-rc.N")
     up.add_argument("stop_after", nargs="?", default="", choices=("", "network"))
-    commands.add_parser("backup", help="make a backup outside the cluster")
+    commands.add_parser("backup", help="record the stand and wait for the next backup of the nightly CronJob")
     commands.add_parser("lose", help="change data after the backup and destroy the cluster and the data bucket")
     restore = commands.add_parser("restore", help="restore the platform on a new cluster from the backup")
     restore.add_argument("mode", nargs="?", default="full", choices=("full", "omit-zitadel-secrets"))
