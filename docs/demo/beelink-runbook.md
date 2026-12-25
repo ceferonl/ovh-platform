@@ -70,6 +70,8 @@ Doe deze stappen als de gebruiker, in een eigen worktree met gecommitte code.
 De stack draait uit de eigenaar-clone en niet uit je worktree.
 
 1. Start de stack met `just beelink-up`.
+   De stack start dan met de integratielaag.
+   Start met `SRDP_STACK_PROFILE=lakehouse just beelink-up` de lakehouse zonder Kafka, Gravitee, SOAP en UC3.
    Het recept zet de commit van je worktree op de eigenaar-clone en start de stack daar.
    Het recept weigert als je worktree niet-gecommitte wijzigingen aan gevolgde bestanden heeft.
    Niet-gevolgde bestanden blokkeren de start niet.
@@ -89,6 +91,11 @@ De stack draait uit de eigenaar-clone en niet uit je worktree.
    Toon die per container met `podman inspect srdp-zitadel --format '{{.State.Health.Status}}'`.
 3. Stel de OIDC-app van oauth2-proxy in met `just beelink-oidc`.
 4. Stop de stack met `just beelink-down`.
+
+De stack onthoudt `SRDP_STACK_PROFILE` niet, want de variabele geldt per commando.
+Zet bij een lakehouse-stack de variabele ook voor `beelink-run`, `beelink-oidc`, `beelink-zitadel` en `beelink-down`.
+Een wissel van stand verwijdert geen volumes.
+Zet de stack na een lakehouse-test terug met `just beelink-up`.
 
 Zet `SRDP_BIND_ADDRESS` in de `.env` van de eigenaar-clone alleen als Traefik op een ander adres dan loopback moet binden.
 Een ander adres dan loopback zet de stack open voor het netwerk van dat adres.
@@ -118,7 +125,12 @@ Deze stappen wissen de Zitadel-database met alle gebruikers, apps en sleutels.
 ## Pad D: CDC met Debezium
 
 De Beelink-stack laadt `docker-compose.integration.yml` en `docker-compose.hr-integration.yml` na de platform-overlay en de HR-overlay.
-De eerste bevat naast Gravitee ook `srdp-kafka-connect`, en de tweede bevat `srdp-hr-source-cdc-init`.
+De eerste bevat naast Gravitee ook `srdp-kafka`, `srdp-kafka-init`, `srdp-gold-event-listener` en `srdp-kafka-connect`.
+De tweede bevat `srdp-hr-source-cdc-init`.
+Het bestand `docker-compose.beelink-integration.yml` geeft de bind-mounts van deze laag het label `z`.
+Met `SRDP_STACK_PROFILE=lakehouse` laadt de stack deze drie bestanden niet.
+Een bestaand slot `hr_cdc` houdt dan WAL vast, met een grens van 1 GB.
+Volg bij een vervallen slot de sectie [Een vervallen slot](#een-vervallen-slot).
 Debezium in `srdp-kafka-connect` leest de wijzigingen van `srdp-hr-source` en publiceert ze op `srdp-kafka`.
 De job `chain_job` laadt de topics elke tien minuten in `bronze.hr_cdc_<tabel>` en leidt `silver.hr_cdc_<tabel>` af.
 Dezelfde job bouwt daarna Silver, de koppelingen, de quarantaine, Gold, de ODS en Platinum uit die tabellen.
@@ -476,9 +488,9 @@ De getallen komen uit `docker stats --no-stream`, na een geslaagde en een misluk
 
 Het target `uc3-camel` was `up` zonder fout.
 
-## Pad A: Kafka-events
+## Pad D: Kafka-events
 
-De platform-overlay bevat `srdp-kafka`, `srdp-kafka-init` en `srdp-gold-event-listener`.
+De integratie-overlay `docker-compose.integration.yml` bevat `srdp-kafka`, `srdp-kafka-init` en `srdp-gold-event-listener`.
 De sensor `gold_event_sensor` publiceert goudevents op `srdp.gold.materialized`.
 De demo staat in `docs/demo/kafka-events.md`.
 
@@ -510,6 +522,10 @@ De demo staat in `docs/demo/kafka-events.md`.
 De testset van `docs/demo/testset-cloudrun.md` draait ook op de Beelink.
 De Beelink gebruikt een mkcert-certificaat, dus geef het CA-bestand mee.
 De set wist de demodata.
+Het profiel `lakehouse` draait op beide standen van de stack.
+Start voor het bewijs zonder Kafka de stack met `SRDP_STACK_PROFILE=lakehouse just beelink-up`.
+Zet dan `SRDP_STACK_PROFILE=lakehouse` ook voor elke `beelink-run`.
+Het profiel `integratie` vraagt een stack met de integratielaag.
 
 1. Zet de commit van je worktree op de stack.
    Het recept neemt ook de lease.

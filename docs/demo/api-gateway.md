@@ -19,9 +19,10 @@ Het commando `just --evaluate domain` toont het domein.
 ## Starten
 
 1. Start op de Beelink de stack met `just beelink-up`.
-   De Beelink laadt de overlay `deploy/docker/docker-compose.integration.yml` altijd.
+   De Beelink laadt de overlay `deploy/docker/docker-compose.integration.yml` standaard.
+   Met `SRDP_STACK_PROFILE=lakehouse` laadt de Beelink die overlay niet.
 2. Start op een laptop de stack met `just integration-up -d`.
-   `just platform-up` blijft pad A, zonder gateway.
+   `just platform-up` blijft pad A, zonder gateway en zonder Kafka.
 3. Wacht tot de dienst `gravitee-setup` stopt met exitcode 0.
    De dienst publiceert elke API-versie met een JWT-plan en een specificatie.
    Daarna maakt de dienst het abonnement van `demo-client` op elke versie.
