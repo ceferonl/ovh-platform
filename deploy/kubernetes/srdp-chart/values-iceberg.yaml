@@ -1,0 +1,244 @@
+# Iceberg layer of the chart: load it last, after values-platform.yaml and values-hr.yaml. It turns on Lakekeeper and moves both code locations from DuckLake to Iceberg.
+# Set these in your own values file: lakekeeper.projectId (between quotes) and lakekeeper.s3 (bucket, prefix, endpoint, region).
+# Zitadel makes the three accounts, so it must run first: `just prod-auth-only`, or a deploy without this file. Then create the Secrets of Lakekeeper in deploy/secrets.toml, and deploy with this file.
+# auth.<global.domain> must resolve inside the cluster. kind is not supported, because curl sends *.srdp.localhost to loopback.
+lake:
+  format: iceberg
+lakekeeper:
+  enabled: true
+# Helm replaces a list, so this repeats both code locations of values-hr.yaml without DuckLake.
+# hr uses the single-node Postgres host db-postgresql for its source and the ODS, as values-hr.yaml does.
+dagster:
+  dagster-user-deployments:
+    deployments:
+      - name: cbs-example
+        image:
+          # <srdp.toml [deploy].registry>/cbs-example, the Justfile overrides it.
+          repository: ghcr.io/srdp-hub/cbs-example
+          # The chart's appVersion, a test checks. The release script keeps it.
+          tag: "0.4.0-rc.2" # release-tag
+          pullPolicy: IfNotPresent
+        dagsterApiGrpcArgs:
+          - "-m"
+          - "etl.definitions"
+        port: 3030
+        initContainers:
+          - &wait-for-lakekeeper-init
+            # Same container as srdp.waitForLakekeeperInit in templates/_helpers.tpl, with the writer account.
+            # includeConfigInLaunchedRuns copies it into every run pod.
+            name: wait-for-lakekeeper-init
+            image: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 100
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop: [ALL]
+            envFrom:
+              - configMapRef:
+                  name: srdp-ducklake-storage
+            env:
+              - name: ICEBERG_CLIENT_ID
+                valueFrom:
+                  secretKeyRef:
+                    name: srdp-lakekeeper-writer
+                    key: client-id
+              - name: ICEBERG_CLIENT_SECRET
+                valueFrom:
+                  secretKeyRef:
+                    name: srdp-lakekeeper-writer
+                    key: client-secret
+            volumeMounts:
+              - name: iceberg-ca
+                mountPath: /etc/srdp/iceberg-ca
+                readOnly: true
+            command:
+              - sh
+              - -c
+              - |
+                if [ -n "$ICEBERG_CA_CERT_FILE" ]; then set -- --cacert "$ICEBERG_CA_CERT_FILE"; fi
+                for i in $(seq 1 60); do
+                  # The secret and the token go in through stdin, so they never show in the process list.
+                  token=$(printf 'data-urlencode = "client_id=%s"\ndata-urlencode = "client_secret=%s"\n' "$ICEBERG_CLIENT_ID" "$ICEBERG_CLIENT_SECRET" |
+                    curl -s "$@" --connect-timeout 3 --max-time 10 -K - -d grant_type=client_credentials \
+                        --data-urlencode "scope=$ICEBERG_OAUTH2_SCOPE" "$ICEBERG_OAUTH2_TOKEN_URL" |
+                    sed -n 's/.*"access_token" *: *"\([^"]*\)".*/\1/p')
+                  if [ -z "$token" ]; then
+                    echo "waiting for a token of $ICEBERG_OAUTH2_TOKEN_URL ($i/60)..."
+                  else
+                    code=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+                      curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 --max-time 10 -K - -G \
+                          --data-urlencode "warehouse=$ICEBERG_WAREHOUSE" "$ICEBERG_CATALOG_URL/v1/config")
+                    if [ "$code" = "200" ]; then exit 0; fi
+                    echo "waiting for warehouse $ICEBERG_WAREHOUSE at $ICEBERG_CATALOG_URL, HTTP $code ($i/60)..."
+                  fi
+                  sleep 2
+                done
+                echo "no access to warehouse $ICEBERG_WAREHOUSE after 60 attempts, see the Job lakekeeper-init." >&2
+                exit 1
+        # The code location and the run pods write the dbt manifest and logs next
+        # to the project, so those paths and the scratch directories are emptyDirs.
+        podSecurityContext: &code-location-pod-security
+          runAsNonRoot: true
+          runAsUser: 65532
+          runAsGroup: 65532
+          fsGroup: 65532
+          seccompProfile:
+            type: RuntimeDefault
+        securityContext: &code-location-container-security
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumes:
+          # The CA of lakekeeper.caConfigMap. Without a private CA the ConfigMap does not exist.
+          - name: iceberg-ca
+            configMap:
+              name: srdp-iceberg-ca
+              optional: true
+          - name: tmp
+            emptyDir: {}
+          - name: home
+            emptyDir: {}
+          - name: dagster-home
+            emptyDir: {}
+          - name: dbt-target
+            emptyDir: {}
+          - name: dbt-logs
+            emptyDir: {}
+        volumeMounts:
+          - name: iceberg-ca
+            mountPath: /etc/srdp/iceberg-ca
+            readOnly: true
+          - name: tmp
+            mountPath: /tmp
+          - name: home
+            mountPath: /home/nonroot
+          - name: dagster-home
+            mountPath: /opt/dagster/dagster_home
+          - name: dbt-target
+            mountPath: /app/projects/cbs-example/dbt/target
+          - name: dbt-logs
+            mountPath: /app/projects/cbs-example/dbt/logs
+        # LAKE_FORMAT and the ICEBERG_* settings without a secret.
+        envConfigMaps:
+          - name: srdp-ducklake-storage
+        env:
+          # The writer account and S3 key. Only the code locations and their run pods hold them, the apps get the reader.
+          - name: ICEBERG_CLIENT_ID
+            valueFrom:
+              secretKeyRef:
+                name: srdp-lakekeeper-writer
+                key: client-id
+          - name: ICEBERG_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: srdp-lakekeeper-writer
+                key: client-secret
+          - name: ICEBERG_S3_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                name: srdp-iceberg-s3-writer
+                key: key-id
+          - name: ICEBERG_S3_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: srdp-iceberg-s3-writer
+                key: secret
+          # The S3 client of dlt fails on the checksum in an answer of OVHcloud.
+          - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+            value: when_required
+
+      - name: hr
+        image:
+          repository: ghcr.io/ceferonl/hr
+          # platform-release.yml sets this tag to the release version, see scripts/platform_release.py pin-chart.
+          tag: "dev" # platform-release-tag
+          pullPolicy: IfNotPresent
+        dagsterApiGrpcArgs:
+          - "-m"
+          - "etl.definitions"
+        port: 3030
+        initContainers:
+          - *wait-for-lakekeeper-init
+        podSecurityContext: *code-location-pod-security
+        securityContext: *code-location-container-security
+        volumes:
+          # The CA of lakekeeper.caConfigMap. Without a private CA the ConfigMap does not exist.
+          - name: iceberg-ca
+            configMap:
+              name: srdp-iceberg-ca
+              optional: true
+          - name: tmp
+            emptyDir: {}
+          - name: home
+            emptyDir: {}
+          - name: dagster-home
+            emptyDir: {}
+          - name: dlt-state
+            emptyDir: {}
+        volumeMounts:
+          - name: iceberg-ca
+            mountPath: /etc/srdp/iceberg-ca
+            readOnly: true
+          - name: tmp
+            mountPath: /tmp
+          - name: home
+            mountPath: /home/nonroot
+          - name: dagster-home
+            mountPath: /opt/dagster/dagster_home
+          - name: dlt-state
+            mountPath: /var/lib/dlt
+        envConfigMaps:
+          - name: srdp-ducklake-storage
+        env:
+          # The writer account and S3 key. Only the code locations and their run pods hold them, the apps get the reader.
+          - name: ICEBERG_CLIENT_ID
+            valueFrom:
+              secretKeyRef:
+                name: srdp-lakekeeper-writer
+                key: client-id
+          - name: ICEBERG_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: srdp-lakekeeper-writer
+                key: client-secret
+          - name: ICEBERG_S3_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                name: srdp-iceberg-s3-writer
+                key: key-id
+          - name: ICEBERG_S3_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: srdp-iceberg-s3-writer
+                key: secret
+          # The S3 client of dlt fails on the checksum in an answer of OVHcloud.
+          - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+            value: when_required
+          - name: HR_SOURCE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: srdp-hr-source
+                key: password
+          # Kubernetes expands $(HR_SOURCE_PASSWORD) from the variable above, so it must come first.
+          - name: HR_SOURCE_DSN
+            value: postgresql://hr:$(HR_SOURCE_PASSWORD)@db-postgresql:5432/hr
+          - name: DLT_DATA_DIR
+            value: /var/lib/dlt
+          - name: MARQUEZ_URL
+            value: http://marquez:5000
+          - name: CHECK_GRAPHQL_URL
+            value: http://srdp-dagster-webserver:80/graphql
+          - name: ODS_PG_HOST
+            value: db-postgresql
+          - name: ODS_PG_DB
+            value: ods
+          - name: ODS_PG_USER
+            value: ods_writer
+          - name: ODS_PG_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: srdp-ods-pg-writer
+                key: password

@@ -31,3 +31,22 @@ data:
   DUCKLAKE_S3_REGION: {{ required "ducklakeStorage.s3.region" $s.s3.region | quote }}
   DUCKLAKE_S3_USE_SSL: {{ $s.s3.useSsl | quote }}
   {{- end }}
+  {{- if .Values.lakekeeper.enabled }}
+  {{- $l := .Values.lakekeeper }}
+  # The Iceberg catalog and the bucket of its warehouse, for the clients, srdp-setup and lakekeeper-init.
+  LAKE_FORMAT: {{ .Values.lake.format | quote }}
+  ICEBERG_CATALOG_URL: {{ printf "%s/catalog" (include "srdp.lakekeeperUrl" .) | quote }}
+  ICEBERG_WAREHOUSE: {{ $l.warehouse | quote }}
+  ICEBERG_AUTHORIZATION: "true"
+  ICEBERG_OAUTH2_TOKEN_URL: {{ printf "https://auth.%s/oauth/v2/token" .Values.global.domain | quote }}
+  ICEBERG_OAUTH2_SCOPE: {{ printf "openid urn:zitadel:iam:org:project:id:%s:aud" (toString $l.projectId) | quote }}
+  {{- if $l.caConfigMap }}
+  ICEBERG_CA_CERT_FILE: /etc/srdp/iceberg-ca/ca.pem
+  {{- end }}
+  ICEBERG_S3_BUCKET: {{ $l.s3.bucket | quote }}
+  ICEBERG_S3_PREFIX: {{ $l.s3.prefix | quote }}
+  ICEBERG_S3_ENDPOINT: {{ $l.s3.endpoint | quote }}
+  ICEBERG_S3_URL_STYLE: {{ $l.s3.urlStyle | quote }}
+  ICEBERG_S3_REGION: {{ $l.s3.region | quote }}
+  ICEBERG_S3_USE_SSL: {{ $l.s3.useSsl | quote }}
+  {{- end }}

@@ -90,3 +90,41 @@ services:
         target: /etc/traefik/traefik.prod.yaml
     volumes:
       - ./letsencrypt:/etc/traefik/acme
+
+  # The issuer has a certificate of Let's Encrypt here, and a CA file replaces the public CAs. So the services
+  # that log in to Lakekeeper, and Lakekeeper itself, trust no mkcert CA and mount no file of just docker-tls.
+  dagster-code:
+    environment:
+      ICEBERG_CA_CERT_FILE: !reset null
+    volumes: !override
+      - ducklake-data:/data/ducklake
+      - dagster-compute-logs:/app/compute_logs
+  marimo:
+    environment:
+      ICEBERG_CA_CERT_FILE: !reset null
+    volumes: !override
+      - ducklake-data:/data/ducklake:ro
+  streamlit:
+    environment:
+      ICEBERG_CA_CERT_FILE: !reset null
+    volumes: !override
+      - ducklake-data:/data/ducklake:ro
+  api:
+    environment:
+      ICEBERG_CA_CERT_FILE: !reset null
+    volumes: !override
+      - ducklake-data:/data/ducklake:ro
+  duckdb-ui:
+    environment:
+      ICEBERG_CA_CERT_FILE: !reset null
+    volumes: !override
+      - ducklake-data:/data/ducklake:ro
+  lakekeeper:
+    environment:
+      SSL_CERT_FILE: !reset null
+    volumes: !reset []
+  lakekeeper-init:
+    environment:
+      ICEBERG_CA_CERT_FILE: !reset null
+    volumes: !override
+      - "../../srdp.toml:/etc/srdp/srdp.toml:ro"

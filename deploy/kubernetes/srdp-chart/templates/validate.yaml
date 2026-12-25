@@ -1,7 +1,7 @@
 {{- /* The login gate is mandatory. Only prod-traefik-only runs without it, with nothing behind it. */ -}}
 {{- $v := .Values }}
 {{- $running := list }}
-{{- range $app := list "hub" "dagster" "marimo" "quarto" "streamlit" "api" "duckdbUi" "marquez" "setup" "monitoring" }}
+{{- range $app := list "hub" "dagster" "marimo" "quarto" "streamlit" "api" "duckdbUi" "marquez" "setup" "monitoring" "lakekeeper" }}
 {{- if (get $v $app).enabled }}{{ $running = append $running $app }}{{ end }}
 {{- end }}
 {{- if and $running (not (and $v.zitadel.enabled (index $v "oauth2-proxy").enabled)) }}
@@ -27,5 +27,26 @@
 {{- end }}
 {{- if eq (toString (get $zitadelDb "enabled")) "false" }}
 {{- fail "The zitadel entry in setup.databases must not be disabled, srdp-setup creates the zitadel role and database." }}
+{{- end }}
+{{- end }}
+{{- /* The table format, and what Lakekeeper needs to start. */ -}}
+{{- if not (has $v.lake.format (list "ducklake" "iceberg")) }}
+{{- fail (printf "lake.format is '%v', use ducklake or iceberg." $v.lake.format) }}
+{{- end }}
+{{- if and (eq $v.lake.format "iceberg") (not $v.lakekeeper.enabled) }}
+{{- fail "lake.format is iceberg, which needs lakekeeper.enabled: true." }}
+{{- end }}
+{{- if $v.lakekeeper.enabled }}
+{{- range $setting := list "bucket" "endpoint" "region" }}
+{{- if not (get $v.lakekeeper.s3 $setting) }}
+{{- fail (printf "lakekeeper.enabled needs lakekeeper.s3.%s, the place of the Iceberg warehouse." $setting) }}
+{{- end }}
+{{- end }}
+{{- if not (has $v.lakekeeper.s3.urlStyle (list "path" "vhost")) }}
+{{- fail (printf "lakekeeper.s3.urlStyle is '%v', use path or vhost." $v.lakekeeper.s3.urlStyle) }}
+{{- end }}
+{{- /* Lakekeeper checks no audience when this is empty, and a number without quotes turns into a float. */ -}}
+{{- if not (regexMatch "^[0-9]+$" (toString $v.lakekeeper.projectId)) }}
+{{- fail (printf "lakekeeper.projectId must be the ID of the project in Zitadel, digits between quotes, not '%v'." $v.lakekeeper.projectId) }}
 {{- end }}
 {{- end }}

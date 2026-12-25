@@ -31,7 +31,7 @@ domain_hosts := '"' + domain + '" "*.' + domain + '" "auth.' + domain + '" "mari
 # where the docker-* recipes run. The Beelink override loads last, after the platform, HR and integration overlays.
 beelink_compose_files := "docker-compose.yml:docker-compose.override.yml" + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.platform.yml") == "true" { ":docker-compose.platform.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr.yml") == "true" { ":docker-compose.hr.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.integration.yml") == "true" { ":docker-compose.integration.yml" } else { "" }) + (if path_exists(justfile_directory() / "deploy/docker/docker-compose.hr-integration.yml") == "true" { ":docker-compose.hr-integration.yml" } else { "" }) + ":docker-compose.beelink.yml"
 # Staged prod rollout: apps that every partial stage leaves off.
-prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false"
+prod_apps_off := "--set dagster.enabled=false --set marimo.enabled=false --set quarto.enabled=false --set streamlit.enabled=false --set api.enabled=false --set duckdbUi.enabled=false --set marquez.enabled=false --set lakekeeper.enabled=false --set lake.format=ducklake"
 prod_traefik_only_args := "--set zitadel.enabled=false --set zitadel-db.enabled=false --set oauth2-proxy.enabled=false --set setup.enabled=false --set hub.enabled=false " + prod_apps_off
 # Traefik, the hub page and the auth stack (Zitadel, its database, OAuth2-Proxy).
 prod_auth_only_args := "--set zitadel.enabled=true --set oauth2-proxy.enabled=true " + prod_apps_off
@@ -207,11 +207,11 @@ _lakekeeper-restart:
 	cd deploy/docker
 	services=$(docker compose config --services)
 	if ! grep -qx lakekeeper <<< "$services"; then echo "The profile iceberg is off, so nothing restarts."; exit 0; fi
-	clients=$(docker compose config --format json | uv run --no-project python -c 'import json, sys; services = json.load(sys.stdin)["services"]; print(*sorted(n for n, s in services.items() if "ICEBERG_CATALOG_URL" in (s.get("environment") or {}) and n != "lakekeeper-init"))')
+	clients=$(docker compose config --format json | uv run --no-project python -c 'import json, sys; services = json.load(sys.stdin)["services"]; print(*sorted(n for n, s in services.items() if "ICEBERG_CATALOG_URL" in (env := s.get("environment") or {}) and env.get("LAKE_FORMAT") == "iceberg"))')
 	docker compose up -d --no-deps --no-build --wait lakekeeper
 	docker compose up -d --no-deps --no-build lakekeeper-init
 	if [ "$(docker wait "$(docker compose ps -aq lakekeeper-init)")" != 0 ]; then docker compose logs --tail 20 lakekeeper-init >&2; echo "lakekeeper-init failed, so the clients did not restart." >&2; exit 1; fi
-	if [ -z "$clients" ]; then echo "No service uses the catalog of Lakekeeper, so no client restarts."; exit 0; fi
+	if [ -z "$clients" ]; then echo "No service runs on LAKE_FORMAT=iceberg, so no client restarts."; exit 0; fi
 	docker compose up -d --no-deps --no-build $clients
 
 # Stop the Docker Compose stack

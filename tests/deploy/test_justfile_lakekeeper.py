@@ -13,11 +13,13 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 JUST = shutil.which("just")
 UV = shutil.which("uv")
+CATALOG_URL = "http://lakekeeper:8181/catalog"
 SERVICES = {
     "lakekeeper": {"environment": {"LAKEKEEPER__AUTHZ_BACKEND": "openfga"}},
-    "lakekeeper-init": {"environment": {"ICEBERG_CATALOG_URL": "http://lakekeeper:8181/catalog"}},
-    "dagster-code": {"environment": {"ICEBERG_CATALOG_URL": "http://lakekeeper:8181/catalog"}},
-    "api": {"environment": {"ICEBERG_CATALOG_URL": "http://lakekeeper:8181/catalog"}},
+    "lakekeeper-init": {"environment": {"ICEBERG_CATALOG_URL": CATALOG_URL}},
+    "srdp-setup": {"environment": {"LAKE_FORMAT": "iceberg"}},
+    "dagster-code": {"environment": {"ICEBERG_CATALOG_URL": CATALOG_URL, "LAKE_FORMAT": "iceberg"}},
+    "api": {"environment": {"ICEBERG_CATALOG_URL": CATALOG_URL, "LAKE_FORMAT": "iceberg"}},
     "postgres": {"environment": None},
     "oauth2-proxy": {},
 }
@@ -149,6 +151,17 @@ def test_no_clients_still_restarts_lakekeeper(stack: Stack) -> None:
 
     assert result.returncode == 0, result.stderr
     assert "profile iceberg is off" not in result.stdout
+    assert [call.split(" [")[0].split()[-1] for call in stack.calls("compose up")] == ["lakekeeper", "lakekeeper-init"]
+
+
+def test_clients_on_ducklake_keep_running(stack: Stack) -> None:
+    """Lakekeeper next to DuckLake starts again, and the clients on DuckLake, which also get its address, do not."""
+    client = {"environment": {"ICEBERG_CATALOG_URL": CATALOG_URL, "LAKE_FORMAT": "ducklake"}}
+    stack.set_services({**SERVICES, "dagster-code": client, "api": client})
+
+    result = stack.run()
+
+    assert result.returncode == 0, result.stderr
     assert [call.split(" [")[0].split()[-1] for call in stack.calls("compose up")] == ["lakekeeper", "lakekeeper-init"]
 
 

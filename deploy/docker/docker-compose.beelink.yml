@@ -50,18 +50,26 @@ services:
       - /tmp
       - /home/nonroot:mode=1777
   duckdb-ui:
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
     tmpfs: !override
       - /tmp
       - /home/nonroot:mode=1777
   marimo:
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
     tmpfs: !override
       - /tmp
       - /home/nonroot:mode=1777
   streamlit:
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
     tmpfs: !override
       - /tmp
       - /home/nonroot:mode=1777
   dagster-code:
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
     tmpfs: !override
       - /tmp
       - /home/nonroot:mode=1777
@@ -70,6 +78,8 @@ services:
       - /app/projects/cbs-example/dbt/target:mode=1777
       - /app/projects/cbs-example/dbt/logs:mode=1777
   dagster-code-hr:
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
     tmpfs: !override
       - /tmp
       - /home/nonroot:mode=1777
@@ -89,6 +99,13 @@ services:
   srdp-setup:
     volumes:
       - "../../srdp.toml:/etc/srdp/srdp.toml:ro,z"
+  lakekeeper:
+    volumes:
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
+  lakekeeper-init:
+    volumes:
+      - "../../srdp.toml:/etc/srdp/srdp.toml:ro,z"
+      - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro,z"
   marquez:
     volumes:
       - "./marquez.yml:/etc/marquez/marquez.yml:ro,z"

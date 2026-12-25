@@ -1,0 +1,76 @@
+{{- if .Values.lakekeeper.enabled }}
+# Bootstrap, warehouse and privileges (src/srdp/setup/lakekeeper.py). Safe to repeat.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: lakekeeper-init
+  annotations:
+    # The clients block on this Job, so `helm --wait` and `--atomic` would deadlock, as with srdp-setup.
+    helm.sh/hook: post-install,post-upgrade
+    # After srdp-setup (-10) and zitadel-setup (5), which make the databases and the issuer.
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  # One attempt waits a minute for Lakekeeper, which first waits for its own database and issuer.
+  backoffLimit: 6
+  activeDeadlineSeconds: {{ .Values.setup.activeDeadlineSeconds }}
+  template:
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      {{- include "srdp.imagePullSecrets" . | nindent 6 }}
+      {{- include "srdp.podSecurityContext" . | nindent 6 }}
+      containers:
+        - name: lakekeeper-init
+          {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          image: {{ include "srdp.image" (list . .Values.setup.image) }}
+          imagePullPolicy: {{ .Values.setup.image.pullPolicy }}
+          command: ["python", "-m", "srdp.setup.lakekeeper"]
+          envFrom:
+            {{- include "srdp.ducklakeEnvFrom" . | nindent 12 }}
+          env:
+            - name: LAKEKEEPER_AUTHZ_BACKEND
+              value: {{ include "srdp.lakekeeperAuthzBackend" . }}
+            # Of the writer and the reader only the user ID, never their login.
+            - name: LAKEKEEPER_WRITER_USER_ID
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-lakekeeper-writer
+                  key: user-id
+            - name: LAKEKEEPER_READER_USER_ID
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-lakekeeper-reader
+                  key: user-id
+            - name: ICEBERG_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-lakekeeper-admin
+                  key: client-id
+            - name: ICEBERG_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-lakekeeper-admin
+                  key: client-secret
+            # The S3 key that Lakekeeper itself uses for the warehouse.
+            - name: ICEBERG_S3_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-lakekeeper
+                  key: s3-key-id
+            - name: ICEBERG_S3_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-lakekeeper
+                  key: s3-secret
+          volumeMounts:
+            - name: setup-config
+              mountPath: /etc/srdp
+              readOnly: true
+            {{- include "srdp.icebergCaVolumeMount" . | nindent 12 }}
+      volumes:
+        - name: setup-config
+          configMap:
+            name: srdp-setup-config
+        {{- include "srdp.icebergCaVolume" . | nindent 8 }}
+{{- end }}

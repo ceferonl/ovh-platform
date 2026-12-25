@@ -1,0 +1,88 @@
+{{- /*
+OpenFGA: the privileges of Lakekeeper (lakekeeper.yaml). Only Lakekeeper talks
+to it, with the preshared key of the srdp-openfga Secret.
+*/ -}}
+{{- if .Values.lakekeeper.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openfga
+  labels:
+    app: openfga
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: openfga
+  template:
+    metadata:
+      labels:
+        app: openfga
+    spec:
+      # OPENFGA_* configures the server, so the variables that Kubernetes makes for this Service stay out.
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      {{- include "srdp.podSecurityContext" . | nindent 6 }}
+      initContainers:
+        {{- include "srdp.waitForDbLogin" (dict "root" $ "db" "openfga" "user" "openfga" "secretName" "srdp-openfga" "secretKey" "db-password") | nindent 8 }}
+        - name: migrate
+          args: ["migrate"]
+          {{- include "srdp.openfgaContainer" . | nindent 10 }}
+      containers:
+        - name: openfga
+          args: ["run"]
+          {{- include "srdp.openfgaContainer" . | nindent 10 }}
+            - name: OPENFGA_AUTHN_METHOD
+              value: preshared
+            - name: OPENFGA_AUTHN_PRESHARED_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-openfga
+                  key: preshared-key
+            - name: OPENFGA_PLAYGROUND_ENABLED
+              value: "false"
+          ports:
+            - name: grpc
+              containerPort: 8081
+          readinessProbe:
+            grpc:
+              port: 8081
+      {{- if .Values.global.postgresqlSslMode }}
+      volumes:
+        {{- include "srdp.postgresCaVolume" . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: openfga
+spec:
+  selector:
+    app: openfga
+  ports:
+    - name: grpc
+      port: 8081
+      targetPort: grpc
+{{- end }}
+{{- /* The part that the migration and the server share. It ends with env, so the server can add its own. */ -}}
+{{- define "srdp.openfgaContainer" -}}
+image: "{{ .Values.lakekeeper.openfga.image.repository }}:{{ .Values.lakekeeper.openfga.image.tag }}"
+imagePullPolicy: {{ .Values.lakekeeper.openfga.image.pullPolicy }}
+{{ include "srdp.containerSecurityContext" . }}
+{{- if .Values.global.postgresqlSslMode }}
+volumeMounts:
+  {{- include "srdp.postgresCaVolumeMount" . | nindent 2 }}
+{{- end }}
+env:
+  - name: OPENFGA_DATASTORE_ENGINE
+    value: postgres
+  - name: OPENFGA_DATASTORE_URI
+    value: "postgres://{{ .Values.global.postgresqlHost }}:{{ .Values.global.postgresqlPort | default 5432 }}/openfga{{ with .Values.global.postgresqlSslMode }}?sslmode={{ . }}&sslrootcert=/etc/srdp/postgres-ca/ca.crt{{ end }}"
+  - name: OPENFGA_DATASTORE_USERNAME
+    value: openfga
+  - name: OPENFGA_DATASTORE_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: srdp-openfga
+        key: db-password
+{{- end -}}
