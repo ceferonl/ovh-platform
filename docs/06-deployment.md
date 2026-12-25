@@ -2159,15 +2159,16 @@ Nobody has done them by hand on another cluster.
 7. Start a Job from the CronJob with `kubectl create job --from=cronjob/<name>`.
 8. Wait until the new Job is `Complete`.
 9. Make sure that the dump ends with `-- PostgreSQL database cluster dump complete`.
-10. Copy the dump to a bucket outside the cluster.
+10. Copy the dump to a separate backup bucket outside the cluster.
+    Do not use the data bucket of DuckLake, because the maintenance job can delete the copies there.
 11. Compare the checksum of the copy with the checksum of the dump.
 12. Set the CronJob back to its old suspend value.
-13. Copy all data files of DuckLake to the same bucket.
+13. Copy all data files of DuckLake to the backup bucket of step 10.
     Do this after the dump, so that the catalog is never newer than the files.
     Do not run a cleanup of DuckLake between the two copies.
     The schedule `lake_maintenance_schedule` runs such a cleanup, as [DuckLake maintenance](#ducklake-maintenance) describes.
 14. Save the Secrets outside the cluster, with mode 600.
-    Do not put them in the bucket with the dump.
+    Do not put them in the backup bucket.
 15. Start the schedules and sensors from step 1 again.
 
 Save these Secrets and files:
@@ -2377,6 +2378,25 @@ Step 2 keeps the newest snapshot.
 It also keeps the last 145 versions of `platinum.fte_per_ou`.
 Step 4 deletes nothing when an orphaned file is older than the catalog, and the job then fails.
 
+#### One data path for one catalog
+
+One data path belongs to one catalog.
+Step 4 deletes each old `.parquet` file below the data path that the catalog does not know.
+With the `s3` backend, the data path is the bucket and the prefix.
+The chart has an empty prefix by default, so the data path is then the whole bucket.
+
+- Do not put other Parquet files or backups below the data path.
+- Do not put the data path of another catalog below it.
+- If two catalogs share a bucket, give each catalog its own prefix.
+- Do not put one of these prefixes below another one.
+
+A restored copy of the catalog can point at a live bucket.
+The newer files in that bucket are orphaned files for this older catalog.
+`ForeignFileError` does not occur then, because these files are newer than the catalog.
+Stop `lake_maintenance_schedule` in every such copy before its first run.
+
+#### What was tested for the job
+
 The test suite tests the job with local data files.
 Nobody has tested the job with DuckLake on S3.
 Nobody has tested a tick of a deployed Dagster daemon.
@@ -2435,8 +2455,9 @@ Nobody has tested it on a cluster.
 1. Use `psql` 16 or newer, because the script uses `SHELL_ERROR`.
 2. Write a script `lake-backup.sh` that runs `pg_dump` of the database `ducklake`.
 3. Let the same script then copy the data files.
-   The files are in a bucket, or in the volume `ducklake-data` with the Compose default.
-   Copy them to a place outside the cluster or the host.
+   With the `s3` backend, the files are in the data bucket.
+   With the `local` backend, they are in the volume `ducklake-data`.
+   Copy them to a place outside the cluster or the host, and outside the data path of DuckLake.
 4. Make the script stop with a non-zero exit code when a step fails.
 5. Make `lake-backup.sh` executable.
 6. Save the lines below as `lake-backup.sql`.
@@ -2473,6 +2494,8 @@ The line `SELECT 1;` makes `psql` fail when its session ended during the copy, b
 | `ForeignFileError` | The data files are older than the catalog, so they can belong to another catalog. Restore the dump of the catalog. Only when the old lake may go, remove the old files yourself, or give the new catalog an empty data path. If the message says that the catalog has no creation time, the job cannot compare the ages and deletes no orphaned file |
 
 The job waits 30 minutes for the lock before it raises `LakeLockedError`.
+The variable `LAKE_MAINTENANCE_LOCK_TIMEOUT_SECONDS` sets this time, with a default of 1800.
+Compose and the chart do not pass this variable to Dagster.
 
 ## 8) Clean up
 

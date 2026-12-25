@@ -816,6 +816,9 @@ ducklakeStorage:
   backend: local
   s3:
     bucket: ""
+    # One bucket and prefix belong to one catalog. An empty prefix is the whole bucket.
+    # The lake maintenance deletes old Parquet files below it that the catalog does not know,
+    # so keep no other Parquet files, backups or prefixes of another catalog there.
     prefix: ""
     # Bare host[:port], no scheme; useSsl picks https or http.
     endpoint: ""
