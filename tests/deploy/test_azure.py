@@ -265,6 +265,10 @@ def test_dns_variables_have_no_default() -> None:
     assert re.search(r'output "domain" \{.*?"\$\{var\.dns_subdomain\}\.\$\{var\.dns_zone\}"', outputs, re.DOTALL)
 
 
+# The code locations of path C each name their own S3 Secret. Both read the one writer key of this cloud.
+WRITER_ALIASES = {"srdp-ducklake-s3-cbs-example", "srdp-ducklake-s3-hr"}
+
+
 def externalsecrets() -> list[dict[str, Any]]:
     """Return the ExternalSecrets of the Azure test run."""
     return [d for d in yaml.safe_load_all(EXTERNALSECRETS.read_text()) if d and d["kind"] == "ExternalSecret"]
@@ -274,7 +278,7 @@ def test_externalsecrets_match_keyvault_secrets() -> None:
     """One ExternalSecret exists per Secret in keyvault-secrets.json and per Secret that secrets.tf writes."""
     declared = json.loads((AZURE_DIR / "keyvault-secrets.json").read_text())
     names = [d["metadata"]["name"] for d in externalsecrets()]
-    assert sorted(names) == sorted(declared.keys() | RESOURCE_SECRETS)
+    assert sorted(names) == sorted(declared.keys() | RESOURCE_SECRETS | WRITER_ALIASES)
 
 
 def test_externalsecrets_read_azure_key_vault() -> None:
@@ -288,7 +292,9 @@ def test_externalsecrets_read_azure_key_vault() -> None:
         assert doc["metadata"]["namespace"] == "srdp"
         assert spec["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": "azure-key-vault"}
         assert spec["target"]["name"] == name
-        if name == "postgres-ca":
+        if name in WRITER_ALIASES:
+            assert spec["dataFrom"] == [{"extract": {"key": "srdp-ducklake-s3-writer"}}]
+        elif name == "postgres-ca":
             assert spec["data"] == [{"secretKey": "ca.crt", "remoteRef": {"key": name, "property": "ca\\.crt"}}]
         else:
             assert spec["dataFrom"] == [{"extract": {"key": name}}]

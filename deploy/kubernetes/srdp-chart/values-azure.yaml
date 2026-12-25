@@ -17,6 +17,12 @@ ducklakeStorage:
     urlStyle: path
     region: garage
     useSsl: false
+    # This cloud has one reader key. values-padc.yaml names one Secret per app.
+    keySecrets:
+      api: srdp-ducklake-s3-reader
+      duckdbUi: srdp-ducklake-s3-reader
+      marimo: srdp-ducklake-s3-reader
+      streamlit: srdp-ducklake-s3-reader
 
 # One Garage node on a PVC of the default AKS storage class (managed-csi).
 garage:

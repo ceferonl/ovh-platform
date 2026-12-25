@@ -811,7 +811,7 @@ ducklakeData:
   storageClassName: ""
 
 # Where DuckLake keeps its Parquet files. `local` uses the volume above, `s3` the bucket below.
-# Dagster gets the S3 writer key, the apps the reader key.
+# Dagster gets the S3 writer key, the apps the key of their keySecrets Secret.
 ducklakeStorage:
   backend: local
   s3:
@@ -825,6 +825,12 @@ ducklakeStorage:
     urlStyle: path
     region: ""
     useSsl: true
+    # The Secret with the S3 key (key-id, secret) of each app. No app may get a key that writes.
+    keySecrets:
+      api: srdp-ducklake-s3-reader
+      duckdbUi: srdp-ducklake-s3-reader
+      marimo: srdp-ducklake-s3-reader
+      streamlit: srdp-ducklake-s3-reader
 
 # The daily lake maintenance expires snapshots older than retentionDays, at least 1.
 ducklakeMaintenance:

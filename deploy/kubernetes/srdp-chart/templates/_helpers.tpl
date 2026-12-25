@@ -152,11 +152,12 @@ writer Secret; keep the two in step.
 {{/*
 DuckLake connection env for the apps that read the catalog, the Kubernetes
 equivalent of the DUCKLAKE_* block on each app in docker-compose.yml.
+Usage: {{ include "srdp.ducklakeEnv" (dict "root" . "secret" $s3Secret) }}
 */}}
 {{- define "srdp.ducklakeEnv" -}}
 - name: DUCKLAKE_PG_HOST
-  value: {{ .Values.global.postgresqlHost | quote }}
-{{- with .Values.global.postgresqlPort }}
+  value: {{ .root.Values.global.postgresqlHost | quote }}
+{{- with .root.Values.global.postgresqlPort }}
 - name: DUCKLAKE_PG_PORT
   value: {{ . | quote }}
 {{- end }}
@@ -172,18 +173,18 @@ equivalent of the DUCKLAKE_* block on each app in docker-compose.yml.
 - name: DUCKLAKE_READ_ONLY
   value: "true"
 - name: DUCKLAKE_DATA_PATH
-  value: {{ .Values.ducklakeData.mountPath | quote }}
-{{ include "srdp.ducklakeS3Key" "srdp-ducklake-s3-reader" }}
-{{- if .Values.global.postgresqlSslMode }}
-{{- include "srdp.postgresTlsEnv" . | nindent 0 }}
+  value: {{ .root.Values.ducklakeData.mountPath | quote }}
+{{ include "srdp.ducklakeS3Key" .secret }}
+{{- if .root.Values.global.postgresqlSslMode }}
+{{- include "srdp.postgresTlsEnv" .root | nindent 0 }}
 {{- end }}
 {{- end -}}
 
 {{/*
-DUCKLAKE_S3_KEY_ID and DUCKLAKE_S3_SECRET from the given role Secret. The
-apps pass srdp-ducklake-s3-reader: a SQL console runs with the full authority
-of its S3 key, so only Dagster gets the writer key (values.yaml). Optional, so
-local storage needs no such Secret.
+DUCKLAKE_S3_KEY_ID and DUCKLAKE_S3_SECRET from the given Secret. The apps
+pass their entry of ducklakeStorage.s3.keySecrets, see srdp.ducklakeKeySecret.
+A SQL console runs with the full authority of its S3 key, so no app gets a key
+that writes. Optional, so local storage needs no such Secret.
 */}}
 {{- define "srdp.ducklakeS3Key" -}}
 - name: DUCKLAKE_S3_KEY_ID
@@ -198,6 +199,15 @@ local storage needs no such Secret.
       name: {{ . }}
       key: secret
       optional: true
+{{- end -}}
+
+{{/*
+Name of the S3 Secret of one app, from ducklakeStorage.s3.keySecrets. An empty
+entry stops the render, because the optional refs would hide it as an empty key.
+Usage: {{ include "srdp.ducklakeKeySecret" (dict "root" . "app" "api") }}
+*/}}
+{{- define "srdp.ducklakeKeySecret" -}}
+{{- required (printf "ducklakeStorage.s3.keySecrets.%s must name a Secret" .app) (get (.root.Values.ducklakeStorage.s3.keySecrets | default dict) .app) -}}
 {{- end -}}
 
 {{/*

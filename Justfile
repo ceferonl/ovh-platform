@@ -4754,8 +4754,8 @@ scaleway-up:
 	chmod 600 "$kubeconfig_file"
 	export KUBECONFIG="$kubeconfig_file"
 	echo "== ExternalSecrets in srdp"
-	# Flux applies apps after infra has installed External Secrets, so the five ExternalSecrets come some minutes after the apply.
-	es_expected=5
+	# Flux applies apps after infra has installed External Secrets, so the seven ExternalSecrets come some minutes after the apply.
+	es_expected=7
 	es_wait=900
 	deadline=$((SECONDS + es_wait))
 	until [ "$(kubectl -n srdp get externalsecret -o name 2>/dev/null | grep -c . || true)" -ge "$es_expected" ]; do
