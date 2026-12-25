@@ -549,6 +549,7 @@ def test_padc_access_keeps_other_keys(sandbox: Sandbox) -> None:
     for key in (*ACCESS_KEYS, *PLAN_S3_KEYS):
         assert len(key_lines(secrets, key)) == 1, key
     assert stat.S_IMODE(secrets.stat().st_mode) == 0o600
+    assert not list(sandbox.cfg.glob("*.bak"))
     (plan,) = {line.removeprefix("-out=") for line in sandbox.log if line.endswith(".tfplan")}
     assert not Path(plan).parent.exists()
 

@@ -86,11 +86,13 @@ services:
       - /app/config/dagster:mode=1777
       - /app/projects/cbs-example/dbt/target:mode=1777
       - /app/projects/cbs-example/dbt/logs:mode=1777
+  # The stack here builds the hub from source, which needs no nginx mounts.
+  # The monitoring runs here without a profile, so this file turns Grafana on.
   hub:
     tmpfs: !override
       - /tmp
-      - /var/cache/nginx:mode=1777
-      - /run/nginx:mode=1777
+    environment:
+      HUB_COMPONENTS__GRAFANA: "true"
 
   # SELinux is enforcing on the Beelink. Podman relabels a bind mount only with
   # the option z (shared, because several services mount the same paths).

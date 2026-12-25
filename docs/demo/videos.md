@@ -1085,3 +1085,55 @@ De stap `soap` is gefilmd vóór de stap `uc3`, terwijl de video ze andersom too
 |---|---|---|---|
 | 5 | Managed Kafka met een upgrade | `video-5-managed-kafka` | nog niet opgenomen |
 | 6 | Strimzi met uitval | `video-6-strimzi-uitval` | nog niet opgenomen |
+
+## De video van de hersteltest
+
+Deze video toont het platform vóór het verlies en na het herstel uit een back-up.
+De bestandsnaam is `hersteltest-platform`.
+Je neemt hem op met `just restore-test-film before` en `just restore-test-film after`.
+[Het runbook van de hersteltest](../06-deployment.md#film-the-test) zegt wanneer elk recept kan draaien.
+
+De commando's in beeld staan op een nagemaakte terminalpagina.
+De opname voert die commando's niet uit.
+De uitvoer komt uit de bestanden van de test, en bij de API uit een echt antwoord van de API.
+Op de pagina van het verlies komt alleen de duur uit die bestanden, en de andere regels zijn vaste tekst.
+
+| Deel | Scène | Controle |
+|---|---|---|
+| vóór | titel | geen |
+| vóór | login | een bezoeker zonder sessie krijgt de loginpagina met een leeg veld |
+| vóór | run | Dagster heeft een geslaagde run van de HR-keten |
+| vóór | API | een account zonder rol krijgt 403, en een account met de rol `hr-reader` krijgt 200 met medewerkers |
+| vóór | rijen | geen, de aantallen komen uit het bestand van de back-up |
+| na | verlies | de test heeft het begin en het einde van het opruimen vastgelegd |
+| na | herstel | de test heeft het begin en het einde van elke herstelstap vastgelegd |
+| na | rijen | elke tabel in het bestand van de controle heeft dezelfde rijen en checksum als bij de back-up, en elke laag heeft rijen |
+| na | login | een bezoeker zonder sessie krijgt de loginpagina met een leeg veld |
+| na | run | de laatste geslaagde run van de HR-keten eindigde na het herstel |
+| na | API | dezelfde controle als vóór het verlies |
+| na | slot | geen |
+
+Vóór elk deel logt de opname buiten beeld in met de testgebruiker, en stopt als dat mislukt.
+Na de laatste scène van het deel vóór het verlies meet de opname elk filmbestand.
+Zij stopt als een bestand geen video is of korter duurt dan zijn ondertitels, en laat een eerder deel dan staan.
+Bij het samenvoegen meet de opname de bestanden van beide delen op dezelfde manier.
+
+De ondertitels en de pagina's in beeld bevatten ook uitspraken zonder controle:
+
+- De data is verzonnen.
+- Het platform draait bij OVHcloud.
+- De back-up staat buiten het cluster en bleef bewaard.
+- Het wachtwoord is hetzelfde als vóór het verlies.
+- Het hele platform is terug uit een back-up buiten het cluster, zoals de ondertitel van het slot zegt.
+- De slotpagina zegt dat het platform is hersteld vanaf een back-up buiten het cluster.
+
+### Opnames van de hersteltest
+
+| Omgeving | Commit | Datum | Duur | Bestandsnaam |
+|---|---|---|---|---|
+| OVHcloud, chart `0.1.0-rc.10` | `7d9a7ef8` | 2026-12-25 | 99,0 s | `hersteltest-platform.webm` en `.srt` |
+
+De opname is gemaakt vóór `just restore-test-down`.
+Alle 17 ondertitels vallen binnen de grenzen.
+
+![Begin, midden en einde van de video van de hersteltest](images/hersteltest.jpg)

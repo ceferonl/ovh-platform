@@ -68,7 +68,7 @@
       "groupName": "uv"
     },
     {
-      "description": "The hub image stays on the nginx stable line, which has even minor versions. Odd minors are the mainline.",
+      "description": "The Quarto image stays on the nginx stable line, which has even minor versions. Odd minors are the mainline.",
       "matchPackageNames": [
         "dhi.io/nginx"
       ],

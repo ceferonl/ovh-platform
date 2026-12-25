@@ -30,7 +30,8 @@ The main stack in `deploy/opentofu/ovhcloud/` keeps its state in that bucket and
 - Flux, which installs External Secrets Operator from `deploy/gitops/clusters/ovhcloud/demo`.
 
 PostgreSQL runs **in-cluster** through the Bitnami Helm chart.
-The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
+The images come from `ghcr.io/srdp-hub` and `ghcr.io/ceferonl`, so you need no registry of your own.
+The `srdp-setup` Job and the hub come from `ghcr.io/ceferonl`, and [Tags and versions](#tags-and-versions) explains their tags.
 
 ## 1) Prepare the OVHcloud account
 
@@ -55,7 +56,7 @@ The images come from `ghcr.io/srdp-hub`, so you need no registry of your own.
 In the project `platform-demo`, the path B account holds only the storage and user actions of [ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md).
 A fresh `just prod-bootstrap` without a project, or `just iceberg-spike-bucket`, fails on `user/create` there.
 The state bucket of that project no longer exists since #356.
-The [recovery test](#runbook-recovery-test) needs a state bucket and `~/.config/platform/ovhcloud-backend.hcl`, so it needs a new bucket first ([#422](https://github.com/ceferonl/polder/issues/422)).
+The [recovery test](#runbook-recovery-test) needs a state bucket, and [its runbook](#make-a-state-bucket-for-the-test) makes a temporary one.
 
 ## 2) Create the state bucket
 
@@ -2255,7 +2256,7 @@ just prod-use-kubeconfig
 just prod-traefik-only
 just prod-get-values                    # note the LOAD_BALANCER_IP
 # → Update values-prod.yaml with LB IP in domain fields
-# → For the platform layer: set setup.image.tag in values-prod.yaml to the platform release tag
+# → Set setup.image.tag and hub.image.tag in values-prod.yaml to the platform release tag
 just prod-auth-only
 # → Create the Zitadel app and store its client in the srdp-oauth2-proxy Secret (step D)
 just prod-full
@@ -2280,8 +2281,13 @@ From v0.4.0, it also publishes the example project images (`cbs-example`, `srdp-
 Each image is scanned for critical vulnerabilities before it gets a version tag, signed with cosign through GitHub's OIDC identity, and carries a build provenance attestation and an SBOM.
 Each image gets its exact version as a tag, which never moves, and `latest` points at the newest stable release.
 Use `latest` for trying SRDP out, and pin the exact version (or the digest) in a deployment, so it only changes when you change it.
-The Helm chart pulls these images from `ghcr.io/srdp-hub` at its `appVersion`, which is the release version, and the Dagster webserver and daemon run the same `dagster-webserver` image.
+The Helm chart pulls `dagster-webserver`, `duckdb-ui` and the example project images from `ghcr.io/srdp-hub` at its `appVersion`, which is the release version.
+The Dagster webserver and daemon run the same `dagster-webserver` image.
+The chart does not take `hub` and `srdp-setup` from there.
+It pulls `platform-hub` and `srdp-platform-setup` from the project registry at the chart version, as [Tags and versions](#tags-and-versions) describes.
 `just docker-up-release <version>` starts Compose with the published images of that release, the example project images included, and `just docker-up` builds them all from source and tags them `dev`.
+With `just docker-up-release`, the hub is the upstream nginx image `ghcr.io/srdp-hub/hub`.
+That image shows the old start page and ignores the `HUB_*` variables.
 The images of your own project still come from your registry, which is set by `[deploy] registry` in `srdp.toml`.
 
 Check an image before you deploy it, with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and the [GitHub CLI](https://cli.github.com/):
@@ -2299,7 +2305,7 @@ gh attestation verify oci://ghcr.io/srdp-hub/srdp-setup:<version> --repo srdp-hu
 ## Releasing the platform
 
 The platform has its own releases, apart from the SRDP releases.
-A release publishes ten project images and two Helm charts to `ghcr.io/ceferonl`.
+A release publishes eleven project images and two Helm charts to `ghcr.io/ceferonl`.
 The registry comes from `[deploy] project_registry` in `srdp.toml`.
 
 ### Tags and versions
@@ -2317,6 +2323,7 @@ The version after `platform-v` is the chart version and the platform version.
 The chart `appVersion` stays the SRDP version.
 The `srdp.image` helper renders the images of the chart's own templates, such as `api`, `hub` and `srdp-setup`.
 For these images, an image with `project: true` takes the chart version as its tag.
+The hub is such an image, with the name `platform-hub`.
 The other images of the helper take `appVersion` as their tag.
 Set `global.imageTag` to replace both defaults.
 An explicit `image.tag` of an image wins over `global.imageTag` and over both defaults.
@@ -2324,6 +2331,12 @@ An explicit `image.tag` of an image wins over `global.imageTag` and over both de
 The `srdp-setup` Job always runs the platform setup image, because the SRDP image does not know every key of `setup.databases`.
 The chart in a checkout has the SRDP version, and no project image exists with that version.
 Set `setup.image.tag` in `values-prod.yaml` to a published platform version before you run `just prod-auth-only` or `just prod-full`.
+
+The hub needs `hub.image.tag` for the same reason.
+Set it next to `setup.image.tag`.
+The image `platform-hub` exists from the first release after `0.1.0-rc.10`.
+Until that release exists, the hub pod of a `prod-*` deploy from a checkout cannot pull its image.
+A kind deploy builds and loads `platform-hub:dev`.
 
 The Dagster subchart does not use the helper and takes explicit tags from the `dagster` values, so `global.imageTag` does not reach it.
 
@@ -2338,6 +2351,7 @@ It publishes these artifacts:
 | OEAPI image | `ghcr.io/ceferonl/srdp-oeapi-api:<version>` |
 | HR dashboard image | `ghcr.io/ceferonl/srdp-hr-dashboard:<version>` |
 | Platform setup image | `ghcr.io/ceferonl/srdp-platform-setup:<version>` |
+| Start page image | `ghcr.io/ceferonl/platform-hub:<version>` |
 | Kafka Connect image with Debezium | `ghcr.io/ceferonl/kafka-connect:<version>` |
 | UC3 image | `ghcr.io/ceferonl/uc3:<version>` |
 | SOAP integration image | `ghcr.io/ceferonl/camel:<version>` |
@@ -2355,6 +2369,10 @@ The workflow runs these jobs in order:
 4. `chart` packages both charts with `helm package --version`, pushes them and signs them.
    It checks that both versions are free before the first push.
 5. `verify` pulls every image and both charts without a login, runs `cosign verify` and runs `helm show chart`.
+
+A new package on ghcr.io is private, so `verify` fails on the first release that has it.
+This applies to `platform-hub`.
+Set the visibility of the package to public once, then run the job again.
 
 The Dockerfiles build on `dhi.io`.
 The workflow logs in with the repository secrets `DHI_USERNAME` and `DHI_TOKEN`.
@@ -2421,9 +2439,11 @@ The Job `srdp-setup` runs at `just prod-auth-only`, before the four recipes.
 The Job uses the image `srdp-platform-setup`.
 Follow these steps in order.
 
-1. Set `setup.image.tag` in `values-prod.yaml` to the platform release tag, for example `0.1.0-rc.6`.
+1. Set `setup.image.tag` and `hub.image.tag` in `values-prod.yaml` to the platform release tag.
    Do this before `just prod-auth-only`.
-   The tag defaults to the SRDP version, which has no platform setup image.
+   Use a release after `0.1.0-rc.10`, because the releases up to that one have no `platform-hub`.
+   Both tags default to the SRDP version, which has no project images.
+   `values-prod.yaml` also overrides the released chart, so use the `<version>` of step 3.
 2. Run `just prod-traefik-only`, `just prod-auth-only` and the Zitadel app step, as the quick reference shows.
 3. Run `just prod-full-platform <version>`.
    The recipe installs the released chart with `values-prod.yaml`, `values-platform.yaml`, `values-hr.yaml` and `values-ovhcloud-hr.yaml`.
@@ -2534,7 +2554,8 @@ helm show chart oci://ghcr.io/ceferonl/charts/srdp-chart --version <version>
 helm show chart oci://ghcr.io/ceferonl/charts/integration-chart --version <version>
 ```
 
-A release `platform-v*` has the ten images and the two charts of [What the workflow publishes](#what-the-workflow-publishes).
+A release `platform-v*` has the eleven images and the two charts of [What the workflow publishes](#what-the-workflow-publishes).
+The image `platform-hub` exists from the first release after `0.1.0-rc.10`.
 The release `platform-v0.1.0-rc.7` has only `hr`, `srdp-oeapi-api`, `srdp-hr-dashboard`, `srdp-platform-setup` and `charts/srdp-chart`.
 A release `hhs-v*` has the images `hhs-hr`, `srdp-hhs-api`, `srdp-hhs-streamlit` and `srdp-hhs-setup`.
 Use the same `cosign verify` call for `charts/srdp-chart` and `charts/integration-chart`.
@@ -2640,26 +2661,23 @@ A versioned bucket keeps old object versions, and `tofu destroy` only deletes an
 ### What was tested
 
 The recovery test of [#383](https://github.com/ceferonl/polder/issues/383) ran on 2026-12-24 and 2026-12-25.
-It destroyed a cluster and its data bucket, and restored the platform in an empty environment.
+A second run for [#422](https://github.com/ceferonl/polder/issues/422) followed on 2026-12-25, with a backup of the nightly Job.
+Both runs destroyed a cluster and its data bucket, and restored the platform in an empty environment.
+Both used OVHcloud Managed Kubernetes Service in GRA11, with Kubernetes v1.36.6 and PostgreSQL 18.6 in the cluster.
+The backup was in OVHcloud Object Storage in region DE, and the Secrets were on the host of the operator.
 
-| Item | Value |
-|:---|:---|
-| Target | OVHcloud Managed Kubernetes Service in GRA11, Kubernetes v1.36.6, PostgreSQL 18.6 in the cluster |
-| Version | Chart `0.1.0-rc.7` with the platform layer and the HR layer |
-| Install | Fresh install, before the loss and at the restore |
-| Backup | OVHcloud Object Storage in region DE, and the Secrets on the host of the operator |
-| Data | Synthetic, 25 tables with 2189 rows, 38 data files and a dump of 4.9 MB |
-| Restore time | 15 min 36 s for the restore, and 18 min 12 s until the platform was usable |
-| Result | All 25 tables were equal to the backup, and the login, a new run and the OEAPI worked |
+| Item | First run (#383) | Second run (#422) |
+|:---|:---|:---|
+| Version, with the platform layer and the HR layer | Chart `0.1.0-rc.7` | Chart `0.1.0-rc.10` |
+| Install | Fresh install, before the loss and at the restore | Fresh install, before the loss and at the restore |
+| Backup made by | The recipe, by hand | The CronJob `srdp-offsite-backup` |
+| Synthetic data | 25 tables with 2189 rows, 38 data files, a dump of 4.9 MB | 25 tables with 2189 rows, 10 data files, a dump of 2.1 MB |
+| Restore | 15 min 36 s | 14 min 31 s |
+| Until the platform was usable | 18 min 12 s | 17 min 48 s |
+| Tables equal to the backup | All 25 | All 25 |
+| Login, new run and OEAPI | Worked | Worked |
 
-The run used the recipes from before #467.
-Since then, the recipes use the new modules.
-A local rehearsal with containers tested the probes, the load of the dump and the HR chain with these modules.
-No run on a cluster has tested the recipes with them.
-
-The [film of the test](#film-the-test) was tested against a fake login and API.
-The local rehearsal filmed it with the stands of a restore in containers and a real Dagster webserver.
-Nobody has tested the film on a cluster.
+The second run used the current recipes, and it made the [film of the test](#film-the-test).
 
 The restore time starts at `just restore-test-restore`.
 It does not include the time to find the loss, to decide, or to clean up the old cluster.
@@ -2671,8 +2689,7 @@ The test does not cover these cases:
 - The integration layer of path D.
 - Recovery to a point in time.
 - Kubernetes of another provider.
-- The nightly Job `srdp-offsite-backup` and a restore from its backup.
-  No run on a cluster has tested them, as [What was tested for the nightly backup](#what-was-tested-for-the-nightly-backup) describes.
+- A restore from an expired backup or from an old version of an object.
 
 ### Nightly backup outside the cluster
 
@@ -2750,9 +2767,10 @@ Without a new state bucket, the recipe does not work in that project.
        region: "<s3_region>"
    ```
 
-4. Use a platform release that contains [#422](https://github.com/ceferonl/polder/issues/422) for the chart and for `setup.image.tag`.
+4. Use a platform release that contains [#422](https://github.com/ceferonl/polder/issues/422) for the chart, for `setup.image.tag` and for `hub.image.tag`.
    The Job runs in the image `srdp-platform-setup`.
    The releases up to `0.1.0-rc.9` do not have the backup module.
+   The releases up to `0.1.0-rc.10` have no `platform-hub`.
 5. Deploy with `just prod-full-platform <version>`, or with `just prod-full` without the platform layer.
 6. Make sure that DuckLake has data files, because the Job fails on an empty data bucket.
 7. Start the first backup by hand.
@@ -2951,8 +2969,18 @@ Copy the old dumps to a place outside the cluster before a new platform runs on 
 
 #### What was tested for the nightly backup
 
-No run on a cluster has tested the nightly Job or a restore from its backup.
-Nobody has tested the restricted key, the versioning or the retention period at OVHcloud.
+A run on 2026-12-25 tested the Job and the bucket on OVHcloud, with chart `0.1.0-rc.10` as a fresh install.
+[What was tested](#what-was-tested) gives the versions.
+
+- The CronJob started the Job itself, on a test schedule of every 15 minutes.
+  The Job took 12 s for a dump of 2.1 MB and 10 data files of 0.1 MB.
+- The backup had the same data files as the data bucket, by name and size.
+- OVHcloud refused a read and a delete with the key of the writer, also for an old version.
+- After the writer replaced an object, the owner still read the old version.
+- OVHcloud gave back the two retention rules, with 14 days for backups and 14 days for old versions.
+
+Nobody has seen the bucket delete an old backup, because that takes at least 14 days.
+Nobody has tested the recipe `just prod-backup-bucket` itself, because the test uses the same module from its own root.
 
 These tests ran without a cluster and without OVHcloud:
 
@@ -2988,7 +3016,7 @@ Nobody has tested a restore with Lakekeeper and OpenFGA.
 On the test cluster, `just restore-test-lose` did step 1 and `just restore-test-restore` did steps 2 to 18.
 The recipe `just restore-test-check` did steps 19 and 20.
 Nobody has done them by hand on another cluster.
-That run used a backup from before the nightly Job, so nobody has restored from a folder of the nightly Job yet.
+The second run restored from a folder of the nightly Job.
 
 First protect the backups, because the bucket also deletes them during the recovery.
 Do one of these two actions before all other work:
@@ -3086,10 +3114,8 @@ Let's Encrypt gives 50 certificates per week for `demo-platform.eu`, for all env
 4. Make sure that the zone `stage.hhs.demo-platform.eu` holds only its own `NS` and `SOA` records.
 5. Make sure that the state bucket in `ovhcloud-backend.hcl` exists, because the test cluster keeps its state there.
 
-The state bucket of `platform-demo` no longer exists since #356.
-`just prod-bootstrap` cannot make a new one, because the path B account may not create a user in that project.
-The test therefore cannot start until an account with that right makes a state bucket.
-Issue [#422](https://github.com/ceferonl/polder/issues/422) needs a new run of this test, so it needs the bucket first.
+The project `platform-demo` has no permanent state bucket since #356.
+Make a temporary one with [Make a state bucket for the test](#make-a-state-bucket-for-the-test).
 
 | File | Keys |
 |:---|:---|
@@ -3104,6 +3130,50 @@ It stops when one of them is not correct.
 It does not check `ffmpeg`, `ffprobe` or `git`.
 The recipe `just restore-test-film` checks these three programs.
 
+#### Make a state bucket for the test
+
+The path B account may not create a user in `platform-demo`, so it cannot make the state bucket.
+The temporary client of the test has this right.
+These steps create that client first, and `just restore-test-up` then uses the same client.
+
+1. Create the client with the admin account.
+
+   ```bash
+   cfg="$HOME/.config/platform"
+   umask 077
+   (
+     set -euo pipefail
+     set -a; . "$cfg/ovhcloud-admin.secrets"; set +a
+     export TF_VAR_service_name="$(. "$cfg/ovhcloud.secrets"; echo "$TF_VAR_service_name")"
+     cd deploy/opentofu/ovhcloud/restore-test/access
+     tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-restore-test-access.tfstate"
+     tofu apply
+     printf 'RESTORE_TEST_CLIENT_ID=%q\nRESTORE_TEST_CLIENT_SECRET=%q\n' \
+       "$(tofu output -raw client_id)" "$(tofu output -raw client_secret)" > "$cfg/ovhcloud-restore-test.secrets"
+   )
+   ```
+
+2. Make a temporary `deploy/opentofu/ovhcloud/secrets.sh` that uses this client.
+   Git ignores the file, and it holds no values.
+   If the file is a symlink, delete the symlink first.
+
+   ```bash
+   cat > deploy/opentofu/ovhcloud/secrets.sh <<'EOF'
+   . "$HOME/.config/platform/ovhcloud.secrets"
+   . "$HOME/.config/platform/ovhcloud-restore-test.secrets"
+   export TF_VAR_service_name OVH_ENDPOINT=ovh-eu
+   export OVH_CLIENT_ID="$RESTORE_TEST_CLIENT_ID" OVH_CLIENT_SECRET="$RESTORE_TEST_CLIENT_SECRET"
+   EOF
+   ```
+
+3. Run `just prod-bootstrap`.
+   If it stops with `InvalidAccessKeyId` or `SignatureDoesNotMatch`, wait two minutes and run it again.
+   A new S3 key does not work immediately.
+4. Put the two `AWS_*` lines in `ovhcloud.secrets`, as [section 2](#2-create-the-state-bucket) describes.
+   The script there replaces lines, so add empty lines for the two keys first if they are absent.
+5. Make `ovhcloud-backend.hcl`, as [section 3](#3-configure-the-backend) describes.
+6. Delete `deploy/opentofu/ovhcloud/secrets.sh`.
+
 #### Run the test
 
 Run the recipes in this order.
@@ -3111,22 +3181,21 @@ Each recipe checks that the run is in the correct phase.
 The two film steps are optional, so `just restore-test-lose` does not wait for the film.
 Only one recipe can run at a time.
 
-| Step | Command | What it does | Time in the run |
+| Step | Command | What it does | Time in the second run |
 |:---|:---|:---|:---|
-| 1 | `just restore-test-up <version>` | Creates the temporary client, the backup bucket, the cluster and the DNS records. Installs the chart, runs the HR chain and checks the platform | 35 min in three attempts |
-| 2 | `just restore-test-backup` | Proves that the key of the nightly backup cannot read or delete. Records the state of all tables, waits for the next nightly Job, compares its backup with the data bucket and saves the Secrets | 138 s, with the old recipe that made the backup itself |
-| 3 | `just restore-test-film before` | [Films](#film-the-test) the platform before the loss. [Look at this part](#film-the-test) before step 4 | Not measured in the run |
-| 4 | `just restore-test-lose` | Changes data after the backup. Then it destroys the cluster and the data bucket | 361 s |
-| 5 | `just restore-test-restore` | Builds an empty cluster and restores the backup | 937 s |
-| 6 | `just restore-test-check` | Compares all tables with the backup, runs the HR chain, checks the OEAPI and the login, and writes the report | 159 s |
-| 7 | `just restore-test-film after` | [Films](#film-the-test) the restored platform and makes the video | Not measured in the run |
-| 8 | `just restore-test-down` | Removes everything and checks that nothing is left | 207 s |
+| 1 | `just restore-test-up <version>` | Creates the temporary client, the backup bucket, the cluster and the DNS records. Installs the chart, runs the HR chain and checks the platform | 1183 s |
+| 2 | `just restore-test-backup` | Proves that the key of the nightly backup cannot read or delete. Records the state of all tables, waits for the next nightly Job, compares its backup with the data bucket and saves the Secrets | 371 s, with a wait of 5 min for the Job |
+| 3 | `just restore-test-film before` | [Films](#film-the-test) the platform before the loss. [Look at this part](#film-the-test) before step 4 | 66 s |
+| 4 | `just restore-test-lose` | Changes data after the backup. Then it destroys the cluster and the data bucket | 366 s |
+| 5 | `just restore-test-restore` | Builds an empty cluster and restores the backup | 872 s |
+| 6 | `just restore-test-check` | Compares all tables with the backup, runs the HR chain, checks the OEAPI and the login, and writes the report | 200 s |
+| 7 | `just restore-test-film after` | [Films](#film-the-test) the restored platform and makes the video | 116 s |
+| 8 | `just restore-test-down` | Removes everything and checks that nothing is left | 260 s |
 
 On the test cluster, the CronJob `srdp-offsite-backup` starts every 15 minutes.
 The recipe `just restore-test-backup` stops the schedules and sensors of Dagster and starts no Job itself.
 It waits at most 30 minutes for a Job that starts after it recorded the tables.
 It stops when that Job fails, or when a data file in the backup differs in name or size from the data bucket.
-Nobody has run this version of the recipe on a cluster.
 
 The recipe `just restore-test-lose` also removes the old load balancer, volumes, gateway and private network.
 The restore needs this, because GRA11 has room for only one gateway and one load balancer.
@@ -3155,9 +3224,29 @@ The report and the logs stay after `just restore-test-down`.
 The saved Secrets in `~/.config/platform/restore-test/` do not stay.
 
 To see what fails without the Secrets of Zitadel, run `just restore-test-restore omit-zitadel-secrets` after step 4.
-This took 1560 s in the run.
+This took 1560 s in the first run.
 Then run steps 4 and 5 again.
-The second `just restore-test-lose` took 213 s, because it only destroys.
+In that run, the second `just restore-test-lose` took 213 s, because it only destroys.
+
+#### Remove the state bucket of the test
+
+The recipe `just restore-test-down` keeps the state bucket, because the bucket existed before the test.
+It removes the client that made the bucket.
+Do these steps after `just restore-test-down` when you made the bucket only for this test.
+
+1. Do steps 1 and 2 of [Make a state bucket for the test](#make-a-state-bucket-for-the-test) again.
+2. Make sure that the object `platform/restore-test.tfstate` has an empty list `resources`.
+   Make sure that the bucket has no other object.
+   If one of these is not true, stop, because the bucket still holds the state of a cluster.
+3. Delete all versions and delete markers in the bucket with the state key.
+4. In `deploy/opentofu/ovhcloud/bootstrap`, run `source ../secrets.sh`.
+5. Run `tofu plan -destroy -out=state.plan`.
+   Make sure that the plan destroys only the user, the key, the policy, the bucket and the suffix.
+6. Run `tofu apply state.plan`, and then delete `state.plan`.
+7. In `deploy/opentofu/ovhcloud/restore-test/access`, run `tofu destroy` with the admin account and the variables of step 1.
+8. Delete these files in `~/.config/platform/`: `ovhcloud-bootstrap.tfstate`, `ovhcloud-backend.hcl`, `ovhcloud-restore-test.secrets` and `ovhcloud-restore-test-access.tfstate`.
+   Delete their `.backup` files too.
+9. Delete the two `AWS_*` lines in `ovhcloud.secrets`, and delete `deploy/opentofu/ovhcloud/secrets.sh`.
 
 #### Film the test
 

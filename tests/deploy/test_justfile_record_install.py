@@ -95,7 +95,7 @@ VIEWER_STUB = """case "$*" in *record_viewer.py*) ;; *) exit 0 ;; esac
 { echo "domain=$SRDP_DOMAIN"
   echo "folder=$SRDP_SECRETS_DIR"
   echo "token=$(cat "$SRDP_ADMIN_PAT_PATH")"
-  echo "mode=$(stat -c %a "$SRDP_ADMIN_PAT_PATH")"
+  echo "mode=$(find "$SRDP_ADMIN_PAT_PATH" -perm 600 -exec echo 600 \\;)"
   echo "ca=${SSL_CERT_FILE-unset}"; } > "$HOME/seen"
 """
 
