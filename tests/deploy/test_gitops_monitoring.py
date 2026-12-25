@@ -297,7 +297,7 @@ def test_dev_component_turns_monitoring_on() -> None:
         "prometheus": {"remoteWriteReceiver": True, "alertGroups": ANY},
         "alloy": {"resources": {"limits": {"memory": "256Mi"}}},
         "grafana": {"resources": {"limits": {"memory": "512Mi"}}},
-        "postgresExporter": {"enabled": False},
+        "postgresExporter": {"enabled": True, "pgMonitor": False},
     }
     assert [group["name"] for group in values["monitoring"]["prometheus"]["alertGroups"]] == ["gateway-certificates"]
     assert values["global"]["imagePullSecrets"] == [{"name": "dhi-pull"}]
@@ -329,6 +329,7 @@ def test_dev_component_renders_with_chart(tmp_path: Path) -> None:
         "monitoring-loki",
         "monitoring-alloy",
         "monitoring-grafana",
+        "monitoring-postgres-exporter",
     }
     hardened = [s for s in specs.values() if any(c["image"].startswith("dhi.io/") for c in containers(s))]
     assert hardened
