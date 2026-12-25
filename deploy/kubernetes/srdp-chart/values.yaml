@@ -842,6 +842,61 @@ ducklakeStorage:
     region: ""
     useSsl: true
 
+# Table format of the lake: ducklake or iceberg. All data lives in one format, and a change moves no data.
+# iceberg needs lakekeeper.enabled and the code locations of values-iceberg.yaml, so load that file.
+lake:
+  format: ducklake
+
+# Lakekeeper, the Iceberg catalog, with OpenFGA for its privileges. Both have a cluster Service and no route.
+# Their Secrets are srdp-lakekeeper, srdp-openfga, srdp-lakekeeper-{admin,writer,reader} and
+# srdp-iceberg-s3-{writer,reader}, see deploy/secrets.toml.
+lakekeeper:
+  enabled: false
+  # At rest each server used at most 60 MiB, see docs/research/2026-12-24-lakekeeper-oidc-rechten.md. The migration uses the values of its server.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  # false makes Lakekeeper check no privileges, so the reader account can also write.
+  authorization: true
+  warehouse: lake
+  # ID of the Zitadel project of the three accounts, between quotes. Lakekeeper accepts only tokens for this project.
+  projectId: ""
+  # srdp-iceberg-ca, a ConfigMap with key ca.pem, for an auth.<domain> with a private certificate. Empty uses the public CAs.
+  # The file replaces the public CAs, so it must also hold those of an S3 endpoint with a public certificate.
+  # The Dagster code locations mount this fixed name (values-iceberg.yaml), so the chart refuses another one.
+  caConfigMap: ""
+  # The bucket of the warehouse. The Job lakekeeper-init refuses a change of an existing warehouse.
+  # The chart refuses a bucket and prefix that overlap with ducklakeStorage.s3.
+  s3:
+    bucket: ""
+    prefix: ""
+    # Bare host[:port], no scheme; useSsl picks https or http.
+    endpoint: ""
+    urlStyle: path
+    region: ""
+    useSsl: true
+  # The same images as docker-compose.yml, tests/deploy checks it.
+  image:
+    repository: quay.io/lakekeeper/catalog
+    tag: "v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628"
+    pullPolicy: IfNotPresent
+  openfga:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+    image:
+      repository: openfga/openfga
+      tag: "v1.14.0@sha256:f0d5591d7ddda326ac4b84dbc9d9192cb13e97f79957749006ef0774b0d818f6"
+      pullPolicy: IfNotPresent
+
 # The daily lake maintenance expires snapshots older than retentionDays, at least 1.
 ducklakeMaintenance:
   retentionDays: 7
@@ -1059,6 +1114,15 @@ setup:
     - name: ods
       role: ods_writer
       reader_role: ods_reader
+      ducklake_catalog: false
+    # Lakekeeper and OpenFGA, which srdp-setup turns on together with Lakekeeper.
+    - name: lakekeeper
+      role: lakekeeper
+      enabled: false
+      ducklake_catalog: false
+    - name: openfga
+      role: openfga
+      enabled: false
       ducklake_catalog: false
 
 # HR source of the platform (#130): the hr database with its own role, filled by a seed Job.

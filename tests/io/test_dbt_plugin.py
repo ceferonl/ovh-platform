@@ -1,13 +1,10 @@
-import shutil
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import duckdb
 import pytest
 from dbt.adapters.duckdb.plugins import BasePlugin
-
-DOCKER = shutil.which("docker")
-pytestmark = pytest.mark.skipif(DOCKER is None, reason="needs Docker for a throwaway Postgres")
 
 
 def test_dbt_connection_gets_the_s3_secret_and_the_attached_lake(monkeypatch, ducklake_env):
@@ -73,3 +70,15 @@ def test_dbt_connections_racing_to_set_up_a_new_catalog_all_attach(ducklake_env,
     for conn in conns:
         [(data_path,)] = conn.execute("SELECT value FROM ducklake.options() WHERE option_name = 'data_path'").fetchall()
         assert data_path.rstrip("/") == str(tmp_path / "lake")
+
+
+def test_dbt_plugin_refuses_iceberg(monkeypatch):
+    """On Iceberg the plugin stops before it attaches, and the error names the setting to change."""
+    monkeypatch.setenv("LAKE_FORMAT", "iceberg")
+    message = (
+        "dbt-duckdb cannot run on Iceberg: it builds tables with a temp table, a rename and a drop. "
+        "Set LAKE_FORMAT=ducklake for dbt."
+    )
+
+    with pytest.raises(NotImplementedError, match=f"^{re.escape(message)}$"):
+        BasePlugin.create("srdp.io.dbt_plugin").configure_connection(duckdb.connect())

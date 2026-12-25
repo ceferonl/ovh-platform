@@ -24,6 +24,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from srdp.io.lake import LAKE_ALIAS, TECHNICAL_SCHEMA, LakeSettings, get_lake_catalog
+from srdp.io.storage import sql_identifier
 
 logger = logging.getLogger("srdp.api")
 
@@ -68,10 +69,6 @@ def _table_exists(conn: duckdb.DuckDBPyConnection, schema: str, table: str) -> b
         [LAKE_ALIAS, TECHNICAL_SCHEMA, schema, table],
     ).fetchall()
     return bool(rows)
-
-
-def _quote_identifier(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
 
 
 async def dagster_graphql(query: str, variables: dict | None = None) -> dict:
@@ -220,7 +217,7 @@ def table_info(schema: str, table: str) -> dict:
         if not _table_exists(conn, schema, table):
             raise HTTPException(status_code=404, detail=f"Table {schema}.{table} not found")
 
-        ref = f"{LAKE_ALIAS}.{_quote_identifier(schema)}.{_quote_identifier(table)}"
+        ref = f"{LAKE_ALIAS}.{sql_identifier(schema)}.{sql_identifier(table)}"
         described = conn.sql(f"DESCRIBE {ref}").fetchall()
         row_count = conn.sql(f"SELECT COUNT(*) FROM {ref}").fetchall()[0]  # noqa: S608
 
@@ -251,7 +248,7 @@ def table_preview(schema: str, table: str, limit: int = 10) -> dict:
         if not _table_exists(conn, schema, table):
             raise HTTPException(status_code=404, detail=f"Table {schema}.{table} not found")
 
-        ref = f"{LAKE_ALIAS}.{_quote_identifier(schema)}.{_quote_identifier(table)}"
+        ref = f"{LAKE_ALIAS}.{sql_identifier(schema)}.{sql_identifier(table)}"
         capped_limit = min(limit, 100)
         result = conn.sql(f"SELECT * FROM {ref} LIMIT {capped_limit}")  # noqa: S608
         columns = [d[0] for d in result.description]

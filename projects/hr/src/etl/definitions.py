@@ -104,7 +104,7 @@ def _build_definitions() -> dg.Definitions:
         jobs=[chain_job, maintenance_job],
         schedules=[
             make_chain_schedule(chain_job, CODE_LOCATION_NAME),
-            make_lake_maintenance_schedule(maintenance_job),
+            make_lake_maintenance_schedule(maintenance_job, catalog),
         ],
         sensors=[
             run_success_sensor,

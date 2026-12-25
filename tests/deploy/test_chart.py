@@ -52,6 +52,14 @@ PADC_SCALARS = (
     "global.domain=dev.hhs.example.test",
 )
 CHART_VALUES_NAME = "srdp-chart-values"
+ICEBERG_FILES = ("values.yaml", "values-platform.yaml", "values-hr.yaml", "values-iceberg.yaml")
+ICEBERG_VALUES = (
+    "lakekeeper.projectId=405432919381773573",
+    "lakekeeper.s3.bucket=lake-example",
+    "lakekeeper.s3.prefix=dev",
+    "lakekeeper.s3.endpoint=s3.example.test",
+    "lakekeeper.s3.region=gra",
+)
 WORKLOAD_KINDS = frozenset({"Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "ReplicaSet"})
 
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="needs helm")
@@ -130,6 +138,13 @@ def local_monitoring() -> list[Manifest]:
     """Render the chart the way `just local-deploy` does, with the monitoring component on."""
     values_files, set_values = RENDERS["local-monitoring"]
     return render(*values_files, set_values=set_values)
+
+
+@pytest.fixture(scope="module")
+def iceberg_garage() -> list[Manifest]:
+    """Render the chart on Iceberg with the bundled Garage, so that setup gets every key."""
+    garage = ("garage.enabled=true", "ducklakeStorage.s3.bucket=ducklake")
+    return render(*ICEBERG_FILES, set_values=(*ICEBERG_VALUES, *garage))
 
 
 def test_streamlit_runs_behind_the_login(local: list[Manifest]) -> None:
@@ -216,10 +231,14 @@ def _secret_refs(node: object) -> set[tuple[str, str]]:
 
 
 def test_kind_generates_every_secret_it_reads(
-    local: list[Manifest], local_s3: list[Manifest], local_monitoring: list[Manifest]
+    local: list[Manifest],
+    local_s3: list[Manifest],
+    local_monitoring: list[Manifest],
+    iceberg_garage: list[Manifest],
 ) -> None:
-    """Every srdp-* Secret key a kind pod reads is one that `just local-secrets` generates."""
-    refs = {ref for ref in _secret_refs(local + local_s3 + local_monitoring) if ref[0].startswith("srdp-")}
+    """Every srdp-* Secret key a pod reads is one that `just local-secrets` generates, also on Iceberg."""
+    manifests = local + local_s3 + local_monitoring + iceberg_garage
+    refs = {ref for ref in _secret_refs(manifests) if ref[0].startswith("srdp-")}
     assert refs <= GENERATED, refs - GENERATED
 
 
@@ -244,9 +263,12 @@ COMPOSE_ONLY_SERVICES = {"node-exporter", "postgres-exporter", "socket-proxy"}
 
 
 def test_compose_and_kind_feed_vars_alike(
-    local: list[Manifest], local_s3: list[Manifest], local_monitoring: list[Manifest]
+    local: list[Manifest],
+    local_s3: list[Manifest],
+    local_monitoring: list[Manifest],
+    iceberg_garage: list[Manifest],
 ) -> None:
-    """Each Compose container variable with a credential reads the same Secret key on kind."""
+    """Each Compose container variable with a credential reads the same Secret key in the chart."""
     by_env = {s.env: (s.secret, s.key) for s in load_secrets()}
     compose = yaml.safe_load((REPO_ROOT / "deploy" / "docker" / "docker-compose.yml").read_text())["services"]
     compose_vars: dict[str, set[tuple[str, str]]] = {}
@@ -254,10 +276,11 @@ def test_compose_and_kind_feed_vars_alike(
         env = service.get("environment") or {}
         pairs = env.items() if isinstance(env, dict) else (item.split("=", 1) for item in env)
         for var, value in pairs:
-            for name in re.findall(r"\$\{(\w+)", str(value)):
+            # ${NAME:+text} gives the text, never the credential.
+            for name in re.findall(r"\$\{(\w+)\b(?!:\+)", str(value)):
                 if name in by_env:
                     compose_vars.setdefault(var, set()).add(by_env[name])
-    kind_vars = _kind_credential_vars(local + local_s3 + local_monitoring)
+    kind_vars = _kind_credential_vars(local + local_s3 + local_monitoring + iceberg_garage)
 
     assert compose_vars, "no Compose variable reads a credential"
     assert {var: kind_vars.get(var) for var in compose_vars} == compose_vars
@@ -1295,6 +1318,7 @@ RENDERS = {
     "prod": (("values-prod.example.yaml",), ()),
     "prod-with-metrics": (("values-prod.example.yaml",), ("zitadel-db.metrics.enabled=true",)),
     "external-postgres": (EXTERNAL_POSTGRES_FILES, ()),
+    "iceberg": (ICEBERG_FILES, ICEBERG_VALUES),
 }
 SCHEMA_LAYERS = {
     **{case: files for case, (files, _) in RENDERS.items()},
@@ -1332,7 +1356,8 @@ def schema_error(chart: Path, *values_files: str, set_values: tuple[str, ...] = 
 @pytest.mark.parametrize("case", SCHEMA_LAYERS)
 def test_values_pass_the_chart_schemas(schema_chart: Path, case: str) -> None:
     """Every values layer passes the JSON schemas of the subcharts."""
-    assert schema_error(schema_chart, *SCHEMA_LAYERS[case]) == ""
+    _, set_values = RENDERS.get(case, ((), ()))
+    assert schema_error(schema_chart, *SCHEMA_LAYERS[case], set_values=set_values) == ""
 
 
 @pytest.mark.parametrize(
@@ -1394,7 +1419,7 @@ def test_every_dockerfile_base_is_pinned_by_digest() -> None:
 
 
 # The render that runs the images of each Compose profile.
-PROFILE_RENDERS = {"s3": "local-s3", "monitoring": "local-monitoring"}
+PROFILE_RENDERS = {"s3": "local-s3", "monitoring": "local-monitoring", "iceberg": "iceberg"}
 # Compose images that no render of this test runs. Host metrics in Kubernetes are the
 # operator's. The bundled Postgres has the exporter of the Bitnami subchart (zitadel-db.metrics),
 # and the chart runs postgres-exporter only next to an external Postgres.
@@ -1403,7 +1428,7 @@ PROFILE_RENDERS = {"s3": "local-s3", "monitoring": "local-monitoring"}
 COMPOSE_ONLY_IMAGES = {"dhi.io/haproxy", "dhi.io/node-exporter", "dhi.io/postgres-exporter"}
 
 
-@pytest.mark.parametrize("case", ["local", "local-s3", "local-monitoring", "prod"])
+@pytest.mark.parametrize("case", ["local", "local-s3", "local-monitoring", "iceberg", "prod"])
 def test_compose_and_chart_run_the_same_versions(case: str) -> None:
     """Every image Compose pulls runs in the chart too, at the same tag, and the same digest where both pin one."""
     values_files, set_values = RENDERS[case]
@@ -1436,6 +1461,7 @@ def chart_app_version() -> str:
         "values-ovhcloud-hr.yaml",
         "values-external-postgres.example.yaml",
         "values-padc.yaml",
+        "values-iceberg.yaml",
     ],
 )
 def test_release_tags_follow_the_chart_app_version(values_file: str) -> None:
@@ -1708,7 +1734,19 @@ def test_local_ingresses_use_the_local_certificate(local_monitoring: list[Manife
         assert [tls["secretName"] for tls in ingress["spec"]["tls"]] == ["custom-ingress-cert"], name
 
 
-GATED = ["hub", "dagster", "marimo", "quarto", "streamlit", "api", "duckdbUi", "marquez", "setup", "monitoring"]
+GATED = [
+    "hub",
+    "dagster",
+    "marimo",
+    "quarto",
+    "streamlit",
+    "api",
+    "duckdbUi",
+    "marquez",
+    "setup",
+    "monitoring",
+    "lakekeeper",
+]
 
 
 @pytest.mark.parametrize("gate", ["zitadel", "oauth2-proxy"])

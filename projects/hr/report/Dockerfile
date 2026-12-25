@@ -26,6 +26,7 @@ COPY --from=builder /opt/duckdb/extensions /opt/duckdb/extensions
 # `streamlit run report/app.py` puts report/ on sys.path, not /app.
 ENV PATH="/app/.venv/bin:${PATH}" \
     DUCKLAKE_EXTENSION_DIRECTORY=/opt/duckdb/extensions \
+    ICEBERG_EXTENSION_DIRECTORY=/opt/duckdb/extensions \
     PYTHONPATH=/app
 
 # The project's own report: only the platinum column names of etl, no Dagster.

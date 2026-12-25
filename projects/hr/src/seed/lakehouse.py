@@ -7,6 +7,7 @@ import dlt
 
 from seed.source import TABLES
 from srdp.io.lake import LakeCatalog
+from srdp.layers import BRONZE_SCHEMA
 
 logger = logging.getLogger(__name__)
 
@@ -37,23 +38,11 @@ def drop_cdc_generation(catalog: LakeCatalog) -> None:
 
     Raises:
         duckdb.Error: If the catalog cannot be attached or a table cannot be dropped or cleared.
+        OSError: If the files of a table or of the pipeline state cannot be deleted.
     """
     with catalog.connect(writer=True) as conn:
-        for table in TABLES:
-            # The table name comes from the fixed tuple in seed.source, never from input.
-            conn.execute(f"DROP TABLE IF EXISTS ducklake.bronze.hr_cdc_{table}")
-        existing = {
-            name
-            for (name,) in conn.execute(
-                "SELECT table_name FROM duckdb_tables() WHERE database_name = 'ducklake' AND schema_name = 'bronze'"
-            ).fetchall()
-        }
-        # The run pods keep no local state, so dlt restores the offsets from these rows.
-        if "_dlt_pipeline_state" in existing:
-            conn.execute("DELETE FROM ducklake.bronze._dlt_pipeline_state WHERE pipeline_name = ?", [CDC_PIPELINE_NAME])
-        # The dlt schema of the pipeline has the name of the pipeline.
-        if "_dlt_version" in existing:
-            conn.execute("DELETE FROM ducklake.bronze._dlt_version WHERE schema_name = ?", [CDC_PIPELINE_NAME])
+        # The run pods keep no local state, so dlt restores the offsets from the lake.
+        catalog.drop_dlt_tables(conn, BRONZE_SCHEMA, [f"hr_cdc_{table}" for table in TABLES], CDC_PIPELINE_NAME)
     _drop_local_state(CDC_PIPELINE_NAME)
     logger.info("Dropped the CDC generation from the lake.")
 

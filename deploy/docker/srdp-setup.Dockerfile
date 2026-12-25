@@ -25,6 +25,7 @@ COPY --from=builder --chown=65532:65532 /data/ducklake /data/ducklake
 COPY --from=builder /opt/duckdb/extensions /opt/duckdb/extensions
 
 ENV PATH="/app/.venv/bin:${PATH}" \
-    DUCKLAKE_EXTENSION_DIRECTORY=/opt/duckdb/extensions
+    DUCKLAKE_EXTENSION_DIRECTORY=/opt/duckdb/extensions \
+    ICEBERG_EXTENSION_DIRECTORY=/opt/duckdb/extensions
 
 ENTRYPOINT ["python", "-m", "srdp.setup"]

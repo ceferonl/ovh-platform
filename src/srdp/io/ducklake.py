@@ -15,25 +15,26 @@ from psycopg2 import errors
 from pydantic import Field, ValidationError, ValidatorFunctionWrapHandler, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from srdp.io.extensions import load_extension
+from srdp.io.extensions import configure_extension_directory, load_extension
 from srdp.io.lake import (
     DEFAULT_SCHEMA,
     LAKE_ALIAS,
+    DltDuckLakeTarget,
     DltLakeStorage,
-    DltLakeTarget,
-    DltS3Access,
     ForeignFileError,
     KnownFileError,
     LakeCatalog,
     LakeFormat,
     LakeLockedError,
     TableVersion,
+    dlt_s3_access,
 )
 from srdp.io.storage import (
     S3StorageBackend,
     S3StorageSettings,
     StorageBackend,
     get_storage_backend,
+    sql_identifier,
     sql_string,
 )
 
@@ -42,6 +43,7 @@ logger = logging.getLogger("srdp.io.ducklake")
 _CATALOG_SECRET = "ducklake_catalog"  # noqa: S105  # the name of a DuckDB secret
 _SCHEMA_RACE_ERROR = "another transaction has created a schema with this name already"
 PG_POOL_MAX_CONNECTIONS = 64
+_DLT_STATE_COLUMNS = {"_dlt_pipeline_state": "pipeline_name", "_dlt_version": "schema_name"}
 MAX_TARGET_FILE_SIZE = 2**53  # DuckDB rounds a larger number of bytes
 FILE_LOCK_KEY = 450_422  # the Postgres advisory lock that file deletions and backups share
 
@@ -200,7 +202,7 @@ def _prepare_connection(
     conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings, backend: StorageBackend
 ) -> duckdb.DuckDBPyConnection:
     """Load the DuckLake extension and let ``backend`` configure its storage access."""
-    _configure_extension_directory(conn, settings)
+    configure_extension_directory(conn, settings.extension_directory)
     load_extension(conn, "ducklake")
     conn.execute(f"SET pg_pool_max_connections = {PG_POOL_MAX_CONNECTIONS}")
     backend.configure_duckdb(conn)
@@ -219,14 +221,6 @@ def _catalog_secret_sql(settings: DuckLakeSettings) -> str:
         f"CREATE OR REPLACE TEMPORARY SECRET {_CATALOG_SECRET} "
         f"(TYPE postgres, PASSWORD {sql_string(settings.pg_password)})"
     )
-
-
-def _configure_extension_directory(conn: duckdb.DuckDBPyConnection, settings: DuckLakeSettings) -> None:
-    """Point ``conn`` at the extensions baked into the image and stop it from downloading others."""
-    if settings.extension_directory is None:
-        return
-    conn.execute(f"SET extension_directory = {sql_string(settings.extension_directory)}")
-    conn.execute("SET autoinstall_known_extensions = false")
 
 
 def _attach_with_retry(conn: duckdb.DuckDBPyConnection, attach_query: str) -> None:
@@ -377,6 +371,11 @@ class DuckLakeCatalog(LakeCatalog):
         """The lineage namespace: ``ducklake``."""
         return "ducklake"
 
+    @property
+    def has_maintenance(self) -> bool:
+        """The maintenance methods work on DuckLake."""
+        return True
+
     def attach(self, conn: duckdb.DuckDBPyConnection, *, writer: bool) -> None:
         """Configure storage and attach the catalog. A writer also applies the tuning options.
 
@@ -445,6 +444,29 @@ class DuckLakeCatalog(LakeCatalog):
         """
         for schema in schemas:
             conn.execute(f"DROP SCHEMA IF EXISTS {LAKE_ALIAS}.{schema} CASCADE")
+
+    def drop_dlt_tables(
+        self, conn: duckdb.DuckDBPyConnection, schema: str, tables: Sequence[str], pipeline_name: str
+    ) -> None:
+        """Drop ``tables``, and delete the rows of the pipeline from the state and version tables of dlt.
+
+        Args:
+            conn: A connection with the catalog attached.
+            schema: Schema that the pipeline writes to.
+            tables: Names of the tables that the pipeline wrote. A table that does not exist is skipped.
+            pipeline_name: Name of the pipeline, which is also the name of its dlt schema.
+
+        Raises:
+            duckdb.Error: If a table cannot be dropped or cleared.
+        """
+        schema_ref = f"{LAKE_ALIAS}.{sql_identifier(schema)}"
+        for table in tables:
+            conn.execute(f"DROP TABLE IF EXISTS {schema_ref}.{sql_identifier(table)}")
+        query = "SELECT table_name FROM duckdb_tables() WHERE database_name = ? AND schema_name = ?"
+        existing = {name for (name,) in conn.execute(query, [LAKE_ALIAS, schema]).fetchall()}
+        for table, column in _DLT_STATE_COLUMNS.items():
+            if table in existing:
+                conn.execute(f"DELETE FROM {schema_ref}.{table} WHERE {column} = ?", [pipeline_name])  # noqa: S608
 
     def merge_small_files(self, conn: duckdb.DuckDBPyConnection) -> int:
         """Merge adjacent data files of each table into larger ones.
@@ -553,7 +575,7 @@ class DuckLakeCatalog(LakeCatalog):
         with self.file_lock(lock_timeout):
             return _delete_orphaned_files(conn, older_than)
 
-    def dlt_credentials(self) -> DltLakeTarget:
+    def dlt_credentials(self) -> DltDuckLakeTarget:
         """Return the Postgres catalog URL, the attach statements, the data location and the extension directory.
 
         The catalog URL carries the percent-encoded user and no password, because DuckDB repeats it in its errors.
@@ -562,8 +584,7 @@ class DuckLakeCatalog(LakeCatalog):
         settings = self._settings
         user = quote(settings.pg_user, safe="")
         catalog_url = f"postgresql://{user}@{settings.pg_host}:{settings.pg_port}/{settings.pg_db}"
-        return DltLakeTarget(
-            kind="ducklake",
+        return DltDuckLakeTarget(
             catalog_url=catalog_url,
             attach_statements=[_catalog_secret_sql(settings), _attach_sql(settings, self._storage)],
             storage=_dlt_storage(self._storage),
@@ -583,7 +604,7 @@ class DuckLakeCatalog(LakeCatalog):
         settings = self._settings
         conn = duckdb.connect()
         try:
-            _configure_extension_directory(conn, settings)
+            configure_extension_directory(conn, settings.extension_directory)
             load_extension(conn, "ducklake")
             backend = CatalogPath(catalog_data_path(settings))
             backend.configure_duckdb(conn)
@@ -598,17 +619,7 @@ def _dlt_storage(storage: StorageBackend) -> DltLakeStorage:
     """Describe ``storage`` for dlt: the bucket URL and key for S3, the path otherwise."""
     if not isinstance(storage, S3StorageBackend):
         return DltLakeStorage(bucket_url=storage.get_base_path())
-    s3 = storage.settings
-    scheme = "https" if s3.use_ssl else "http"
-    return DltLakeStorage(
-        bucket_url=storage.get_base_path().rstrip("/"),
-        s3=DltS3Access(
-            key_id=s3.key_id,
-            secret=s3.secret,
-            endpoint_url=f"{scheme}://{s3.endpoint}",
-            region=s3.region,
-        ),
-    )
+    return DltLakeStorage(bucket_url=storage.get_base_path().rstrip("/"), s3=dlt_s3_access(storage.settings))
 
 
 def ducklake_catalog_from_env() -> DuckLakeCatalog:

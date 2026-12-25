@@ -899,8 +899,8 @@ def test_guarded_apply_removes_plan(sandbox: Sandbox) -> None:
     assert not Path(plan).parent.exists()
 
 
-def test_guarded_apply_pad_d(sandbox: Sandbox) -> None:
-    """Pad D runs through _padd-tofu and the check has no protected prefix."""
+def prepare_integration(sandbox: Sandbox) -> None:
+    """Install the stub uv and write the stack directory, backend file and secrets of integration dev."""
     install_stub_uv(sandbox)
     (sandbox.root / STACK_REL / "integration/envs/dev").mkdir(parents=True)
     (sandbox.cfg / "ovhcloud-dev-backend.hcl").write_text(
@@ -911,10 +911,41 @@ def test_guarded_apply_pad_d(sandbox: Sandbox) -> None:
         KEYED_SECRETS
         + "OKMS_ID=okms-data\nINTEGRATION_OKMS_ID=okms-integration\nTF_VAR_integration_service_name=demo-project\n",
     )
+
+
+def test_guarded_apply_pad_d(sandbox: Sandbox) -> None:
+    """Pad D runs through _padd-tofu and the check has no protected prefix."""
+    prepare_integration(sandbox)
     result = sandbox.just("_ovhcloud-guarded-apply", "integration", "dev")
     assert result.returncode == 0, result.stderr
     (guard,) = [line for line in sandbox.log if "srdp.setup.plan_guard" in line]
     assert "just padd-apply dev  client=" in guard
+
+
+@pytest.mark.parametrize(
+    "recipe",
+    [GUARDED, ("_ovhcloud-guarded-apply", "integration", "dev")],
+    ids=["lakehouse", "integration"],
+)
+def test_guarded_apply_stops_cluster_replace(sandbox: Sandbox, recipe: tuple[str, ...]) -> None:
+    """The real guard stops a plan that replaces the cluster, with and without a protected prefix."""
+    prepare_integration(sandbox)
+    cluster = "module.cluster.ovh_cloud_project_kube.this"
+    change = {"actions": ["delete", "create"]}
+    resource = {"address": cluster, "type": "ovh_cloud_project_kube", "mode": "managed", "change": change}
+    result = sandbox.just(
+        *recipe,
+        extra_env={
+            "STATE_LIST": cluster,
+            "PLAN_JSON": json.dumps({"resource_changes": [resource]}),
+            "REAL_PY": sys.executable,
+            "REAL_SRC": str(REPO_ROOT / "src"),
+        },
+    )
+    assert result.returncode != 0
+    assert not sandbox.calls("apply")
+    assert f"{cluster} (delete/create)" in result.stderr
+    assert '"Pad C: rename a cloud resource" in docs/06-deployment.md' in result.stderr
 
 
 def test_guarded_apply_rejects_stack(sandbox: Sandbox) -> None:

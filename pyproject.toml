@@ -36,7 +36,8 @@ backup = [
     "boto3>=1.43",
 ]
 dlt = [
-    "dlt[ducklake]",
+    "dlt[ducklake,pyiceberg,s3]",
+    "pyiceberg>=0.12.0",
 ]
 openlineage = [
     "openlineage-python>=1.53.0",
@@ -58,8 +59,8 @@ dbt = [
 ]
 platform = [
     "confluent-kafka>=2.16.2",
-    "dlt[ducklake]",
     "faker>=40.83.0",
+    "srdp[dlt]",
 ]
 
 [project.urls]
@@ -238,11 +239,15 @@ incompatible-method-override = "warn"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["projects/hr/src", "projects/oeapi/src", "e2e"]
-addopts = ["-ra", "-q", "--strict-config", "--strict-markers", "--import-mode=importlib"]
+pythonpath = ["projects/hr/src", "projects/hr/probes", "projects/oeapi/src", "e2e"]
+# A -m on the command line replaces the one below, as `just iceberg-probe-test` does.
+addopts = ["-ra", "-q", "--strict-config", "--strict-markers", "--import-mode=importlib", "-m", "not lakekeeper"]
 xfail_strict = true
 # /tmp can be a tmpfs, where these files count as memory.
 tmp_path_retention_policy = "failed"
 tmp_path_retention_count = 1
 filterwarnings = ["error"]
-markers = ["integration: check of the integration layer, run by just testset <domain> integratie"]
+markers = [
+    "integration: check of the integration layer, run by just testset <domain> integratie",
+    "lakekeeper: needs the Iceberg probe stack, run by just iceberg-probe-test",
+]
