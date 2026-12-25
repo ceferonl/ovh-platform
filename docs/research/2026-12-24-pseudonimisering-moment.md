@@ -66,17 +66,23 @@ De runs verschillen alleen in de laadtijden, de grootte van de logs en het aanta
 De tabellen hieronder gelden dus voor alle drie, behalve waar een run genoemd staat.
 Op dezelfde machine draaiden ook andere taken.
 
-Na deze runs is het foutpad van de spike aangepast.
-dlt schrijft de melding van een mislukte laadtaak niet meer naar de log, en het startpunt vangt één fout van Polars extra af.
-Verder zijn alleen tests toegevoegd.
-De drie runs zeggen niets over die aanpassing, en alleen offline tests dekken haar.
+Na deze runs veranderde de spike op drie punten.
 
-Daarna is `main` in de branch samengevoegd, met [#359](https://github.com/ceferonl/polder/issues/359).
-Dat verplaatste generieke functies van de demo uit `projects/hr` naar `src/srdp`, en de spike importeert ze nu daar.
-Ook over die stand zeggen de drie runs niets, en alleen offline tests dekken haar.
+- Het foutpad is aangepast. dlt schrijft de melding van een mislukte laadtaak niet meer naar de log, en het startpunt vangt één fout van Polars extra af. Alleen de melding van de splitsing zelf komt in de log, want die noemt alleen tabel, kolom en aantal.
+- `main` is in de branch samengevoegd, met de eerste twee delen van [#359](https://github.com/ceferonl/polder/issues/359). Die verplaatsten generieke functies van de demo uit `projects/hr` naar `src/srdp`, en de spike importeert ze nu daar.
+- De toetsen zijn strenger. Ze vergelijken ook de afgesloten rijen van de delen, controleren `/cache` bij de analist, en eisen een logregel van OpenBao zelf.
+
+Een bevestigingsrun op 25 december 2026 draaide de eindcode, op commit `2e97bd15` en vanuit lege volumes.
+Hij duurde 156 seconden, eindigde met exitcode 0 en gaf 78 regels `RESULT`, namelijk 62 keer `ok`, 16 keer `measured` en geen enkele keer `fails`.
+De twee extra regels zijn de vergelijking van de versies, één per route.
+De aantallen in de tabellen hieronder waren in deze run gelijk.
+De mediaan per stap lag hooguit 0,03 seconde buiten de waarden van run 1 tot en met 3, dus de tabel met laadtijden toont die drie runs.
+Het foutpad kwam in geen enkele geslaagde run aan bod, dus alleen offline tests dekken het.
+
 De verwijzingen naar bestand en regel in deze notitie gelden voor de stand na de samenvoeging.
 
 Op commit `a2b79b51` slaagde ook `just spike-openbao-run` van #380, met 100 keer `ok`, 18 keer `measured` en exitcode 0.
+De bevestigingsrun van dat recept op commit `2e97bd15` gaf dezelfde aantallen en exitcode 0, in 188 seconden.
 
 ## Opzet
 
@@ -108,10 +114,11 @@ De batchroute leest de bron met dlt.
 Voor de CDC-route maakt de spike berichten in de vorm van Debezium, met een verwijderde medewerker, en leest die met de code van de demo (`src/srdp/cdc.py:102-139`).
 Beide routes gebruiken daarna dezelfde sleutels en dezelfde splitsing.
 
-Vier regels houden de splitsing veilig.
+Vijf regels houden de splitsing veilig.
 
 - Een kolom zonder vaste toewijzing stopt de run, zodat een nieuwe kolom niet ongemerkt in Gold komt.
 - Een id zonder sleutel stopt de run. De melding noemt tabel, kolom en aantal, en geen waarde.
+- Een actuele verzuimrij met een andere BSN dan de medewerker stopt de run, want de ODS haalt die BSN uit `identity` en zou anders stil veranderen. Corrigeert de bron de BSN van een medewerker, dan stopt dus elke bouwbeurt tot de verzuimrijen volgen.
 - De ongesplitste Gold staat alleen in het geheugen. In de spike gaat die ook naar een aparte ODS, om te vergelijken.
 - Elke tabel is gesorteerd op het eigen pseudoniem. De volgorde van het personeelsnummer zou anders verraden welke rij bij wie hoort.
 
@@ -146,7 +153,7 @@ Op elke plek plantte de test daarna zelf waarden in een kopie van de tekst, en h
 De logs van de runner, de analist en OpenBao bevatten geen bronwaarde.
 De auditlog van OpenBao telde 26 HMAC-aanroepen en geen leesbare invoer.
 
-Het bestaande `personId` is met een vaste waarde uit de code te berekenen uit het personeelsnummer (`projects/hr/src/etl/rules.py:9`).
+Het bestaande `personId` is met een vaste waarde uit de code te berekenen uit het personeelsnummer (`projects/hr/src/hr_model/rules.py:9`).
 Het stond 200 keer in `werk` en geen enkele keer in `gold`.
 
 ### De toetsen vinden een lek
@@ -165,6 +172,9 @@ Platinum was in alle drie de bouwbeurten per route gelijk aan Platinum uit de on
 ### De analist kan niet koppelen
 
 De dienst `analist` heeft alleen de leesrol en de databestanden van `gold`.
+Daarnaast ziet hij de code van de demo en de spike, en `/cache` met de Python-omgeving en de extensies van DuckDB, alles alleen-lezen.
+De runner vult `/cache`, dus de toets op de bestanden faalt als daar iets anders staat.
+In de bevestigingsrun stond er niets anders.
 
 | Poging | Uitkomst |
 |---|---|
@@ -188,7 +198,12 @@ De HMAC komt na het opschonen, dus de route maakt voor de sleutel niet uit.
 
 De afgekeurde rijen staan leesbaar in de quarantaine in `werk`.
 De toets telt per route vijf afgekeurde ids, namelijk één medewerker, drie contracten en één verzuimrij.
-Geen daarvan staat in `identity`, en in `gold` en `sensitive` vond de zoektest geen enkel personeelsnummer.
+Geen daarvan staat in `identity`.
+De zoektest kan een afgekeurde rij in `gold` of `sensitive` niet zien, want zo'n rij draagt daar een pseudoniem, zoals een `contract_key`.
+De bevestigingsrun vergeleek daarom elke versie in `gold` en `sensitive` met die in `identity`, op pseudoniem, geldigheid als datum en `is_current`.
+Ook de afgesloten versies telden mee.
+In beide routes waren ze gelijk, met 201 versies van medewerkers, 213 van contracten en 121 van verzuim.
+De afgekeurde ids staan dus ook niet als pseudoniem in `gold` of `sensitive`.
 
 De toets laat rijen buiten beschouwing die door een verwijdering zijn afgekeurd.
 Bij CDC is dat er één, volgens een offline telling met de code van de spike.
@@ -486,7 +501,7 @@ Het vervolg staat in [#474](https://github.com/ceferonl/polder/issues/474), met 
 |---|---|
 | `projects/hr`, Silver | Sleuteltabellen voor medewerkers en contracten, in beide routes |
 | `projects/hr`, Gold | De assets rekenen samen in het geheugen. Nu leest `gold.hr_employee` de contracten met echte id's terug uit de opslag (`projects/hr/src/etl/gold.py:460-468`) |
-| `projects/hr`, ODS | De taak koppelt drie catalogi, en stopt als een actuele rij geen tegenhanger heeft |
+| `projects/hr`, ODS | De taak koppelt drie catalogi, en stopt als een actuele rij geen tegenhanger heeft of als de delen uit verschillende runs komen. Dat vraagt een gedeeld run-id op de delen, of een vergelijking van de geldigheid |
 | `projects/hr`, Platinum | Personen tellen op `person_key` (`projects/hr/src/etl/platinum.py:56`) |
 | `projects/hr`, verzuim | Verzuim na een verwijdering gaat naar de quarantaine, zoals contracten dat nu doen |
 | `src/srdp`, event | Een watermark zonder exact tijdstip van één persoon. UC3 gebruikt `max_modified_at` nu om te bepalen wat nieuw is |
@@ -526,12 +541,12 @@ De spike testte dat niet.
 - Alleen de leesrol van `gold` is op weigeringen getest. De andere leesrollen delen in de spike een wachtwoord, dus de scheiding tussen lezers van `identity` en `sensitive` is niet getest.
 - De spike gebruikt DuckLake. Een andere catalogus, zoals die van Iceberg, is niet getest.
 - De API van #380 draait in het proces van de runner. De zoektest leest haar uitvoer, en een poging van de analist om de API als dienst te bereiken is niet getest.
-- Vier catalogi zijn geen transactie. Valt een run tussen twee catalogi stil, dan stopt de ODS-taak op een rij zonder tegenhanger. Catalogi uit verschillende runs met dezelfde actuele sleutels koppelen zonder fout, en geven dan gemengde waarden.
+- Vier catalogi zijn geen transactie. Valt een run tussen twee catalogi stil, dan stopt de ODS-taak alleen als een actuele rij geen tegenhanger heeft. Die regel vergelijkt alleen sleutels. Delen uit verschillende runs met dezelfde actuele sleutels koppelen dus zonder fout, bijvoorbeeld met een nieuwe fte naast een oude `modified_at`. De bouw heeft daarom een gedeeld run-id op de delen nodig, of een vergelijking van de geldigheid. Die vergelijking ziet twee versies op één dag niet, want `gold` bevat alleen datums.
 
 **De toetsen**
 
 - De zoektest leest de catalogusdatabase met SQL. Dode rijen, het transactielog en back-ups van PostgreSQL zijn niet doorzocht.
-- Het verzuimnummer is geen soort in de zoektest. Alleen een offline test op de kolommen bewaakt dat het niet in `gold` staat.
+- Het verzuimnummer en de schaal zijn geen soort in de zoektest. Alleen een offline test op de kolommen bewaakt dat ze niet in `gold` staan.
 - De rotatietoets vergelijkt de sleutels van personen en contracten. De sleutels van verzuim zijn niet apart vergeleken.
 - De ODS bevat alleen actuele rijen. Wijkt de BSN van een oude verzuimversie af van die van de persoon, dan is de oude BSN niet uit de gesplitste tabellen terug te halen.
 - [De grenzen van de zoektest van #380](2026-12-24-pseudonimisering-openbao.md#grenzen-van-de-zoektest) gelden verder ook hier, behalve die over oude snapshots. Deze zoektest leest alle bestanden in de map van een catalogus.
@@ -549,7 +564,7 @@ De spike testte dat niet.
 | Catalogi, rollen en mappen | `spikes/openbao-pseudonimisering/runner/ps_split_storage.py` |
 | Bouwen, laadtijd en rotatie | `spikes/openbao-pseudonimisering/runner/ps_split_load.py` |
 | Berichten in de vorm van Debezium, en Silver van de CDC-route | `spikes/openbao-pseudonimisering/runner/ps_split_cdc.py` |
-| Zoektest per catalogus, ODS gelijk en het koppelbare deel | `spikes/openbao-pseudonimisering/runner/ps_split_checks.py` |
+| Zoektest per catalogus, ODS gelijk, versies gelijk en het koppelbare deel | `spikes/openbao-pseudonimisering/runner/ps_split_checks.py` |
 | Pogingen van de analist | `spikes/openbao-pseudonimisering/runner/ps_split_analyst.py` |
 | Diensten en netwerken | `spikes/openbao-pseudonimisering/compose.yml` |
 | Tests | `tests/spikes/test_pseudonimisering_splitsing.py` |
