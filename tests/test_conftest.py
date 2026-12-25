@@ -4,6 +4,7 @@ import importlib.util
 import os
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -122,13 +123,18 @@ def worktree(tmp_path: Path) -> Path:
 @pytest.fixture
 def start_run(worktree: Path, tmp_path: Path) -> "Iterator[Callable[..., subprocess.Popen[bytes]]]":
     """Start pytest runs in the worktree, and stop the ones that are left."""
-    env = _pytest_env(tmp_path) | {"PYTHONUNBUFFERED": "1"}
+    env = _pytest_env(tmp_path)
     runs: list[subprocess.Popen[bytes]] = []
 
-    def start(*args: str) -> subprocess.Popen[bytes]:
+    def start(*args: str, unbuffered: bool = True) -> subprocess.Popen[bytes]:
         command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *args]
         run = subprocess.Popen(  # noqa: S603
-            command, cwd=worktree, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0
+            command,
+            cwd=worktree,
+            env=env | {"PYTHONUNBUFFERED": "1" if unbuffered else ""},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
         )
         runs.append(run)
         return run
@@ -146,10 +152,17 @@ def active_run(worktree: Path, start_run: "Callable[..., subprocess.Popen[bytes]
     run = start_run("-n", "1", "tests/test_hold.py")
     deadline = time.monotonic() + 60
     while not (worktree / "started").exists():
-        assert run.poll() is None, run.communicate()[0]
+        assert run.poll() is None, run.communicate(timeout=5)[0]
         assert time.monotonic() < deadline
         time.sleep(0.05)
     return run
+
+
+def _read_line(run: "subprocess.Popen[bytes]") -> bytes:
+    """Read the next output line of a run, and fail when no output comes within 60 seconds."""
+    assert run.stdout is not None
+    assert select.select([run.stdout], [], [], 60)[0], "no output within 60 s"
+    return run.stdout.readline()
 
 
 def test_second_worker_run_waits(
@@ -159,13 +172,23 @@ def test_second_worker_run_waits(
 ) -> None:
     """A second run with workers reports that it waits, and starts after the first run."""
     second = start_run("-n", "1", "tests/test_quick.py")
+    assert _read_line(second) == WAIT_LINE
     assert second.stdout is not None
-    assert second.stdout.readline() == WAIT_LINE
     assert select.select([second.stdout], [], [], 1)[0] == []
     (worktree / "release").touch()
     assert active_run.wait(timeout=60) == 0
     output, _ = second.communicate(timeout=60)
     assert second.returncode == 0, output
+
+
+@pytest.mark.usefixtures("active_run")
+def test_waiting_run_stops_on_interrupt(start_run: "Callable[..., subprocess.Popen[bytes]]") -> None:
+    """Ctrl-C ends a second run that waits, and its wait line reaches a pipe at once."""
+    second = start_run("-n", "1", "tests/test_quick.py", unbuffered=False)
+    assert _read_line(second) == WAIT_LINE
+    second.send_signal(signal.SIGINT)
+    output, _ = second.communicate(timeout=30)
+    assert second.returncode == pytest.ExitCode.INTERRUPTED, output
 
 
 def test_run_without_workers_does_not_wait(
@@ -181,7 +204,7 @@ def test_run_without_workers_does_not_wait(
 def test_killed_run_leaves_no_lock(
     active_run: "subprocess.Popen[bytes]", start_run: "Callable[..., subprocess.Popen[bytes]]"
 ) -> None:
-    """A run after a killed one starts at once, also while a worker of the killed run still lives."""
+    """A run after a killed one starts at once."""
     active_run.kill()
     active_run.wait()
     following = start_run("-n", "1", "tests/test_quick.py")

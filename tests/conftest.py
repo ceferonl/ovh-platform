@@ -40,6 +40,15 @@ def pytest_xdist_auto_num_workers() -> Generator[None, int, int]:
     return min(workers, MAX_AUTO_WORKERS)
 
 
+def _try_lock(descriptor: int) -> bool:
+    """Take the exclusive lock if it is free, and report whether that worked."""
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_sessionstart(session: pytest.Session) -> None:
     """Let a run with pytest-xdist workers wait for the active one in the same worktree."""
@@ -50,11 +59,12 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     # The kernel releases the lock when the process ends, also after a kill.
     lock = os.open(Path(__file__).parent, os.O_RDONLY)
     config.add_cleanup(lambda: os.close(lock))
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        config.get_terminal_writer().write(f"{WAIT_LINE}\n", flush=True)
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    if _try_lock(lock):
+        return
+    config.get_terminal_writer().write(f"{WAIT_LINE}\n", flush=True)
+    # Poll, because a blocking flock ignores Ctrl-C after the import of polars.
+    while not _try_lock(lock):
+        time.sleep(0.5)
 
 
 @pytest.fixture(autouse=True)
