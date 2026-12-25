@@ -161,6 +161,7 @@ Je neemt hem op met `just restore-test-film before` en `just restore-test-film a
 De commando's in beeld staan op een nagemaakte terminalpagina.
 De opname voert die commando's niet uit.
 De uitvoer komt uit de bestanden van de test, en bij de API uit een echt antwoord van de API.
+Op de pagina van het verlies komt alleen de duur uit die bestanden, en de andere regels zijn vaste tekst.
 
 | Deel | Scène | Controle |
 |---|---|---|
@@ -185,3 +186,5 @@ De ondertitels bevatten ook uitspraken zonder controle:
 - Het platform draait bij OVHcloud.
 - De back-up staat buiten het cluster en bleef bewaard.
 - Het wachtwoord is hetzelfde als vóór het verlies.
+- Het hele platform is terug uit een back-up buiten het cluster, zoals de ondertitel van het slot zegt.
+- De slotpagina zegt dat het platform is hersteld vanaf een back-up buiten het cluster.

@@ -2318,7 +2318,7 @@ The video is then not possible for this test.
 You can run `just restore-test-film before` again before that moment.
 A failed second call keeps the earlier part.
 
-If `just restore-test-film after` fails, it keeps the part `before`, and you can run it again.
+If `just restore-test-film after` fails, it keeps the part `before`, and you can run the command again.
 
 Film both parts before `just restore-test-down`.
 That recipe removes the state directory with the part `before`.
