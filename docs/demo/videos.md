@@ -999,3 +999,14 @@ De ondertitels en de pagina's in beeld bevatten ook uitspraken zonder controle:
 - Het wachtwoord is hetzelfde als vóór het verlies.
 - Het hele platform is terug uit een back-up buiten het cluster, zoals de ondertitel van het slot zegt.
 - De slotpagina zegt dat het platform is hersteld vanaf een back-up buiten het cluster.
+
+### Opnames van de hersteltest
+
+| Omgeving | Commit | Datum | Duur | Bestandsnaam |
+|---|---|---|---|---|
+| OVHcloud, chart `0.1.0-rc.10` | `7d9a7ef8` | 2026-12-25 | 99,0 s | `hersteltest-platform.webm` en `.srt` |
+
+De opname is gemaakt vóór `just restore-test-down`.
+Alle 17 ondertitels vallen binnen de grenzen.
+
+![Begin, midden en einde van de video van de hersteltest](images/hersteltest.jpg)
