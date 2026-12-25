@@ -70,6 +70,9 @@ A namespace on the data cluster shares the control plane, the upgrades and the n
   The namespace `integration` gets an allowlist for the public internet and for the Postgres port of path C to the subnet of path C.
   The addresses come from Secret Manager through an ExternalSecret and Flux `postBuild.substituteFrom` on the Kustomization `network` only.
   The Kustomization `apps` has no `postBuild`, so a `${...}` in a later HelmRelease stays as it is.
+- In dev, the public Traefik of the data cluster reaches NodePort 30445 on the integration nodes over mutual TLS.
+  This is the public entry of the API gateway and the portal ([#444](https://github.com/ceferonl/polder/issues/444), [spec](../specs/2026-12-25-issue-444-publieke-ingang-gateway-design.md)).
+  The integration cluster gets no new path to the data cluster.
 - The Flux leaf is `integration-<env>` next to `<env>`, with the Kustomizations `infra`, `config`, `network` and `apps`.
 - The managed Postgres of each environment lets the integration subnet connect by default (`postgres_allow_integration_subnet = true`).
   The role limits the access to `ods` and `uc3`.
@@ -102,6 +105,7 @@ A namespace on the data cluster shares the control plane, the upgrades and the n
   The gateway IP of path C is in the API restriction of the integration cluster for the mesh.
   Only a kubeconfig gives access there, and the restriction stays as a residual risk (spec section 3.2).
 - Bad, because the netcheck pod uses an image from outside `dhi.io`.
+- Bad, because the public entry of the gateway in dev depends on the data cluster, and a node change on the integration cluster needs `just padd-apply dev`.
 
 ### Confirmation
 

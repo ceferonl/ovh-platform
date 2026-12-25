@@ -15,7 +15,7 @@ KEPT_SPIKE = "deploy/opentofu/ovhcloud/ducklake-s3-spike/"
 
 
 def test_no_hhs_in_cloud_names() -> None:
-    """Only the hostname label, the fixed lakehouse prefix of dev and the kept spike still hold hhs."""
+    """Only the hostname label and the kept spike still hold hhs."""
     # Fixed argv: git with the constant ROOTS.
     listed = subprocess.run(  # noqa: S603
         ["git", "ls-files", *ROOTS],  # noqa: S607
@@ -29,15 +29,15 @@ def test_no_hhs_in_cloud_names() -> None:
         for name in listed.stdout.splitlines()
         if not name.startswith(KEPT_SPIKE)
         for number, line in enumerate((REPO_ROOT / name).read_text(errors="ignore").splitlines(), 1)
-        if "hhs" in HOSTNAME.sub("", line).lower() and line != STORAGE_PREFIX
+        if "hhs" in HOSTNAME.sub("", line).lower()
     ]
     assert left == []
 
 
-def test_only_dev_keeps_the_old_bucket_prefix() -> None:
-    """The fixed prefix is in envs/dev alone, until #388."""
+def test_no_env_has_the_old_bucket_prefix() -> None:
+    """No root still names the fixed prefix of the old dev bucket."""
     envs = REPO_ROOT / "deploy/opentofu/ovhcloud/lakehouse/envs"
-    assert [e for e in ("dev", "stage", "prod") if STORAGE_PREFIX in (envs / e / "main.tf").read_text()] == ["dev"]
+    assert [e for e in ("dev", "stage", "prod") if STORAGE_PREFIX in (envs / e / "main.tf").read_text()] == []
 
 
 @pytest.mark.parametrize("env", ["dev", "stage", "prod"])

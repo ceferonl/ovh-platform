@@ -24,6 +24,11 @@ Het plan van 2026-12-25 noemt de actuele paden en regels.
   Dat is aanpak B, en de maintainer koos op 2026-12-24 aanpak A.
   De titel en de criteria van #388 en de Definition of Done van de milestone zeggen ook "per dienst", dus aanpak A blijft staan.
   De andere punten van die richting zijn overgenomen: vraag opnieuw vlak voor de eerste live stap, en wacht op #493 en #105.
+- **De uitrol heeft een andere volgorde dan stap 3 tot en met 6 van [Uitrol op dev](#uitrol-op-dev).**
+  De HelmRelease `srdp` van dev staat vanaf vlak vóór PR 2 op `suspend`.
+  Het stilzetten van de schrijvers, de kopie en de controle van de paden gebeuren na de merge van PR 2, vlak voor de wissel.
+  Zo ligt dev niet stil tijdens CI en de merge.
+  De voorwaarden blijven gelijk: geen schrijver actief tijdens de kopie, en geen wissel zonder gelijke checksums en relatieve paden.
 
 ## Doel en reden
 

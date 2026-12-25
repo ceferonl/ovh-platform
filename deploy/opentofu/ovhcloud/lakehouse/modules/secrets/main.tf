@@ -1,16 +1,5 @@
 locals {
-  s3_data = var.ducklake_s3 == null ? {} : {
-    "srdp-ducklake-s3-writer" = {
-      "key-id" = var.ducklake_s3.writer_access_key_id
-      secret   = var.ducklake_s3.writer_secret_access_key
-    }
-    "srdp-ducklake-s3-reader" = {
-      "key-id" = var.ducklake_s3.reader_access_key_id
-      secret   = var.ducklake_s3.reader_secret_access_key
-    }
-  }
-
-  data = merge(local.s3_data, {
+  data = {
     "srdp-postgres" = {
       password = var.postgres.admin_password
       username = var.postgres.admin_user
@@ -30,5 +19,5 @@ locals {
       "ops-lb-ip"          = var.chart_values.ops_lb_ip
       "ops-lb-source-cidr" = var.chart_values.ops_lb_source_cidr
     } : key => value if value != null }
-  })
+  }
 }
