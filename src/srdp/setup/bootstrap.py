@@ -13,18 +13,16 @@ import psycopg2.extensions
 from psycopg2 import sql
 from psycopg2.extensions import encrypt_password
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, model_validator
-from pydantic_settings import (
-    BaseSettings,
-    PydanticBaseSettingsSource,
-    SettingsConfigDict,
-    TomlConfigSettingsSource,
-)
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
+from srdp.setup.config import CONFIG_PATH, setup_sources
 from srdp.setup.garage import GarageTarget
+from srdp.setup.lakekeeper import LAKEKEEPER_PROFILE, OPENFGA, LakekeeperSetup, profile_active
 
 logger = logging.getLogger(__name__)
 
-CONFIG_PATH = Path("/etc/srdp/srdp.toml")
+# The databases of Lakekeeper and its authorization model, off without Lakekeeper.
+LAKEKEEPER_DATABASES = ("lakekeeper", "openfga")
 # Per connection attempt, so an unreachable host fails fast and the retry loop,
 # not a hanging socket, decides how long setup waits.
 CONNECT_TIMEOUT_SECONDS = 5
@@ -103,18 +101,42 @@ class SetupSettings(BaseSettings):
     passwords: dict[str, SecretStr] = Field(default_factory=dict)
     # The optional Garage step, [setup.garage] plus SETUP_GARAGE__* secrets.
     garage: GarageTarget = Field(default_factory=GarageTarget)
+    # The optional Lakekeeper, [setup.lakekeeper]. Its profile in COMPOSE_PROFILES turns it on in Compose.
+    lakekeeper: LakekeeperSetup = Field(default_factory=LakekeeperSetup)
+    compose_profiles: str | None = Field(default=None, validation_alias="COMPOSE_PROFILES")
+    # The same variable configures Lakekeeper itself, see check_authz_backend.
+    lakekeeper_authz_backend: str = Field(default=OPENFGA, validation_alias="LAKEKEEPER_AUTHZ_BACKEND")
 
     @classmethod
     def settings_customise_sources(
         cls,
         settings_cls: type[BaseSettings],
         init_settings: PydanticBaseSettingsSource,
-        env_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,  # noqa: ARG003 -- fixed hook signature
         dotenv_settings: PydanticBaseSettingsSource,  # noqa: ARG003 -- fixed hook signature
         file_secret_settings: PydanticBaseSettingsSource,  # noqa: ARG003 -- fixed hook signature
     ) -> tuple[PydanticBaseSettingsSource, ...]:
         """Read init kwargs, then env vars, then the TOML config file."""
-        return (init_settings, env_settings, TomlConfigSettingsSource(settings_cls))
+        return setup_sources(settings_cls, init_settings)
+
+    @model_validator(mode="after")
+    def _turn_on_lakekeeper(self) -> "SetupSettings":
+        """Turn on Lakekeeper with its Compose profile, and its databases and Garage keys with Lakekeeper."""
+        if profile_active(self.compose_profiles, LAKEKEEPER_PROFILE):
+            self.lakekeeper = self.lakekeeper.model_copy(update={"enabled": True})
+        if not self.lakekeeper.enabled:
+            return self
+        missing = sorted(set(LAKEKEEPER_DATABASES) - {target.name for target in self.databases})
+        if missing:
+            msg = f"Lakekeeper is on, but [[setup.databases]] has no {', '.join(missing)}."
+            raise ValueError(msg)
+        self.databases = [
+            target.model_copy(update={"enabled": True}) if target.name in LAKEKEEPER_DATABASES else target
+            for target in self.databases
+        ]
+        if self.garage.enabled:
+            self.garage.check_iceberg()
+        return self
 
     @model_validator(mode="after")
     def _check_targets(self) -> "SetupSettings":

@@ -145,3 +145,87 @@ def test_writable_data_dir_lets_setup_run(monkeypatch: pytest.MonkeyPatch, event
     main()
 
     assert events == ["postgres connect", "postgres closed"]
+
+
+LAKEKEEPER_DATABASES = [{"name": "lakekeeper", "enabled": False}, {"name": "openfga", "enabled": False}]
+ICEBERG_ENV = {
+    **GARAGE_ENV,
+    "LAKE_FORMAT": "iceberg",
+    "COMPOSE_PROFILES": "iceberg,s3",
+    "SETUP_DATABASES": json.dumps([{"name": "ducklake"}, *LAKEKEEPER_DATABASES]),
+    "SETUP_GARAGE__ICEBERG_BUCKET": "iceberg",
+    "SETUP_GARAGE__ICEBERG_WRITER_KEY_ID": "GK" + "1" * 24,
+    "SETUP_GARAGE__ICEBERG_WRITER_SECRET": "1" * 64,
+    "SETUP_GARAGE__ICEBERG_READER_KEY_ID": "GK" + "2" * 24,
+    "SETUP_GARAGE__ICEBERG_READER_SECRET": "2" * 64,
+    "SETUP_GARAGE__LAKEKEEPER_KEY_ID": "GK" + "3" * 24,
+    "SETUP_GARAGE__LAKEKEEPER_SECRET": "3" * 64,
+}
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"COMPOSE_PROFILES": "s3"}, "COMPOSE_PROFILES=iceberg,s3"),
+        ({"COMPOSE_PROFILES": "iceberg"}, "COMPOSE_PROFILES=iceberg,s3"),
+        ({"COMPOSE_PROFILES": ""}, "COMPOSE_PROFILES=iceberg,s3"),
+        ({"SETUP_GARAGE__ENABLED": "false"}, "SETUP_GARAGE_ENABLED=true"),
+        ({"SETUP_GARAGE__ENABLED": "false", "LAKE_FORMAT": "ducklake"}, "SETUP_GARAGE_ENABLED=true"),
+        ({"SETUP_LAKEKEEPER__AUTHORIZATION": "false"}, "srdp.toml"),
+        ({"LAKEKEEPER_AUTHZ_BACKEND": "allowall"}, "[setup.lakekeeper] authorization"),
+        ({"LAKEKEEPER_AUTHZ_BACKEND": "Allow-All"}, "[setup.lakekeeper] authorization"),
+        ({"LAKEKEEPER_AUTHZ_BACKEND": "allowall", "SETUP_LAKEKEEPER__AUTHORIZATION": "false"}, "srdp.toml"),
+        ({"LAKE_FORMAT": "Iceberg"}, "'ducklake' or 'iceberg'"),
+    ],
+)
+def test_bad_lake_config_stops_setup(
+    monkeypatch: pytest.MonkeyPatch,
+    events: list[str],
+    caplog: pytest.LogCaptureFixture,
+    changes: dict[str, str],
+    message: str,
+) -> None:
+    """A lake that cannot work, or that checks no privileges, stops setup before it changes any database."""
+    for name, value in {**ICEBERG_ENV, **changes}.items():
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(SystemExit) as exc:
+        main()
+
+    assert exc.value.code == 1
+    assert events == []
+    assert message in caplog.text
+
+
+def test_allowall_stops_the_default_deploy(monkeypatch: pytest.MonkeyPatch, events: list[str]) -> None:
+    """The check also runs without the profile iceberg."""
+    monkeypatch.setenv("LAKEKEEPER_AUTHZ_BACKEND", "allowall")
+
+    with pytest.raises(SystemExit):
+        main()
+
+    assert events == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({}, ("iceberg", True)),
+        ({"LAKE_FORMAT": "ducklake"}, ("ducklake", True)),
+        ({"LAKE_FORMAT": "ducklake", "COMPOSE_PROFILES": "s3"}, ("ducklake", False)),
+    ],
+)
+def test_format_and_profile_reach_the_steps(
+    monkeypatch: pytest.MonkeyPatch, events: list[str], changes: dict[str, str], expected: tuple[str, bool]
+) -> None:
+    """LAKE_FORMAT decides on the DuckLake catalog, and the profile iceberg on the bucket of the warehouse."""
+    for name, value in {**ICEBERG_ENV, **changes}.items():
+        monkeypatch.setenv(name, value)
+    seen: list[object] = []
+    monkeypatch.setattr("srdp.setup.__main__.setup_catalogs", lambda _settings, lake_format: seen.append(lake_format))
+    monkeypatch.setattr("srdp.setup.__main__.setup_garage", lambda _target, *, iceberg: seen.append(iceberg))
+
+    main()
+
+    assert tuple(seen) == expected
+    assert events == ["postgres connect", "postgres closed"]

@@ -358,12 +358,12 @@ def _find_by_name(api: ZitadelApi, path: str, name: str) -> str | None:
     return result[0]["id"] if result else None
 
 
-def _ensure_project(api: ZitadelApi) -> str:
-    """Return the ID of the SRDP project, created when it is missing."""
-    project_id = _find_by_name(api, "projects/_search", OIDC_PROJECT)
+def _ensure_project(api: ZitadelApi, name: str) -> str:
+    """Return the ID of the project with this name, created when it is missing."""
+    project_id = _find_by_name(api, "projects/_search", name)
     if project_id is None:
-        project_id = api("POST", "projects", {"name": OIDC_PROJECT})["id"]
-        logger.info("Created Zitadel project %s.", OIDC_PROJECT)
+        project_id = api("POST", "projects", {"name": name})["id"]
+        logger.info("Created Zitadel project %s.", name)
     return project_id
 
 
@@ -428,7 +428,7 @@ def provision_oidc(api: ZitadelApi, hosts: list[str], stored_client_id: str | No
     Returns:
         The client ID and a secret to store, or ``None`` when oauth2-proxy already has this app.
     """
-    project_id = _ensure_project(api)
+    project_id = _ensure_project(api, OIDC_PROJECT)
     app_id, secret = _ensure_app(api, project_id)
     client_id = _sync_app_config(api, project_id, app_id, hosts)
     if secret is None and client_id == stored_client_id:
@@ -541,6 +541,14 @@ def _read_private(path: Path) -> str | None:
     return path.read_text()
 
 
+def _compose_zitadel(env_path: Path, domain: str) -> ZitadelApi:
+    """Return the management API of the Compose Zitadel, with the admin token that Zitadel writes on its first start."""
+    # Outside the Compose folder, because zitadel-login mounts that folder and file modes do not hold on every Docker host.
+    pat = env_path.parent.parent / "zitadel-admin" / "admin.pat"
+    missing = f"{pat} not found. Zitadel writes it only on its first start, so start a new stack."
+    return zitadel_admin(lambda: _read_private(pat), missing, domain)
+
+
 def ensure_compose_oidc(env_path: Path, domain: str) -> None:
     """Create or update the oauth2-proxy app and save its client in ``.env``.
 
@@ -548,10 +556,7 @@ def ensure_compose_oidc(env_path: Path, domain: str) -> None:
         env_path: The Compose ``.env`` file. Zitadel writes ``admin.pat`` to ``deploy/zitadel-admin`` next to its folder.
         domain: The base domain from ``srdp.toml``, so Zitadel is ``auth.<domain>``.
     """
-    # Outside the Compose folder, because zitadel-login mounts that folder and file modes do not hold on every Docker host.
-    pat = env_path.parent.parent / "zitadel-admin" / "admin.pat"
-    missing = f"{pat} not found. Zitadel writes it only on its first start, so start a new stack."
-    api = zitadel_admin(lambda: _read_private(pat), missing, domain)
+    api = _compose_zitadel(env_path, domain)
     text = env_path.read_text()
     hosts = compose_gated_hosts(TRAEFIK_ROUTES.read_text(), domain)
     for route_file in sorted(TRAEFIK_DYNAMIC_DIR.glob("*.yml")):
@@ -828,6 +833,57 @@ def ensure_compose_demo_accounts(env_path: Path, domain: str, secrets_dir: Path)
     ensure_entra_idp(_zitadel_api(f"https://auth.{domain}", (_read_private(pat) or "").strip(), "admin/v1"), entra)
 
 
+# The project whose ID is the audience of the tokens for Lakekeeper. It is not the project of the apps,
+# so a token that a user gets for an app is no login for Lakekeeper.
+LAKEKEEPER_PROJECT = "lakekeeper"
+# The service accounts of Lakekeeper, and whether lakekeeper-init needs their user ID to give privileges.
+LAKEKEEPER_ACCOUNTS = (("admin", False), ("writer", True), ("reader", True))
+
+
+def lakekeeper_env(api: ZitadelApi, text: str) -> dict[str, str]:
+    """Create what is missing in Zitadel for Lakekeeper, and return the ``.env`` variables that change.
+
+    An account keeps its secret as long as ``.env`` holds it, because a new secret invalidates the old one.
+
+    Args:
+        api: A caller for the Zitadel management API with an admin token.
+        text: The content of ``.env``.
+
+    Returns:
+        The project ID, and per account the client ID, the client secret and the user ID, without unchanged values.
+    """
+    values = {"LAKEKEEPER_PROJECT_ID": _ensure_project(api, LAKEKEEPER_PROJECT)}
+    for account, needs_user_id in LAKEKEEPER_ACCOUNTS:
+        name = f"lakekeeper-{account}"
+        prefix = f"LAKEKEEPER_{account.upper()}"
+        secret = env_value(text, f"{prefix}_CLIENT_SECRET")
+        is_stored = usable_client_id(env_value(text, f"{prefix}_CLIENT_ID"), secret) == name
+        user_id, client = _ensure_account(api, name, secret if is_stored else None)
+        if client is not None:
+            values[f"{prefix}_CLIENT_ID"] = client["clientId"]
+            values[f"{prefix}_CLIENT_SECRET"] = client["clientSecret"]
+        if needs_user_id:
+            values[f"{prefix}_USER_ID"] = user_id
+    return {name: value for name, value in values.items() if env_value(text, name) != value}
+
+
+def ensure_compose_lakekeeper(env_path: Path, domain: str) -> None:
+    """Create the project and the service accounts of Lakekeeper in Zitadel, and save them in ``.env``.
+
+    Args:
+        env_path: The Compose ``.env`` file.
+        domain: The base domain from ``srdp.toml``, so Zitadel is ``auth.<domain>``.
+    """
+    api = _compose_zitadel(env_path, domain)
+    text = env_path.read_text()
+    changed = lakekeeper_env(api, text)
+    if not changed:
+        logger.info("%s already holds the accounts of Lakekeeper.", env_path)
+        return
+    _replace_env(env_path, set_env(text, changed))
+    logger.info("Saved %s in %s.", ", ".join(changed), env_path)
+
+
 OPENMETADATA_SECRETS_FILE = "openmetadata.secrets"
 OPENMETADATA_PROFILE = "openmetadata"
 OPENMETADATA_ADMIN_EMAIL = "admin@open-metadata.org"
@@ -1058,6 +1114,8 @@ def main(argv: list[str]) -> None:
             ensure_compose_oidc(Path(env_path), domain)
         case ["oidc-kind", namespace, domain]:
             ensure_kind_oidc(namespace, domain)
+        case ["lakekeeper-compose", env_path, domain]:
+            ensure_compose_lakekeeper(Path(env_path), domain)
         case ["demo-accounts-compose", env_path, domain, secrets_dir]:
             ensure_compose_demo_accounts(Path(env_path), domain, Path(secrets_dir).expanduser())
         case ["demo-accounts-kind", namespace, domain, secrets_dir]:
@@ -1068,6 +1126,7 @@ def main(argv: list[str]) -> None:
             sys.exit(
                 "usage: local_secrets.py compose <env> <example> | kind <namespace>"
                 " | oidc-compose <env> <domain> | oidc-kind <namespace> <domain>"
+                " | lakekeeper-compose <env> <domain>"
                 " | demo-accounts-compose <env> <domain> <secrets-dir> | demo-accounts-kind <namespace> <domain> <secrets-dir>"
                 " | openmetadata-env <env> <secrets-dir> <mode>"
             )

@@ -189,6 +189,29 @@ docker-oidc:
 	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py oidc-compose deploy/docker/.env '{{domain}}'
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' docker compose up -d --no-deps oauth2-proxy
 
+# Create the project and the service accounts of Lakekeeper in the Compose Zitadel and store them in .env.
+# When Lakekeeper runs, start it, lakekeeper-init and the clients of the lake again with them.
+docker-lakekeeper: && _lakekeeper-restart
+	SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" uv run --no-project python src/srdp/setup/local_secrets.py lakekeeper-compose deploy/docker/.env '{{domain}}'
+
+# The files and the image tag come from the running stack, so the clients keep their overlays and version.
+_lakekeeper-restart:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	id=$(docker ps -aq --filter label=com.docker.compose.project=srdp --filter label=com.docker.compose.service=lakekeeper)
+	if [ -z "$id" ]; then echo "Lakekeeper does not run, so nothing restarts."; exit 0; fi
+	files=$(docker inspect --format '{{{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$id")
+	image=$(docker inspect --format '{{{{.Config.Image}}' srdp-setup)
+	export COMPOSE_FILE="${COMPOSE_FILE:-${files//,/:}}" SRDP_VERSION="${image##*:}" SRDP_REGISTRY='{{registry}}'
+	export SRDP_UID="$(id -u)" SRDP_GID="$(id -g)" SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}'
+	cd deploy/docker
+	clients=$(docker compose config --format json | uv run --no-project python -c 'import json, sys; services = json.load(sys.stdin)["services"]; names = [n for n, s in services.items() if "ICEBERG_CATALOG_URL" in (s.get("environment") or {}) and n != "lakekeeper-init"]; print(*(sorted(names) if "lakekeeper" in services else ()))')
+	if [ -z "$clients" ]; then echo "The profile iceberg is off, so nothing restarts."; exit 0; fi
+	docker compose up -d --no-deps --no-build --wait lakekeeper
+	docker compose up -d --no-deps --no-build lakekeeper-init
+	if [ "$(docker wait "$(docker compose ps -aq lakekeeper-init)")" != 0 ]; then docker compose logs --tail 20 lakekeeper-init >&2; echo "lakekeeper-init failed, so the clients did not restart." >&2; exit 1; fi
+	docker compose up -d --no-deps --no-build $clients
+
 # Stop the Docker Compose stack
 docker-down:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' docker compose down
@@ -493,6 +516,10 @@ beelink-run recipe *args:
 beelink-oidc:
 	{{beelink_stack}} oidc
 
+# Create the service accounts of Lakekeeper in the Beelink Zitadel, see docker-lakekeeper.
+beelink-lakekeeper:
+	{{beelink_stack}} lakekeeper
+
 # Set the Zitadel settings of the platform in the Beelink stack, see demo-accounts.
 beelink-zitadel *args:
 	{{beelink_stack}} zitadel {{args}}
@@ -523,6 +550,9 @@ _beelink-fail-orphaned-runs:
 
 _beelink-oidc:
 	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just docker-oidc
+
+_beelink-lakekeeper:
+	COMPOSE_FILE='{{beelink_compose_files}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' just docker-lakekeeper
 
 # Owner recipe for beelink-zitadel. Set the Zitadel settings of the platform in the Beelink stack, see demo-accounts.
 _beelink-zitadel *args:

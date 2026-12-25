@@ -3,6 +3,7 @@
 import io
 import json
 import logging
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -20,6 +21,7 @@ from srdp.setup.local_secrets import load_secrets
 from srdp.setup.okms_secrets import (
     DNS_PATH,
     ENTRA_PATH,
+    LAKEKEEPER_SECRETS,
     OPTIONAL_TOFU_PATHS,
     REQUIRED_TOFU_PATHS,
     SKIPPED_KEYS,
@@ -86,6 +88,15 @@ def test_skips_tofu_garage_and_oidc() -> None:
     assert not {s for s, _ in kept} & SKIPPED_SECRETS
     assert not kept & SKIPPED_KEYS
     assert ("srdp-oauth2-proxy", "cookie-secret") in kept
+
+
+def test_skips_lakekeeper() -> None:
+    """Pad C runs DuckLake, so Secret Manager gets no Secret of Lakekeeper, OpenFGA or the Iceberg bucket."""
+    declared = {s.secret for s in load_secrets()}
+    kept = {s.secret for s in platform_secrets(load_secrets())}
+    assert declared >= LAKEKEEPER_SECRETS
+    assert not kept & LAKEKEEPER_SECRETS
+    assert not [name for name in kept if re.search("lakekeeper|openfga|iceberg", name)]
 
 
 def test_keeps_existing_value() -> None:

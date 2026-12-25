@@ -798,6 +798,15 @@ setup:
       role: ods_writer
       reader_role: ods_reader
       ducklake_catalog: false
+    # Lakekeeper and OpenFGA, which srdp-setup turns on together with Lakekeeper.
+    - name: lakekeeper
+      role: lakekeeper
+      enabled: false
+      ducklake_catalog: false
+    - name: openfga
+      role: openfga
+      enabled: false
+      ducklake_catalog: false
 
 # HR source of the platform (#130): the hr database with its own role, filled by a seed Job.
 # The password comes from the Secret srdp-hr-source, key password.

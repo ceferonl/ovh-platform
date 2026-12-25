@@ -18,7 +18,14 @@ DOCKER = shutil.which("docker")
 JUSTFILE = REPO_ROOT / "Justfile"
 JUST = shutil.which("just")
 BIND_PREFIX = "${SRDP_BIND_ADDRESS:-127.0.0.1}:"
-RECIPES = ("_beelink-up", "_beelink-oidc", "_beelink-zitadel", "_beelink-down", "_beelink-fail-orphaned-runs")
+RECIPES = (
+    "_beelink-up",
+    "_beelink-oidc",
+    "_beelink-lakekeeper",
+    "_beelink-zitadel",
+    "_beelink-down",
+    "_beelink-fail-orphaned-runs",
+)
 # The overlays between the development override and the Beelink override, in load order.
 OVERLAYS = ("platform", "hr", "integration", "hr-integration")
 # Services that read the 0600 mkcert key or the Zitadel admin token of the host user.

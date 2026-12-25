@@ -601,7 +601,7 @@ def test_run_refuses_foreign_container(repos, stack_env, tmp_path):
     assert "srdp-stray" in done.stderr
 
 
-@pytest.mark.parametrize("recipe", ["platform-up", "platform-down", "demo-accounts", "docker-up"])
+@pytest.mark.parametrize("recipe", ["platform-up", "platform-down", "demo-accounts", "docker-up", "docker-lakekeeper"])
 def test_run_refuses_recipe(repos, stack_env, recipe):
     """Run refuses recipes that start or stop the stack."""
     done = run_stack(repos["a"], stack_env, repos["owner"], "run", recipe)
@@ -631,6 +631,13 @@ def test_oidc_runs_private_recipe(repos, stack_env):
     up_ok(repos, stack_env)
     assert run_stack(repos["a"], stack_env, repos["owner"], "oidc").returncode == 0
     assert fake_log(stack_env)[-1].endswith("_beelink-oidc")
+
+
+def test_lakekeeper_runs_private_recipe(repos, stack_env):
+    """Lakekeeper runs the private lakekeeper recipe."""
+    up_ok(repos, stack_env)
+    assert run_stack(repos["a"], stack_env, repos["owner"], "lakekeeper").returncode == 0
+    assert fake_log(stack_env)[-1].endswith("_beelink-lakekeeper")
 
 
 def test_zitadel_runs_private_recipe(repos, stack_env):
@@ -691,6 +698,7 @@ def test_stack_owner_defaults_to_home(tmp_path):
         (["beelink-up", "9"], "up --wait '9'"),
         (["beelink-run", "hr-seed", "reset"], "run 'hr-seed' reset"),
         (["beelink-oidc"], "oidc"),
+        (["beelink-lakekeeper"], "lakekeeper"),
         (["beelink-zitadel", "/secrets"], "zitadel /secrets"),
         (["beelink-down"], "down"),
         (["beelink-claim", "180"], "claim '180'"),

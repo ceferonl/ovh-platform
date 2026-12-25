@@ -808,6 +808,9 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("recipe")
     run_parser.add_argument("recipe_args", nargs=argparse.REMAINDER)
     commands.add_parser("oidc", help="run the OIDC setup recipe").set_defaults(recipe_args=[])
+    commands.add_parser("lakekeeper", help="run the setup recipe of the Lakekeeper accounts").set_defaults(
+        recipe_args=[]
+    )
     zitadel_parser = commands.add_parser("zitadel", help="run the Zitadel setup recipe of the platform")
     zitadel_parser.add_argument("recipe_args", nargs=argparse.REMAINDER)
     commands.add_parser("down", help="stop the stack")
@@ -842,7 +845,7 @@ def _dispatch(args: argparse.Namespace, store: LeaseStore) -> int:
             return up(store, args.owner, holder, args.wait)
         case "run":
             return run_recipe(store, args.owner, holder, args.recipe, args.recipe_args)
-        case "oidc" | "zitadel":
+        case "oidc" | "lakekeeper" | "zitadel":
             return run_recipe(store, args.owner, holder, f"_beelink-{args.command}", args.recipe_args)
         case "down":
             return down(store, args.owner, holder)
@@ -857,8 +860,8 @@ def main(argv: list[str] | None = None) -> int:
 
     Returns:
         The exit code. It is 0 on success, 75 for a busy stack, 1 for a refusal
-        and 2 for a usage error. `up`, `run`, `oidc`, `zitadel` and `down` pass on
-        the exit code of the owner recipe.
+        and 2 for a usage error. `up`, `run`, `oidc`, `lakekeeper`, `zitadel` and
+        `down` pass on the exit code of the owner recipe.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
     args = build_parser().parse_args(argv)

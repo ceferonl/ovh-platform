@@ -27,6 +27,18 @@ from srdp.setup.local_secrets import LocalSecret, env_value, load_secrets
 logger = logging.getLogger(__name__)
 
 SKIPPED_SECRETS = frozenset({"srdp-postgres", "srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader", "srdp-garage"})
+# Pad C runs DuckLake, so it has no Lakekeeper and no bucket for an Iceberg warehouse.
+LAKEKEEPER_SECRETS = frozenset(
+    {
+        "srdp-lakekeeper",
+        "srdp-lakekeeper-admin",
+        "srdp-lakekeeper-writer",
+        "srdp-lakekeeper-reader",
+        "srdp-openfga",
+        "srdp-iceberg-s3-writer",
+        "srdp-iceberg-s3-reader",
+    }
+)
 SKIPPED_KEYS = frozenset({("srdp-oauth2-proxy", "client-id"), ("srdp-oauth2-proxy", "client-secret")})
 DNS_PATH = "srdp/srdp-external-dns"
 ENTRA_PATH = "srdp/srdp-entra"
@@ -85,7 +97,7 @@ class _ReadAhead:
 
 
 def platform_secrets(specs: tuple[LocalSecret, ...]) -> tuple[LocalSecret, ...]:
-    """Drop the Secrets that OpenTofu or Garage own and the OIDC client keys that Zitadel makes.
+    """Drop the Secrets that OpenTofu or Garage own, those of Lakekeeper, and the OIDC client keys that Zitadel makes.
 
     Args:
         specs: The credentials from ``deploy/secrets.toml``.
@@ -93,7 +105,8 @@ def platform_secrets(specs: tuple[LocalSecret, ...]) -> tuple[LocalSecret, ...]:
     Returns:
         The credentials that belong in Secret Manager, in file order.
     """
-    return tuple(s for s in specs if s.secret not in SKIPPED_SECRETS and (s.secret, s.key) not in SKIPPED_KEYS)
+    skipped = SKIPPED_SECRETS | LAKEKEEPER_SECRETS
+    return tuple(s for s in specs if s.secret not in skipped and (s.secret, s.key) not in SKIPPED_KEYS)
 
 
 def _platform_paths(specs: tuple[LocalSecret, ...]) -> dict[str, tuple[LocalSecret, ...]]:

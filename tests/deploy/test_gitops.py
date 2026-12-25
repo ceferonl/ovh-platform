@@ -11,6 +11,8 @@ import pytest
 import yaml
 from tests.deploy.test_chart import CHART_DIR, CLASS_ANNOTATION, PADC_FILES, PADC_SCALARS, find, render
 
+from srdp.setup.okms_secrets import LAKEKEEPER_SECRETS
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GITOPS = REPO_ROOT / "deploy" / "gitops"
 PAD_C_PROD_PATH = "clusters/ovhcloud/prod"
@@ -263,7 +265,7 @@ def built_release(env: str) -> dict:
 def test_externalsecrets_cover_secrets_toml() -> None:
     """One ExternalSecret exists for each Secret that pad C uses."""
     declared = {s["secret"] for s in tomllib.loads(SECRETS_TOML.read_text())["secret"]}
-    expected = declared - NO_PADC_SECRETS | EXTRA_PADC_SECRETS
+    expected = declared - NO_PADC_SECRETS - LAKEKEEPER_SECRETS | EXTRA_PADC_SECRETS
     assert {d["metadata"]["name"] for d in externalsecrets()} == expected
 
 
