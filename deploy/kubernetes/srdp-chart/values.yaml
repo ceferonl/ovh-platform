@@ -827,7 +827,7 @@ ducklakeData:
   storageClassName: ""
 
 # Where DuckLake keeps its Parquet files. `local` uses the volume above, `s3` the bucket below.
-# Dagster gets the S3 writer key, the apps the reader key.
+# Dagster gets the S3 writer key, the apps the key of their keySecrets Secret.
 ducklakeStorage:
   backend: local
   s3:
@@ -841,6 +841,13 @@ ducklakeStorage:
     urlStyle: path
     region: ""
     useSsl: true
+    # The Secret with the S3 key (key-id, secret) of each app. No app may get a key that writes.
+    # Only lake.format ducklake reads these names.
+    keySecrets:
+      api: srdp-ducklake-s3-reader
+      duckdbUi: srdp-ducklake-s3-reader
+      marimo: srdp-ducklake-s3-reader
+      streamlit: srdp-ducklake-s3-reader
 
 # Table format of the lake: ducklake or iceberg. All data lives in one format, and a change moves no data.
 # iceberg needs lakekeeper.enabled and the code locations of values-iceberg.yaml, so load that file.

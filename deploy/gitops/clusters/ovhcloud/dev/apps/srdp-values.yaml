@@ -4,6 +4,7 @@ metadata:
   name: srdp
   namespace: srdp
 spec:
+  # TODO(#388): a chart after 0.1.0-rc.9 reads one S3 Secret per service. Pin it only together with the new lake bucket.
   version: "0.1.0-rc.9"
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2

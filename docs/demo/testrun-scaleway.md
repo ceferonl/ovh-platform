@@ -104,7 +104,7 @@ Het recept doet deze stappen.
 
 1. Het maakt de state-bucket met de bootstrap.
 2. Het maakt de stack met OpenTofu.
-3. Het wacht op vijf ExternalSecrets in de namespace `srdp`.
+3. Het wacht op zeven ExternalSecrets in de namespace `srdp`.
 4. Het maakt de gegenereerde secrets met `local_secrets.py`.
 5. Het start de HelmRelease `srdp` opnieuw en wacht tot hij `Ready` is.
 6. Het wacht op een geldig certificaat voor `auth.<domein>`.
@@ -196,7 +196,7 @@ Verwijder het daar.
 | Domein | Gedelegeerde zone | `sslip.io` |
 | DNS | external-dns | Geen external-dns |
 | Traefik | Operator-Traefik | Geen operator-Traefik |
-| Secrets | Alle secrets via ExternalSecrets, OKMS-token | Vijf ExternalSecrets, Secret Manager met een IAM-applicatie |
+| Secrets | Alle secrets via ExternalSecrets, OKMS-token | Zeven ExternalSecrets, waarvan `srdp-ducklake-s3-cbs-example` en `srdp-ducklake-s3-hr` de schrijfsleutel lezen, en Secret Manager met een IAM-applicatie |
 | ClusterSecretStore | Voor alle namespaces | Alleen voor de namespace `srdp` |
 | Beheerrol van PostgreSQL | `avnadmin` | `srdp_admin` zonder superuser, met `createrole_self_grant` voor de setup-job |
 | API-sleutels | Geen IAM-sleutels | Einddatum van een jaar, die de stack negeert |

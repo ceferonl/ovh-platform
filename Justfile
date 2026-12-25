@@ -1933,8 +1933,9 @@ _ovhcloud-guarded-apply stack env *plan_args:
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
+	# No trailing dot: the prefix covers module.storage and module.storage_per_service.
 	case "$stack" in
-	  lakehouse) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage."; where="lakehouse/envs/$env";;
+	  lakehouse) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage"; where="lakehouse/envs/$env";;
 	  integration) wrapper=_padd-tofu; retry="just padd-apply $env"; prefix=""; where="integration/envs/$env";;
 	  integration-kafka) wrapper=_padd-kafka-tofu; retry="just padd-kafka-up $env --yes"; prefix=""; where="integration/envs/$env-kafka";;
 	  ops-lb) wrapper=_ops-lb-tofu; retry="just ops-lb-apply $env"; prefix=""; where="ops-lb/envs/$env";;
@@ -2102,18 +2103,21 @@ padd-down env:
 	just _padd-tofu "$env" APPLY destroy -input=false -auto-approve
 	echo "integration cluster of $env destroyed. integration/api-address is gone: set TF_VAR_integration_api=false in the secrets file or remove the line, then run just padc-apply $env"
 
-# Pad C: write the generated secrets, the okms_secrets output (read with the plan account), the DNS key, the Entra values and the dhi.io pull token of one environment to its Secret Manager (apply account). An existing generated value stays. An OpenTofu path, the DNS key, the Entra values or the pull token with other data gets a new version.
+# Pad C: write the generated secrets, the outputs okms_secrets and lake_service_secrets (read with the plan account), the DNS key, the Entra values and the dhi.io pull token of one environment to its Secret Manager (apply account). An existing generated value stays. An OpenTofu path, the DNS key, the Entra values or the pull token with other data gets a new version.
 padc-secrets env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
 	okms_secrets=$(just _padc-tofu "$env" PLAN output -json okms_secrets)
+	lake_secrets=$(just _padc-tofu "$env" PLAN output -json lake_service_secrets)
+	# printf is a shell builtin, so no secret reaches argv.
+	tofu_secrets=$(printf '%s\n' "$okms_secrets" "$lake_secrets" | jq -cs add)
 	set -a; . "$secrets"; set +a
 	: "${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}" "${OKMS_REST_ENDPOINT:?OKMS_REST_ENDPOINT missing in $secrets, run padc-access}"
 	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token
-	printf '%s' "$okms_secrets" | PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets" "$cfg/entra.secrets" "$cfg/entra-user.secrets" "$cfg/dhi.secrets"
+	printf '%s' "$tofu_secrets" | PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_secrets "$env" "$cfg/ovhcloud-padc-dns.secrets" "$cfg/entra.secrets" "$cfg/entra-user.secrets" "$cfg/dhi.secrets"
 
 # Pad C: print each known Secret Manager path of one environment with its current version, without data (apply account).
 padc-secret-paths env:
@@ -2126,6 +2130,101 @@ padc-secret-paths env:
 	export OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $secrets, run padc-access}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $secrets, run padc-access}"
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token
 	PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_paths
+
+# Pad C (#388): measure live which lake layers the S3 key of each service opens (plan account for the outputs). It takes 5 to 20 minutes and removes its test objects at the end. With old_key_file, a JSON file with key-id and secret, it waits until S3 refuses that key for 5 minutes without a break. That takes 5 to 35 minutes.
+padc-s3-key-check env old_key_file="":
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	old_key_file={{quote(old_key_file)}}
+	umask 077
+	{{_padc_prelude}}
+	command=(check)
+	if [ -n "$old_key_file" ]; then
+	  [ -f "$old_key_file" ] || { echo "$old_key_file not found" >&2; exit 1; }
+	  command=(old-key "$old_key_file")
+	fi
+	s3_host=$(just _padc-tofu "$env" PLAN output -raw s3_host)
+	region=$(just _padc-tofu "$env" PLAN output -raw s3_region)
+	bucket=$(just _padc-tofu "$env" PLAN output -raw lake_bucket)
+	prefix=$(just _padc-tofu "$env" PLAN output -raw lake_prefix)
+	services=$(just _padc-tofu "$env" PLAN output -json lake_services)
+	service_secrets=$(just _padc-tofu "$env" PLAN output -json lake_service_secrets)
+	key_id=$(just _padc-tofu "$env" PLAN output -raw lake_owner_access_key_id)
+	secret_key=$(just _padc-tofu "$env" PLAN output -raw lake_owner_secret_access_key)
+	export PADC_LAKE_BUCKET="$bucket" PADC_LAKE_ENDPOINT="https://$s3_host" PADC_LAKE_REGION="$region" PADC_LAKE_PREFIX="$prefix"
+	export PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key" PADC_LAKE_SERVICES="$services" PADC_LAKE_SERVICE_SECRETS="$service_secrets"
+	PYTHONPATH=src exec uv run --no-project --with 'boto3==1.44.21' python -m srdp.setup.padc_s3_keys "${command[@]}"
+
+# Pad C (#388): replace the S3 user of one service after its key leaked, with the apply account. The leaked key goes to ~/.config/platform/s3-old-key-<env>-<service>.json. From the apply until the restart the service has no valid key. It runs padc-secrets before the apply too, so a missing file or login stops it before it changes the S3 user. After a stop, run the recipe again. Needs the mesh or the break-glass address. Env PADC_SYNC_TIMEOUT (seconds) overrides the wait for the Secret.
+padc-s3-key-replace env service:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	service={{quote(service)}}
+	umask 077
+	{{_padc_prelude}}
+	{{_tofu_guarded_apply}}
+	replace() { PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_s3_key_replace "$@"; }
+	service_secrets() { just _padc-tofu "$env" PLAN output -json lake_service_secrets; }
+	kubeconfig="$cfg/kubeconfig-padc-$env.yaml"
+	k() { kubectl --kubeconfig "$kubeconfig" -n srdp "$@"; }
+	refresh_time() { k get externalsecret "$external_secret" -o 'jsonpath={.status.refreshTime}'; }
+	# Every check that can fail before the apply comes first. plan-args also refuses an unknown service.
+	limit="${PADC_SYNC_TIMEOUT:-120}"
+	# Bash reads a number with a leading zero as octal.
+	[[ "$limit" =~ ^[1-9][0-9]*$ ]] || { echo "PADC_SYNC_TIMEOUT must be a number of seconds, got '$limit'" >&2; exit 1; }
+	plan_args=$(replace plan-args "$service")
+	external_secret="srdp-ducklake-s3-$service"
+	case "$service" in hr|cbs-example) deployment="srdp-dagster-user-deployments-$service";; *) deployment="$service";; esac
+	[ -f "$kubeconfig" ] || { echo "$kubeconfig not found, run just padc-use-kubeconfig $env" >&2; exit 1; }
+	k get externalsecret "$external_secret" -o name >/dev/null \
+	  || { echo "cannot read ExternalSecret $external_secret with $kubeconfig, so this run did not change the S3 user of $service, and this run saved no key. Check the mesh, or run just padc-use-kubeconfig $env" >&2; exit 1; }
+	# The run after the apply needs the same files, variables and login. Existing generated values stay.
+	just padc-secrets "$env" \
+	  || { echo "just padc-secrets $env failed, so this run did not change the S3 user of $service, and this run saved no key. Fix the error above and run just padc-s3-key-replace $env $service again" >&2; exit 1; }
+	old_key="$cfg/s3-old-key-$env-$service.json"
+	current=$(service_secrets) \
+	  || { echo "cannot read the output lake_service_secrets of lakehouse/envs/$env, so this run did not change the S3 user of $service, and this run saved no key. An environment without it has no S3 user per service" >&2; exit 1; }
+	# printf is a shell builtin, so no secret reaches argv.
+	printf '%s' "$current" | replace save "$service" "$old_key"
+	# The saved plan holds secret values.
+	dir=$(mktemp -d)
+	apply_started=no
+	finished=no
+	on_exit() {
+	  rm -rf "$dir"
+	  # After Ctrl-C the exit status in this trap can be 0, so it does not show a stop.
+	  if [ "$apply_started" = yes ] && [ "$finished" = no ]; then
+	    echo "stopped after the start of the apply, so $service may have no valid S3 key. Fix the error and run just padc-s3-key-replace $env $service again" >&2
+	  fi
+	}
+	trap on_exit EXIT
+	read_state "$dir/state" "cannot read the state of lakehouse/envs/$env, so this run did not change the S3 user of $service" just _padc-tofu "$env" APPLY state list
+	[ "$state_missing" = no ] || { echo "lakehouse/envs/$env has no state, so there is no S3 user to replace" >&2; exit 1; }
+	# Quotes in an address do not survive the nested just calls, and an environment variable does.
+	TF_CLI_ARGS_plan="$plan_args" just _padc-tofu "$env" APPLY plan -input=false -out="$dir/plan.tfplan"
+	just _padc-tofu "$env" APPLY show -json "$dir/plan.tfplan" > "$dir/plan.json"
+	replace check-plan "$env" "$service" "$dir/state" "$dir/plan.json"
+	apply_started=yes
+	just _padc-tofu "$env" APPLY apply -input=false "$dir/plan.tfplan"
+	current=$(service_secrets)
+	printf '%s' "$current" | replace is-new "$service" "$old_key"
+	just padc-secrets "$env"
+	# Each successful sync gives the ExternalSecret a new refreshTime. Read it after padc-secrets, so an earlier sync does not count.
+	refreshed_before=$(refresh_time)
+	k annotate externalsecret "$external_secret" force-sync="$(date +%s)" --overwrite
+	deadline=$((SECONDS + limit))
+	while :; do
+	  # A failed kubectl gives an empty value, which is not a new sync.
+	  refreshed=$(refresh_time) || refreshed=""
+	  if [ -n "$refreshed" ] && [ "$refreshed" != "$refreshed_before" ]; then break; fi
+	  if [ "$SECONDS" -ge "$deadline" ]; then echo "ExternalSecret $external_secret has no new sync after $limit s" >&2; exit 1; fi
+	  sleep 5
+	done
+	k rollout restart "deployment/$deployment"
+	k rollout status "deployment/$deployment" --timeout=10m
+	echo "the S3 user of $service is replaced. Now measure until S3 refuses the leaked key:"
+	echo "  just padc-s3-key-check $env $old_key"
+	finished=yes
 
 # Pad C (#131, #287): create the oauth2-proxy OIDC client in Zitadel, put it in Secret Manager and restart oauth2-proxy. It also sets the Entra IdP and gives hr-demo the role hr-reader. Needs the mesh or the break-glass address.
 padc-oidc env:
@@ -4631,7 +4730,8 @@ padc-down env:
 	just _padc-destroy "$env"
 
 # Owner recipe of padc-down: open the destroy PR of lakehouse/envs/<env> for Atlantis (#337).
-# Step 1 stops when a destroy of the env is not finished, or its branch is on origin. Step 2 copies the lake bucket to ~/.local/share/platform. Step 3 empties the bucket. Step 4 opens the PR as the agent App.
+# Step 1 stops when a destroy of the env is not finished, or its branch is on origin. Step 2 copies the lake bucket to ~/.local/share/platform with the key of its owner. Step 3 empties the bucket. Step 4 opens the PR as the agent App.
+# On dev, steps 2 and 3 run again for the old bucket with the writer key, before step 4.
 # Atlantis plans and applies after a comment in the PR. The recipe prints those commands.
 _padc-destroy env:
 	#!/usr/bin/env bash
@@ -4646,16 +4746,25 @@ _padc-destroy env:
 	origin=$(git remote get-url origin) || fail 1 check ""
 	destroy_pr check "$env" "$origin" "$cfg" || fail 1 check ""
 	copy="$HOME/.local/share/platform/lake-$env-$(date -u +%Y%m%dT%H%M%SZ)"
-	bucket=$(just _padc-tofu "$env" PLAN output -raw ducklake_bucket) || fail 2 copy ""
 	s3_host=$(just _padc-tofu "$env" PLAN output -raw s3_host) || fail 2 copy ""
 	region=$(just _padc-tofu "$env" PLAN output -raw s3_region) || fail 2 copy ""
-	key_id=$(just _padc-tofu "$env" PLAN output -raw ducklake_writer_access_key_id) || fail 2 copy ""
-	secret_key=$(just _padc-tofu "$env" PLAN output -raw ducklake_writer_secret_access_key) || fail 2 copy ""
-	export PADC_LAKE_BUCKET="$bucket" PADC_LAKE_ENDPOINT="https://$s3_host" PADC_LAKE_REGION="$region" PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key"
-	lake copy "$copy" || fail 2 copy ""
-	lake empty || fail 3 empty "; the copy of the bucket is in $copy"
+	# Each pair is the output with the bucket name and the prefix of the outputs with its key.
+	pairs="lake_bucket:lake_owner"
+	# TODO(#388): the old bucket of dev goes with module.storage.
+	[ "$env" != dev ] || pairs="$pairs ducklake_bucket:ducklake_writer"
+	copied="" kept=""
+	for pair in $pairs; do
+	  bucket=$(just _padc-tofu "$env" PLAN output -raw "${pair%:*}") || fail 2 copy "$kept"
+	  key_id=$(just _padc-tofu "$env" PLAN output -raw "${pair#*:}_access_key_id") || fail 2 copy "$kept"
+	  secret_key=$(just _padc-tofu "$env" PLAN output -raw "${pair#*:}_secret_access_key") || fail 2 copy "$kept"
+	  export PADC_LAKE_BUCKET="$bucket" PADC_LAKE_ENDPOINT="https://$s3_host" PADC_LAKE_REGION="$region" PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key"
+	  lake copy "$copy/$bucket" || fail 2 copy "$kept"
+	  copied="$copied $bucket"
+	  kept="; complete copy of:$copied, in $copy"
+	  lake empty || fail 3 empty "$kept"
+	done
 	unset bucket s3_host region key_id secret_key PADC_LAKE_BUCKET PADC_LAKE_ENDPOINT PADC_LAKE_REGION PADC_LAKE_ACCESS_KEY_ID PADC_LAKE_SECRET_ACCESS_KEY
-	url=$(destroy_pr open "$env" "$origin" "$cfg") || fail 4 open "; the copy of the bucket is in $copy"
+	url=$(destroy_pr open "$env" "$origin" "$cfg") || fail 4 open "$kept"
 	case "$env" in prod) atlantis=atlantis-prod;; *) atlantis=atlantis;; esac
 	echo "Destroy PR of $env: $url"
 	echo "Wait for green checks and the plan of Atlantis. Without a plan, comment: $atlantis plan -d deploy/opentofu/ovhcloud/lakehouse/envs/$env"
@@ -4916,8 +5025,8 @@ scaleway-up:
 	chmod 600 "$kubeconfig_file"
 	export KUBECONFIG="$kubeconfig_file"
 	echo "== ExternalSecrets in srdp"
-	# Flux applies apps after infra has installed External Secrets, so the five ExternalSecrets come some minutes after the apply.
-	es_expected=5
+	# Flux applies apps after infra has installed External Secrets, so the seven ExternalSecrets come some minutes after the apply.
+	es_expected=7
 	es_wait=900
 	deadline=$((SECONDS + es_wait))
 	until [ "$(kubectl -n srdp get externalsecret -o name 2>/dev/null | grep -c . || true)" -ge "$es_expected" ]; do
