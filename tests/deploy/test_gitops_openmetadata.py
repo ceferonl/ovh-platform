@@ -279,19 +279,31 @@ def test_server_is_hardened(env: str) -> None:
 def test_prefers_a_node_without_srdp(env: str, name: str, kind: str) -> None:
     """The big pod prefers, and does not require, a node without pods of the release srdp."""
     [workload] = [d for d in render_release(env, name) if d["kind"] == kind]
-    assert workload["spec"]["template"]["spec"]["affinity"] == {
-        "podAntiAffinity": {
-            "preferredDuringSchedulingIgnoredDuringExecution": [
-                {
-                    "weight": 100,
-                    "podAffinityTerm": {
-                        "topologyKey": "kubernetes.io/hostname",
-                        "labelSelector": {"matchLabels": {"app.kubernetes.io/instance": "srdp"}},
-                    },
-                }
-            ]
+    anti_affinity = workload["spec"]["template"]["spec"]["affinity"]["podAntiAffinity"]
+    assert anti_affinity["preferredDuringSchedulingIgnoredDuringExecution"] == [
+        {
+            "weight": 100,
+            "podAffinityTerm": {
+                "topologyKey": "kubernetes.io/hostname",
+                "labelSelector": {"matchLabels": {"app.kubernetes.io/instance": "srdp"}},
+            },
         }
-    }
+    ]
+    if kind == "StatefulSet":
+        assert "requiredDuringSchedulingIgnoredDuringExecution" not in anti_affinity
+
+
+@pytest.mark.parametrize("env", OPENMETADATA_LEAVES)
+def test_server_avoids_the_search_node(env: str) -> None:
+    """The server never runs on the node of the search index."""
+    [workload] = [d for d in render_release(env, "openmetadata") if d["kind"] == "Deployment"]
+    anti_affinity = workload["spec"]["template"]["spec"]["affinity"]["podAntiAffinity"]
+    assert anti_affinity["requiredDuringSchedulingIgnoredDuringExecution"] == [
+        {
+            "topologyKey": "kubernetes.io/hostname",
+            "labelSelector": {"matchLabels": {"app.kubernetes.io/instance": "openmetadata-search"}},
+        }
+    ]
 
 
 def test_releases_wait_in_order() -> None:
