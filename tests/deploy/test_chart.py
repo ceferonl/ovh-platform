@@ -23,6 +23,7 @@ from tests.deploy.chart_schemas import (
     SCHEMA_COPIES,
     SCHEMA_COPIES_DIR,
     external_schemas,
+    helm_template,
     offline_chart,
     offline_env,
     unpack_chart,
@@ -88,7 +89,7 @@ def render(
 
     The Dagster schema refers to definitions on the internet, so only schema_error checks schemas, on a chart that uses the copy in the repo.
     """
-    args = ["helm", "template", "srdp", str(chart), "--namespace", "srdp", "--skip-schema-validation"]
+    args = ["srdp", str(chart), "--namespace", "srdp", "--skip-schema-validation"]
     for values_file in values_files:
         args += ["-f", str(chart / values_file)]
     for set_value in set_values:
@@ -96,9 +97,7 @@ def render(
     for json_value in set_json:
         args += ["--set-json", json_value]
     args += extra_args
-    # Fixed argv, no shell: every argument comes from this test module.
-    result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
-    return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+    return [doc for doc in yaml.safe_load_all(helm_template(*args)) if doc]
 
 
 def find(manifests: list[Manifest], kind: str, name: str) -> Manifest:

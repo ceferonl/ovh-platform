@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from tests.deploy.chart_schemas import helm_template, offline_chart
 from tests.deploy.hub_env import hub_active, serves
 from tests.deploy.test_chart import (
     CHART_DIR,
@@ -532,9 +533,11 @@ def merge_values(base: dict, overlay: dict) -> dict:
 
 
 def chart_with_layers(tmp_path: Path) -> Path:
-    """Copy the chart with the five layers merged into its values.yaml, as the HelmChart srdp packages it."""
-    chart = tmp_path / "srdp-chart"
-    shutil.copytree(CHART_DIR, chart)
+    """Copy the chart with the five layers merged into its values.yaml, as the HelmChart srdp packages it.
+
+    The copy reads the external schemas from the repo.
+    """
+    chart = offline_chart(CHART_DIR, tmp_path / "srdp-chart")
     merged: dict = {}
     for name in PADC_FILES:
         merged = merge_values(merged, yaml.safe_load((CHART_DIR / name).read_text()))
@@ -547,12 +550,10 @@ def test_leaf_render_has_unique_keys(env: str, tmp_path: Path) -> None:
     """The render of the packaged chart with the leaf values has no duplicate key, which helm-controller rejects."""
     values_file = tmp_path / "leaf-values.yaml"
     values_file.write_text(json.dumps(built_release(env)["spec"]["values"]))
-    args = ["helm", "template", "srdp", str(chart_with_layers(tmp_path)), "--namespace", "srdp", "-f", str(values_file)]
+    args = ["srdp", str(chart_with_layers(tmp_path)), "--namespace", "srdp", "-f", str(values_file)]
     for scalar in PADC_SCALARS:
         args += ["--set", scalar]
-    # Fixed argv, no shell: every argument comes from this test module.
-    result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
-    docs = [doc for doc in yaml.load_all(result.stdout, Loader=StrictLoader) if doc]
+    docs = [doc for doc in yaml.load_all(helm_template(*args), Loader=StrictLoader) if doc]
     assert find(docs, "Service", "srdp-traefik")["spec"]["type"] == "NodePort"
 
 
@@ -624,10 +625,8 @@ def render_flux(env: str, tmp_path: Path, node_addresses: tuple[str, ...] = ()) 
     """Render the packaged chart with the values that helm-controller gives a leaf."""
     values_file = tmp_path / "flux-values.yaml"
     values_file.write_text(json.dumps(flux_values(env, node_addresses)))
-    args = ["helm", "template", "srdp", str(chart_with_layers(tmp_path)), "--namespace", "srdp", "-f", str(values_file)]
-    # Fixed argv, no shell: every argument comes from this test module.
-    result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
-    return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+    args = ["srdp", str(chart_with_layers(tmp_path)), "--namespace", "srdp", "-f", str(values_file)]
+    return [doc for doc in yaml.safe_load_all(helm_template(*args)) if doc]
 
 
 def traefik_args(manifests_: list[dict]) -> list[str]:
@@ -1463,8 +1462,6 @@ def render_private_traefik(tmp_path: Path, release: dict | None = None) -> list[
     release_name = release["spec"].get("releaseName", release["metadata"]["name"])
     namespace = release["spec"].get("targetNamespace", release["metadata"]["namespace"])
     args = [
-        "helm",
-        "template",
         release_name,
         str(chart),
         "--namespace",
@@ -1472,9 +1469,7 @@ def render_private_traefik(tmp_path: Path, release: dict | None = None) -> list[
         "-f",
         str(values_file),
     ]
-    # No shell: the arguments come from this test module and the GitOps tree in the repository.
-    result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
-    return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+    return [doc for doc in yaml.safe_load_all(helm_template(*args)) if doc]
 
 
 def private_pod_spec(manifests_: list[dict]) -> dict:

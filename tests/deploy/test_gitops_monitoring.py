@@ -3,12 +3,12 @@
 
 import base64
 import ipaddress
-import subprocess
 from functools import cache
 from pathlib import Path
 
 import pytest
 import yaml
+from tests.deploy.chart_schemas import helm_template
 from tests.deploy.test_chart import Manifest, containers, find, pod_specs
 from tests.deploy.test_compose import COMPOSE_FILE
 from tests.deploy.test_gitops import (
@@ -261,9 +261,7 @@ def render_template(template: str, properties: dict[str, str], folder: Path) -> 
     (folder / "Chart.yaml").write_text(yaml.safe_dump({"apiVersion": "v2", "name": "secret", "version": "0.0.0"}))
     (folder / "values.yaml").write_text(yaml.safe_dump(properties))
     (folder / "templates/secret.yaml").write_text("{{ with .Values }}" + template + "{{ end }}")
-    # Fixed argv, no shell: the folder comes from pytest.
-    result = subprocess.run(["helm", "template", str(folder)], capture_output=True, text=True, check=True)  # noqa: S603, S607
-    return yaml.safe_load(result.stdout)
+    return yaml.safe_load(helm_template(str(folder)))
 
 
 def assert_dhi_login(template: Manifest, folder: Path) -> None:

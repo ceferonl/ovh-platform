@@ -4,13 +4,12 @@ import base64
 import copy
 import re
 import shutil
-import subprocess
 import tomllib
 from pathlib import Path
 
 import pytest
 import yaml
-from tests.deploy.chart_schemas import external_schemas, unpack_chart
+from tests.deploy.chart_schemas import external_schemas, helm_template, unpack_chart
 from tests.deploy.test_gitops import (
     DEV_MONITORING_SECRETS,
     DOMAIN_ROOT,
@@ -88,15 +87,8 @@ def render_release(env: str, name: str) -> list[dict]:
         set_path(values, ref["targetPath"], FAKE_CHART_VALUES[ref["valuesKey"]])
     chart = spec["chart"]["spec"]
     archive = CHARTS / f"{chart['chart']}-{chart['version']}.tgz"
-    result = subprocess.run(  # noqa: S603
-        ["helm", "template", spec["releaseName"], str(archive), "--namespace", NAMESPACE, "--values", "-"],  # noqa: S607
-        input=yaml.safe_dump(values),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+    args = [spec["releaseName"], str(archive), "--namespace", NAMESPACE, "--values", "-"]
+    return [doc for doc in yaml.safe_load_all(helm_template(*args, stdin=yaml.safe_dump(values))) if doc]
 
 
 def pod_specs(docs: list[dict]) -> list[dict]:
