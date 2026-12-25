@@ -25,6 +25,7 @@ NEW_KEY = {"key-id": "AKNEW", "secret": "new-secret-value"}
 STUB_JUST = """
 echo "just $* plan_args=$TF_CLI_ARGS_plan" >> "$LOG"
 [ -n "$FAIL_AT" ] && case "$*" in *"$FAIL_AT"*) echo "stub failure" >&2; exit 1;; esac
+[ "$1" = padc-secrets ] && [ -n "$FAIL_SECOND_SECRETS" ] && [ -e "$ROOT/applied" ] && exit 1
 [ "$1" = _padc-tofu ] || exit 0
 case "$4 $5" in
   "output -json") if [ -e "$ROOT/applied" ]; then cat "$ROOT/new.json"; else cat "$ROOT/old.json"; fi;;
@@ -45,6 +46,7 @@ STUB_KUBECTL = """
 echo "kubectl $*" >> "$LOG"
 [ -n "$FAIL_AT" ] && case "$*" in *"$FAIL_AT"*) exit 1;; esac
 case "$*" in
+  *"rollout status"*) [ -z "$INTERRUPT" ] || kill -INT 0;;
   *annotate*) touch "$ROOT/annotated";;
   *refreshTime*)
     if [ ! -e "$ROOT/annotated" ]; then echo 2026-12-25T10:00:00Z
@@ -94,6 +96,8 @@ class Sandbox:
             capture_output=True,
             text=True,
             check=False,
+            # A stub can interrupt its process group, as Ctrl-C does, without reaching pytest.
+            start_new_session=True,
         )
 
     @property
@@ -147,6 +151,7 @@ def sandbox(tmp_path: Path) -> Sandbox:
 STEPS = [
     "uv padc_s3_key_replace plan-args cbs-example",
     "kubectl -n srdp get externalsecret srdp-ducklake-s3-cbs-example -o name",
+    "just padc-secrets stage",
     "just PLAN output -json lake_service_secrets",
     "uv padc_s3_key_replace save cbs-example s3-old-key-stage-cbs-example.json",
     "just APPLY state list",
@@ -163,7 +168,7 @@ STEPS = [
     "kubectl -n srdp rollout restart deployment/srdp-dagster-user-deployments-cbs-example",
     "kubectl -n srdp rollout status deployment/srdp-dagster-user-deployments-cbs-example --timeout=10m",
 ]
-CHECK_PLAN = 8
+CHECK_PLAN = 9
 
 
 def test_order_of_the_steps(sandbox: Sandbox) -> None:
@@ -241,12 +246,30 @@ def test_unreachable_cluster_stops_first(sandbox: Sandbox) -> None:
     assert sandbox.steps == STEPS[:2]
 
 
+def test_failing_secrets_stop_first(sandbox: Sandbox) -> None:
+    """A padc-secrets that cannot run stops before the save, the plan and the apply."""
+    result = sandbox.run(FAIL_AT="padc-secrets")
+    assert result.returncode != 0
+    assert "the S3 user of cbs-example was not changed" in result.stderr
+    assert sandbox.steps == STEPS[:3]
+    assert not sandbox.saved.exists()
+
+
+@pytest.mark.parametrize("timeout", ["2m", "-1", "08"])
+def test_bad_sync_timeout_stops_first(sandbox: Sandbox, timeout: str) -> None:
+    """A PADC_SYNC_TIMEOUT that bash cannot count with stops before any step."""
+    result = sandbox.run(PADC_SYNC_TIMEOUT=timeout)
+    assert result.returncode != 0
+    assert f"PADC_SYNC_TIMEOUT must be a number of seconds, got '{timeout}'" in result.stderr
+    assert sandbox.steps == []
+
+
 def test_missing_output_stops_first(sandbox: Sandbox) -> None:
     """An env without the output, such as one that is not built, saves no key."""
     result = sandbox.run(FAIL_AT="output -json")
     assert result.returncode != 0
-    assert "nothing was changed" in result.stderr
-    assert sandbox.steps == STEPS[:3]
+    assert "the S3 user of cbs-example was not changed" in result.stderr
+    assert sandbox.steps == STEPS[:4]
 
 
 def test_missing_state_stops_before_plan(sandbox: Sandbox) -> None:
@@ -254,13 +277,22 @@ def test_missing_state_stops_before_plan(sandbox: Sandbox) -> None:
     result = sandbox.run(NO_STATE="1")
     assert result.returncode != 0
     assert "has no state" in result.stderr
-    assert sandbox.steps == STEPS[:5]
+    assert sandbox.steps == STEPS[:6]
 
 
-@pytest.mark.parametrize("failure", ["APPLY plan", "APPLY apply", "padc-secrets", "rollout restart"])
-def test_second_run_finishes(sandbox: Sandbox, failure: str) -> None:
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"FAIL_AT": "APPLY plan"},
+        {"FAIL_AT": "APPLY apply"},
+        {"FAIL_SECOND_SECRETS": "1"},
+        {"FAIL_AT": "rollout restart"},
+    ],
+    ids=["plan", "apply", "secrets", "restart"],
+)
+def test_second_run_finishes(sandbox: Sandbox, failure: dict[str, str]) -> None:
     """After a stop before or after the apply, a second run does every step and keeps the leaked key."""
-    first = sandbox.run(FAIL_AT=failure)
+    first = sandbox.run(**failure)
     assert first.returncode != 0
     content = sandbox.saved.read_text()
     os.utime(sandbox.saved, (1766600000, 1766600000))
@@ -280,12 +312,21 @@ def test_second_run_finishes(sandbox: Sandbox, failure: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("failure", "hint"), [("APPLY plan", False), ("APPLY apply", True), ("padc-secrets", True), ("rollout", True)]
+    ("failure", "hint"),
+    [
+        ({"FAIL_AT": "APPLY plan"}, False),
+        ({"FAIL_AT": "APPLY apply"}, True),
+        ({"FAIL_SECOND_SECRETS": "1"}, True),
+        ({"FAIL_AT": "rollout"}, True),
+        ({"INTERRUPT": "1"}, True),
+        ({}, False),
+    ],
+    ids=["plan", "apply", "secrets", "restart", "ctrl-c", "success"],
 )
-def test_stop_after_apply_says_so(sandbox: Sandbox, failure: str, hint: bool) -> None:  # noqa: FBT001  # test parameter
+def test_stop_after_apply_says_so(sandbox: Sandbox, failure: dict[str, str], hint: bool) -> None:  # noqa: FBT001  # test parameter
     """From the apply on, a stop warns that the service may have no valid key and names the recipe."""
-    result = sandbox.run(FAIL_AT=failure)
-    assert result.returncode != 0
+    result = sandbox.run(**failure)
+    assert (result.returncode != 0) is bool(failure)
     assert ("run just padc-s3-key-replace stage cbs-example again" in result.stderr) is hint
 
 
@@ -294,7 +335,7 @@ def test_old_key_after_apply_is_not_written(sandbox: Sandbox) -> None:
     result = sandbox.run(APPLY_IS_NOOP="1")
     assert result.returncode != 0
     assert "still holds the saved key of cbs-example" in result.stderr
-    assert "just padc-secrets stage" not in sandbox.steps
+    assert sandbox.steps == STEPS[:12]
 
 
 @pytest.mark.parametrize("stub", ["NO_REFRESH", "FAIL_REFRESH"])
