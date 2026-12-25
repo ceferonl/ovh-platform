@@ -2191,7 +2191,8 @@ Dev raises the memory limit of Alloy to 256Mi and of Grafana to 512Mi.
 Each of the two used more than 80% of the limit of the chart.
 Dev first gave Alloy 192Mi.
 Alloy then used 147 to 183Mi for more than an hour.
-The limit of 256Mi was not measured yet.
+With 256Mi, Alloy had a median of 209Mi (82%) and a maximum of 224Mi (88%) over three hours on 2026-12-25.
+A large part of this memory comes from finished Dagster runs, as [Finished Dagster runs](#finished-dagster-runs) describes.
 
 The chart refuses `monitoring.postgresExporter.enabled` together with `zitadel-db.enabled`.
 For the bundled Postgres, set `zitadel-db.metrics.enabled` instead.
@@ -2451,14 +2452,16 @@ The table lists the panels without data.
 | `Pad D: API gateway` | The three API panels, after [#567](https://github.com/ceferonl/polder/issues/567) | Flux applies the new labels at once, but the dashboard comes from the chart. The panels show data again when the chart pin of dev has a release with the new dashboard. |
 | `Pad D: API gateway` | The three UC3 panels | While [Kafka](#kafka-on-dev) is off, there is no `uc3-camel` target. |
 
-The job `uc3-camel` was not measured with Kafka on.
+On 2026-12-25 at 21:10 UTC, Kafka on dev was on for a short time.
+The target `uc3-camel` was then up, and the queries of the three UC3 panels returned data in Prometheus.
+The panels themselves were not opened in the browser.
 
 ### Alloy after a restart
 
 Alloy keeps its read positions in an `emptyDir`.
 A new pod therefore reads the logs of all pods in `srdp` again.
 This includes finished Dagster runs.
-Kubernetes keeps their pods for 24 hours, which was about 250 pods on 2026-12-25.
+On dev, Kubernetes keeps their pods for [one hour](#finished-dagster-runs).
 
 Loki stores a repeated line once.
 Loki refuses a line that is more than about one hour older than the newest line of its stream.
@@ -2466,6 +2469,35 @@ Alloy then logs `entry too far behind`.
 You lose no logs, because Loki already has these lines.
 
 Alloy uses more memory while it reads the logs again.
+
+### Finished Dagster runs
+
+Dev removes the Job and the pod of a Dagster run one hour after the run ends.
+The value `ttlSecondsAfterFinished` in `deploy/gitops/clusters/ovhcloud/dev/apps/monitoring/srdp-values.yaml` sets this time.
+Without this value, Dagster uses 24 hours.
+On 2026-12-25, dev had 278 run pods in 24 hours, each with three containers.
+
+Alloy stops reading the logs of a finished run.
+It still keeps the pod and its three containers in memory until Kubernetes removes the pod.
+A local test ran the Alloy image of the chart against a simulated Kubernetes API with 24 running pods.
+
+| Finished pods | Memory of Alloy without the program file | Goroutines |
+|:---|:---|:---|
+| 278 | 107MiB | 1006 |
+| About 4, removed after one minute | 57MiB | 219 |
+| 278, hidden by a field selector on `status.phase` | 56MiB | 210 |
+
+A lower `GOMEMLIMIT` or `GOGC` saved less than 10MiB in the same test.
+Do not use the field selector, because it loses logs.
+With runs of three seconds, Alloy sent no logs of 7 of the 15 runs.
+With the removal after one minute, it sent the last line of all 15 runs.
+
+Read the logs of an older run in the Grafana dashboard "SRDP logs per pod".
+`kubectl logs` works only in the first hour after the run.
+
+A Job keeps the value that it had at its start.
+After the rollout of a new value, the old Jobs therefore stay for up to 24 hours.
+Measure the memory of Alloy again after that time.
 
 ## Pad C: OpenMetadata
 
