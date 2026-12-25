@@ -948,7 +948,7 @@ A change that adds no key does not stop these Kustomizations.
 Do these steps one time, before you turn on Kafka for the first time.
 
 1. Check that the leaves of dev use a published release with both charts.
-   `srdp-chart` `0.1.0-rc.7` does not have the Kafka settings of `hr`.
+   `srdp-chart` has the Kafka settings of `hr` from `0.1.0-rc.9`.
 2. Run `just padc-access dev`, which gives the accounts of dev their Kafka actions in `platform-demo`.
    This step ran on dev on 2026-12-24 (#105), so skip it there unless `lakehouse/access` changed.
 3. Run `just padc-apply dev`, which makes the role `hr_cdc`.
@@ -1442,7 +1442,7 @@ Do these steps in this order.
 9. Run `just padd-netcheck dev`.
 10. Do the steps under "To add the layer to a leaf" for the dev leaf.
     The public Traefik needs the class filter of [#297](https://github.com/ceferonl/polder/issues/297) first.
-    Chart `0.1.0-rc.7` of the dev leaf has the filter.
+    Chart `0.1.0-rc.7` and newer versions have the filter.
     The chart also points the API at the read-only Dagster webserver.
     Check that the arguments of the Deployment `srdp-traefik` contain `--providers.kubernetesingress.ingressClass=srdp-traefik`.
     Check that `DAGSTER_GRAPHQL_URL` of the Deployment `api` names `srdp-dagster-webserver-read-only`.
@@ -1763,8 +1763,7 @@ The code for monitoring on dev is ready ([#378](https://github.com/ceferonl/pold
 No cluster runs it yet.
 No leaf lists the component, and no Flux Kustomization applies the folder of `integration-dev`.
 The rollout waits for [#356](https://github.com/ceferonl/polder/issues/356) and [#105](https://github.com/ceferonl/polder/issues/105).
-Dev pins chart `0.1.0-rc.7`, which has no monitoring.
-Monitoring needs a newer release.
+Dev pins chart `0.1.0-rc.9`, which has the monitoring, and no leaf turns it on.
 Part 1 of #105 is merged, with the code of the integration layer.
 The live rollout of that layer on `integration-dev` is still open.
 Only offline tests cover this section.
@@ -2025,11 +2024,15 @@ You can run the recipe again.
 
 After three failed logins, OpenMetadata blocks the admin account for ten minutes.
 The recipe keeps trying, and the block ends by itself.
-Dev pins chart `0.1.0-rc.7`, whose image starts the sensor in the running state.
-That image ignores `OPENMETADATA_SENSOR_AUTOSTART`, so the sensor can cause this block before the setup.
+Dev pins chart `0.1.0-rc.9`, whose image reads `OPENMETADATA_SENSOR_AUTOSTART` and starts the sensor stopped.
+The image of chart `0.1.0-rc.7` ignores that setting, so its sensor can cause this block before the setup.
 
 The upgrade from chart `0.1.0-rc.5` renames the code location and therefore the sensor.
 Run `just padc-openmetadata-setup dev` again after that upgrade.
+
+The upgrade from chart `0.1.0-rc.7` to `0.1.0-rc.9` renames the sensor to `openmetadata_sensor`.
+Before that upgrade, start with [Upgrade to the new Dagster names](#upgrade-to-the-new-dagster-names).
+The new sensor starts stopped, so run `just padc-openmetadata-setup dev` again after the upgrade.
 
 ### Log in
 
