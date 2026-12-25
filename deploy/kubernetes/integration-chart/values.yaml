@@ -41,7 +41,7 @@ camelSoap:
   resources:
     requests:
       cpu: 50m
-      memory: 192Mi
+      memory: 256Mi
     limits:
       cpu: "1"
       memory: 512Mi
