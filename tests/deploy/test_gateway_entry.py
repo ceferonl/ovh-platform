@@ -1,0 +1,144 @@
+"""Check the public entry of the gateway and the portal of dev: the edge proxy and the public URLs."""
+
+import yaml
+from tests.deploy.test_chart import find
+from tests.deploy.test_gitops import built_documents, ovhcloud
+
+
+def edge_values() -> dict:
+    """Return the values of the HelmRelease gateway-edge of integration-dev."""
+    docs = built_documents(ovhcloud("integration-dev/apps"))
+    return find(docs, "HelmRelease", "gateway-edge")["spec"]["values"]
+
+
+def edge_config() -> dict:
+    """Return the dynamic configuration of the edge, with d.test as the domain."""
+    content = edge_values()["providers"]["file"]["content"]
+    return yaml.safe_load(content.replace('{{ env "SRDP_DOMAIN" }}', "d.test"))
+
+
+def test_edge_routes() -> None:
+    """The edge knows the gateway, the portal and /portal/ only, and refuses the management paths."""
+    http = edge_config()["http"]
+    assert {name: r["rule"] for name, r in http["routers"].items()} == {
+        "gateway": "Host(`gateway.d.test`)",
+        "portal-api": "Host(`portal.d.test`) && PathPrefix(`/portal/`)",
+        "portal": "Host(`portal.d.test`) && !PathPrefix(`/portal`) && !PathPrefix(`/management`) && !PathPrefix(`/_node`)",
+    }
+    urls = {name: s["loadBalancer"]["servers"][0]["url"] for name, s in http["services"].items()}
+    assert urls == {
+        "gateway": "http://gravitee-apim-gateway.integration.svc:82",
+        "portal-api": "http://gravitee-apim-api.integration.svc:83",
+        "portal": "http://gravitee-apim-portal.integration.svc:8003",
+    }
+
+
+def test_edge_strips_credentials() -> None:
+    """No login header reaches the portal, and no cookie reaches the gateway."""
+    http = edge_config()["http"]
+    headers = {n: m["headers"]["customRequestHeaders"] for n, m in http["middlewares"].items()}
+    assert headers == {"no-cookie": {"Cookie": ""}, "anonymous": {"Authorization": "", "Cookie": ""}}
+    assert {n: r["middlewares"] for n, r in http["routers"].items()} == {
+        "gateway": ["no-cookie"],
+        "portal-api": ["anonymous"],
+        "portal": ["anonymous"],
+    }
+
+
+def test_edge_requires_client_cert() -> None:
+    """The default TLS options accept only a client certificate of the own CA."""
+    tls = edge_config()["tls"]
+    assert tls["options"]["default"] == {
+        "minVersion": "VersionTLS13",
+        "clientAuth": {"clientAuthType": "RequireAndVerifyClientCert", "caFiles": ["/etc/edge-tls/ca.crt"]},
+    }
+    assert tls["stores"]["default"]["defaultCertificate"] == {
+        "certFile": "/etc/edge-tls/tls.crt",
+        "keyFile": "/etc/edge-tls/tls.key",
+    }
+
+
+def test_edge_runs_on_every_node() -> None:
+    """A DaemonSet serves the fixed NodePort on each node and keeps the client address."""
+    values = edge_values()
+    assert values["deployment"]["kind"] == "DaemonSet"
+    assert values["service"] == {"type": "NodePort", "spec": {"externalTrafficPolicy": "Local"}}
+    assert values["ports"]["websecure"]["nodePort"] == 30445
+    assert values["ports"]["web"]["expose"]["default"] is False
+
+
+def test_edge_has_no_cluster_access() -> None:
+    """The edge reads no Kubernetes objects and has no dashboard."""
+    values = edge_values()
+    assert values["rbac"]["enabled"] is False
+    assert {p: values["providers"][p]["enabled"] for p in ("kubernetesCRD", "kubernetesIngress", "file")} == {
+        "kubernetesCRD": False,
+        "kubernetesIngress": False,
+        "file": True,
+    }
+    assert values["api"]["dashboard"] is False
+
+
+def test_edge_network_policies() -> None:
+    """Only the data range enters on 8443, and only the three Gravitee pods are reachable."""
+    policies = {
+        d["metadata"]["name"]: d["spec"]
+        for d in built_documents(ovhcloud("integration-dev/network"))
+        if d["kind"] == "NetworkPolicy" and d["metadata"]["namespace"] == "gateway-edge"
+    }
+    assert set(policies) == {"default-deny-egress", "allow-dns", "allow-gravitee", "allow-data-cluster"}
+    entry = policies["allow-data-cluster"]
+    assert (entry["podSelector"], entry["policyTypes"]) == ({}, ["Ingress"])
+    assert entry["ingress"] == [
+        {
+            "from": [{"ipBlock": {"cidr": "${DATA_SUBNET_CIDR}", "except": ["${INTEGRATION_SUBNET_CIDR}"]}}],
+            "ports": [{"protocol": "TCP", "port": 8443}],
+        }
+    ]
+    reached = {
+        (rule["to"][0]["podSelector"]["matchLabels"]["app.kubernetes.io/component"], rule["ports"][0]["port"])
+        for rule in policies["allow-gravitee"]["egress"]
+    }
+    assert reached == {("gateway", 8082), ("api", 8083), ("portal", 8080)}
+
+
+def test_gravitee_shows_public_urls() -> None:
+    """Every URL that the chart fills with apim.example.com points at the portal host of dev."""
+    release = find(built_documents(ovhcloud("integration-dev/apps")), "HelmRelease", "gravitee")
+    values, portal = release["spec"]["values"], "https://portal.dev.hhs.demo-platform.eu"
+    assert values["installation"]["api"]["url"] == portal
+    assert values["installation"]["standalone"]["portal"]["urls"] == [{"envId": "DEFAULT", "url": portal}]
+    assert values["api"]["portalURL"] == portal
+    assert values["portal"]["baseURL"] == f"{portal}/portal"
+    assert values["ui"]["ingress"]["hosts"] == ["portal.dev.hhs.demo-platform.eu"]
+    patches = [p for r in release["spec"]["postRenderers"] for p in r["kustomize"].get("patches", [])]
+    (patch,) = [p for p in patches if p["target"] == {"kind": "Deployment", "name": "gravitee-apim-portal"}]
+    env = yaml.safe_load(patch["patch"])["spec"]["template"]["spec"]["containers"][0]
+    assert env["env"] == [{"name": "PORTAL_API_URL", "value": f"{portal}/portal/"}]
+
+
+def test_edge_routes_on_websecure_only() -> None:
+    """No router answers on the plain HTTP entry point, which asks for no client certificate."""
+    routers = edge_config()["http"]["routers"]
+    assert {name: r["entryPoints"] for name, r in routers.items()} == {name: ["websecure"] for name in routers}
+
+
+def test_edge_mounts_certificate_and_domain() -> None:
+    """The pods get the certificate Secret as files and the domain of dev."""
+    values = edge_values()
+    assert values["volumes"] == [{"name": "gateway-edge-tls", "mountPath": "/etc/edge-tls", "type": "secret"}]
+    assert values["env"] == [{"name": "SRDP_DOMAIN", "value": "dev.hhs.demo-platform.eu"}]
+
+
+def test_edge_secret() -> None:
+    """The Secret gateway-edge-tls is a TLS Secret with the server side of the certificates from OKMS."""
+    docs = built_documents(ovhcloud("integration-dev/apps"))
+    secret = find(docs, "ExternalSecret", "gateway-edge-tls")
+    assert secret["metadata"]["namespace"] == "gateway-edge"
+    assert secret["spec"]["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": "ovh-secret-manager"}
+    assert secret["spec"]["target"] == {"name": "gateway-edge-tls", "template": {"type": "kubernetes.io/tls"}}
+    assert {i["secretKey"]: (i["remoteRef"]["key"], i["remoteRef"]["property"]) for i in secret["spec"]["data"]} == {
+        "tls.crt": ("integration/gateway-edge", "server-crt"),
+        "tls.key": ("integration/gateway-edge", "server-key"),
+        "ca.crt": ("integration/gateway-edge", "ca-crt"),
+    }

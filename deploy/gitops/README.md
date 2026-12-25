@@ -102,13 +102,23 @@ The leaf folder `clusters/ovhcloud/integration-dev/apps` has these files.
 
 | File | Content |
 |:---|:---|
-| `kustomization.yaml` | The reference to `integration/base`, the ExternalSecrets and the patch |
+| `kustomization.yaml` | The references to `integration/base` and `integration/gateway-edge`, the ExternalSecrets and the patches |
 | `integration-values.yaml` | The patch with the chart version, the domain, the URLs of Gravitee and the parts that only dev runs |
 | `externalsecret-db.yaml` | `integration-db` with the Postgres address, its CA and the passwords of the database roles |
 | `externalsecret-kafka.yaml` | `kafka-cdc-connect`, `kafka-uc3`, `kafka-camel-soap` and `kafka-verify`, each with a client certificate |
 | `externalsecret-gravitee.yaml` | `integration-gravitee` with the admin password, the JWT secret, the node password and the encryption secret for API properties |
 | `externalsecret-uc3.yaml` | `integration-uc3` with the Zitadel client and the SFTP keys of UC3 |
 | `externalsecret-soap.yaml` | `integration-soap` with the keystores of the SOAP integration and their passwords |
+| `externalsecret-gateway-edge.yaml` | `gateway-edge-tls` with the server certificate of the edge proxy and the CA of its callers |
+| `gateway-edge-values.yaml` | The patch with the domain of dev for the edge proxy |
+| `gravitee-public-urls.yaml` | The patch with the public addresses of dev for Gravitee |
+
+### The edge proxy
+
+`integration/gateway-edge` installs a small Traefik in the namespace `gateway-edge`.
+It listens on NodePort 30445 of each node and accepts only a client certificate of its own CA.
+It routes to the gateway, the portal and the path `/portal/`, and reads these routes from a file.
+Only the leaf `integration-dev` uses it.
 
 ### Kafka is off by default
 

@@ -764,6 +764,9 @@ EXPECTED_INTEGRATION_POLICIES = {
     "integration-stage": BASE_POLICIES,
     "integration-prod": BASE_POLICIES,
 }
+# Only dev has the edge proxy of the public gateway (#444).
+EDGE_NAMESPACES = {"integration-dev": {"gateway-edge"}}
+EDGE_POLICIES = {"default-deny-egress", "allow-dns", "allow-gravitee", "allow-data-cluster"}
 
 
 def built_documents(path: Path) -> list[dict]:
@@ -789,7 +792,7 @@ def test_every_namespace_denies_egress(leaf: str) -> None:
     """Each Namespace except flux-system and external-secrets has default-deny-egress."""
     docs = built_documents(ovhcloud(leaf))
     namespaces = {d["metadata"]["name"] for d in docs if d["kind"] == "Namespace"} - UNGUARDED
-    assert namespaces == {"integration", "srdp"}
+    assert namespaces == {"integration", "srdp"} | EDGE_NAMESPACES.get(leaf, set())
     denied = {
         p["metadata"]["namespace"]
         for p in docs
@@ -808,12 +811,12 @@ def test_allow_policies_per_namespace(leaf: str) -> None:
     policies = egress_policies(leaf)
     names = {
         ns: {p["metadata"]["name"] for p in policies if p["metadata"]["namespace"] == ns}
-        for ns in ("integration", "srdp")
+        for ns in {p["metadata"]["namespace"] for p in policies}
     }
     assert names == {
         "integration": EXPECTED_INTEGRATION_POLICIES[leaf],
         "srdp": {"default-deny-egress", "allow-dns"},
-    }
+    } | dict.fromkeys(EDGE_NAMESPACES.get(leaf, set()), EDGE_POLICIES)
     public = next(p for p in policies if p["metadata"]["name"] == "allow-public")
     ports = [port for rule in public["spec"]["egress"] for port in rule["ports"]]
     assert ports == [{"protocol": "TCP", "port": 443}, {"protocol": "TCP", "port": 22}]
@@ -1153,7 +1156,9 @@ def test_gravitee_runs_the_compose_version() -> None:
     assert chart["sourceRef"] == {"kind": "HelmRepository", "name": "graviteeio"}
     assert integration_object("HelmRepository", "graviteeio")["spec"]["url"] == "https://helm.gravitee.io"
     images = {
-        f"{i['name']}:{i['newTag']}@{i['digest']}" for r in spec["postRenderers"] for i in r["kustomize"]["images"]
+        f"{i['name']}:{i['newTag']}@{i['digest']}"
+        for r in spec["postRenderers"]
+        for i in r["kustomize"].get("images", [])
     }
     assert images == {compose_service(name)["image"] for name in GRAVITEE_SERVICES.values()}
     assert {part: spec["values"][part]["enabled"] for part in ("api", "gateway", "portal", "ui")} == {
@@ -1255,6 +1260,8 @@ def test_gravitee_pods_are_restricted() -> None:
 def test_integration_secrets_map_okms_fields() -> None:
     """Each ExternalSecret of the dev leaf reads exactly its OKMS properties into its own Secret."""
     docs = {d["metadata"]["name"]: d for d in integration_docs() if d["kind"] == "ExternalSecret"}
+    # The Secret of the edge has another namespace and type. test_gateway_entry checks it.
+    del docs["gateway-edge-tls"]
     assert {name: remote_pairs(doc) for name, doc in docs.items()} == INTEGRATION_SECRETS
     for name, doc in docs.items():
         assert doc["metadata"]["namespace"] == INTEGRATION_NAMESPACE
@@ -1317,7 +1324,8 @@ def test_secret_keys_match_the_charts(tmp_path: Path) -> None:
     made = {
         (d["spec"]["target"]["name"], i["secretKey"])
         for d in integration_docs()
-        if d["kind"] == "ExternalSecret"
+        # The edge is no workload of these charts. test_gateway_entry checks its keys.
+        if d["kind"] == "ExternalSecret" and d["metadata"]["name"] != "gateway-edge-tls"
         for i in d["spec"]["data"]
     }
     assert made - NETCHECK_KEYS == read
