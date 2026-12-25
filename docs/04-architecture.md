@@ -347,6 +347,8 @@ Shared across all services. The `srdp-setup` service (`src/srdp/setup/`) creates
 Project and app code reaches the lake through the `LakeCatalog` base class in `src/srdp/io/lake.py`.
 It attaches the catalog to a DuckDB connection under the alias `ducklake`, creates, replaces and drops schemas and tables, lists the versions of a table, hands dlt what it needs to write, and prepares the catalog during setup.
 It also does the maintenance of the lake, which merges small files, expires snapshots and deletes files.
+Only DuckLake has this maintenance.
+On Iceberg the methods raise `NotImplementedError` and the daily schedule skips, see [Limits of Iceberg](#limits-of-iceberg).
 The deletion of scheduled files and the deletion of orphaned files hold a file lock, a PostgreSQL advisory lock that a backup can take too.
 `get_lake_catalog(LakeSettings())` in the same module builds the variant of the deploy.
 
@@ -358,7 +360,7 @@ The deletion of scheduled files and the deletion of orphaned files hold a file l
 | `srdp.io.io_manager` | `LakeIOManager`, registered as `lake_io_manager`, the Dagster IO manager on any `LakeCatalog` |
 | `srdp.io.lake_dlt` | `dlt_destination`, which builds the dlt destination from a `LakeCatalog` |
 | `srdp.io.storage` | `StorageBackend` with its local and S3 variants, which decide where the data files live |
-| `srdp.maintenance` | `make_lake_maintenance_job` and its daily schedule, which run the maintenance on any `LakeCatalog`, see [DuckLake maintenance](06-deployment.md#ducklake-maintenance) |
+| `srdp.maintenance` | `make_lake_maintenance_job` and its daily schedule, which run the maintenance on a `LakeCatalog` with `has_maintenance`, see [DuckLake maintenance](06-deployment.md#ducklake-maintenance) |
 
 The table format and the storage backend are separate choices.
 `LAKE_FORMAT` selects the table format, with the values `ducklake` and `iceberg`.
@@ -492,6 +494,7 @@ Drop the table to continue, which also ends its history.
   Without that key, Lakekeeper cannot read the S3 key that it stored.
 - kind does not support Iceberg, because `curl` in the wait containers sends names on `.localhost` to loopback.
 - The templates for Iceberg in the chart are tested as renders, and they never ran in a cluster.
+  The Compose stack did run on Iceberg, as [the live run](reference/iceberg-probe.md#live-op-de-beelink) of 25 December 2026 shows.
 
 #### dlt and dbt on Iceberg
 

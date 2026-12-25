@@ -670,6 +670,7 @@ Zet OpenMetadata uit in deze volgorde.
 
 De stack draait standaard op DuckLake.
 `docs/04-architecture.md` beschrijft de opzet met Lakekeeper en OpenFGA.
+`docs/reference/iceberg-probe.md` toont de uitkomsten van de live run van 25 december 2026.
 Beide formaten bewaren hun eigen data.
 Doe deze stappen in een eigen worktree, in deze volgorde.
 Geeft een stap exitcode 75, rond dan eerst ander werk af en probeer de stap opnieuw.

@@ -7,6 +7,7 @@ Twee volledige runs van `just iceberg-probe-run` gaven elk 111 regels met dezelf
 De eerste run volgde op een verse installatie van de probe-stack, en de tweede op een tweede `just iceberg-probe-up`.
 Een deel van de uitkomsten komt uit een losse controle buiten het script, en [Losse controles](#losse-controles) noemt die.
 De tabellen bevatten alleen synthetische rijen.
+De run op de volledige stack staat in [Live op de Beelink](#live-op-de-beelink).
 
 [Spike #389](../research/2026-12-24-lakekeeper-oidc-rechten.md) beantwoordde de vragen over rechten per tabel, rollen en herstart al.
 Deze probe herhaalt daarvan alleen wat door Garage, HTTPS of een recht op het warehouse kan verschillen.
@@ -408,6 +409,46 @@ Deze uitkomsten zijn één keer gemeten, buiten `iceberg_lakekeeper.py`.
 - Het secret in `trace.pickle` van dlt, gemeten bij de bouw van `dlt_destination`.
 - DuckDB 2.0.1.
 - De laatste kolom verwijderen, `ADD COLUMN` met een genest type, en `CREATE TABLE ... AS` zonder rijen.
+
+## Live op de Beelink
+
+Op 25 december 2026 draaide de gedeelde Compose-stack op de Beelink op Iceberg, met rootless Podman.
+De code stond op commit `fc47d18d`.
+De controle zonder rechtencontrole liep op commit `6900f2a6`, die alleen `authorization = false` zet.
+Beide commits zijn van vóór de merge met het dagelijkse onderhoud van DuckLake (#450).
+De versies waren Lakekeeper v0.15.3, OpenFGA v1.14.0, Garage v2.4.1 en DuckDB 2.0.0.
+Het warehouse, de bucket en de database van Lakekeeper waren nieuw, op een stack die al bestond.
+
+| Stap | Uitkomst |
+|---|---|
+| `srdp-lakekeeper-init` | Maakte het warehouse en eindigde met `Warehouse 'lake' is ready.` |
+| `uc3-chain` | `SUCCESS` in 1 min 14 s, met de start van het recept erbij |
+| `check-lake-access refused`, met rechtencontrole | Exitcode 0 |
+| `check-lake-access allowed`, met `authorization = false` en `allowall` | Exitcode 0 |
+| `hr-seed cdc-reset` en een tweede keten | In elke tabel evenveel rijen als na de eerste keten |
+| De kolomquery van de OpenMetadata-setup | 308 kolommen, en geen kolom van het type `UNKNOWN` |
+| Terug naar DuckLake met `beelink-up` zonder opties | Geen container van Lakekeeper, OpenFGA of Garage meer |
+
+De keten vulde alle lagen van brons tot en met platinum.
+
+| Tabel | Rijen |
+|---|---|
+| `gold.hr_contract` | 12012 |
+| `gold.hr_employee` | 11228 |
+| `gold.hr_organisation` | 1176 |
+| `platinum.fte_per_ou` | 21 |
+
+De lezer mocht in beide controles `SELECT` doen, en de S3-sleutel weigerde in beide de `INSERT`.
+Met rechtencontrole weigerde Lakekeeper `CREATE TABLE`, `CREATE SCHEMA` en `DROP TABLE`.
+Zonder rechtencontrole waren die drie toegestaan.
+
+Na de tweede keten had elke tabel met rijen twee versies.
+Een tabel die nooit rijen had, heeft op Iceberg nul versies en op DuckLake één.
+
+Na de terugkeer naar DuckLake slaagden `hr-seed reset`, `hr-seed init` en een nieuwe keten.
+
+De server van OpenMetadata draaide niet, dus `check-openmetadata` is niet gedraaid.
+De chart in een cluster, de overlay voor productie, OVHcloud en een upgrade van een bestaande installatie op Iceberg zijn niet getest.
 
 ## Niet gemeten
 
