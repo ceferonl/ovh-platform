@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 # One bucket with an owner user, and one S3 user per service that may only touch its own layers.
+# The key of the owner goes to no service. Only just recipes of the operator read it.
 resource "random_id" "suffix" {
   byte_length = 4
 }
