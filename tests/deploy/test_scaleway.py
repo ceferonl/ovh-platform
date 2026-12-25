@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tomllib
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 import yaml
@@ -429,6 +430,7 @@ def down_sandbox(tmp_path: Path, api_count: int, *, ipify: bool = True, api_code
     env = scaleway_sandbox(tmp_path)
     write_stub(tmp_path / "git", "echo testbranch")
     write_stub(tmp_path / "kubectl", "exit 1")
+    write_stub(tmp_path / "helm", "exit 0")
     write_stub(tmp_path / "tofu", f'echo "$(basename "$PWD") $*" >> "{tmp_path}/tofu.log"; exit 1')
     write_stub(
         tmp_path / "curl",
@@ -461,8 +463,23 @@ REQUEST_TIMEOUT = "--request-timeout=30s"
 ZONAL_QUERIES = 5
 
 
-def down_with_cluster(tmp_path: Path) -> list[str]:
-    """Run scaleway-down with a state that holds the cluster, and return the tofu and kubectl calls in order."""
+class DownRun(NamedTuple):
+    """The result, the environment and the call log of a scaleway-down run."""
+
+    result: subprocess.CompletedProcess[str]
+    env: dict[str, str]
+    log: Path
+
+    def calls(self) -> list[str]:
+        """Return the tofu and kubectl calls in order."""
+        return self.log.read_text().splitlines()
+
+
+def run_down_with_cluster(tmp_path: Path, kubectl_cases: str = "") -> DownRun:
+    """Run scaleway-down with a state that holds the cluster.
+
+    kubectl_cases holds extra case branches of the kubectl stub.
+    """
     env = down_sandbox(tmp_path, 0)
     (tmp_path / "deploy" / "opentofu" / "scaleway" / "bootstrap").mkdir(parents=True)
     (tmp_path / ".config" / "platform" / "scaleway-bootstrap.tfstate").write_text("synthetic state")
@@ -479,11 +496,19 @@ esac""",
     write_stub(
         tmp_path / "kubectl",
         f"""echo "kubectl $*" >> "{log}"
-case " $* " in *" get pod "*) echo pod/synthetic;; esac""",
+case " $* " in
+{kubectl_cases}
+  *" get pod "*) echo pod/synthetic;;
+esac""",
     )
-    result = run_recipe(tmp_path, "scaleway-down", env)
-    assert result.returncode == 0, result.stderr
-    return log.read_text().splitlines()
+    return DownRun(run_recipe(tmp_path, "scaleway-down", env), env, log)
+
+
+def down_with_cluster(tmp_path: Path) -> list[str]:
+    """Run scaleway-down with a state that holds the cluster, and return the tofu and kubectl calls in order."""
+    run = run_down_with_cluster(tmp_path)
+    assert run.result.returncode == 0, run.result.stderr
+    return run.calls()
 
 
 def first_index(calls: list[str], part: str) -> int:
@@ -502,10 +527,52 @@ def test_down_updates_acl_before_kubectl(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
 def test_down_kubectl_has_request_timeout(tmp_path: Path) -> None:
-    """Each kubectl call of scaleway-down stops after 30 s per request."""
-    kubectl_calls = [call for call in down_with_cluster(tmp_path) if call.startswith("kubectl ")]
-    assert kubectl_calls
-    assert all(REQUEST_TIMEOUT in call.split() for call in kubectl_calls), kubectl_calls
+    """Each own kubectl call of scaleway-down stops after 30 s per request."""
+    crds = """  *" get crd "*) for type in kafkas.kafka.strimzi.io kafkatopics.kafka.strimzi.io; do
+    echo "customresourcedefinition.apiextensions.k8s.io/$type"; done;;"""
+    run = run_down_with_cluster(tmp_path, crds)
+    assert run.result.returncode == 0, run.result.stderr
+    calls = run.calls()
+    # The shared recipe has its own limits, so take its calls out of the run.
+    run.log.write_text("")
+    kubeconfig = str(tmp_path / ".config" / "platform" / "kubeconfig-scaleway.yaml")
+    Path(kubeconfig).write_text("synthetic kubeconfig")
+    alone = run_recipe(tmp_path, "_cluster-integration-down", run.env, kubeconfig)
+    assert alone.returncode == 0, alone.stderr
+    shared = run.calls()
+    start = calls.index(shared[0])
+    assert calls[start : start + len(shared)] == shared
+    own = [call for call in calls[:start] + calls[start + len(shared) :] if call.startswith("kubectl ")]
+    assert own
+    assert all(REQUEST_TIMEOUT in call.split() for call in own), own
+    deletes = [call for call in shared if " delete " in call]
+    assert deletes
+    assert all("--timeout=" in call for call in deletes), deletes
+
+
+@pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
+def test_down_removes_integration_first(tmp_path: Path) -> None:
+    """The integration layer goes after the suspend of Flux and before SRDP and the destroy."""
+    calls = down_with_cluster(tmp_path)
+    steps = [
+        "patch kustomization.kustomize.toolkit.fluxcd.io apps",
+        "delete namespace integration",
+        "delete namespace kafka-profile",
+        "delete service srdp-traefik",
+        STACK_DESTROY,
+    ]
+    indexes = [first_index(calls, step) for step in steps]
+    assert indexes == sorted(indexes)
+
+
+@pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
+def test_down_survives_failed_cleanup(tmp_path: Path) -> None:
+    """A failed cleanup prints a warning, and the destroy and the leftover count still decide."""
+    run = run_down_with_cluster(tmp_path, '  *" get crd "*) exit 1;;')
+    assert run.result.returncode == 0, run.result.stderr
+    assert "integration layer cleanup incomplete" in run.result.stderr
+    assert STACK_DESTROY in run.calls()
+    assert "k8s clusters: 0" in run.result.stdout
 
 
 @pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")

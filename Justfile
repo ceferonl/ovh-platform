@@ -5253,7 +5253,7 @@ scaleway-testset profile="lakehouse":
 	domain="$(cd "$stack" && tofu output -json domain | jq -er .)" || { echo "no domain in the state, run 'just scaleway-up' first" >&2; exit 1; }
 	{{_self_just}} _cluster-testset "$kubeconfig_file" "$domain" "$profile" "$accounts"
 
-# Scaleway testrun (#349): remove SRDP from the cluster, destroy the stack and the bootstrap, then count what is left in the Project. Exits 1 on a leftover or a failed destroy.
+# Scaleway testrun (#349): remove the integration layer and SRDP from the cluster, destroy the stack and the bootstrap, then count what is left in the Project. Exits 1 on a leftover or a failed destroy.
 scaleway-down:
 	#!/usr/bin/env bash
 	{{_scaleway_prelude}}
@@ -5304,6 +5304,8 @@ scaleway-down:
 		# --request-timeout ends each API request after 30 s, so an unreachable API cannot block the recipe.
 		# Flux must not bring back what the next steps delete.
 		kubectl -n flux-system patch kustomization.kustomize.toolkit.fluxcd.io apps --type merge -p '{"spec":{"suspend":true}}' --request-timeout=30s || warn "suspend of Kustomization apps failed"
+		# Without a look at the marker: it is on one machine only, and the state is not. The leftover check finds what stays.
+		{{_self_just}} _cluster-integration-down "$kubeconfig_file" || warn "integration layer cleanup incomplete"
 		# The cloud controller deletes the load balancer while the cluster still runs.
 		kubectl -n srdp delete service srdp-traefik --ignore-not-found --timeout=300s --request-timeout=30s || warn "delete of Service srdp-traefik failed"
 		# helm-controller uninstalls the release when its HelmRelease goes.
@@ -5325,6 +5327,7 @@ scaleway-down:
 	if [ "$stack_ready" = yes ]; then
 		if (cd "$stack" && tofu destroy -input=false -auto-approve); then
 			stack_gone=yes
+			rm -f "$integration_marker"
 		else
 			echo "error: tofu destroy of the stack failed, so the bootstrap stays; run just scaleway-down again" >&2
 			status=1

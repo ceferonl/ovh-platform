@@ -315,3 +315,12 @@ def test_scaleway_testset_refuses_a_profile(sandbox: Sandbox) -> None:
     assert result.returncode == 2
     assert "unknown profile 'pad-a', use lakehouse or integratie" in result.stderr
     assert sandbox.calls() == []
+
+
+@pytest.mark.parametrize(("env", "kept"), [({}, False), ({"STUB_TOFU_FAILS": "scaleway destroy"}, True)])
+def test_down_clears_the_marker(sandbox: Sandbox, env: dict[str, str], *, kept: bool) -> None:
+    """The marker goes after a destroy of the stack, and stays after a failed one."""
+    sandbox.marker.touch()
+    sandbox.run("scaleway-down", **env)
+    assert first_index(sandbox.calls(), "scaleway destroy ") >= 0
+    assert sandbox.marker.exists() is kept
