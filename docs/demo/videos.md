@@ -166,6 +166,10 @@ Controleer dat met `docker ps -a --filter name=srdp-uc3-replay`.
 |---|---|---|---|---|
 | Beelink, Compose | `94465538` | 2026-12-25 | 172,3 s | `video-1-hr-keten.webm` en `.srt` |
 
+Ondertitel 17 is na de opname gecorrigeerd in het `.srt`-bestand en in `ondertitels.md`.
+De eerste tekst noemde een onjuiste duur voor de vijf pogingen.
+De beelden zijn ongewijzigd.
+
 ![Begin, midden en einde van video 1](images/video-1.jpg)
 
 ## Video 2: het platform bij OVHcloud gebruiken
