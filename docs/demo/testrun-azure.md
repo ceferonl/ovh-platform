@@ -29,6 +29,8 @@ Zorg dat deze programma's op de machine staan.
 Het profiel `integratie` vraagt in `azure_platform_version` een release met #516.
 De toegangscontrole van Kafka draait met het image van `hr` uit die release.
 De huidige waarde `0.1.0-rc.9` heeft de controle met mTLS nog niet.
+Met `0.1.0-rc.9` wordt de testset rood bij `test_kafka_access_rules` en stopt ze daar.
+De controles daarna draaien dan niet, en het SOAP-bericht gaat niet uit.
 
 ### Instellingen
 
@@ -95,7 +97,8 @@ De login met Entra staat in [Inloggen via Entra ID aanzetten](../research/2026-1
 
 ## Integratielaag toevoegen
 
-De integratielaag vraagt platformversie `0.1.0-rc.9`.
+De integratielaag vraagt platformversie `0.1.0-rc.9` of nieuwer.
+Het testprofiel `integratie` vraagt een [release met #516](#platformversie-voor-het-profiel-integratie).
 Is de omgeving gebouwd met platformversie `0.1.0-rc.7`, draai dan eerst `just azure-up` opnieuw.
 In `0.1.0-rc.7` ontbreken de images van de integratielaag en het seed-commando `cdc-publication`.
 

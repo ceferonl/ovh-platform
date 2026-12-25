@@ -96,7 +96,7 @@ Het profiel op target `kubernetes` is alleen offline getest, en de live run staa
 |---|---|---|---|
 | CDC tot gold | `test_step_6_cdc`, `test_cdc_chain_present` | `just testset <domein> integratie` | ja |
 | ODS | `test_ods_matches_gold` | `just testset <domein> integratie` | ja |
-| Kafka-toegang | `test_kafka_access_rules`, gelijk aan `just check-kafka-access` | `just testset <domein> integratie` | ja |
+| Kafka-toegang | `test_kafka_access_rules`, gelijk aan `just check-kafka-access` | `just testset <domein> integratie` | Ja, op Azure. |
 | UC3 door Camel | `test_uc3_delivery_lineage` | `just testset <domein> integratie` | ja |
 | SOAP | geen pytest-test | `just soap-send valid` met Compose, `just azure-testset integratie` op Azure | Ja, via het recept van de omgeving. Dat start een Job met de soap-stub en controleert of er een nieuw bericht op `srdp.hr.contract.changed` staat. |
 | Gateway | `test_gateway_serves_oeapi_v2` | `just testset <domein> integratie` | ja |
@@ -114,7 +114,8 @@ De Job verdwijnt na afloop.
 Het recept `azure-integration-up` maakt het Secret `kafka-subscriber` in de namespace van de release.
 De Job gebruikt het image van `hr`, dus dat image moet uit een release met #516 komen.
 `azure_platform_version` staat nu op `0.1.0-rc.9`, en die release heeft de controle met mTLS nog niet.
-De controle in de Job is alleen offline en tegen een lokale broker getest, en de live run staat in #523.
+De controlemodule is tegen een lokale broker gedraaid.
+De Job is alleen offline getest, en de live run staat in #523.
 
 Het profiel `integratie` op target `kubernetes` heeft het Secret `kafka-subscriber` nodig.
 OVHcloud heeft dat Secret niet, dus daar faalt deze controle en stopt de testset.
@@ -150,10 +151,8 @@ Noem in de pull request van de run de bestandsnaam en de duur van de video, de d
 
 ## Een rode controle zonder uitvoer
 
-Een rode `test_lineage_in_marquez`, `test_kafka_access_rules` of `test_uc3_delivery_lineage` toont geen uitvoer van de controle.
+Met Compose toont een rode `test_lineage_in_marquez`, `test_kafka_access_rules` of `test_uc3_delivery_lineage` geen uitvoer van de controle.
 Draai dan het recept van die controle om de oorzaak te zien.
-Op target `kubernetes` toont `test_kafka_access_rules` wel het log van de Job.
-Stopt de Job op haar tijdslimiet van 180 seconden, dan toont de test alleen de reden.
 
 ```bash
 just beelink-run check-lineage
@@ -163,6 +162,11 @@ just beelink-run check-uc3
 
 Op een andere Compose-host draai je hetzelfde recept zonder `beelink-run`.
 Deze recepten werken alleen met Compose.
+
+Op target `kubernetes` toont `test_kafka_access_rules` wel het log van de Job.
+Stopt de Job op haar tijdslimiet van 180 seconden, dan toont de test alleen de reden.
+De pod is dan weg.
+Draai in dat geval `kubectl get events --namespace <namespace>` met de namespace van de release.
 
 ## Wat de set wist
 

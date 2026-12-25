@@ -232,10 +232,11 @@ def check_foreign_certificate_is_denied(settings: GoldEventSettings) -> str | No
         return "the foreign certificate was accepted"
     admin.poll(0)
     codes = [error.code() for error in errors]
-    if any(NO_CERTIFICATE_ALERT in error.str() for error in errors):
-        return f"the client did not send the certificate; error codes seen: {codes}"
     texts = [error.str() for error in errors]
-    if not any(alert in text.lower() for text in texts for alert in CERT_REFUSED_ALERTS):
+    lowered = [text.lower() for text in texts]
+    if any(NO_CERTIFICATE_ALERT in text for text in lowered):
+        return f"the client did not send the certificate; error codes seen: {codes}"
+    if not any(alert in text for text in lowered for alert in CERT_REFUSED_ALERTS):
         return f"the broker did not refuse the certificate; error codes seen: {codes}; texts: {texts}"
     return _verdict(codes, CERT_DENIED, "no TLS failure")
 

@@ -39,6 +39,8 @@ from srdp.events import access_check
 from srdp.events.access_check import check_subscriber_cannot_publish, forged_client_certificate
 from srdp.events.model import TOPIC, GoldEventSettings, kafka_client_config
 
+pytestmark = pytest.mark.xdist_group("kafka-broker")
+
 ROOT = Path(__file__).parents[2]
 COMPOSE_FILE = ROOT / "deploy/docker/docker-compose.integration.yml"
 USERS_FILE = ROOT / "deploy/kubernetes/kafka-profile/base/users.yaml"

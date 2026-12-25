@@ -277,9 +277,10 @@ def test_certificate_alerts_are_a_denial(tmp_path, monkeypatch, alert):
     assert check_foreign_certificate_is_denied(ssl_settings(tmp_path)) is None
 
 
-def test_missing_certificate_is_no_denial(tmp_path, monkeypatch):
-    """A broker that got no client certificate does not count as a refusal."""
-    fake_admin(monkeypatch, forged="SSL handshake failed: tlsv13 alert certificate required")
+@pytest.mark.parametrize("alert", ["certificate required", "Certificate Required"])
+def test_missing_certificate_is_no_denial(tmp_path, monkeypatch, alert):
+    """A broker that got no client certificate does not count as a refusal, in any letter case."""
+    fake_admin(monkeypatch, forged=f"SSL handshake failed: tlsv13 alert {alert}")
     line = check_foreign_certificate_is_denied(ssl_settings(tmp_path))
     assert line is not None
     assert "did not send the certificate" in line
