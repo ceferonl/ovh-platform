@@ -2078,7 +2078,9 @@ padd-down env:
 			[ "$tries" -lt "$api_tries" ] || { echo "the API of the integration cluster does not answer, destroy not started" >&2; exit 1; }
 			sleep "$lb_interval"
 		done
-		flux --kubeconfig "$padd" suspend kustomization infra config network apps -n flux-system
+		# Capture first: a failing kubectl must stop the recipe before the suspend.
+		monitoring="$(k get kustomization.kustomize.toolkit.fluxcd.io monitoring -n flux-system --ignore-not-found -o name)"
+		flux --kubeconfig "$padd" suspend kustomization infra config network apps ${monitoring:+monitoring} -n flux-system
 		# Delete every HelmRelease outside flux-system and external-secrets, so its LoadBalancer Service goes away before the destroy.
 		releases="$(k get helmreleases -A -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}')"
 		while read -r ns name; do
