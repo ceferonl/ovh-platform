@@ -1032,21 +1032,45 @@ After five failures for a host name in one hour, it refuses new requests with `r
 Traefik does not try again at a fixed time.
 This occurred on dev on 2026-12-25, and one restart was necessary.
 
-1. Check that both host names resolve.
-2. Find the time after `retry after` in the log of Traefik.
+1. Show the issuer of the certificate of both hosts.
+   Continue only if a host shows `TRAEFIK DEFAULT CERT`.
+
+   ```bash
+   for h in gateway portal; do
+     openssl s_client -connect $h.dev.hhs.demo-platform.eu:443 -servername $h.dev.hhs.demo-platform.eu </dev/null 2>/dev/null |
+       openssl x509 -noout -issuer
+   done
+   ```
+
+2. Check that both host names resolve.
+   Each command must show an address.
+
+   ```bash
+   dig +short gateway.dev.hhs.demo-platform.eu
+   dig +short portal.dev.hhs.demo-platform.eu
+   ```
+
+3. Find the time after `retry after` in the log of Traefik.
+   If the command shows no line, go to step 5.
 
    ```bash
    kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
      logs deploy/srdp-traefik -c srdp-traefik | grep rateLimited
    ```
 
-3. Wait until that time.
-4. Restart Traefik one time.
+4. Wait until the latest of those times.
+5. Restart Traefik one time.
    All public hosts of dev are unavailable for a short time.
 
    ```bash
    kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp rollout restart deploy/srdp-traefik
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp rollout status deploy/srdp-traefik --timeout=5m
    ```
+
+6. Wait one minute, and do step 1 again.
+   Both hosts must show `Let's Encrypt`.
+   If a host does not, read the ACME error in the log of Traefik.
+   Do not restart Traefik again before you know the cause.
 
 Traefik keeps the certificates in `acme.json` on the persistent volume `srdp-traefik`.
 On dev, both certificates were still in that file after the entry was removed.

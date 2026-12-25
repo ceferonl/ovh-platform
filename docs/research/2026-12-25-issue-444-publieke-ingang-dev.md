@@ -16,7 +16,7 @@ De data is synthetisch.
 
 ## Doel en versies
 
-Doel: het datacluster en het integratiecluster van dev bij OVHcloud, in regio RBX.
+De test liep op het datacluster en het integratiecluster van dev bij OVHcloud, in regio RBX.
 De test was een upgrade van een bestaande installatie, vanaf de branch van #444 op commit `cc0d8012`.
 Een verse installatie met de publieke ingang is niet getest.
 
@@ -55,7 +55,10 @@ De Flux-sync van het datacluster ging met `kubectl patch` in plaats van met `jus
 ## Metingen via het publieke adres
 
 Alle aanroepen in deze tabel gingen van buiten via de publieke Traefik.
-De aanroepen met een token of een wachtwoord en de browser gingen pas nadat het certificaat geldig was.
+De aanroepen met een token of een wachtwoord, de beelden en de video kwamen pas nadat het certificaat geldig was, en controleerden dat certificaat.
+De andere controles liepen vóór dat moment en zonder controle van het certificaat (`curl -k`).
+De controles van de paden naar `/management` met `..`, ook gecodeerd, zijn daarna herhaald met controle van het certificaat.
+Die herhaling gaf dezelfde aantallen, met op de portal 7 keer 400 en 3 keer 404, en op de gateway 10 keer 404.
 
 | Aanroep | Gemeten |
 |---|---|
@@ -72,7 +75,8 @@ De aanroepen met een token of een wachtwoord en de browser gingen pas nadat het 
 | `portal /portal/%252e%252e%252fmanagement/` en `portal /portal/..%5cmanagement/` | 400 |
 | Dezelfde paden op de gateway | 404 |
 | `portal /portal/environments/DEFAULT/user` met en zonder het echte wachtwoord van `admin` | Beide keren 401 met een lege body |
-| `POST portal /portal/environments/DEFAULT/users/registration` met een lege body | 400, en de portal meldt dat registratie uit staat (`userCreation.enabled` is `false`) |
+| `POST portal /portal/environments/DEFAULT/users/registration` met een leeg JSON-object of ongeldige JSON | 400, een fout van de invoercontrole |
+| `userCreation.enabled` in `portal /portal/environments/DEFAULT/configuration`, apart gelezen | `false`, dus registratie staat uit in de instellingen |
 | `apim.example.com` in `assets/config.json` en in de geladen pagina's | 0 treffers |
 | 100 aanroepen op `gateway /` in 3,1 seconden | Eerst 404, daarna 429. In totaal 66 keer 404 en 34 keer 429 |
 | 400 aanroepen op `portal /` in 20 seconden | 351 keer 200 en 49 keer 429 |
@@ -83,7 +87,8 @@ De limiet geldt per client-adres.
 Terwijl de testmachine 43 van haar 46 aanroepen met 429 terugkreeg, kreeg een pod in het datacluster 40 van de 40 keer het normale antwoord 404.
 Beide riepen het publieke adres aan.
 
-De registratie is alleen met een lege en een ongeldige body getest, zodat er geen account kon ontstaan.
+De code 400 bij de registratie bewijst niet dat registratie uit staat, want de invoercontrole komt eerst.
+Een geldige registratie is niet geprobeerd, zodat er geen account kon ontstaan.
 
 ## Metingen van binnen het netwerk
 
@@ -141,6 +146,7 @@ De video toont `curl`-commando's, en het opnamescript deed dezelfde aanroepen me
 
 ## Wat niet getest is
 
+- Een registratie met geldige gegevens op de portal.
 - Een nodewissel op het integratiecluster, en een tweede node.
 - Het vernieuwen van het certificaat van Let's Encrypt en van de eigen certificaten tussen de clusters.
 - Het hergebruik van de bewaarde certificaten na de merge.
