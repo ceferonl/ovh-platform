@@ -14,7 +14,7 @@
 {{- if not (regexMatch "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$" (required "ducklakeStorage.s3.bucket" $s.s3.bucket)) }}
 {{- fail "ducklakeStorage.s3.bucket must be an S3 bucket name: 3 to 63 lowercase letters, digits, dots and hyphens" }}
 {{- end }}
-{{- if not (regexMatch "^[A-Za-z0-9._/-]*$" $s.s3.prefix) }}
+{{- if not (regexMatch "^[A-Za-z0-9._/-]*$" (include "srdp.text" $s.s3.prefix)) }}
 {{- fail "ducklakeStorage.s3.prefix may only hold letters, digits, dots, underscores, hyphens and slashes" }}
 {{- end }}
 {{- end }}
@@ -30,7 +30,7 @@ data:
   LAKE_MAINTENANCE_RETENTION_DAYS: {{ .Values.ducklakeMaintenance.retentionDays | quote }}
   {{- if eq $s.backend "s3" }}
   DUCKLAKE_S3_BUCKET: {{ required "ducklakeStorage.s3.bucket" $s.s3.bucket | quote }}
-  DUCKLAKE_S3_PREFIX: {{ $s.s3.prefix | quote }}
+  DUCKLAKE_S3_PREFIX: {{ include "srdp.text" $s.s3.prefix | quote }}
   DUCKLAKE_S3_ENDPOINT: {{ required "ducklakeStorage.s3.endpoint" $s.s3.endpoint | quote }}
   DUCKLAKE_S3_URL_STYLE: {{ required "ducklakeStorage.s3.urlStyle" $s.s3.urlStyle | quote }}
   DUCKLAKE_S3_REGION: {{ required "ducklakeStorage.s3.region" $s.s3.region | quote }}
@@ -57,6 +57,6 @@ data:
   {{- if .bucket }}
   # Also without Lakekeeper, because srdp-setup compares this place with the one of DuckLake.
   ICEBERG_S3_BUCKET: {{ .bucket | quote }}
-  ICEBERG_S3_PREFIX: {{ .prefix | quote }}
+  ICEBERG_S3_PREFIX: {{ include "srdp.text" .prefix | quote }}
   {{- end }}
   {{- end }}

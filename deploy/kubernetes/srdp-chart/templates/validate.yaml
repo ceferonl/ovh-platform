@@ -55,13 +55,13 @@
 {{- end }}
 {{- end }}
 {{- /* The same rule as src/srdp/setup/lake_locations.py, a test runs both on the same cases. */ -}}
-{{- $ducklakeS3 := $v.ducklakeStorage.s3 }}
-{{- $icebergS3 := $v.lakekeeper.s3 }}
-{{- if and (eq $v.ducklakeStorage.backend "s3") $icebergS3.bucket (eq (trim $ducklakeS3.bucket) (trim $icebergS3.bucket)) }}
-{{- $ducklakeRoot := printf "%s/" (trimAll "/" $ducklakeS3.prefix) | trimPrefix "/" }}
-{{- $icebergRoot := printf "%s/" (trimAll "/" $icebergS3.prefix) | trimPrefix "/" }}
+{{- $ducklakeBucket := include "srdp.text" $v.ducklakeStorage.s3.bucket | trim }}
+{{- $icebergBucket := include "srdp.text" $v.lakekeeper.s3.bucket | trim }}
+{{- if and (eq $v.ducklakeStorage.backend "s3") $icebergBucket (eq $ducklakeBucket $icebergBucket) }}
+{{- $ducklakeRoot := printf "%s/" (include "srdp.text" $v.ducklakeStorage.s3.prefix | trimAll "/") | trimPrefix "/" }}
+{{- $icebergRoot := printf "%s/" (include "srdp.text" $v.lakekeeper.s3.prefix | trimAll "/") | trimPrefix "/" }}
 {{- if or (hasPrefix $ducklakeRoot $icebergRoot) (hasPrefix $icebergRoot $ducklakeRoot) }}
-{{- fail (printf "DuckLake (ducklakeStorage.s3.bucket and ducklakeStorage.s3.prefix, s3://%s/%s) and the Iceberg warehouse (lakekeeper.s3.bucket and lakekeeper.s3.prefix, s3://%s/%s) overlap, and each can delete files of the other. Choose another bucket or prefix for one of them." $ducklakeS3.bucket $ducklakeRoot $icebergS3.bucket $icebergRoot) }}
+{{- fail (printf "DuckLake (ducklakeStorage.s3.bucket and ducklakeStorage.s3.prefix, s3://%s/%s) and the Iceberg warehouse (lakekeeper.s3.bucket and lakekeeper.s3.prefix, s3://%s/%s) overlap, and each can delete files of the other. Choose another bucket or prefix for one of them." $ducklakeBucket $ducklakeRoot $icebergBucket $icebergRoot) }}
 {{- end }}
 {{- end }}
 {{- /* The bundled Postgres has its own exporter, and both would be the Prometheus job postgres. */ -}}

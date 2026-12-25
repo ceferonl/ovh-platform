@@ -197,6 +197,35 @@ def test_chart_allows_separate_places(monkeypatch: pytest.MonkeyPatch, case: tup
     assert locations.iceberg == case[2:]
 
 
+@pytest.mark.parametrize("prefixes", [("2024", "2024"), ("null", "2024"), ("2024", "null"), ("null", "null")])
+def test_chart_refuses_overlap_of_odd_prefixes(prefixes: tuple[str, str]) -> None:
+    """A number counts as its text and null as the whole bucket, so the message is the one for an overlap."""
+    ducklake, iceberg = prefixes
+    error = render_error((*ICEBERG_VALUES, *shared_values(("lake", ducklake, "lake", iceberg))))
+    assert "another bucket or prefix" in error
+
+
+@pytest.mark.parametrize(
+    ("case", "seen"),
+    [
+        (("lake", "2024", "lake", "2025"), (("lake", "2024"), ("lake", "2025"))),
+        (("lake", "0", "lake", "1"), (("lake", "0"), ("lake", "1"))),
+        (("lake", "null", "other", "null"), (("lake", ""), ("other", ""))),
+        (("lake", "a", "2024", "a"), (("lake", "a"), ("2024", "a"))),
+    ],
+)
+def test_setup_reads_odd_prefixes_like_the_chart(
+    monkeypatch: pytest.MonkeyPatch, case: tuple[str, ...], seen: tuple[tuple[str, str], ...]
+) -> None:
+    """A prefix that is a number or null renders, and srdp-setup gets the place that the chart compared."""
+    use_env(monkeypatch, main_env(render_iceberg(*shared_values(case)), "srdp-setup"))
+
+    locations = LakeLocations()
+    check_lake_locations(locations)
+
+    assert (locations.ducklake, locations.iceberg) == seen
+
+
 def test_setup_sees_a_warehouse_without_lakekeeper(monkeypatch: pytest.MonkeyPatch) -> None:
     """The place of a warehouse reaches srdp-setup too when Lakekeeper is off."""
     use_env(monkeypatch, main_env(render("values.yaml", set_values=shared_values(SEPARATE[0])), "srdp-setup"))

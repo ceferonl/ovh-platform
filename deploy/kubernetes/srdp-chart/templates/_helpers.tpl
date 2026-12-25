@@ -207,6 +207,14 @@ local storage needs no such Secret.
 {{- end -}}
 
 {{/*
+A value as text: a number as its digits, and null as nothing. `default` would also turn 0 into nothing.
+Usage: {{ include "srdp.text" .Values.ducklakeStorage.s3.prefix }}
+*/}}
+{{- define "srdp.text" -}}
+{{- join "" (list .) -}}
+{{- end -}}
+
+{{/*
 DUCKLAKE_STORAGE_BACKEND and the S3 settings, one source for every consumer.
 With Lakekeeper also LAKE_FORMAT and the ICEBERG_* settings without a secret.
 */}}

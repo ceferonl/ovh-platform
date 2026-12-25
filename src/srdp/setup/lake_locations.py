@@ -1,7 +1,4 @@
-"""Config check of ``srdp-setup``: DuckLake and the Iceberg warehouse each have a place of their own.
-
-The maintenance of DuckLake deletes the Parquet files below its data path that its catalog does not know.
-"""
+"""Config check of ``srdp-setup``: DuckLake and the Iceberg warehouse each have a place of their own."""
 
 from typing import Annotated, Literal, NamedTuple
 
