@@ -472,6 +472,7 @@ def real_tofu(tmp_path: Path) -> RealTofu:
     return tofu
 
 
+@pytest.mark.host_tools("tofu")
 def test_real_plan_replaces_one_service(real_tofu: RealTofu) -> None:
     """The plan replaces the three objects of one service, and only the key of that service changes."""
     before = real_tofu.keys()
@@ -488,6 +489,7 @@ def test_real_plan_replaces_one_service(real_tofu: RealTofu) -> None:
     assert after["hr"] == before["hr"]
 
 
+@pytest.mark.host_tools("tofu")
 def test_real_state_rm_removes_one_object(real_tofu: RealTofu) -> None:
     """The printed command removes only the object of that service from the state."""
     before = real_tofu.state()

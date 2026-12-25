@@ -42,6 +42,7 @@ from kafka_plan import (
     probe_table,
     producer_stop,
     service_version,
+    settled_upgrade,
     strimzi_closing_page,
     strimzi_version,
     update_command,
@@ -74,6 +75,7 @@ from stack import Clock
 logger = logging.getLogger(__name__)
 
 APPLY_RECIPE = "kafka-spike-apply"
+SETTLE_RECIPE = "kafka-spike-settle"
 FAULT_RECIPE = "kafka-profile-spike-fault"
 API_RECIPE = "_kafka-spike-api"
 COUNTER_RECIPE = "_kafka-spike-probe-seq"
@@ -201,7 +203,7 @@ class ManagedFilm:
 
     def upgrade(self, studio: Studio) -> list[FilmSegment]:
         """Film the change of the version, the real length of the upgrade and the brokers after it."""
-        run = self._spike.fresh_run(APPLY_RECIPE, studio)
+        run = self._upgrade_run(studio)
         old, new = version_change(run.log)
         version, table = self._brokers()
         if version != new:
@@ -217,13 +219,19 @@ class ManagedFilm:
 
     def count(self, studio: Studio) -> list[FilmSegment]:
         """Film the counts of the probe during the upgrade, and the closing page."""
-        run = self._spike.fresh_run(APPLY_RECIPE, studio)
+        run = self._upgrade_run(studio)
         old, new = version_change(run.log)
         stage = _guest(studio)
         return [
             *self._spike.count(stage, MANAGED["count"], run),
             *film_page(stage, MANAGED["closing"], managed_closing_page(old, new)),
         ]
+
+    def _upgrade_run(self, studio: Studio) -> RecipeRun:
+        """Return the upgrade from the start of the apply until every broker runs the new version."""
+        apply = self._spike.fresh_run(APPLY_RECIPE, studio)
+        settle = self._spike.fresh_run(SETTLE_RECIPE, studio)
+        return settled_upgrade(apply, settle)
 
     def _brokers(self) -> tuple[str, str]:
         """Return the version of the service and the table of its brokers, all ready."""
