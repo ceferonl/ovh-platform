@@ -1740,7 +1740,8 @@ The nodes of `integration-dev` have their addresses in `integration_range`, and 
 Therefore these nodes can connect to every host on the private Traefik, such as `dagster.ops.<domain>` and `openmetadata.ops.<domain>`.
 Each host keeps its own login or basic auth.
 The NetworkPolicies of the namespace `integration` still block this address for the pods there, so `padd-netcheck` expects a time-out.
-The range is in the code since #378, and the load balancer gets it at the next `just ops-lb-apply dev`.
+The range is in the code since #378, and the listener of dev already allows it.
+A plan on 2026-12-25 showed no changes.
 The pool uses TCP with ROUND_ROBIN, and its members are the nodes of dev.
 The Service uses `externalTrafficPolicy: Local`.
 Therefore only the node with the Traefik pod is `ONLINE`.
@@ -2105,10 +2106,9 @@ Without them, the provider gives a 404 `Service not found`.
 
 ## Pad C: monitoring on dev
 
-The code for monitoring on dev is ready ([#378](https://github.com/ceferonl/polder/issues/378)).
-No cluster runs it yet.
-No leaf lists the component, and no Flux Kustomization applies the folder of `integration-dev`.
-Dev pins chart `0.1.0-rc.12`, which has the monitoring, and no leaf turns it on.
+The code turns on monitoring on dev ([#378](https://github.com/ceferonl/polder/issues/378)).
+The dev leaf lists the component, and the Flux Kustomization `monitoring` applies the folder of `integration-dev`.
+Dev pins chart `0.1.0-rc.12`, which has the monitoring.
 The integration layer of [#105](https://github.com/ceferonl/polder/issues/105) is verified on `integration-dev`.
 Only offline tests cover this section.
 
@@ -2121,7 +2121,7 @@ The operator part runs in the namespace `monitoring` and reads the nodes.
 | Part | Source | Cluster |
 |:---|:---|:---|
 | Prometheus, Loki, Alloy and Grafana | the chart, with `monitoring.enabled` | dev |
-| `monitoring-postgres-exporter` | the chart, with `monitoring.postgresExporter.enabled` | dev |
+| `monitoring-postgres-exporter` | the chart, with `monitoring.postgresExporter.enabled` | none |
 | `monitoring-agent`, a Prometheus in agent mode | `deploy/gitops/monitoring/base` | dev and `integration-dev` |
 | `node-exporter`, one pod on each node | `deploy/gitops/monitoring/base` | dev and `integration-dev` |
 
@@ -2143,6 +2143,10 @@ With the exporter on, `srdp-setup` creates the role `monitoring` and makes it a 
 Restart the Deployment `monitoring-prometheus` after you turn on the exporter in a running installation.
 Prometheus does not reload its configuration by itself.
 
+Dev sets `monitoring.postgresExporter.enabled` to `false`.
+OVHcloud does not let `avnadmin` give `pg_monitor` to another role, so `srdp-setup` would fail.
+Dev therefore has no `postgres` target, and the panel "Postgres connections" is empty there ([#564](https://github.com/ceferonl/polder/issues/564)).
+
 Grafana has the three dashboards of Compose and the dashboard "SRDP logs per pod".
 It runs on `/grafana` of the platform domain, behind the login of the platform.
 
@@ -2161,7 +2165,7 @@ Grafana and the agents keep no data after a restart of the pod.
 | `prometheus` | Prometheus | itself |
 | `traefik` | Prometheus | `srdp-traefik-metrics:9100` |
 | `zitadel` | Prometheus | `srdp-zitadel:8080`, path `/debug/metrics` |
-| `postgres` | Prometheus | `monitoring-postgres-exporter:9187` |
+| `postgres` | Prometheus | `monitoring-postgres-exporter:9187`, only with the exporter on, so not on dev |
 | `monitoring-agent` | each agent | itself |
 | `node` | each agent | `node-exporter` on each node, port 9100 |
 | `kubelet` | each agent | the kubelet of each node, port 10250 |
@@ -2223,8 +2227,10 @@ The recipe `just padd-secrets dev` copies the login, the write password and the 
 
 The registry `dhi.io` refuses a pull without a login, so each monitoring pod needs `dhi-pull`.
 Dev sets this Secret in `global.imagePullSecrets`.
-Therefore the component restarts six existing Deployments once.
-They are `oauth2-proxy`, `api`, `duckdb-ui`, `hub`, `marimo` and `streamlit`.
+Therefore the component restarts seven existing Deployments once.
+They are `srdp-traefik`, `oauth2-proxy`, `api`, `duckdb-ui`, `hub`, `marimo` and `streamlit`.
+`srdp-traefik` is the public Traefik, with one replica, `maxSurge: 0` and `maxUnavailable: 1`.
+All public routes of dev, the login included, are therefore down until the new pod is ready.
 
 ### Check before the rollout
 
@@ -2236,15 +2242,13 @@ Start only when all Flux Kustomizations of both clusters are `Ready`.
 2. Run `kubectl top nodes` and `kubectl describe nodes` on dev.
    Do this when [OpenMetadata](#pad-c-openmetadata) runs, because its two pods request 3Gi of memory.
    Continue only when one node has 1000Mi of memory free, with at most 3 nodes.
-   The monitoring requests 848Mi on two nodes.
-   That is 704Mi in `srdp`, 96Mi for the agent and 24Mi for `node-exporter` on each node.
-3. Check that `avnadmin` can give the role `pg_monitor` to another role.
-   Run `SELECT admin_option FROM pg_auth_members WHERE roleid = 'pg_monitor'::regrole AND member = 'avnadmin'::regrole`.
-   If the result is not true, set `monitoring.postgresExporter.enabled` to `false`, because `srdp-setup` fails without this right.
-4. Check the certificate of the kubelet from a temporary pod.
-   Request `https://<node>:10250/metrics` with the CA of the ServiceAccount.
-   HTTP 401 shows that TLS is correct.
-   Delete the pod after the check.
+   The monitoring requests 816Mi on two nodes.
+   That is 672Mi in `srdp`, 96Mi for the agent and 24Mi for `node-exporter` on each node.
+3. Keep `monitoring.postgresExporter.enabled` on `false`.
+   `avnadmin` cannot give the role `pg_monitor` to another role, so `srdp-setup` would fail ([#564](https://github.com/ceferonl/polder/issues/564)).
+4. Expect no certificate check on the kubelet.
+   The kubelet of MKS has a self-signed certificate on port 10250, which the CA of the ServiceAccount does not verify.
+   The jobs `kubelet` and `cadvisor` therefore set `insecure_skip_verify`.
 5. Check that the gateway of `integration-dev` serves its metrics.
    Run `just padd-use-kubeconfig dev` first.
    The block reads the password from the key `node-password` of the Secret `integration-gravitee`.
@@ -2285,21 +2289,17 @@ Start only when all Flux Kustomizations of both clusters are `Ready`.
 
    The recipe prints no line for a path that already holds the same values.
    A run without an error and without a line then also shows that the path is correct.
-5. Run `just padd-apply dev`.
-   Expect at most a new version of `integration/network`, with the key `ops-lb-ip`.
+5. Run `just padd-apply dev` on `main`.
+   Expect at most these two changes.
+   - a new version of `integration/network`, with the key `ops-lb-ip`
+   - the new Flux Kustomization `monitoring`
 6. Run `just ops-lb-apply dev`.
-   Expect a change of the listener only.
-   Stop when a plan destroys or replaces another resource.
-7. Merge one pull request with these changes.
-   - Add `monitoring` under `components` in `dev/apps/kustomization.yaml`.
-   - Add the key `OPS_LB_IP` to `integration-dev/config/externalsecret-network.yaml`.
-   - Add the Flux Kustomization `monitoring` to `integration/envs/dev/main.tf`, with `substitute_from` and a dependency on `config`.
-8. Wait until Flux applied the component on dev.
+   Expect no changes, because the listener of dev already allows `integration_range`.
+   Stop when a plan destroys or replaces a resource.
+7. Wait until Flux applied the component on dev.
    Do not run `helm install`.
-9. Wait until the Secret `integration-network` in `flux-system` of `integration-dev` has the key `OPS_LB_IP`.
-10. Run `just padd-apply dev` on `main`.
-    Expect only the new Flux Kustomization.
-    Check that it becomes `Ready`.
+8. Wait until the Secret `integration-network` in `flux-system` of `integration-dev` has the key `OPS_LB_IP`.
+9. Check that the Flux Kustomization `monitoring` of `integration-dev` becomes `Ready`.
 
 ### Check each target
 
@@ -2312,7 +2312,7 @@ Each series in a result must have the value 1.
 | `up{job="prometheus"}` | one |
 | `up{job="traefik"}` | one |
 | `up{job="zitadel"}` | one |
-| `up{job="postgres"}` | one, and `pg_up` must also be 1 |
+| `up{job="postgres"}` | none on dev, because the exporter is off |
 | `up{job="monitoring-agent"}` | one for each cluster |
 | `up{job="node"}` | one for each node of both clusters |
 | `up{job="kubelet"}` | one for each node of both clusters |
@@ -2322,7 +2322,8 @@ Each series in a result must have the value 1.
 
 Then check the pods, the logs and the access.
 
-1. Check that all pods in `srdp` are `Running` and that the six restarted Deployments have `dhi-pull` in `imagePullSecrets`.
+1. Check that all pods in `srdp` are `Running` and that the seven restarted Deployments have `dhi-pull` in `imagePullSecrets`.
+   Check that the pod of `srdp-traefik` is `Running`, because all public routes depend on it.
 2. Open the dashboard "SRDP logs per pod" and check that it lists each running pod of `srdp`.
 3. Open `https://dev.hhs.demo-platform.eu/grafana/` without a cookie.
    It must send you to the login.

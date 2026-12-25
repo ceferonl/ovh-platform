@@ -34,7 +34,8 @@ One environment can have two leaves, one for each cluster.
 The leaf `<env>` is the data cluster of pad C.
 The leaf `integration-<env>` is the integration cluster of pad D.
 The leaf of pad D has four folders, `infra`, `config`, `network` and `apps`, and the Kustomizations depend on each other in the order `infra`, `config`, `network`, `apps`.
-Only `network` has `postBuild.substituteFrom`, so a `${...}` in a HelmRelease under `apps` stays as it is.
+The leaf `integration-dev` has a fifth folder, `monitoring`, whose Kustomization depends on `config`.
+Only `network` has `postBuild.substituteFrom`, and in dev also `monitoring`, so a `${...}` in a HelmRelease under `apps` stays as it is.
 In dev, `network` also opens the Kafka port and the traffic inside the namespace `integration`.
 The Kafka port comes from the key `kafka-port` of `integration/network`, which `just padd-apply dev` writes.
 
@@ -44,9 +45,9 @@ Two folders hold the monitoring of dev, and both use `monitoring/base`.
   It turns on the monitoring of the SRDP chart and adds the secrets, the write route, the NetworkPolicies and the agent of dev.
 - `clusters/ovhcloud/integration-dev/monitoring` is a fifth folder in the leaf of the integration cluster.
   It holds the agent that writes the metrics of that cluster to dev.
-  It needs a Flux Kustomization of its own with `postBuild.substituteFrom`, for the variable `OPS_LB_IP`.
+  The Flux Kustomization `monitoring` applies the folder with `postBuild.substituteFrom`, for the variable `OPS_LB_IP`.
 
-No Flux Kustomization applies these folders yet, so no cluster runs them.
+The leaf of dev lists the component.
 The section "Pad C: monitoring on dev" in `docs/06-deployment.md` gives the steps.
 
 The Flux path of a cluster is `deploy/gitops/clusters/<cloud>/<env>`.
