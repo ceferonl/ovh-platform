@@ -286,6 +286,13 @@ def test_read_tofu_secrets_accepts_no_mesh() -> None:
     assert read_tofu_secrets(json.dumps(data)) == data
 
 
+def test_hr_cdc_path_is_optional() -> None:
+    """srdp/srdp-hr-cdc is written when present and its absence is no error."""
+    data = {**TOFU, "srdp/srdp-hr-cdc": {"password": "synthetic"}}
+    assert read_tofu_secrets(json.dumps(data)) == data
+    assert "srdp/srdp-hr-cdc" not in read_tofu_secrets(json.dumps(TOFU))
+
+
 @pytest.mark.parametrize(
     ("text", "match"),
     [

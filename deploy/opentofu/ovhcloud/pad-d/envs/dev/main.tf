@@ -124,6 +124,7 @@ resource "ovh_okms_secret" "network" {
       "data-subnet-cidr"        = local.padc.subnet_cidr
       "integration-subnet-cidr" = local.padc.integration_range
       "postgres-port"           = tostring(local.padc.postgres_port)
+      "kafka-port"              = tostring(var.kafka_port)
       "ops-lb-ip"               = local.padc.ops_lb_ip
     })
   }
