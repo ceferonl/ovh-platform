@@ -467,7 +467,7 @@ testset domain profile target="compose" ca="":
 	  if [ "$target" = compose ]; then
 	    {{just_executable()}} --justfile {{quote(justfile())}} --set domain "$domain" soap-send valid
 	  else
-	    echo "NOT RUN: SOAP case valid, the soap-stub is a Compose run only" >&2
+	    echo "NOT RUN: SOAP case valid, the recipe of the environment sends it" >&2
 	  fi
 	fi
 
@@ -2312,9 +2312,7 @@ padc_kafka_secrets := "kafka-cdc-reader kafka-publisher kafka-lineage"
 # ki and kd run kubectl in namespace integration of the integration cluster and in namespace srdp of the data cluster.
 # hr_exec <seed command> runs a seed command in the hr Deployment. restart_hr restarts that Deployment and waits for it.
 # reconcile_integration lets Flux apply the HelmRelease integration now. It fails when the upgrade fails.
-# require_ready <deployment> <seconds> <message> waits for a ready pod, or prints the message and stops the recipe.
-# start_job <cronjob> <job> starts a Job from a suspended CronJob and prints the creation time of the API server.
-# wait_job <job> waits until a Job is complete. A failed Job, a kubectl error or the limit PADD_JOB_TIMEOUT (seconds) stops the recipe.
+# The functions of _integration_jobs come with it. Env PADD_JOB_TIMEOUT (seconds) is the limit of wait_job.
 _padd_chain := '''
 [ "$env" = dev ] || { echo "only dev has a Kafka root, got '$env'" >&2; exit 1; }
 padc="$cfg/kubeconfig-padc-$env.yaml"
@@ -2331,14 +2329,25 @@ restart_hr() {
 }
 # After a failed upgrade helm-controller tries no more, so --reset clears its failure count. The HelmRelease has a time limit of 20 minutes, and the wait of flux must be longer.
 reconcile_integration() { flux --kubeconfig "$padd" reconcile helmrelease integration -n integration --reset --timeout=21m; }
+job_timeout="${PADD_JOB_TIMEOUT:-600}"
+ready_hint="Is Kafka on? Run just padd-kafka-up $env"
+''' + _integration_jobs
+
+# Shell lines that start Jobs in namespace integration and send one SOAP message. Pad D and _cluster-soap-send share them.
+# Needs ki, which runs kubectl in that namespace, interval and job_timeout in seconds, and ready_hint, the advice for a Deployment without a ready pod.
+# require_ready <deployment> <seconds> <message> waits for a ready pod, or prints the message and stops the recipe.
+# start_job <cronjob> <job> starts a Job from a suspended CronJob and prints the creation time of the API server.
+# wait_job <job> waits until a Job is complete. A failed Job, a kubectl error or the limit job_timeout stops the recipe.
+# send_soap <seconds> waits for camel-soap, sends one message, and stops the recipe when the topic has no event from the send or later.
+_integration_jobs := '''
 # A Deployment with 0 replicas is Available, so wait for a ready pod.
 require_ready() {
   ki wait --for=jsonpath='{.status.readyReplicas}'=1 "deployment/$1" --timeout="$2s" \
-    || { echo "$1 is not ready, $3. Is Kafka on? Run just padd-kafka-up $env" >&2; exit 1; }
+    || { echo "$1 is not ready, $3. $ready_hint" >&2; exit 1; }
 }
 start_job() { ki create job "--from=cronjob/$1" "$2" -o jsonpath='{.metadata.creationTimestamp}'; }
 wait_job() {
-  local limit="${PADD_JOB_TIMEOUT:-600}" conditions
+  local limit="$job_timeout" conditions
   local deadline=$((SECONDS + limit))
   while :; do
     # Capture first: a failing kubectl must stop the recipe, not end the wait.
@@ -2351,6 +2360,29 @@ wait_job() {
     if [ "$SECONDS" -ge "$deadline" ]; then echo "job $1 is not complete after $limit seconds" >&2; exit 1; fi
     sleep "$interval"
   done
+}
+send_soap() {
+  # The readiness probe of camel-soap checks the port that soap-stub sends to.
+  require_ready camel-soap "$1" "nothing was sent"
+  local epoch created skew_ms start_ms log latest
+  epoch="$(date +%s)"
+  created="$(start_job soap-stub "soap-send-$epoch")"
+  # The producer in camel-soap sets the timestamp with the clock of its node. The start is the time that the API server gave the Job, so the clock of this host plays no part.
+  # The allowance covers a skew of at most 5 seconds between both clocks. kafka-verify waits 15 seconds after the last event, so within that skew the event of an earlier complete run does not count.
+  skew_ms=5000
+  start_ms="$(jq -ern --arg created "$created" --argjson skew "$skew_ms" '($created | fromdateiso8601) * 1000 - $skew')" \
+    || { echo "job soap-send-$epoch has no creation time" >&2; exit 1; }
+  wait_job "soap-send-$epoch"
+  start_job kafka-verify "soap-verify-$epoch" >/dev/null
+  wait_job "soap-verify-$epoch"
+  # kafka-verify exits 0 without a message, so only a timestamp counts.
+  log="$(ki logs "job/soap-verify-$epoch")"
+  latest="$(sed -nE 's/^(CreateTime|LogAppendTime):([0-9]+).*/\2/p' <<<"$log" | sort -n | tail -n 1)"
+  if [ -z "$latest" ] || [ "$latest" -lt "$start_ms" ]; then
+    echo "no new message on srdp.hr.contract.changed: the last timestamp is ${latest:-absent}, the send started at $start_ms (ms, $skew_ms ms allowed for clock skew)" >&2
+    exit 1
+  fi
+  echo "new message on srdp.hr.contract.changed with timestamp $latest ms, the send started at $start_ms ms"
 }
 '''
 
@@ -2572,26 +2604,7 @@ padd-soap-send env:
 	umask 077
 	{{_padc_prelude}}
 	{{_padd_chain}}
-	# The readiness probe of camel-soap checks the port that soap-stub sends to.
-	require_ready camel-soap "${PADD_SOAP_READY_TIMEOUT:-300}" "nothing was sent"
-	epoch="$(date +%s)"
-	created="$(start_job soap-stub "soap-send-$epoch")"
-	# The producer in camel-soap sets the timestamp with the clock of its node. The start is the time that the API server gave the Job, so the clock of this host plays no part.
-	# The allowance covers a skew of at most 5 seconds between both clocks. kafka-verify waits 15 seconds after the last event, so within that skew the event of an earlier complete run does not count.
-	skew_ms=5000
-	start_ms="$(jq -ern --arg created "$created" --argjson skew "$skew_ms" '($created | fromdateiso8601) * 1000 - $skew')" \
-	  || { echo "job soap-send-$epoch has no creation time" >&2; exit 1; }
-	wait_job "soap-send-$epoch"
-	start_job kafka-verify "soap-verify-$epoch" >/dev/null
-	wait_job "soap-verify-$epoch"
-	# kafka-verify exits 0 without a message, so only a timestamp counts.
-	log="$(ki logs "job/soap-verify-$epoch")"
-	latest="$(sed -nE 's/^(CreateTime|LogAppendTime):([0-9]+).*/\2/p' <<<"$log" | sort -n | tail -n 1)"
-	if [ -z "$latest" ] || [ "$latest" -lt "$start_ms" ]; then
-	  echo "no new message on srdp.hr.contract.changed: the last timestamp is ${latest:-absent}, the send started at $start_ms (ms, $skew_ms ms allowed for clock skew)" >&2
-	  exit 1
-	fi
-	echo "new message on srdp.hr.contract.changed with timestamp $latest ms, the send started at $start_ms ms"
+	send_soap "${PADD_SOAP_READY_TIMEOUT:-300}"
 
 # Pad D: deliver the failed UC3 events of dev again, with one Job from the CronJob uc3-replay. Env PADD_JOB_TIMEOUT (seconds) overrides the wait.
 padd-uc3-replay env:
@@ -5304,6 +5317,21 @@ _cluster-integration-down kubeconfig:
 	if [ "$failed" -ne 0 ]; then echo "a part of the integration layer may be left in the cluster, see the errors above" >&2; fi
 	exit "$failed"
 
+# Send one signed SOAP message in a cluster with the integration layer, and check that srdp.hr.contract.changed has an event from the send or later.
+# Env INTEGRATION_JOB_TIMEOUT (seconds) overrides the wait for each Job.
+[positional-arguments]
+_cluster-soap-send kubeconfig:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	[ -f "$1" ] || { echo "$1 not found" >&2; exit 1; }
+	export KUBECONFIG="$1"
+	interval=5
+	job_timeout="${INTEGRATION_JOB_TIMEOUT:-600}"
+	ready_hint="Read its log with kubectl -n integration logs deployment/camel-soap"
+	ki() { kubectl -n integration "$@"; }
+	{{_integration_jobs}}
+	send_soap 300
+
 # ─── Azure testrun ────────────────────────────────────────────────────────────
 
 # Print the helm args for the domain paths of the Azure testrun, one shell-quoted line for eval or shlex.split.
@@ -5534,14 +5562,51 @@ azure-down:
 	if [ -n "$vault_name" ]; then echo "Key Vault $vault_name stays soft-deleted until its purge date, purge it to reuse the name" >&2; fi
 	exit "$failed"
 
-# Run the lakehouse test set against the Azure testrun, see docs/demo/testset-cloudrun.md. It wipes the demo data.
-azure-testset:
+# Run the test set against the Azure testrun with profile lakehouse or integratie, see docs/demo/testset-cloudrun.md. It wipes the demo data.
+# The gateway has no public host, so profile integratie reaches it through a port-forward that ends with the recipe. After the set it sends one SOAP message.
+azure-testset profile="lakehouse":
 	#!/usr/bin/env bash
 	{{_azure_prelude}}
+	profile={{quote(profile)}}
+	case "$profile" in
+	  lakehouse|integratie) ;;
+	  *) echo "unknown profile '$profile', use lakehouse or integratie" >&2; exit 2 ;;
+	esac
 	if [ ! -f "$kubeconfig_file" ]; then echo "kubeconfig not found, run 'just azure-up' first" >&2; exit 1; fi
 	export KUBECONFIG="$kubeconfig_file"
-	domain="$({{_azure_just}} _azure-tofu output -raw domain)"
+	# Without outputs in the state, -raw exits 0 with a warning on stdout, and -json exits 1.
+	domain="$({{_azure_just}} _azure-tofu output -json domain | jq -er .)" || { echo "no domain in the state, run 'just azure-up' first" >&2; exit 1; }
 	project_id="$(kubectl --namespace {{namespace}} get configmap srdp-oeapi -o jsonpath='{.data.project-id}')"
 	export SRDP_PROJECT_ID="$project_id"
 	export DEMO_CLIENTS_FILE="$cfg/azure/zitadel-service-accounts-kind.secrets"
-	{{_azure_just}} testset "$domain" lakehouse kubernetes
+	if [ "$profile" = lakehouse ]; then
+		{{_azure_just}} testset "$domain" lakehouse kubernetes
+		exit
+	fi
+	forward_log="$(mktemp)"
+	forward=""
+	stop_forward() {
+		if [ -n "$forward" ]; then kill "$forward" 2>/dev/null || true; wait "$forward" 2>/dev/null || true; fi
+		rm -f "$forward_log"
+	}
+	trap stop_forward EXIT
+	# forward_failed MESSAGE: print the message and the output of the forward.
+	forward_failed() { echo "the forward to gravitee-apim-gateway $1:" >&2; cat "$forward_log" >&2; }
+	kubectl port-forward --namespace integration svc/gravitee-apim-gateway 18082:82 > "$forward_log" 2>&1 &
+	forward=$!
+	export SRDP_TESTSET_GATEWAY_URL=http://127.0.0.1:18082
+	waited=0
+	# Another process can hold the port, so an answer counts only after kubectl reports that it listens. Any HTTP status is an answer.
+	until grep -q '^Forwarding from 127.0.0.1:18082 ' "$forward_log" && curl -s -o /dev/null --max-time 5 "$SRDP_TESTSET_GATEWAY_URL"; do
+		kill -0 "$forward" 2>/dev/null || { forward_failed "ended before the test set"; exit 1; }
+		[ "$waited" -lt 60 ] || { forward_failed "does not answer"; exit 1; }
+		sleep 2; waited=$((waited + 2))
+	done
+	code=0
+	{{_azure_just}} testset "$domain" integratie kubernetes || code=$?
+	if ! kill -0 "$forward" 2>/dev/null; then
+		forward_failed "ended during the test set"
+		[ "$code" -ne 0 ] || code=1
+	fi
+	[ "$code" -eq 0 ] || exit "$code"
+	{{_azure_just}} _cluster-soap-send "$kubeconfig_file"

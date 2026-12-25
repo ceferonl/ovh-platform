@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 """Check the recipes of the integration layer with stub tools, offline."""
 
+import os
 import re
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -12,6 +15,7 @@ from tests.deploy.test_justfile_azure import (
     DOMAIN,
     EXTERNALSECRETS_APPLY,
     JUST,
+    JUSTFILE,
     OUTPUTS,
     REPO_ROOT,
     Stubs,
@@ -45,6 +49,15 @@ SEED = f"exec deploy/{HR} -c dagster-user-deployments -- python -m seed"
 KAFKA_SECRETS = ("kafka-cdc-reader", "kafka-publisher", "kafka-lineage")
 CLEANUP_WARNING = "integration layer cleanup incomplete, tofu destroy goes on"
 STALE_KUBECONFIG = "/nonexistent/other-cluster.yaml"
+GATEWAY_URL = "http://127.0.0.1:18082"
+FORWARD = "kubectl port-forward --namespace integration svc/gravitee-apim-gateway 18082:82"
+FORWARD_ENDED = "port-forward ended"
+SET_STARTED = "testset SRDP_DOMAIN="
+SOAP_SEND = "kubectl -n integration create job --from=cronjob/soap-stub soap-send-"
+SOAP_VERIFY = "kubectl -n integration create job --from=cronjob/kafka-verify soap-verify-"
+# The stub gives every Job the creation time 2026-12-24T20:00:00Z.
+JOB_CREATED_MS = 1798142400000
+FORWARD_WAIT_SECONDS = 60
 
 # Answers the calls of the integration layer, and leaves every other call to the stub of the lakehouse.
 KUBECTL = r"""
@@ -74,6 +87,17 @@ case "$*" in
   *"get pv"*"-o name"*) own "$@"; if [ -f "$STUB_DIR/pvs-left" ]; then cat "$STUB_DIR/pvs-left"; fi ;;
   *"delete kafka"*) own "$@"; if [ -n "$STUB_KAFKA_STUCK" ]; then echo "timed out" >&2; exit 1; fi ;;
   *"get kafkatopics.kafka.strimzi.io"*"-o name"*) own "$@"; echo kafkatopic.kafka.strimzi.io/stuck-topic ;;
+  port-forward*) own "$@"
+    if [ -n "$STUB_FORWARD_REFUSED" ]; then echo "address already in use" >&2; exit 1; fi
+    trap 'echo "port-forward ended" >> "$STUB_LOG"; exit 0' TERM
+    if [ -z "$STUB_FORWARD_SILENT" ]; then echo "Forwarding from 127.0.0.1:18082 -> 8082"; fi
+    # The pause of the stub folder does not wait, so take the one of the system. The limit of 60 s ends a forward that a recipe forgets.
+    n=0
+    until [ -f "$STUB_DIR/drop-forward" ] || [ "$n" -ge 600 ]; do PATH=/usr/bin:/bin sleep 0.1; n=$((n + 1)); done
+    echo "lost connection to pod" >&2; exit 1 ;;
+  *"create job"*) own "$@"; printf '%s' "2026-12-24T20:00:00Z" ;;
+  *"get job "*) own "$@"; echo "${STUB_JOB_STATE-Complete}" ;;
+  *"logs job/soap-verify"*) own "$@"; echo "CreateTime:${STUB_EVENT_MS-1798142400001}" ;;
   *health.sh*) own "$@"; if [ -n "$STUB_CONNECT_BROKEN" ]; then echo "connector FAILED"; exit 1; fi ;;
   "apply -k "*) own "$@"; if [ -f "$3/gravitee.yaml" ]; then sed "s/^/gravitee-manifest: /" "$3/gravitee.yaml" >> "$STUB_LOG"; fi ;;
   *) exec "$(dirname "$0")/kubectl-lakehouse" "$@" ;;
@@ -90,6 +114,12 @@ exec "$(dirname "$0")/helm-lakehouse" "$@"
 UV = r"""
 case "$*" in
   *cluster_integration_secrets.py*) echo "uv $* KUBECONFIG=${KUBECONFIG-unset}" >> "$STUB_LOG"; exit 0 ;;
+  *test_cloudrun.py*)
+    echo "testset SRDP_TESTSET_GATEWAY_URL=${SRDP_TESTSET_GATEWAY_URL-unset}" >> "$STUB_LOG"
+    echo "testset args $*" >> "$STUB_LOG"
+    if [ -n "$STUB_FORWARD_DROPS" ]; then touch "$STUB_DIR/drop-forward"; PATH=/usr/bin:/bin sleep 1; fi
+    if [ -n "$STUB_SET_HANGS" ]; then touch "$STUB_DIR/set-started"; PATH=/usr/bin:/bin sleep 60; fi
+    if [ -n "$STUB_SET_FAILS" ]; then exit 1; fi ;;
   *gravitee_manifest.py*) echo "uv $*" >> "$STUB_LOG"; echo "https://charts.example.test apim 9.9.9"; exit 0 ;;
 esac
 exec "$(dirname "$0")/uv-lakehouse" "$@"
@@ -326,11 +356,11 @@ def test_integration_chart_is_pinned(cluster: Stubs) -> None:
 
 def test_shared_recipes_name_no_cloud() -> None:
     """The shared recipes hold no azure, tofu or az."""
-    for recipe in ("_cluster-integration-up", "_cluster-integration-down"):
+    for recipe in ("_cluster-integration-up", "_cluster-integration-down", "_cluster-soap-send"):
         assert not re.search(r"azure|tofu|\baz\b", show_recipe(recipe), re.IGNORECASE)
 
 
-@pytest.mark.parametrize("recipe", ["_cluster-integration-up", "_cluster-integration-down"])
+@pytest.mark.parametrize("recipe", ["_cluster-integration-up", "_cluster-integration-down", "_cluster-soap-send"])
 def test_shared_recipes_need_a_kubeconfig(cluster: Stubs, recipe: str) -> None:
     """A path without a file stops the recipe before kubectl and helm."""
     args = ("azure", DOMAIN, str(accounts_path(cluster)), PLATFORM_VERSION) if recipe.endswith("up") else ()
@@ -466,6 +496,143 @@ def test_azure_down_clears_the_marker(cluster: Stubs) -> None:
     assert marker_path(cluster).exists()
     run_ok(cluster, "azure-down")
     assert not marker_path(cluster).exists()
+
+
+def run_testset(cluster: Stubs, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+    """Run azure-testset with extra environment variables."""
+    return run_recipe(with_env(cluster, **env).env, "azure-testset", *args)
+
+
+def test_testset_integratie_forwards_the_gateway(cluster: Stubs) -> None:
+    """Profile integratie runs all checks through a forward to the gateway, and ends that forward."""
+    result = run_testset(cluster, "integratie")
+    assert result.returncode == 0, result.stderr
+    lines = read_log(cluster.log)
+    assert f"testset SRDP_TESTSET_GATEWAY_URL={GATEWAY_URL}" in lines
+    assert "not integration" not in lines[first_index(lines, "testset args")]
+    steps = [FORWARD, f"curl -s -o /dev/null --max-time 5 {GATEWAY_URL}", SET_STARTED, FORWARD_ENDED]
+    indexes = [first_index(lines, step) for step in steps]
+    assert indexes == sorted(indexes)
+    assert set(read_log(Path(cluster.env["STUB_KUBECONFIGS"]))) == {str(kubeconfig_path(cluster))}
+
+
+def test_testset_integratie_sends_soap_after_the_set(cluster: Stubs) -> None:
+    """The Jobs from soap-stub and kafka-verify start after the test set."""
+    result = run_testset(cluster, "integratie")
+    assert result.returncode == 0, result.stderr
+    assert f"new message on srdp.hr.contract.changed with timestamp {JOB_CREATED_MS + 1} ms" in result.stdout
+    lines = read_log(cluster.log)
+    indexes = [first_index(lines, step) for step in (SET_STARTED, "deployment/camel-soap", SOAP_SEND, SOAP_VERIFY)]
+    assert indexes == sorted(indexes)
+
+
+def test_testset_lakehouse_starts_no_forward(cluster: Stubs) -> None:
+    """Without an argument azure-testset runs profile lakehouse, without a forward and a SOAP message."""
+    result = run_testset(cluster)
+    assert result.returncode == 0, result.stderr
+    lines = read_log(cluster.log)
+    assert lines[first_index(lines, "testset args")].endswith("-m not integration")
+    assert "testset SRDP_TESTSET_GATEWAY_URL=unset" in lines
+    assert not any("port-forward" in line or "create job" in line for line in lines)
+
+
+def test_testset_refuses_unknown_profile(cluster: Stubs) -> None:
+    """Another profile stops azure-testset with code 2 before any call."""
+    result = run_testset(cluster, "pad-a")
+    assert result.returncode == 2
+    assert "unknown profile 'pad-a', use lakehouse or integratie" in result.stderr
+    assert read_log(cluster.log) == []
+
+
+def test_testset_needs_a_stack(cluster: Stubs) -> None:
+    """With an old kubeconfig and an empty state, no check runs."""
+    clear_outputs(cluster)
+    result = run_testset(cluster)
+    assert result.returncode == 1
+    assert "no domain in the state, run 'just azure-up' first" in result.stderr
+    assert not any(line.startswith("testset ") for line in read_log(cluster.log))
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ({"STUB_FORWARD_REFUSED": "1"}, "address already in use"),
+        ({"STUB_FORWARD_SILENT": "1"}, "does not answer"),
+        ({"STUB_CURL_EXIT": "52"}, "does not answer"),
+    ],
+)
+def test_testset_stops_without_a_gateway(cluster: Stubs, failure: dict[str, str], message: str) -> None:
+    """A forward that ends or never answers stops the recipe before the test set, and does not stay."""
+    result = run_testset(cluster, "integratie", **failure)
+    assert result.returncode == 1
+    assert "the forward to gravitee-apim-gateway" in result.stderr
+    assert message in result.stderr
+    lines = read_log(cluster.log)
+    assert not any(line.startswith("testset ") for line in lines)
+    assert (FORWARD_ENDED in lines) == ("STUB_FORWARD_REFUSED" not in failure)
+
+
+def test_testset_reports_a_lost_forward(cluster: Stubs) -> None:
+    """A forward that ends during the test set fails the recipe, also when the test set passes."""
+    result = run_testset(cluster, "integratie", STUB_FORWARD_DROPS="1")
+    assert result.returncode == 1
+    assert "the forward to gravitee-apim-gateway ended during the test set" in result.stderr
+    assert "lost connection to pod" in result.stderr
+    assert not any("create job" in line for line in read_log(cluster.log))
+
+
+def test_failed_testset_ends_the_forward(cluster: Stubs) -> None:
+    """A failed test set fails the recipe, ends the forward and sends no SOAP message."""
+    result = run_testset(cluster, "integratie", STUB_SET_FAILS="1")
+    assert result.returncode == 1
+    assert "ended during the test set" not in result.stderr
+    lines = read_log(cluster.log)
+    assert FORWARD_ENDED in lines
+    assert not any("create job" in line for line in lines)
+
+
+def test_interrupt_ends_the_forward(cluster: Stubs) -> None:
+    """Ctrl-C during the test set ends the forward, which ignores the interrupt itself."""
+    assert JUST is not None
+    # Fixed argv, no shell: every argument comes from this test module.
+    process = subprocess.Popen(  # noqa: S603
+        [JUST, "--justfile", str(JUSTFILE), "--working-directory", str(REPO_ROOT), "azure-testset", "integratie"],
+        env=with_env(cluster, STUB_SET_HANGS="1").env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + FORWARD_WAIT_SECONDS
+        while not (Path(cluster.env["STUB_DIR"]) / "set-started").exists():
+            assert process.poll() is None
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        os.killpg(process.pid, signal.SIGINT)
+        assert process.wait(timeout=FORWARD_WAIT_SECONDS) != 0
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    assert FORWARD_ENDED in read_log(cluster.log)
+
+
+def test_cluster_soap_send_needs_a_new_message(cluster: Stubs) -> None:
+    """The shared recipe uses only its kubeconfig, and an old event does not count."""
+    old = with_env(cluster, STUB_EVENT_MS=str(JOB_CREATED_MS - 3_600_000))
+    result = run_recipe(old.env, "_cluster-soap-send", str(kubeconfig_path(cluster)))
+    assert result.returncode == 1
+    assert "no new message on srdp.hr.contract.changed" in result.stderr
+    assert set(read_log(Path(cluster.env["STUB_KUBECONFIGS"]))) == {str(kubeconfig_path(cluster))}
+
+
+def test_cluster_soap_send_stops_on_a_failed_job(cluster: Stubs) -> None:
+    """A failed send stops the recipe before it reads the topic."""
+    failed = with_env(cluster, STUB_JOB_STATE="Failed")
+    result = run_recipe(failed.env, "_cluster-soap-send", str(kubeconfig_path(cluster)))
+    assert result.returncode == 1
+    assert "failed, read its log" in result.stderr
+    assert not any(SOAP_VERIFY in line for line in read_log(cluster.log))
 
 
 def test_role_job_reads_only_secrets() -> None:
