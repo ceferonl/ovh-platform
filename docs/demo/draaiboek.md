@@ -657,7 +657,7 @@ Wat de demo niet dekt, per usecase:
   OVHcloud geeft geen tijdelijke sleutels, dus elke route gebruikt vaste sleutels per dienst of per rol.
   Een ingetrokken sleutel werkte in spike #164 nog ongeveer 25 minuten.
   Pas het verwijderen van de S3-gebruiker weigerde de sleutel in die spike binnen ongeveer 3 minuten (zie `docs/research/2026-12-23-toegang-opslag-ovhcloud.md`).
-  Bij de oefening op dev op 25 december 2026 kreeg elk verzoek met de oude sleutel vanaf 151 s een weigering op rechten, terwijl S3 de sleutel op 632 s nog kende.
+  Bij de oefening op dev op 25 december 2026 kreeg elk verzoek met de oude sleutel vanaf 151 s een weigering op rechten, en pas vanaf 993 s kende S3 de sleutel niet meer.
   Alleen diensten krijgen een sleutel, en eindgebruikers lezen via de API of een engine.
   Het runbook voor een gelekte sleutel staat in `docs/12-leaked-s3-key.md`.
 

@@ -223,8 +223,10 @@ The check sends one list request with the old key every 30 seconds.
 
 - The answers changed between `allowed` and `denied` until 121 seconds.
 - Every request from 151 seconds on was `denied`.
-- At 632 seconds, S3 did not yet call the key unknown.
-- S3 first answered `refused key` DRILL_REFUSED_TIME after the start of the check.
+- S3 first answered `refused key` at 993 seconds.
+- At 1113 seconds, S3 gave one other HTTP 403 answer, so the 300 seconds started again.
+- From 1143 seconds on, S3 refused the key for 300 seconds without a break, and the check passed.
+  The command took 24 minutes and 17 seconds.
 
 This is one measurement of one key.
 Assume that the leaked key could read until your own measurement shows a refusal.
