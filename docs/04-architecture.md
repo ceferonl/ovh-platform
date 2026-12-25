@@ -575,10 +575,40 @@ projects/
     Dockerfile
     src/etl/
     notebooks/            # Marimo notebook (tenant-owned content)
+  hr/                     # HR code location
+    Dockerfile
+    contracts/            # Data contracts of the HR gold tables
+    probes/               # Manual probe of the dlt destination
+    report/               # Image of the HR dashboard
+    src/etl/              # HR assets, definitions and commands
+    src/hr_model/         # HR rules, mapping and the HR source of the OEAPI API
+    src/report/           # HR report and dashboard
+    src/seed/             # Synthetic data for the HR source
+  oeapi/                  # OEAPI v6 read API over the HR gold tables
+    Dockerfile
+    src/api/
 services/
   duckdb-ui/              # SQL console runtime
   hub/                    # Landing page
   quarto/                 # Generic reporting runtime (Helm only, off by default)
 src/
-  srdp/                   # Core platform library (incl. setup/ for srdp-setup)
+  srdp/                   # Core platform library
+    api/                  # Read-only FastAPI over the lake catalog and Dagster
+    assets/               # Package for base asset patterns, with no modules yet
+    cdc.py                # Debezium change events: Kafka reader, bronze and silver assets
+    delivery/             # Delivery to a receiver: event model, sensors and check
+    duckdb_ui/            # Proxy in front of the DuckDB UI
+    events/               # Gold events: model, sensor, listener and Kafka access check
+    io/                   # Lake catalog, IO manager, object storage and dlt destination
+    kafka_auth.py         # Sign-in settings of the Kafka clients
+    layers.py             # Names of the lakehouse layers and shared row selections
+    lineage/              # Column lineage, OpenLineage bridge, sensor and check
+    maintenance.py        # Maintenance job of the lake, its schedule and settings
+    ods/                  # ODS in PostgreSQL: tables, assets and reader
+    oeapi/                # OEAPI v6 routes, token checks and models, without a domain
+    openmetadata/         # OpenMetadata client, sensor, setup and check
+    orchestration/        # Chain job, schedule, freshness checks and their GraphQL control
+    quarantine.py         # Quarantine table for rejected rows, with a warning check
+    resources/            # Shared Dagster resources, such as run profiles for Kubernetes
+    setup/                # Bootstrap for srdp-setup and tools for deployments
 ```

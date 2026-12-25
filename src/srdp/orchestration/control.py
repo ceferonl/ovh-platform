@@ -8,9 +8,8 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict
 
-from srdp.orchestration.chain import CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
+from srdp.orchestration.chain import CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME, REPOSITORY_NAME
 from srdp.orchestration.check import (
-    REPOSITORY_NAME,
     CheckSettings,
     GraphQLResponse,
     OrchestrationCheckError,
@@ -192,5 +191,5 @@ def run_command(argv: Sequence[str], settings: CheckSettings, code_location: str
         else:
             _switch_schedule(url, code_location, on=command[1] == "on")
     except (OSError, OrchestrationCheckError) as err:
-        logger.exception("UC3 stack command %s failed", " ".join(command))
+        logger.exception("Stack command %s failed", " ".join(command))
         raise SystemExit(1) from err

@@ -5,8 +5,7 @@ import dagster as dg
 import pytest
 from pydantic import JsonValue
 
-from srdp.lineage.check import ods_asset_keys
-from srdp.ods.assets import ODS_IO_MANAGER_KEY, OdsIOManager
+from srdp.ods.assets import ODS_IO_MANAGER_KEY, OdsIOManager, ods_asset_keys
 from srdp.openmetadata import check as openmetadata_check
 from srdp.openmetadata.check import (
     CatalogExpectation,

@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Dataset name and IO manager of the Bronze assets that dlt writes."""
+"""IO manager of the Bronze assets that dlt writes."""
 
 import dagster as dg
 
-BRONZE_DATASET = "bronze"
 BRONZE_IO_MANAGER_KEY = "dlt_bronze"
 
 

@@ -64,6 +64,7 @@ rt_compare = importlib.import_module("rt_compare")
 rt_diagnose = importlib.import_module("rt_diagnose")
 rt_restore = importlib.import_module("rt_restore")
 rt_check = importlib.import_module("rt_check")
+rt_recording = importlib.import_module("rt_recording")
 seed_source = importlib.import_module("seed.source")
 # run.py has no rt_ prefix, so it gets a name of its own in sys.modules.
 RUN_SPEC = importlib.util.spec_from_file_location("rt_run_cli", REPO_ROOT / "spikes" / "restore-test" / "run.py")
@@ -113,6 +114,8 @@ def test_phase_refuses(command: str, phase: str) -> None:
         ),
         ("restore", {"lost"}),
         ("check", {"restored", "check_started"}),
+        ("film-before", {"backed_up"}),
+        ("film-after", {"checked"}),
     ],
 )
 def test_phase_table(command: str, allowed: set[str]) -> None:
@@ -1978,6 +1981,8 @@ class World:
         self.buckets: list[str] = ["lake-of-others"]
         self.records: dict[int, dict[str, object]] = {}
         self.pvs = ["v1", "v2"]
+        self.project_id = "project-1"
+        self.stderr: dict[str, str] = {}
         self.service = False
         self.vlan = 20
         self.reachable = True
@@ -1994,8 +1999,8 @@ class World:
         self.instigators = [
             {"kind": kind, "location": "hr", "name": name, "id": f"id-{name}", "status": status}
             for kind, name, status in (
-                ("schedule", "hr_chain_schedule", "RUNNING"),
-                ("sensor", "hr_run_success_sensor", "RUNNING"),
+                ("schedule", "chain_schedule", "RUNNING"),
+                ("sensor", "run_success_sensor", "RUNNING"),
                 ("sensor", "optional_sensor", "STOPPED"),
             )
         ]
@@ -2312,7 +2317,7 @@ class FakeShell(rt_shell.Shell):
             msg = "Unable to connect to the server: EOF"
             raise rt_shell.ShellError(msg)
         if "psql" not in call.argv:
-            return answer, ""
+            return answer, next((shown for part, shown in self._world.stderr.items() if part in text), "")
         if DUMP_BODY in call.stdin:
             return answer, self._world.load_errors
         return answer, self._world.sql_errors.get(call.argv[call.argv.index("psql") + 1], "")
@@ -2409,6 +2414,7 @@ class FakeShell(rt_shell.Shell):
                     world.secrets[item["metadata"]["name"]] = item["data"]
             return ""
         answers = {
+            " get configmap srdp-oeapi ": world.project_id,
             " get pv ": json.dumps({"items": [*volumes, {"spec": {}}]}),
             " get pods ": json.dumps({"items": world.pods}),
             " get events ": json.dumps({"items": [{"reason": "FailedMount", "message": 'secret "x" not found'}]}),
@@ -3729,6 +3735,48 @@ def in_order(world: World, *texts: str) -> bool:
 SAVED_DUMP = f"dump/{World.NEW_DUMP}"
 
 
+def test_film_starts_the_recorder(
+    backed_up: "rt_cluster.Context", world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The film gets the project ID of the cluster, shows its result and keeps the phase."""
+    world.stderr["rt_film.py"] = "Scene title is filmed.\nThe part before is filmed.\n"
+    with caplog.at_level("INFO"):
+        rt_recording.film(backed_up, "before")
+    assert in_order(world, "get configmap srdp-oeapi", "playwright install chromium", "rt_film.py before")
+    env = world.calls[-1].env
+    assert env["RESTORE_TEST_PROJECT_ID"] == "project-1"
+    assert env["RESTORE_TEST_DOMAIN"] == rt_state.domain(backed_up.store.load().run_id)
+    assert env["RESTORE_TEST_STATE_DIR"] == str(backed_up.state_dir)
+    assert str(REPO_ROOT / "e2e") in env["PYTHONPATH"].split(":")
+    assert "The part before is filmed." in caplog.messages
+    assert backed_up.store.load().phase == "backed_up"
+
+
+def test_film_refuses_other_phase(backed_up: "rt_cluster.Context", world: World) -> None:
+    """The phase check comes before every other call."""
+    looked_up: list[str] = []
+    effects = backed_up.effects.model_copy(update={"which": looked_up.append})
+    with pytest.raises(rt_state.PhaseError, match="backed_up"):
+        rt_recording.film(backed_up.model_copy(update={"effects": effects}), "after")
+    assert (looked_up, world.calls) == ([], [])
+
+
+def test_film_names_missing_program(backed_up: "rt_cluster.Context", world: World) -> None:
+    """A missing program stops the film before every call."""
+    effects = backed_up.effects.model_copy(update={"which": lambda name: None if name == "ffprobe" else name})
+    with pytest.raises(rt_cluster.StepError, match="ffprobe"):
+        rt_recording.film(backed_up.model_copy(update={"effects": effects}), "before")
+    assert world.calls == []
+
+
+def test_film_needs_project_id(backed_up: "rt_cluster.Context", world: World) -> None:
+    """An empty project ID stops the film before the recorder starts."""
+    world.project_id = ""
+    with pytest.raises(rt_cluster.StepError, match="project-id"):
+        rt_recording.film(backed_up, "before")
+    assert world.count("playwright") == 0
+
+
 def test_backup_order(ready: "rt_cluster.Context", world: World) -> None:
     """A backup runs its steps in the order of the plan."""
     rt_backup.backup(ready)
@@ -3781,7 +3829,7 @@ def test_backup_writes_private_files(ready: "rt_cluster.Context", world: World) 
     assert stand.services["dagster_runs"] == set(world.runs)
     assert stand.services["marquez_jobs"] == {"hr/chain", "hr/gold"}
     running = json.loads((ready.state_dir / "instigators.json").read_text())
-    assert [item["name"] for item in running] == ["hr_chain_schedule", "hr_run_success_sensor"]
+    assert [item["name"] for item in running] == ["chain_schedule", "run_success_sensor"]
 
 
 def test_backup_saves_values_of_secrets(ready: "rt_cluster.Context", world: World) -> None:
@@ -3840,7 +3888,7 @@ def test_backup_retry_keeps_schedules(ready: "rt_cluster.Context", world: World)
     world.instigators = [item | {"status": "STOPPED"} for item in world.instigators]
     set_state(ready, phase="backup_started")
     rt_backup.backup(ready)
-    assert world.running() == ["hr_chain_schedule"]
+    assert world.running() == ["chain_schedule"]
     assert path.read_text() == before
 
 
@@ -3863,8 +3911,8 @@ def test_failed_backup_starts_schedules(ready: "rt_cluster.Context", world: Worl
 def test_failed_stop_starts_schedules(ready: "rt_cluster.Context", world: World) -> None:
     """A schedule that stays on stops the backup before T1."""
     before = world.running()
-    world.stuck = "hr_run_success_sensor"
-    with pytest.raises(rt_cluster.StepError, match="hr_run_success_sensor"):
+    world.stuck = "run_success_sensor"
+    with pytest.raises(rt_cluster.StepError, match="run_success_sensor"):
         rt_backup.backup(ready)
     assert world.running() == before
     assert world.count("probe_stand") == 0
@@ -5020,7 +5068,7 @@ def test_check_passes(restored: "rt_cluster.Context", world: World) -> None:
     state = restored.store.load()
     assert (state.phase, state.compared) == ("checked", True)
     assert state.stamps["restore_ended"] <= state.stamps["usable_at"]
-    assert world.running() == ["hr_chain_schedule", "hr_run_success_sensor"]
+    assert world.running() == ["chain_schedule", "run_success_sensor"]
     assert all(item.ok for item in findings(restored).values())
     assert world.count("rt_login.py ensure") == world.count("local_secrets.py") == 0
     assert rt_findings.report_file(restored).stat().st_mode & 0o777 == 0o600
@@ -5110,7 +5158,7 @@ def test_other_schedules_fail_check(restored: "rt_cluster.Context", world: World
         world.instigators[2]["status"] = "RUNNING"
     else:
         world.instigators.pop(0)
-    with pytest.raises(rt_cluster.StepError, match="optional_sensor" if other == "extra" else "hr_chain_schedule"):
+    with pytest.raises(rt_cluster.StepError, match="optional_sensor" if other == "extra" else "chain_schedule"):
         rt_check.check(restored)
     assert world.count("prod-hr-chain") == 0
 
@@ -5363,7 +5411,7 @@ def just(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedP
 
 def test_recipes_call_run_py() -> None:
     """Every recipe exists, and a version with shell syntax stays one argument."""
-    for name in ("up", "backup", "lose", "restore", "check", "down"):
+    for name in ("up", "backup", "lose", "restore", "check", "down", "film"):
         recipe = f"restore-test-{name}"
         shown = just("--show", recipe)
         assert shown.returncode == 0, shown.stderr
@@ -5374,6 +5422,14 @@ def test_recipes_call_run_py() -> None:
     for args, mode in (((), "full"), (("omit-zitadel-secrets",), "omit-zitadel-secrets")):
         dry = just("--dry-run", "restore-test-restore", *args)
         assert shlex.split(dry.stderr)[-2:] == ["restore", mode]
+
+
+def test_film_recipe() -> None:
+    """The part of the video reaches run.py as one argument."""
+    dry = just("--dry-run", "restore-test-film", "before; id")
+    assert dry.returncode == 0, dry.stderr
+    assert shlex.split(dry.stderr)[-2:] == ["film", "before; id"]
+    assert "spikes/restore-test/run.py" in just("--show", "restore-test-film").stdout
 
 
 @pytest.mark.parametrize("recipe", ["_restore-test-bg", "_restore-test-wait"])
@@ -5409,6 +5465,10 @@ def test_background_run_keeps_its_result(tmp_path: Path) -> None:
     done = run("_restore-test-wait", "restore-test-up", "5")
     assert done.returncode == 4
     assert "<restore-test-up><0.1.0; id><network>" in done.stdout
+    assert run("_restore-test-bg", "restore-test-film", "before").returncode == 0
+    done = run("_restore-test-wait", "restore-test-film", "5")
+    assert done.returncode == 4
+    assert "<restore-test-film><before>" in done.stdout
 
 
 def test_wait_reports_a_dead_unit(tmp_path: Path) -> None:
@@ -5467,6 +5527,20 @@ def test_cli_masks_unexpected_errors(
     shown = capsys.readouterr().err
     assert "boom *** at ***:443" in shown
     assert "demo-project-1" not in shown
+
+
+@pytest.mark.usefixtures("root_logger_restored")
+def test_cli_runs_the_film(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The subcommand film hands the part to the recorder, not to another command."""
+    config = tmp_path / ".config/platform"
+    config.mkdir(parents=True)
+    write_settings(config)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    parts: list[str] = []
+    monkeypatch.setattr(run_cli.rt_recording, "film", lambda _ctx, part: parts.append(part))
+    monkeypatch.setattr(run_cli.rt_phases, "down", lambda _ctx: parts.append("down"))
+    assert run_cli.main(["film", "after"]) == 0
+    assert parts == ["after"]
 
 
 @pytest.mark.usefixtures("root_logger_restored")

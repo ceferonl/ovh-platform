@@ -298,6 +298,19 @@ def test_sensors_match_on_the_suffix() -> None:
     assert graphql_kubectl(answer, []).openmetadata_sensors() == (RC5,)
 
 
+def test_sensors_match_without_prefix() -> None:
+    """A sensor named openmetadata_sensor, without a domain prefix, is found."""
+    sensor = {"name": "openmetadata_sensor", "sensorState": {"id": "state-3", "status": "STOPPED"}}
+    repository = {"name": "__repository__", "sensors": [sensor]}
+    location = {"__typename": "RepositoryLocation", "repositories": [repository]}
+    entries = [{"name": "hr", "locationOrLoadError": location}]
+    answer = {"data": {"workspaceOrError": {"__typename": "Workspace", "locationEntries": entries}}}
+
+    found = graphql_kubectl(answer, []).openmetadata_sensors()
+
+    assert found == (SensorRef("hr", "__repository__", "openmetadata_sensor", "state-3", "STOPPED"),)
+
+
 @pytest.mark.parametrize(
     ("sensor_call", "field", "variables"),
     [

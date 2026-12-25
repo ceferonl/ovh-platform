@@ -14,8 +14,9 @@ from etl.cdc import HR_CDC
 from seed import lakehouse
 from seed.generate import generate
 from srdp.cdc import make_cdc_assets
-from srdp.io.dlt_ducklake import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
+from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
 from srdp.io.lake_dlt import dlt_destination
+from srdp.layers import BRONZE_SCHEMA
 
 if TYPE_CHECKING:
     from srdp.io.iceberg import IcebergCatalog
@@ -44,7 +45,7 @@ def _ingest(catalog: "LakeCatalog", days: Sequence[int]) -> None:
         yield [row for row in rows if cursor.last_value is None or row["changed_at"] > cursor.last_value]
 
     target = dlt_destination(catalog)
-    pipeline = dlt.pipeline(lakehouse.HR_PIPELINE_NAME, destination=target.destination, dataset_name=BRONZE_DATASET)
+    pipeline = dlt.pipeline(lakehouse.HR_PIPELINE_NAME, destination=target.destination, dataset_name=BRONZE_SCHEMA)
     pipeline.run(employees, table_format=target.table_format).raise_on_failed_jobs()
 
 

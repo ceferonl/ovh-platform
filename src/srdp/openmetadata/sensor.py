@@ -20,7 +20,7 @@ from srdp.openmetadata.client import (
     login,
 )
 
-OPENMETADATA_SENSOR_NAME = "hr_openmetadata_sensor"
+OPENMETADATA_SENSOR_NAME = "openmetadata_sensor"
 BATCH_PATH = "/api/v1/openlineage/lineage/batch"
 
 
@@ -136,7 +136,7 @@ def make_openmetadata_sensor(settings: OpenMetadataSettings, namespace: str) -> 
         run_status=dg.DagsterRunStatus.SUCCESS,
         default_status=default_status,
     )
-    def hr_openmetadata_sensor(context: dg.RunStatusSensorContext) -> None:
+    def openmetadata_sensor(context: dg.RunStatusSensorContext) -> None:
         events = build_run_events(
             context.dagster_run,
             context.instance,
@@ -146,4 +146,4 @@ def make_openmetadata_sensor(settings: OpenMetadataSettings, namespace: str) -> 
         )
         push_run_events(settings, filter_namespace(events, namespace), context.log)
 
-    return hr_openmetadata_sensor
+    return openmetadata_sensor
