@@ -12,9 +12,23 @@ dagster:
           - "-m"
           - "etl.definitions"
         port: 3030
+        resources: &code-location-resources
+          requests:
+            cpu: 100m
+            memory: 512Mi
+          limits:
+            cpu: "1"
+            memory: 1536Mi
         initContainers:
           - name: wait-for-ducklake-db
             image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+            resources: &wait-resources
+              requests:
+                cpu: 10m
+                memory: 32Mi
+              limits:
+                cpu: 200m
+                memory: 64Mi
             command:
               - sh
               - -c
@@ -49,6 +63,7 @@ dagster:
             # with the writer key. includeConfigInLaunchedRuns copies it into
             # every run pod, so no run starts before the bucket exists.
             image: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+            resources: *wait-resources
             securityContext:
               runAsNonRoot: true
               runAsUser: 100
@@ -180,9 +195,11 @@ dagster:
           - "-m"
           - "etl.definitions"
         port: 3030
+        resources: *code-location-resources
         initContainers:
           - name: wait-for-ducklake-db
             image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+            resources: *wait-resources
             command:
               - sh
               - -c
@@ -217,6 +234,7 @@ dagster:
             # with the writer key. includeConfigInLaunchedRuns copies it into
             # every run pod, so no run starts before the bucket exists.
             image: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+            resources: *wait-resources
             securityContext:
               runAsNonRoot: true
               runAsUser: 100

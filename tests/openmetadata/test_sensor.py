@@ -20,6 +20,24 @@ from srdp.openmetadata.sensor import (
 URL = "http://openmetadata.invalid:8585"
 
 
+@pytest.mark.parametrize(
+    ("value", "status"),
+    [
+        (None, dg.DefaultSensorStatus.RUNNING),
+        ("true", dg.DefaultSensorStatus.RUNNING),
+        ("false", dg.DefaultSensorStatus.STOPPED),
+    ],
+)
+def test_autostart_sets_default_status(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, status: dg.DefaultSensorStatus
+) -> None:
+    """The sensor runs by default, and OPENMETADATA_SENSOR_AUTOSTART=false starts it stopped."""
+    monkeypatch.delenv("OPENMETADATA_SENSOR_AUTOSTART", raising=False)
+    if value is not None:
+        monkeypatch.setenv("OPENMETADATA_SENSOR_AUTOSTART", value)
+    assert make_openmetadata_sensor(OpenMetadataSettings(), "ducklake").default_status == status
+
+
 def test_failed_events_fail_the_tick():
     """Any failed event fails the tick."""
     with pytest.raises(OpenMetadataError, match="failed"):

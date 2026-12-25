@@ -139,11 +139,12 @@ It uses a private `tailscaled` with `--socket` and never the system daemon.
 
 ## Reach the Dagster webserver
 
-An operator reaches `dagster.ops.<domain>` over the mesh, through the private Traefik of the environment.
-The hub already holds the DNS record of that host, in `deploy/opentofu/ovhcloud/pad-c/hub/headscale.tf`.
-The record points to the fixed address `ops-lb-ip`.
-The public Traefik answers 404 on this host.
-The route is live in dev since 2026-12-24.
+An operator reaches `dagster.ops.<domain>` and `openmetadata.ops.<domain>` over the mesh, through the private Traefik of the environment.
+The file `deploy/opentofu/ovhcloud/pad-c/hub/headscale.tf` defines the DNS records of these hosts.
+The records point to the fixed address `ops-lb-ip`.
+The host of OpenMetadata works only after the steps in [Pad C: OpenMetadata](06-deployment.md#pad-c-openmetadata).
+The public Traefik answers 404 on the Dagster host.
+The Dagster route is live in dev since 2026-12-24.
 The leaves of stage and prod do not list the folder `apps/ops/` yet.
 See [Pad C: private Traefik for operator routes](06-deployment.md#pad-c-private-traefik-for-operator-routes) for the rollout.
 

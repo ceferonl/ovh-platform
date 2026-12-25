@@ -1,0 +1,9 @@
+- op: replace
+  path: /spec/rules/0/host
+  value: openmetadata.ops.dev.hhs.demo-platform.eu
+- op: replace
+  path: /spec/tls/0/hosts/0
+  value: openmetadata.ops.dev.hhs.demo-platform.eu
+- op: replace
+  path: /metadata/annotations/traefik.ingress.kubernetes.io~1router.tls.domains.0.main
+  value: "*.ops.dev.hhs.demo-platform.eu"

@@ -3,6 +3,7 @@
 
 import importlib
 import pkgutil
+import runpy
 import sys
 from collections.abc import Mapping
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from etl.cli import main
 from srdp.openmetadata.check import CatalogState
 from srdp.orchestration.check import GraphQLResponse
 from srdp.orchestration.control import SCHEDULE_ID
+from srdp.setup.padc_openmetadata import CHECK_MODULE, SETUP_MODULE
 
 STOPPED: list[GraphQLResponse] = [
     {"data": {"scheduleOrError": {"__typename": "Schedule", "scheduleState": {"id": "state-7"}}}},
@@ -135,3 +137,14 @@ def test_control_reads_url_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("srdp.orchestration.control.post_graphql", post)
     main(["schedule", "off"])
     assert urls == ["http://webserver.invalid/graphql"] * 2
+
+
+@pytest.mark.parametrize(
+    ("module", "command"), [(SETUP_MODULE, "openmetadata-setup"), (CHECK_MODULE, "check-openmetadata")]
+)
+def test_pad_c_modules_run_the_cli(module: str, command: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The module names that the pad C recipes start in the pod run the matching cli command."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr("etl.cli.main", calls.append)
+    runpy.run_module(module, run_name="__main__")
+    assert calls == [[command]]

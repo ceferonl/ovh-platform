@@ -1,7 +1,8 @@
 # OpenMetadata als catalogus op pad C (ontwerp)
 
 Issue: #117, milestone 1 "Pad C: productie-inrichting op OVHcloud".
-Status: ter goedkeuring, 22 december 2026.
+Status: goedgekeurd, ontworpen op 22 december 2026.
+De afwijkingen bij de bouw staan in §15.
 Bouwt voort op de [spec van pad C](2026-12-22-pad-c-ovhcloud-productie-design.md) en op de [spec van #31](2026-12-22-issue-31-openmetadata-design.md), die OpenMetadata in Compose zet.
 
 ## 1. Doel en afbakening
@@ -342,6 +343,21 @@ De ontwerper koos het volgende.
 | Veld `scope` in `deploy/secrets.toml` | Er blijft één lijst met secrets, en pad A verandert niet. |
 | Sensor start gestopt | Een herbouwde omgeving heeft geen extra commit nodig. |
 | Dagster logt in als admin | Dezelfde keuze als #31. |
+
+## 15. Afwijkingen bij de bouw
+
+| Spec | Bouw | Reden |
+|---|---|---|
+| §4: gewone base, met `openmetadata-values.yaml` per leaf | een Component, met alleen de host per leaf | De host van Postgres komt uit `srdp-chart-values`. Een Component mag ook de HelmRelease `srdp` patchen. |
+| §5: de leaf noemt `setup.databases` | de Component zet `setup.databases` en `setup.extraPasswords` | `setup.extraPasswords` bestaat al (`setup-job.yaml:102`), ook in rc.5. |
+| §8: `zitadel-password` voor `admin-password` | nieuw formaat `openmetadata-password` | #31 gebruikt al een generator met `!@#` (`local_secrets.py`, `_openmetadata_password`). Dat beantwoordt een punt uit §11. |
+| §9: de leaf zet de variabelen op `hhs-hr` | een post-renderer in de Component, op `srdp-dagster-user-deployments-(hhs-)?hr` | Een lijst in de leaf moet alle code locations herhalen. De regex past op rc.5 en op de chart van #356. |
+| §9: het recept probeert opnieuw zolang een tabel ontbreekt | het recept probeert elke mislukking opnieuw, tot 30 minuten, en stopt eerst de sensor | De image van rc.5 kent `OPENMETADATA_SENSOR_AUTOSTART` niet. Zijn sensor kan het account tien minuten blokkeren, en die blokkade verloopt vanzelf. |
+
+De bouw is afgebakend tot dev.
+Alleen de leaf `dev` krijgt OpenMetadata.
+Milestone 1 zet stage en prod in pad F, en hun leaves nemen de map `apps/ops/` nog niet op.
+De eis uit §1 en AC1 voor elke omgeving geldt dus nu alleen voor dev.
 
 ## Bronnen
 

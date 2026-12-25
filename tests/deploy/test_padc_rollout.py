@@ -10,8 +10,6 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-# Recipes that another issue adds: padc-openmetadata-setup in #117.
-PENDING_RECIPES = {"padc-openmetadata-setup"}
 STUBS = {
     "just": 'echo "just $*" >> "$LOG"\n[ "$1" = "$FAIL_RECIPE" ] && exit 1\n'
     '[ "$1" = padc-hub-plan ] && echo "$HUB_PLAN"\n'
@@ -333,12 +331,36 @@ def test_unknown_env_runs_nothing(rollout: Rollout, recipe: str) -> None:
     assert rollout.calls == []
 
 
+OPENMETADATA_RECIPES = [("padc-openmetadata-setup", "setup"), ("padc-check-openmetadata", "check")]
+
+
+@pytest.mark.parametrize(("recipe", "verb"), OPENMETADATA_RECIPES)
+def test_openmetadata_recipe_runs_module(rollout: Rollout, recipe: str, verb: str) -> None:
+    """The recipe runs its command with the kubeconfig of the environment."""
+    kubeconfig = rollout.root / ".config" / "platform" / "kubeconfig-padc-stage.yaml"
+    kubeconfig.touch()
+    result = rollout.run(recipe)
+    assert result.returncode == 0, result.stderr
+    (line,) = [line for line in (rollout.root / "log").read_text().splitlines() if "padc_openmetadata" in line]
+    assert f"srdp.setup.padc_openmetadata {verb} kubeconfig={kubeconfig} " in line
+
+
+@pytest.mark.parametrize(("recipe", "verb"), OPENMETADATA_RECIPES)
+def test_openmetadata_recipe_needs_kubeconfig(rollout: Rollout, recipe: str, verb: str) -> None:
+    """Without a kubeconfig the recipe names the recipe that writes it and runs no command."""
+    result = rollout.run(recipe)
+    assert result.returncode != 0
+    assert "just padc-use-kubeconfig stage" in result.stderr
+    log = rollout.root / "log"
+    assert not log.exists() or f"padc_openmetadata {verb}" not in log.read_text()
+
+
 def test_nested_recipes_exist() -> None:
-    """Every recipe that padc-up and padc-down call exists, or belongs to a named issue."""
+    """Every recipe that padc-up and padc-down call exists."""
     text = (REPO_ROOT / "Justfile").read_text()
     recipes = set(re.findall(r"^([a-z_][a-z0-9_-]*)(?: [^:=\n]*)?:(?!=)", text, re.MULTILINE))
     bodies = re.findall(r"^padc-(?:up|down) env:\n((?:\t.*\n|\n)+)", text, re.MULTILINE)
     assert len(bodies) == 2
     called = set(re.findall(r"^\s*(?:\w+=\$\()?just ([a-z_-]+)", "\n".join(bodies), re.MULTILINE))
     assert {"padc-apply", "_padc-destroy"} <= called
-    assert called - recipes <= PENDING_RECIPES
+    assert called <= recipes

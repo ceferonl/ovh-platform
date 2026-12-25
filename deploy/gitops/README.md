@@ -11,6 +11,8 @@ deploy/gitops/
   srdp/
     base/                    # HelmRepository srdp-hhs, HelmChart srdp and HelmRelease srdp
     ovhcloud/                # ExternalSecrets and external-dns for OVHcloud
+  openmetadata/
+    base/                    # Component with OpenMetadata and its search index, only in the leaf dev
   integration/
     base/                    # HelmChart integration-chart, HelmReleases integration and gravitee, and their HelmRepositories
   clusters/

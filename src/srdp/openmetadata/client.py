@@ -43,6 +43,7 @@ class OpenMetadataSettings(BaseSettings):
     enabled: bool = False
     url: str | None = None
     admin_password: Secret[str] | None = None
+    sensor_autostart: bool = True
 
     @field_validator("url", "admin_password", mode="before")
     @classmethod

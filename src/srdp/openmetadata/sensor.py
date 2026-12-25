@@ -127,13 +127,14 @@ def make_openmetadata_sensor(settings: OpenMetadataSettings, namespace: str) -> 
         namespace: The lineage namespace of the lake tables.
 
     Returns:
-        A run-status sensor on SUCCESS that is running by default.
+        A run-status sensor on SUCCESS that is running by default, or stopped when ``sensor_autostart`` is false.
     """
+    default_status = dg.DefaultSensorStatus.RUNNING if settings.sensor_autostart else dg.DefaultSensorStatus.STOPPED
 
     @dg.run_status_sensor(
         name=OPENMETADATA_SENSOR_NAME,
         run_status=dg.DagsterRunStatus.SUCCESS,
-        default_status=dg.DefaultSensorStatus.RUNNING,
+        default_status=default_status,
     )
     def hr_openmetadata_sensor(context: dg.RunStatusSensorContext) -> None:
         events = build_run_events(
