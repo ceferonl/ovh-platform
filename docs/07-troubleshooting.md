@@ -180,12 +180,54 @@ Its init container `check-encryption-key` fails with `The key encryption-key of 
 - Cause 2: The first start of this server had the check of privileges off (`allowall`).
   Lakekeeper then stored no administrator, so no account can give privileges after you turn the check on.
   The message is the same, although the account is the right one.
-- Fix for cause 2, only when you can lose the lake: Stop the clients, `srdp-lakekeeper` and `srdp-openfga`.
-  Drop the databases `lakekeeper` and `openfga`, and start the stack again.
-  This deletes the catalog of all Iceberg tables.
-  The old files stay in the bucket, so empty the bucket too.
-  This fix follows from a test on a separate Lakekeeper, and nobody has done it on the full stack.
+- Fix for cause 2: Follow the steps below, only when you can lose the lake.
 - To prevent this, do the first start with `authorization = true`.
+
+**Warning:** Steps 2 and 4 delete the catalog and the files of all Iceberg tables, and you cannot undo that.
+Do these steps for the Compose stack in this order.
+They follow from a test on a separate Lakekeeper, and nobody has done them on the full stack.
+
+1. Stop Lakekeeper and OpenFGA.
+   The code servers and the apps do not run, because `lakekeeper-init` failed.
+
+   ```bash
+   docker stop srdp-lakekeeper srdp-openfga
+   ```
+
+2. Drop both databases.
+
+   ```bash
+   docker exec srdp-postgres sh -c 'psql -U "${POSTGRES_USER:-postgres}" -d postgres -c "DROP DATABASE IF EXISTS lakekeeper WITH (FORCE)" -c "DROP DATABASE IF EXISTS openfga WITH (FORCE)"'
+   ```
+
+3. Start only the code server, which has the S3 key of the writer.
+
+   ```bash
+   docker start srdp-dagster-code
+   ```
+
+4. Delete the files of the warehouse from the bucket.
+
+   ```bash
+   docker exec -i srdp-dagster-code python - <<'PY'
+   from srdp.io.iceberg import warehouse_filesystem
+   from srdp.io.storage import IcebergS3Settings
+
+   s3 = IcebergS3Settings()
+   warehouse_filesystem(s3, None).delete_dir_contents(f"{s3.bucket}/{s3.prefix}", missing_dir_ok=True)
+   PY
+   ```
+
+5. Check that `[setup.lakekeeper]` in `srdp.toml` has `authorization = true`.
+6. Start the stack again with `just docker-up`.
+   `srdp-setup` creates the databases, and `lakekeeper-init` makes its account the administrator.
+7. Check that `docker logs srdp-lakekeeper-init` ends with `Warehouse 'lake' is ready.`
+8. Run `just hr-seed reset` and then `just hr-seed init`, because dlt still has its local state of the old lake.
+9. Run the pipelines again.
+
+On the shared Beelink stack, take the lease first and use `just beelink-up` with the options of `docs/demo/beelink-runbook.md` in step 6.
+Run the recipes of step 8 there through `just beelink-run`.
+On Kubernetes, do the same actions on the Deployments and the Postgres server of your install.
 
 ### A table exists, but the writer and the reader get `does not exist`
 

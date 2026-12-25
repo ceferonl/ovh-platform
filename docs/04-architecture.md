@@ -449,6 +449,13 @@ Lakekeeper can also run next to a lake on DuckLake, and then no client uses it.
 A change of format moves no data.
 Each format keeps its own tables, and the pipelines fill an empty lake again.
 
+In Compose, both formats share the local state of dlt in the volume `srdp-dlt-state`.
+A switch to an empty lake loads all rows again, which a test showed.
+A switch to a lake that already holds data can skip changes, because dlt keeps its local state when that state has a higher version than the state in the lake.
+This follows from the code of dlt, and nobody measured it.
+After every switch to a lake that is not empty, run `just hr-seed reset` and then `just hr-seed init`.
+On the Beelink stack, run both through `just beelink-run`.
+
 #### Versions and resets on Iceberg
 
 The technical schema `_lake` holds one register per table, `_lake."<schema>__<table>"`, with the snapshot of each write.

@@ -577,7 +577,9 @@ Elke andere sleutel, waarde of naam geeft exitcode 2.
 De lease bewaart de opties, en `just beelink-status` toont ze op de regel `extras`.
 `beelink-run`, `beelink-oidc`, `beelink-zitadel`, `beelink-lakekeeper` en `beelink-down` gebruiken ze ook.
 Een `just beelink-up` zonder opties wist ze, ook als een andere sessie dat doet.
-Een variabele uit je eigen shell heeft geen effect.
+Dezelfde variabelen in je eigen shell hebben geen effect, en `SRDP_EXTRA_COMPOSE_FILE` ook niet.
+Bevat de lease een onbekende optie, dan negeert het script de opties met een waarschuwing.
+`beelink-status`, `beelink-claim` en `beelink-release` werken dan nog, en `beelink-run` weigert tot de volgende geslaagde `just beelink-up`.
 
 Compose laat de containers van een uitgezet profiel staan, ook met `--remove-orphans`.
 `beelink-up` en `beelink-down` verwijderen daarom zelf de containers van `iceberg` en `s3` als hun profiel uitstaat.
@@ -674,27 +676,42 @@ Geeft een stap exitcode 75, rond dan eerst ander werk af en probeer de stap opni
 
 1. Start de stack op DuckLake met `just beelink-up 9`.
    Zitadel moet draaien voordat het de accounts van Lakekeeper kan maken.
-2. Maak de accounts met `just beelink-lakekeeper`.
+2. Houd de lease lang genoeg vast met `just beelink-claim 240`.
+   Na een verlopen lease kan een andere sessie de stack overnemen terwijl die op Iceberg draait.
+3. Maak de accounts met `just beelink-lakekeeper`.
    Het recept zet ze in de `.env` van de eigenaar.
    Zonder draaiende Lakekeeper eindigt het met `Lakekeeper does not run, so nothing restarts.`
-3. Toon de profielen die al aanstaan.
+4. Toon de profielen die al aanstaan.
 
    ```bash
    sed -n 's/^COMPOSE_PROFILES=//p' "${SRDP_STACK_OWNER:-$HOME/repositories/polder-stack}/deploy/docker/.env"
    ```
 
-4. Start de stack op Iceberg.
-   Zet de profielen uit stap 3 vóór `iceberg,s3`, met een komma ertussen.
+5. Pauzeer de schedule en wacht op de laatste run, zoals in [De keten met de hand draaien](#de-keten-met-de-hand-draaien).
+6. Start de stack op Iceberg.
+   Zet de profielen uit stap 4 vóór `iceberg,s3`, met een komma ertussen.
 
    ```bash
    just beelink-up 9 --env LAKE_FORMAT=iceberg --env COMPOSE_PROFILES=iceberg,s3 --env SETUP_GARAGE_ENABLED=true
    ```
 
-5. Controleer dat `docker logs srdp-lakekeeper-init` eindigt met `Warehouse 'lake' is ready.`
+7. Controleer dat `docker logs srdp-lakekeeper-init` eindigt met `Warehouse 'lake' is ready.`
    Faalt de start, zoek de melding dan op in `docs/07-troubleshooting.md`.
-6. Start de job `hr_chain_job` in Dagster, of wacht op de volgende tick van `hr_chain_schedule`.
-   Wacht tot de job slaagt.
-7. Controleer de rechten van de lezer met `just beelink-run check-lake-access refused`.
+8. Vul een lege bron met `just beelink-run hr-seed init-if-empty`.
+   Een gevulde bron blijft gelijk.
+   Bevat het lakehouse op Iceberg al data van een eerdere keer, draai dan `just beelink-run hr-seed reset` en daarna `just beelink-run hr-seed init`.
+9. Wacht 60 seconden als stap 8 de bron vulde, zodat Debezium de rijen in de CDC-topics zet.
+10. Draai de keten met `just beelink-run uc3-chain`.
+    Ga pas verder na exitcode 0.
+11. Controleer de rechten van de lezer met `just beelink-run check-lake-access refused`.
+12. Blijf je op Iceberg werken, zet de schedule dan aan met `just beelink-run uc3-schedule on`.
+
+Beide formaten delen de lokale staat van dlt in het volume `srdp-dlt-state`.
+Alleen een wissel naar een leeg lakehouse is gemeten, en die laadt alles opnieuw.
+In een lakehouse dat al data bevat, kan dlt wijzigingen overslaan.
+Dlt houdt namelijk zijn lokale staat als die een hogere versie heeft dan de staat in het lakehouse.
+Dit volgt uit de code van dlt en is niet gemeten.
+Draai daarom na elke wissel naar een gevuld lakehouse `hr-seed reset` en `hr-seed init`.
 
 De controle maakt als schrijver de tabel `access_check.orders`, probeert die als lezer te wijzigen en ruimt hem weer op.
 De schrijver is het account van `srdp-dagster-code`, en de lezer is het account van `srdp-marimo`.
@@ -709,30 +726,75 @@ Exitcode 0 betekent deze uitkomst.
 De S3-sleutel van de lezer kan alleen lezen, dus `INSERT` zegt niets over Lakekeeper.
 De andere drie acties wijzigen alleen de catalogus en tonen dus de rechten in Lakekeeper.
 
+### De keten met de hand draaien
+
+Gebruik deze commando's op een draaiende stack, op DuckLake en op Iceberg.
+
+1. Pauzeer `hr_chain_schedule` met `just beelink-run uc3-schedule off`.
+   Exitcode 0 betekent dat de schedule uitstaat.
+   Dagster bewaart deze stand, ook na een nieuwe `just beelink-up`.
+2. Wacht tot dit commando `(0 rows)` toont.
+
+   ```bash
+   docker exec srdp-postgres sh -c "psql -U \"\${POSTGRES_USER:-postgres}\" -d dagster -c \"SELECT run_id, pipeline_name, status FROM runs WHERE status NOT IN ('SUCCESS', 'FAILURE', 'CANCELED')\""
+   ```
+
+3. Start `hr_chain_job` met `just beelink-run uc3-chain`.
+   Het recept wacht maximaal 15 minuten en toont elke nieuwe status van de run.
+   Aan het eind toont het `run_id=<run_id>`.
+   Exitcode 0 betekent `SUCCESS`, en exitcode 1 betekent dat de run faalde of te lang duurde.
+4. Zet de schedule weer aan met `just beelink-run uc3-schedule on`.
+
+In de webinterface van Dagster staan de schakelaar van de schedule onder Automation en de runs onder Runs.
+
 ### Zonder rechtencontrole
 
-Doe dit alleen voor een test, en alleen na de stappen 1 tot en met 7 hierboven.
+Doe dit alleen voor een test, en alleen na de stappen 1 tot en met 11 van [De stack op Iceberg draaien](#de-stack-op-iceberg-draaien).
+Lakekeeper laat tijdens deze stappen elke client alles wijzigen.
 Een schema of een tabel die nu ontstaat, is onzichtbaar zodra de controle weer aanstaat.
-Draai daarom geen `hr-seed reset` tijdens deze stappen.
+Draai daarom geen `hr-seed reset` en geen `uc3-chain` tijdens deze stappen.
+Push niet tussen de commits van stap 3 en stap 6, zodat `authorization = false` nooit op GitHub komt.
 
-1. Zet `authorization = false` in `[setup.lakekeeper]` van `srdp.toml` en commit dat.
-2. Start de stack met de opties van stap 4 hierboven, en voeg `--env LAKEKEEPER_AUTHZ_BACKEND=allowall` toe.
-3. Controleer de lezer met `just beelink-run check-lake-access allowed`.
-4. Zet `authorization = true` terug en commit dat.
-5. Start de stack opnieuw, op Iceberg met de opties van stap 4 hierboven of op DuckLake zoals hieronder.
+1. Houd de lease vast met `just beelink-claim 240`.
+   Na een verlopen lease krijgt een andere sessie een stack zonder rechtencontrole.
+2. Pauzeer de schedule en wacht op de laatste run, zoals in [De keten met de hand draaien](#de-keten-met-de-hand-draaien).
+3. Zet `authorization = false` in `[setup.lakekeeper]` van `srdp.toml` en commit dat.
+4. Start de stack met het commando van stap 6 van [De stack op Iceberg draaien](#de-stack-op-iceberg-draaien), en voeg `--env LAKEKEEPER_AUTHZ_BACKEND=allowall` toe.
+5. Controleer de lezer met `just beelink-run check-lake-access allowed`.
+6. Zet `authorization = true` terug en commit dat, ook als stap 4 of stap 5 faalt.
+7. Ga terug naar DuckLake zoals in [Terug naar DuckLake](#terug-naar-ducklake), of draai stap 6 van [De stack op Iceberg draaien](#de-stack-op-iceberg-draaien) opnieuw.
+   Zet na een start op Iceberg de schedule aan met `just beelink-run uc3-schedule on`.
 
 ### Terug naar DuckLake
 
-1. Start de stack zonder opties met `just beelink-up 9`.
-2. Controleer dat dit commando geen uitvoer geeft.
+1. Pauzeer de schedule en wacht op de laatste run, zoals in [De keten met de hand draaien](#de-keten-met-de-hand-draaien).
+2. Start de stack zonder opties met `just beelink-up 9`.
+3. Controleer dat dit commando geen uitvoer geeft.
 
    ```bash
    docker ps -a --format '{{.Names}}' | grep -xE 'srdp-(garage|openfga|openfga-migrate|lakekeeper|lakekeeper-migrate)'
    ```
 
    Staat het profiel `s3` in de `.env` van de eigenaar, dan hoort `srdp-garage` er wel te staan.
-3. Zet de bron en het lakehouse terug met `just beelink-run hr-seed reset`.
-4. Geef de lease vrij met `just beelink-release`.
+4. Herhaal stap 2 en stap 3 als de start faalt of als er nog een container van Lakekeeper of OpenFGA staat.
+   Geef de lease niet vrij zolang zo'n container er staat.
+5. Wis de bron en het lakehouse met `just beelink-run hr-seed reset`.
+6. Vul de bron met `just beelink-run hr-seed init`.
+   Geen dienst in Compose doet dit, dus zonder deze stap krijgt de volgende sessie een lege bron.
+7. Wacht 60 seconden, zodat Debezium de rijen in de CDC-topics zet.
+8. Draai de keten met `just beelink-run uc3-chain`.
+   Ga pas verder na exitcode 0.
+9. Zet de schedule aan met `just beelink-run uc3-schedule on`.
+10. Geef de lease vrij met `just beelink-release`.
+
+Deze onderdelen blijven achter en veranderen niets aan de stack op DuckLake:
+
+- De databases `lakekeeper` en `openfga` staan nog in `srdp-postgres`.
+- Het project `lakekeeper` staat nog in Zitadel, met de accounts `lakekeeper-admin`, `lakekeeper-writer` en `lakekeeper-reader`.
+- De sleutels `LAKEKEEPER_*`, `OPENFGA_*`, `ICEBERG_S3_*` en `GARAGE_*` staan nog in de `.env` van de eigenaar.
+- Het volume `srdp-garage-data` bevat nog de bucket met de Iceberg-tabellen.
+
+De volgende start op Iceberg gebruikt ze opnieuw en begint dus met een gevuld lakehouse.
 
 ## De stack openen vanaf de Mac
 

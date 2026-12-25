@@ -75,7 +75,7 @@ ALLOWED_ENV = {
 COMPOSE_DIR = "deploy/docker"
 # Files that `up --compose-file` may add after the files of the Beelink stack.
 ALLOWED_COMPOSE_FILES = ("docker-compose.lake-compare.yml",)
-# The Justfile adds this file to beelink_compose_files.
+# The Justfile adds this file to beelink_compose_files, the list of the private _beelink-* recipes.
 EXTRA_FILE_VARIABLE = "SRDP_EXTRA_COMPOSE_FILE"
 
 TIME_FORMAT = "%Y-%m-%d %H:%M"
@@ -168,6 +168,7 @@ def parse_lease(text: str) -> Lease:
     """Parse the JSON text of a lease file.
 
     A lease without extras comes from an older version of this script. Unknown keys have no effect.
+    A lease with extras that `up` refuses counts as a lease without a successful `up`, so only `up` starts recipes again.
 
     Args:
         text: Content of the lease file.
@@ -185,17 +186,21 @@ def parse_lease(text: str) -> Lease:
         commit = data["deployed_commit"]
         if commit is not None:
             commit = _text(commit)
-        return Lease(
+        lease = Lease(
             worktree=worktree,
             branch=branch,
             deployed_commit=commit,
             since=_parse_time(data["since"]),
             expires=_parse_time(data["expires"]),
-            extras=_parse_extras(data.get("env", {}), data.get("compose_file")),
         )
     except (ValueError, KeyError, TypeError) as err:
         msg = f"invalid lease: {err!r}"
         raise StackRefusedError(msg) from err
+    try:
+        return replace(lease, extras=_parse_extras(data.get("env", {}), data.get("compose_file")))
+    except (ValueError, TypeError) as err:
+        logger.warning("extras of the lease ignored, run just beelink-up again: %s", err)
+        return replace(lease, deployed_commit=None)
 
 
 def _text(value: object) -> str:
@@ -228,14 +233,40 @@ def _parse_extras(env: object, compose_file: object) -> Extras:
 
     Raises:
         TypeError: A value has another type.
+        ValueError: `up` does not allow a key, a value or the file.
     """
     if not isinstance(env, dict):
         msg = f"expected an object, got {env!r}"
         raise TypeError(msg)
+    if compose_file is not None and compose_file not in ALLOWED_COMPOSE_FILES:
+        msg = f"file not allowed: {compose_file!r}, use {', '.join(ALLOWED_COMPOSE_FILES)}"
+        raise ValueError(msg)
     return Extras(
-        env={_text(key): _text(value) for key, value in env.items()},
+        env={key: _allowed_value(key, _text(value)) for key, value in env.items()},
         compose_file=None if compose_file is None else _text(compose_file),
     )
+
+
+def _allowed_value(key: str, value: str) -> str:
+    """Check a variable of the extras against the allowed keys and values.
+
+    Args:
+        key: The name of the variable.
+        value: The value of the variable.
+
+    Returns:
+        The same value.
+
+    Raises:
+        ValueError: The key is not allowed, or the value has another form.
+    """
+    if key not in ALLOWED_ENV:
+        msg = f"key not allowed: {key!r}, use {', '.join(ALLOWED_ENV)}"
+        raise ValueError(msg)
+    if not ALLOWED_ENV[key].fullmatch(value):
+        msg = f"value not allowed for {key}: {value!r}"
+        raise ValueError(msg)
+    return value
 
 
 def _parse_time(value: str) -> datetime:
@@ -922,13 +953,10 @@ def _env_pair(text: str) -> tuple[str, str]:
         argparse.ArgumentTypeError: The key is not allowed, or the value has another form.
     """
     key, _, value = text.partition("=")
-    if key not in ALLOWED_ENV:
-        msg = f"key not allowed: {key!r}, use {', '.join(ALLOWED_ENV)}"
-        raise argparse.ArgumentTypeError(msg)
-    if not ALLOWED_ENV[key].fullmatch(value):
-        msg = f"value not allowed for {key}: {value!r}"
-        raise argparse.ArgumentTypeError(msg)
-    return key, value
+    try:
+        return key, _allowed_value(key, value)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(str(err)) from err
 
 
 def build_parser() -> argparse.ArgumentParser:

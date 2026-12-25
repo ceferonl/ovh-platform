@@ -150,12 +150,23 @@ def test_unknown_lease_key_is_ignored(stack, tmp_path):
     assert stack.parse_lease(json.dumps(data)) == lease
 
 
-@pytest.mark.parametrize(("field", "value"), [("env", []), ("env", {"LAKE_FORMAT": 1}), ("compose_file", 5)])
-def test_parse_lease_refuses_wrong_extras(stack, tmp_path, field, value):
-    """Extras of another type raise StackRefusedError."""
-    data = {**json.loads(stack.dump_lease(lease_of(stack, tmp_path))), field: value}
-    with pytest.raises(stack.StackRefusedError):
-        stack.parse_lease(json.dumps(data))
+UNKNOWN_EXTRAS = [
+    ("env", []),
+    ("env", {"LAKE_FORMAT": 1}),
+    ("env", {"SRDP_REGISTRY": "evil"}),
+    ("env", {"LAKE_FORMAT": "delta"}),
+    ("compose_file", 5),
+    ("compose_file", "docker-compose.prod.yml"),
+]
+
+
+@pytest.mark.parametrize(("field", "value"), UNKNOWN_EXTRAS)
+def test_unknown_extras_need_a_new_up(stack, tmp_path, caplog, field, value):
+    """A lease with extras that up refuses counts as a lease without extras and without a successful up."""
+    lease = replace(lease_of(stack, tmp_path, commit="abc"), extras=stack.Extras({"LAKE_FORMAT": "iceberg"}, OVERLAY))
+    data = {**json.loads(stack.dump_lease(lease)), field: value}
+    assert stack.parse_lease(json.dumps(data)) == replace(lease, deployed_commit=None, extras=stack.Extras())
+    assert "extras of the lease ignored, run just beelink-up again" in caplog.text
 
 
 @pytest.mark.parametrize("text", ["{", '{"worktree": "x"}'])
@@ -780,6 +791,20 @@ def test_shell_gives_no_extras(repos, stack_env):
     assert recipe_extras(stack_env) == [{}] * 2
 
 
+@pytest.mark.parametrize(("field", "value"), UNKNOWN_EXTRAS)
+def test_unknown_extras_never_block_the_lease(repos, stack_env, field, value):
+    """Run refuses a lease with unknown extras, and status and release still work."""
+    up_ok(repos, stack_env)
+    lease_path(stack_env).write_text(json.dumps({**read_lease(stack_env), field: value}))
+    assert run_stack(repos["a"], stack_env, repos["owner"], "status").returncode == 0
+    refused = run_stack(repos["a"], stack_env, repos["owner"], "run", "hr-seed", "reset")
+    assert refused.returncode == 1
+    assert "no successful beelink-up in this lease" in refused.stderr
+    assert len(recipe_extras(stack_env)) == 2
+    assert run_stack(repos["a"], stack_env, repos["owner"], "release").returncode == 0
+    assert not lease_path(stack_env).exists()
+
+
 def test_failed_up_keeps_the_extras(repos, stack_env):
     """After a failed start, down still gets the extras of the containers that did start."""
     run_stack(repos["a"], {**stack_env, "FAKE_JUST_EXIT": "3"}, repos["owner"], "up", *ICEBERG_ARGS)
@@ -910,6 +935,45 @@ def test_overlay_loads_last(extra, last):
     files = run_just(just_env(**extra), "--evaluate", "beelink_compose_files").stdout.strip().split(":")
     assert files[-1] == last
     assert files.count("docker-compose.beelink.yml") == 1
+
+
+PUBLIC_RECIPES = [
+    ["beelink-up", "9"],
+    ["beelink-run", "hr-seed", "reset"],
+    ["beelink-oidc"],
+    ["beelink-lakekeeper"],
+    ["beelink-zitadel"],
+    ["beelink-down"],
+    ["beelink-claim"],
+    ["beelink-release"],
+    ["beelink-status"],
+]
+
+
+@needs_just
+@pytest.mark.parametrize("args", PUBLIC_RECIPES, ids=lambda args: args[0])
+def test_public_recipe_ignores_the_shell(args):
+    """No recipe that runs in the shell of the caller takes an extra Compose file from that shell."""
+    result = run_just(just_env(SRDP_EXTRA_COMPOSE_FILE="docker-compose.prod.yml"), "--dry-run", *args)
+    assert result.returncode == 0, result.stderr
+    assert "docker-compose.prod.yml" not in result.stderr
+
+
+@needs_just
+@pytest.mark.parametrize("overlay", [None, OVERLAY])
+@pytest.mark.parametrize("shell", ["docker-compose.prod.yml", OVERLAY])
+def test_beelink_run_takes_the_file_of_the_lease(stack, stack_env, tmp_path, overlay, shell):
+    """The real recipe with the real script gives the default files and the file of the lease once, whatever the shell says."""
+    files = run_just(just_env(), "--evaluate", "beelink_compose_files").stdout.strip()
+    lease = lease_of(stack, REPO_ROOT, commit="abc", since=datetime.now(UTC))
+    path = lease_path(stack_env)
+    path.parent.mkdir(parents=True)
+    path.write_text(stack.dump_lease(replace(lease, extras=stack.Extras({}, overlay))))
+    env = {**stack_env, "SRDP_STACK_OWNER": str(tmp_path), "SRDP_EXTRA_COMPOSE_FILE": shell}
+    result = run_just(env, "beelink-run", "hr-seed", "reset")
+    assert result.returncode == 0, result.stderr
+    given = json.loads(Path(stack_env["FAKE_LOG"] + ".env").read_text().splitlines()[-1])
+    assert given["COMPOSE_FILE"] == (f"{files}:{overlay}" if overlay else files)
 
 
 # The stub answers with the services of the active profiles. A --profile option replaces COMPOSE_PROFILES, as in Compose.

@@ -253,8 +253,8 @@ def test_ods_roles_split_between_api_and_dagster(tmp_path: Path, monkeypatch: py
 
 @pytest.mark.skipif(JUST is None, reason="needs just")
 def test_beelink_run_sets_compose_file() -> None:
-    """The beelink-run dry run sets COMPOSE_FILE to beelink_compose_files before the run command."""
-    value = run_just("--evaluate", "beelink_compose_files").stdout.strip()
+    """The beelink-run dry run sets COMPOSE_FILE to beelink_default_files before the run command."""
+    value = run_just("--evaluate", "beelink_default_files").stdout.strip()
     line = run_just("--dry-run", "beelink-run", "uc3-files").stderr
     assert f"COMPOSE_FILE='{value}' " in line
     assert line.index("COMPOSE_FILE=") < line.index(" run ")
