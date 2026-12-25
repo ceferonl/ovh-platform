@@ -494,7 +494,8 @@ def test_integration_scrape_jobs_match_compose() -> None:
     compose = {j["job_name"]: j for j in yaml.safe_load(COMPOSE_SCRAPE.read_text())["scrape_configs"]}
     config = agent_config(built_documents(INTEGRATION_MONITORING))
     jobs = {j["job_name"]: j for j in config["scrape_configs"]}
-    assert set(jobs) == set(compose) == set(METRICS_TARGETS)
+    # Compose has no edge proxy.
+    assert set(jobs) - {"gateway-edge"} == set(compose) == set(METRICS_TARGETS)
     for name, (service, port) in METRICS_TARGETS.items():
         assert jobs[name]["metrics_path"] == compose[name]["metrics_path"]
         user = compose[name].get("basic_auth", {}).get("username")
@@ -504,6 +505,20 @@ def test_integration_scrape_jobs_match_compose() -> None:
         host = f"{service}.integration.svc.cluster.local"
         assert jobs[name]["dns_sd_configs"] == [{"names": [host], "type": "A", "port": port}]
     assert jobs["gravitee-gateway"]["basic_auth"]["password_file"] == "/etc/prometheus/gravitee/node-password"  # noqa: S105
+
+
+def test_integration_scrapes_gateway_edge() -> None:
+    """The agent finds each edge pod through the headless Service and scrapes it without a login."""
+    docs = built_documents(INTEGRATION_MONITORING)
+    [job] = [j for j in agent_config(docs)["scrape_configs"] if j["job_name"] == "gateway-edge"]
+    assert job["scrape_interval"] == "30s"
+    assert "basic_auth" not in job
+    host = "gateway-edge-metrics.gateway-edge.svc.cluster.local"
+    assert job["dns_sd_configs"] == [{"names": [host], "type": "A", "port": 9100}]
+    service = find(docs, "Service", "gateway-edge-metrics")
+    assert service["metadata"]["namespace"] == "gateway-edge"
+    assert service["spec"]["clusterIP"] == "None"
+    assert service["spec"]["ports"] == [{"port": 9100}]
 
 
 def test_integration_metrics_services() -> None:
@@ -541,7 +556,7 @@ def test_integration_monitoring_fails_closed() -> None:
 
 
 def test_integration_agent_egress() -> None:
-    """The agent reaches DNS, the nodes, the API server, two namespaces and the load balancer, nothing else."""
+    """The agent reaches DNS, the nodes, the API server, three namespaces and the load balancer, nothing else."""
     namespace = "k8s:io.kubernetes.pod.namespace"
 
     def ports(number: int, *protocols: str) -> list[Manifest]:
@@ -560,6 +575,7 @@ def test_integration_agent_egress() -> None:
             "toEndpoints": [{"matchLabels": {namespace: "integration"}}],
             "toPorts": [{"ports": [{"port": str(p), "protocol": "TCP"} for p in (18082, 9876)]}],
         },
+        {"toEndpoints": [{"matchLabels": {namespace: "gateway-edge"}}], "toPorts": ports(9100, "TCP")},
         {"toCIDR": ["${OPS_LB_IP}/32"], "toPorts": ports(443, "TCP")},
     ]
 

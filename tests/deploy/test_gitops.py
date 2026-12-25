@@ -865,7 +865,7 @@ EXPECTED_INTEGRATION_POLICIES = {
 }
 # Only dev has the edge proxy of the public gateway (#444).
 EDGE_NAMESPACES = {"integration-dev": {"gateway-edge"}}
-EDGE_POLICIES = {"default-deny-egress", "allow-dns", "allow-gravitee", "allow-data-cluster"}
+EDGE_POLICIES = {"default-deny-egress", "allow-dns", "allow-gravitee", "allow-data-cluster", "allow-metrics"}
 
 
 def built_documents(path: Path) -> list[dict]:

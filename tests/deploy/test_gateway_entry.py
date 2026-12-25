@@ -13,6 +13,7 @@ from tests.deploy.test_gitops import (
     ovhcloud,
     render_flux,
     render_private_traefik,
+    selects,
     unrouted_links,
 )
 
@@ -142,13 +143,28 @@ def test_edge_refuses_encoded(tmp_path: Path) -> None:
 
 
 def test_edge_network_policies() -> None:
-    """Only the data range enters on 8443, and only the three Gravitee pods are reachable."""
+    """The data range enters on 8443, the agent on 9100, and only the three Gravitee pods are reachable."""
     policies = {
         d["metadata"]["name"]: d["spec"]
         for d in built_documents(ovhcloud("integration-dev/network"))
         if d["kind"] == "NetworkPolicy" and d["metadata"]["namespace"] == "gateway-edge"
     }
-    assert set(policies) == {"default-deny-egress", "allow-dns", "allow-gravitee", "allow-data-cluster"}
+    assert set(policies) == {
+        "default-deny-egress",
+        "allow-dns",
+        "allow-gravitee",
+        "allow-data-cluster",
+        "allow-metrics",
+    }
+    agent = {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}},
+        "podSelector": {"matchLabels": {"app": "monitoring-agent"}},
+    }
+    assert policies["allow-metrics"] == {
+        "podSelector": {},
+        "policyTypes": ["Ingress"],
+        "ingress": [{"from": [agent], "ports": [{"protocol": "TCP", "port": 9100}]}],
+    }
     entry = policies["allow-data-cluster"]
     assert (entry["podSelector"], entry["policyTypes"]) == ({}, ["Ingress"])
     assert entry["ingress"] == [
@@ -162,6 +178,17 @@ def test_edge_network_policies() -> None:
         for rule in policies["allow-gravitee"]["egress"]
     }
     assert reached == {("gateway", 8082), ("api", 8083), ("portal", 8080)}
+
+
+def test_edge_metrics_service_selects_pods(tmp_path: Path) -> None:
+    """The metrics Service picks the pods of the DaemonSet, which serve metrics on container port 9100."""
+    service = find(built_documents(ovhcloud("integration-dev/monitoring")), "Service", "gateway-edge-metrics")
+    [daemon_set] = [d for d in render_edge(tmp_path) if d["kind"] == "DaemonSet"]
+    template = daemon_set["spec"]["template"]
+    assert selects({"matchLabels": service["spec"]["selector"]}, template["metadata"]["labels"])
+    [container] = template["spec"]["containers"]
+    assert 9100 in [p["containerPort"] for p in container["ports"]]
+    assert "--metrics.prometheus=true" in container["args"]
 
 
 def test_gravitee_shows_public_urls() -> None:
