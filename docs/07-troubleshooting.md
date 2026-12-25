@@ -165,7 +165,7 @@ Its init container `check-encryption-key` fails with `The key encryption-key of 
 ### `lakekeeper-init` fails, and Dagster and the apps do not start
 
 - Cause: The clients of the lake start only after `lakekeeper-init` succeeded.
-- Read the message with `docker logs srdp-lakekeeper-init` or `kubectl -n srdp logs job/srdp-lakekeeper-init`.
+- Read the message with `docker logs srdp-lakekeeper-init` or `kubectl -n srdp logs job/lakekeeper-init`.
 
 | Message | Fix |
 |:---|:---|
