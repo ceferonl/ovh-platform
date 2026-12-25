@@ -6,15 +6,14 @@ import shutil
 import subprocess
 import time
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import psycopg2
 import pytest
+from tests.lake_connection import METADATA, _catalog_files, _files
 
 from srdp.io.ducklake import FILE_LOCK_KEY
 from srdp.io.lake import KnownFileError, LakeLockedError, LakeSettings, get_lake_catalog
 
-METADATA = "__ducklake_metadata_ducklake"
 FUTURE = timedelta(days=1)
 NO_WAIT = timedelta(milliseconds=200)
 DOCKER = shutil.which("docker")
@@ -113,17 +112,6 @@ def _wait_until_locked(postgres, database: str) -> None:
     finally:
         conn.close()
     pytest.fail("the backup did not take the lock within 10 s")
-
-
-def _files(tmp_path) -> set[str]:
-    return {path.name for path in (tmp_path / "lake").rglob("*.parquet")}
-
-
-def _catalog_files(conn) -> set[str]:
-    rows = conn.execute(
-        f"SELECT path FROM {METADATA}.ducklake_data_file UNION ALL SELECT path FROM {METADATA}.ducklake_delete_file"
-    ).fetchall()
-    return {Path(row[0]).name for row in rows}
 
 
 def _expired_lake(catalog, conn) -> None:

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""hr code location. Holds the bronze, silver, quarantine, gold and platinum assets of the HR source, the `gold_ods` asset that projects the current Gold rows into the ODS, and the chain job with its schedule, run-success sensor, run-failure sensor, lineage sensor, gold event sensor and the opt-in OpenMetadata sensor (on with OPENMETADATA_ENABLED=true), and the freshness checks of gold and platinum with their freshness sensor. Without ``HR_CDC_BOOTSTRAP_SERVERS`` bronze and silver come from the source database (pad A). With it they come from the CDC topics, and gold reads the linked contracts (pad D). With ``UC3_EVENTS_BOOTSTRAP_SERVERS`` set it also holds the two UC3 external assets, the UC3 delivery sensor and the UC3 lineage sensor."""
+"""hr code location. Holds the bronze, silver, quarantine, gold and platinum assets of the HR source, the `gold_ods` asset that projects the current Gold rows into the ODS, and the chain job with its schedule, run-success sensor, run-failure sensor, lineage sensor, gold event sensor and the opt-in OpenMetadata sensor (on with OPENMETADATA_ENABLED=true), and the freshness checks of gold and platinum with their freshness sensor. It also holds the maintenance job of the lake with its daily schedule. Without ``HR_CDC_BOOTSTRAP_SERVERS`` bronze and silver come from the source database (pad A). With it they come from the CDC topics, and gold reads the linked contracts (pad D). With ``UC3_EVENTS_BOOTSTRAP_SERVERS`` set it also holds the two UC3 external assets, the UC3 delivery sensor and the UC3 lineage sensor."""
 
 import os
 from functools import partial
@@ -25,6 +25,7 @@ from etl.orchestration import (
     hr_run_success_sensor,
 )
 from etl.platinum import PLATINUM_ASSETS
+from etl.platinum_columns import MAX_LOOKBACK_VERSIONS, PLATINUM_SCHEMA
 from etl.quarantine import make_quarantine_assets, rejected_table
 from etl.silver import SILVER_ASSETS
 from etl.uc3 import Uc3DeliveryEventSettings, Uc3LineageSettings, make_uc3_assets
@@ -33,6 +34,12 @@ from etl.uc3_lineage_sensor import make_uc3_lineage_sensor
 from seed.settings import SourceSettings
 from srdp.io.io_manager import lake_io_manager
 from srdp.io.lake import LakeCatalog, LakeSettings, get_lake_catalog
+from srdp.maintenance import (
+    KeepVersions,
+    LakeMaintenanceSettings,
+    make_lake_maintenance_job,
+    make_lake_maintenance_schedule,
+)
 
 
 def _pad_a_assets(catalog: LakeCatalog) -> list[dg.AssetsDefinition]:
@@ -76,11 +83,13 @@ def _build_definitions() -> dg.Definitions:
         if uc3
         else []
     )
+    report_versions = KeepVersions(schema_name=PLATINUM_SCHEMA, table="fte_per_ou", versions=MAX_LOOKBACK_VERSIONS + 1)
+    maintenance_job = make_lake_maintenance_job(catalog, LakeMaintenanceSettings(), [report_versions])
     return dg.Definitions(
         assets=[*route, *PLATINUM_ASSETS, make_gold_ods_asset(ods), *uc3_assets],
         asset_checks=[*FRESHNESS_CHECKS],
-        jobs=[hr_chain_job],
-        schedules=[hr_chain_schedule],
+        jobs=[hr_chain_job, maintenance_job],
+        schedules=[hr_chain_schedule, make_lake_maintenance_schedule(maintenance_job)],
         sensors=[
             hr_run_success_sensor,
             hr_run_failure_sensor,
