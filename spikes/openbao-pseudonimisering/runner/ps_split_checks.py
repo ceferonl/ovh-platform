@@ -2,6 +2,7 @@
 """Judge what each catalog of the split Gold holds, and what a reader of Gold and the ODS can link."""
 
 import base64
+from collections import Counter
 from collections.abc import Sequence
 from contextlib import closing
 from functools import partial
@@ -64,6 +65,12 @@ _REJECTED = {
     "hr_person": ("employee_id", "hr_employee_identity", "employee_id"),
     "hr_employment": ("contract_id", "hr_contract_identity", "contract_id"),
     "hr_absence": ("verzuim_id", "hr_absence_identity", "absence_id"),
+}
+# For each identity table: the parts that hold the other columns of the same versions, as catalog and table.
+_VERSIONS = {
+    "hr_employee_identity": (("gold", "hr_employee"),),
+    "hr_contract_identity": (("gold", "hr_contract"), ("sensitive", "hr_contract_salary")),
+    "hr_absence_identity": (("sensitive", "hr_absence"),),
 }
 _HMAC_PATH = f"transit/hmac/{KEY_NAME}"
 _INVENTED_TOKEN = "s.verzonnen"  # noqa: S105 - a token that OpenBao must refuse
@@ -171,6 +178,28 @@ def judge_rejected(quarantine: Tables, identity: Tables) -> Verdict:
         counts[name] = {"rejected": len(ids), "in_identity": len(ids & set(identity[table][identifier]))}
     filled = all(identity[table].height for _, table, _ in _REJECTED.values())
     return filled and all(found["rejected"] and not found["in_identity"] for found in counts.values()), counts
+
+
+def judge_versions(parts: SplitGold) -> Verdict:
+    """Judge whether ``gold`` and ``sensitive`` hold the same versions as ``identity``, also the closed ones.
+
+    A version is the key with the validity as dates in UTC. Two versions of one key can be equal.
+
+    Args:
+        parts: The stored parts of the split gold.
+
+    Returns:
+        Whether each table has rows and every version as often as its identity table, and by table the number
+        of rows and of versions that only one side has.
+    """
+    counts = {}
+    for name, others in _VERSIONS.items():
+        expected = _versions(parts.identity[name])
+        for catalog, table in others:
+            found = _versions(getattr(parts, catalog)[table])
+            differing = (found - expected).total() + (expected - found).total()
+            counts[f"{catalog}.{table}"] = {"rows": found.total(), "differing": differing}
+    return all(found["rows"] and not found["differing"] for found in counts.values()), counts
 
 
 def judge_order(loader: SplitLoader, route: str) -> Verdict:
@@ -284,6 +313,7 @@ def _check_route(spike: SpikeSettings, loader: SplitLoader, route: str, secrets:
     checks["ods-equal"] = partial(_judge_ods, loader, route)
     checks["order"] = partial(judge_order, loader, route)
     checks["rejected"] = partial(_judge_stored_rejected, loader, route)
+    checks["versions"] = partial(_judge_stored_versions, loader, route)
     outcomes = [record_check(_PHASE, f"{route}-{name}", judge) for name, judge in checks.items()]
     share = partial(_measure_shares, loader, route)
     return record_check(_PHASE, f"{route}-linkable-share", share, passed_as="measured") and all(outcomes)
@@ -328,6 +358,17 @@ def _api_content(spike: SpikeSettings, route: str) -> Content:
         pool().closeall()
 
 
+def _versions(rows: pl.DataFrame) -> Counter[tuple[object, ...]]:
+    """Count each key with its validity, which ``identity`` holds as moments and the other parts as dates."""
+    validity = [
+        pl.col(column).dt.convert_time_zone("UTC").dt.date()
+        if isinstance(rows.schema[column], pl.Datetime)
+        else pl.col(column)
+        for column in ("valid_from", "valid_to")
+    ]
+    return Counter(rows.select(rows.columns[0], *validity, "is_current").iter_rows())
+
+
 def _judge_person_ids(gold: Sequence[str], werk: str, ids: frozenset[str]) -> Verdict:
     """Judge whether no place of ``gold`` holds a ``personId`` of an employee number, and ``werk`` does."""
     if not all(text.strip() for text in (*gold, werk)):
@@ -358,6 +399,10 @@ def _is_same_table(direct: pl.DataFrame, joined: pl.DataFrame, key: str) -> bool
 
 def _judge_stored_rejected(loader: SplitLoader, route: str) -> Verdict:
     return judge_rejected(loader.layer(route, _WERK, QUARANTINE_SCHEMA), loader.layer(route, _IDENTITY, _IDENTITY))
+
+
+def _judge_stored_versions(loader: SplitLoader, route: str) -> Verdict:
+    return judge_versions(loader.parts(route))
 
 
 def _measure_shares(loader: SplitLoader, route: str) -> Verdict:

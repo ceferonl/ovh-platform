@@ -306,6 +306,21 @@ def test_rows_are_sorted_on_their_key() -> None:
             assert rows[rows.columns[0]].is_sorted()
 
 
+@both_routes
+def test_split_keeps_every_row(route: Route) -> None:
+    """Each table of a part has the rows of the unsplit gold, also the closed ones."""
+    gold = route()[1]
+    sources = {
+        "hr_employee_identity": "hr_employee",
+        "hr_contract_identity": "hr_contract",
+        "hr_contract_salary": "hr_contract",
+        "hr_absence_identity": "hr_absence",
+    }
+    found = {name: rows.height for tables in split_route(route) for name, rows in tables.items()}
+    assert found == {name: gold[sources.get(name, name)].height for name in found}
+    assert all(gold[name].filter(~pl.col("is_current")).height for name in ("hr_employee", "hr_contract"))
+
+
 def assert_same_ods(found: Tables, expected: Tables) -> None:
     assert found.keys() == expected.keys()
     for name, rows in expected.items():
@@ -377,6 +392,9 @@ def test_two_versions_on_one_day_give_one_row() -> None:
     later = changes.employees.with_columns(pl.col("mutatiedatum") + pl.duration(hours=1))
     silver = chain.build_silver(bronze(built, changes, changes._replace(employees=later)))
     gold = chain.build_gold(silver, REFERENCE_DATE)
+    day = pl.col("valid_from").dt.convert_time_zone("UTC").dt.date().alias("day")
+    versions = gold["hr_employee"].group_by("employee_id", day).len()
+    assert versions.filter(pl.col("len") > 1)["employee_id"].to_list() == changes.employees["employee_id"].to_list()
     parts = split.split_gold(gold, split.build_keys(silver, fake_hmac))
     assert_same_ods(split.join_ods(parts), chain.ods_rows(gold))
 
@@ -982,6 +1000,86 @@ def test_rejected_ids_stay_out(change: Callable[[list[str]], list[str | None]], 
     assert found[1]["hr_employment"] == {"rejected": 3, "in_identity": 0}
 
 
+def add_a_rejected_contract(parts: split.SplitGold) -> split.SplitGold:
+    """Add a closed row of a contract that has no identity to ``gold`` and ``sensitive``."""
+    key = pl.lit(f"contract_{'0' * 32}").alias("contract_key")
+    extra = {
+        name: pl.concat([rows, rows.head(1).with_columns(key, is_current=pl.lit(value=False))])
+        for name, rows in (parts.gold | parts.sensitive).items()
+        if name in ("hr_contract", "hr_contract_salary")
+    }
+    return parts._replace(
+        gold=parts.gold | {"hr_contract": extra["hr_contract"]},
+        sensitive=parts.sensitive | {"hr_contract_salary": extra["hr_contract_salary"]},
+    )
+
+
+def drop_the_closed_rows(parts: split.SplitGold) -> split.SplitGold:
+    kept = {
+        name: rows if name in ("hr_employee", "hr_organisation") else rows.filter("is_current")
+        for name, rows in (parts.gold | parts.sensitive).items()
+    }
+    return parts._replace(
+        gold={name: kept[name] for name in parts.gold}, sensitive={name: kept[name] for name in parts.sensitive}
+    )
+
+
+def repeat_a_version(parts: split.SplitGold) -> split.SplitGold:
+    rows = parts.gold["hr_employee"]
+    return parts._replace(gold=parts.gold | {"hr_employee": pl.concat([rows, rows.head(1)])})
+
+
+def move_a_version(parts: split.SplitGold) -> split.SplitGold:
+    """Give one absence another start of its validity, as in a part of another run."""
+    rows = with_value(parts.sensitive, "hr_absence", pl.int_range(pl.len()) == 0, valid_from=pl.lit(date(2000, 1, 1)))
+    return parts._replace(sensitive=rows)
+
+
+def empty_the_absences(parts: split.SplitGold) -> split.SplitGold:
+    """Empty both sides, so that there is nothing to compare."""
+    return parts._replace(
+        identity=parts.identity | {"hr_absence_identity": parts.identity["hr_absence_identity"].clear()},
+        sensitive=parts.sensitive | {"hr_absence": parts.sensitive["hr_absence"].clear()},
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "differing"),
+    [
+        (lambda parts: parts, {}),
+        (add_a_rejected_contract, {"gold.hr_contract": 1, "sensitive.hr_contract_salary": 1}),
+        (repeat_a_version, {"gold.hr_employee": 1}),
+        (move_a_version, {"sensitive.hr_absence": 2}),
+    ],
+    ids=["nothing", "rejected-contract", "repeated", "other-day"],
+)
+@both_routes
+def test_versions_equal_the_identity(
+    route: Route, change: Callable[[split.SplitGold], split.SplitGold], differing: dict[str, int]
+) -> None:
+    passed, detail = split_checks.judge_versions(change(split_route(route)))
+    assert passed is not bool(differing)
+    assert {table: counts["differing"] for table, counts in detail.items() if counts["differing"]} == differing
+    assert not re.search(r"(persnr|contract|verzuim)_[0-9a-f]", str(detail))
+
+
+@both_routes
+def test_lost_closed_rows_fail(route: Route) -> None:
+    """The current rows are complete, so the ODS and every search still pass."""
+    parts = split_route(route)
+    closed = parts.identity["hr_contract_identity"].filter(~pl.col("is_current")).height
+    passed, detail = split_checks.judge_versions(drop_the_closed_rows(parts))
+    assert passed is False
+    assert closed > 0
+    assert detail["gold.hr_contract"]["differing"] == detail["sensitive.hr_contract_salary"]["differing"] == closed
+
+
+def test_versions_need_rows() -> None:
+    passed, detail = split_checks.judge_versions(empty_the_absences(split_batch()))
+    assert passed is False
+    assert detail["sensitive.hr_absence"] == {"rows": 0, "differing": 0}
+
+
 @pytest.mark.parametrize(
     ("rows", "passed"),
     [([f"k{number}" for number in range(100, 200)], True), ([f"k{number}" for number in range(200, 100, -1)], False),
@@ -1088,7 +1186,7 @@ def change_a_key(run: LocalRun) -> None:
 
 
 def hold_wrong_values(run: LocalRun) -> None:
-    """Break seven checks with values that may not be there."""
+    """Break eight checks with values that may not be there."""
     add_to_gold(run, "batch", min(SECRETS.names))
     add_to_gold(run, "cdc", min(scan.person_ids(["100001"])))
     leak_in_an_old_file(run)
@@ -1120,7 +1218,7 @@ CHECKS = {
     for name in (
         *(f"{catalog}-{place}" for catalog in ("werk", "gold", "identity", "sensitive")
           for place in ("tabellen", "bestanden", "catalogus")),
-        "gold-personid", "ods", "api", "ods-equal", "order", "rejected", "linkable-share",
+        "gold-personid", "ods", "api", "ods-equal", "order", "rejected", "versions", "linkable-share",
     )
 } | {"same-keys", "hmac-finds-everyone", "hmac-needs-token"}  # fmt: skip
 
@@ -1130,11 +1228,11 @@ CHECKS = {
     [
         (break_nothing, set()),
         (hold_wrong_values, {"batch-gold-tabellen", "batch-gold-bestanden", "cdc-gold-personid", "batch-ods-equal",
-                             "cdc-ods-equal", "same-keys", "hmac-finds-everyone"}),
+                             "cdc-ods-equal", "cdc-versions", "same-keys", "hmac-finds-everyone"}),
         (hold_nothing, {"batch-gold-catalogus", "batch-gold-personid", "cdc-gold-tabellen", "cdc-gold-personid",
                         "cdc-ods", "cdc-api", "cdc-ods-equal", "cdc-linkable-share"}),
-        (break_the_services, {"batch-gold-tabellen", "batch-gold-personid", "batch-linkable-share", "same-keys",
-                              "hmac-finds-everyone", "hmac-needs-token"}),
+        (break_the_services, {"batch-gold-tabellen", "batch-gold-personid", "batch-versions", "batch-linkable-share",
+                              "same-keys", "hmac-finds-everyone", "hmac-needs-token"}),
     ],
     ids=["nothing", "wrong-values", "no-content", "broken-services"],
 )  # fmt: skip
