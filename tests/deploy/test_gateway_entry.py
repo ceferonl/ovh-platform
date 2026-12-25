@@ -1,14 +1,31 @@
 """Check the public entry of the gateway and the portal of dev: the edge proxy and the public URLs."""
 
+from pathlib import Path
+
 import yaml
 from tests.deploy.test_chart import find
-from tests.deploy.test_gitops import built_documents, ovhcloud
+from tests.deploy.test_gitops import built_documents, kustomize_build, ovhcloud, render_private_traefik
+
+
+def edge_release() -> dict:
+    """Return the HelmRelease gateway-edge of integration-dev."""
+    return find(built_documents(ovhcloud("integration-dev/apps")), "HelmRelease", "gateway-edge")
 
 
 def edge_values() -> dict:
     """Return the values of the HelmRelease gateway-edge of integration-dev."""
-    docs = built_documents(ovhcloud("integration-dev/apps"))
-    return find(docs, "HelmRelease", "gateway-edge")["spec"]["values"]
+    return edge_release()["spec"]["values"]
+
+
+def render_edge(tmp_path: Path) -> list[dict]:
+    """Render the packaged Traefik chart for the edge, with the postRenderers that helm-controller applies."""
+    release = edge_release()
+    spec = {**release["spec"], "values": edge_values(), "valuesFrom": []}
+    rendered = render_private_traefik(tmp_path, {**release, "spec": spec})
+    (tmp_path / "rendered.yaml").write_text(yaml.safe_dump_all(rendered))
+    patches = [p for r in spec.get("postRenderers", []) for p in r["kustomize"]["patches"]]
+    (tmp_path / "kustomization.yaml").write_text(yaml.safe_dump({"resources": ["rendered.yaml"], "patches": patches}))
+    return [d for d in yaml.safe_load_all(kustomize_build(tmp_path)) if d]
 
 
 def edge_config() -> dict:
@@ -77,6 +94,22 @@ def test_edge_has_no_cluster_access() -> None:
         "file": True,
     }
     assert values["api"]["dashboard"] is False
+
+
+def test_edge_render(tmp_path: Path) -> None:
+    """The chart makes a DaemonSet with one NodePort, no cluster role and no service account token."""
+    docs = render_edge(tmp_path)
+    (daemonset,) = [d for d in docs if d["kind"] in ("DaemonSet", "Deployment")]
+    assert daemonset["kind"] == "DaemonSet"
+    (service,) = [d for d in docs if d["kind"] == "Service"]
+    assert [p["nodePort"] for p in service["spec"]["ports"]] == [30445]
+    assert not [d for d in docs if d["kind"] in ("ClusterRole", "ClusterRoleBinding")]
+    pod = daemonset["spec"]["template"]["spec"]
+    assert pod["automountServiceAccountToken"] is False
+    sources = [s for v in pod["volumes"] if "projected" in v for s in v["projected"]["sources"]]
+    assert not [s for s in sources if "serviceAccountToken" in s]
+    mounts = [m["mountPath"] for c in pod["containers"] for m in c["volumeMounts"]]
+    assert not [m for m in mounts if "serviceaccount" in m]
 
 
 def test_edge_network_policies() -> None:

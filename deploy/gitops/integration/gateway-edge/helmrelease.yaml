@@ -21,6 +21,22 @@ spec:
       sourceRef:
         kind: HelmRepository
         name: traefik
+  # The chart has no value that stops the token mount, and the edge calls no Kubernetes API.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: DaemonSet
+              name: gateway-edge-traefik
+            patch: |
+              apiVersion: apps/v1
+              kind: DaemonSet
+              metadata:
+                name: gateway-edge-traefik
+              spec:
+                template:
+                  spec:
+                    automountServiceAccountToken: false
   values:
     # Same image as the subchart in deploy/kubernetes/srdp-chart/values.yaml.
     image:
