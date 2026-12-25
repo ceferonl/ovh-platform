@@ -184,7 +184,11 @@ The keys are:
 
 A Compose file sets the key of each component that it starts without a profile.
 The chart sets the keys from the `enabled` value of each component.
-The chart never sets `OPENMETADATA` or `PORTAL`, because it has no Ingress for them.
+The chart never sets `OPENMETADATA`, because it has no Ingress for it.
+The developer portal runs outside the chart.
+Set `hub.portal.enabled: true` to link it on `portal.<domain>`.
+The default is `false`.
+Set it only when the public entry of the portal exists.
 
 In Compose, `HUB_PROFILES` takes the value of `COMPOSE_PROFILES`.
 The profile `monitoring` turns on Grafana, and the profile `openmetadata` turns on OpenMetadata.

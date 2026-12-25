@@ -1,0 +1,45 @@
+# The public addresses of dev (#444). Without them the chart fills in apim.example.com.
+- op: add
+  path: /spec/values/installation
+  value:
+    api:
+      url: https://portal.dev.hhs.demo-platform.eu
+    standalone:
+      portal:
+        urls:
+          - envId: DEFAULT
+            url: https://portal.dev.hhs.demo-platform.eu
+- op: add
+  path: /spec/values/api/portalURL
+  value: https://portal.dev.hhs.demo-platform.eu
+- op: add
+  path: /spec/values/portal/baseURL
+  value: https://portal.dev.hhs.demo-platform.eu/portal
+# The console and its Ingress stay off. The chart still copies this host into its configuration.
+- op: add
+  path: /spec/values/ui/ingress
+  value:
+    hosts:
+      - portal.dev.hhs.demo-platform.eu
+# The chart has no value for PORTAL_API_URL. A second postRenderer keeps the image digests of the base.
+- op: add
+  path: /spec/postRenderers/-
+  value:
+    kustomize:
+      patches:
+        - target:
+            kind: Deployment
+            name: gravitee-apim-portal
+          patch: |
+            apiVersion: apps/v1
+            kind: Deployment
+            metadata:
+              name: gravitee-apim-portal
+            spec:
+              template:
+                spec:
+                  containers:
+                    - name: gravitee-apim-portal
+                      env:
+                        - name: PORTAL_API_URL
+                          value: https://portal.dev.hhs.demo-platform.eu/portal/

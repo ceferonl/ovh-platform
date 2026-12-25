@@ -4,3 +4,4 @@ resources:
   - clustersecretstore.yaml
   - externalsecret-network.yaml
   - namespace-integration.yaml
+  - namespace-gateway-edge.yaml
