@@ -1947,6 +1947,7 @@ A `CiliumNetworkPolicy` gives the agent its egress to these targets:
 - the kubelet of each node and `node-exporter`
 - ports 18082 and 9876 in the namespace `integration`
 - the ops load balancer
+
 The variable `OPS_LB_IP` holds the address of the load balancer.
 Without a value, the API server rejects the policy and the Deployment.
 
