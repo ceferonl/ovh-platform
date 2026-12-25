@@ -85,6 +85,7 @@ Both have the role `objectstore_operator`, and the maintainer decided to keep th
 A policy of the Managed Kafka spike ([#165](https://github.com/ceferonl/srdp-hhs-demo/issues/165)) with all actions existed for a few hours on 2026-12-23, and #165 removed it on the same day.
 A temporary client of `just kafka-spike-access`, with all actions in demo, existed for about one hour on 2026-12-25 for the installation in video 4 ([#447](https://github.com/ceferonl/polder/issues/447)), and that run removed it on the same day.
 A second client of the same recipe existed for about one hour on 2026-12-25 for the managed Kafka in video 5 ([#447](https://github.com/ceferonl/polder/issues/447)), and that run removed it on the same day.
+A third client of the same recipe existed for less than one hour on 2026-12-25 for the Strimzi cluster in video 6 ([#539](https://github.com/ceferonl/polder/issues/539)), and that run removed it on the same day.
 
 No other identity has rights in demo.
 A new identity needs a change to this table and to `pad-c/access`.

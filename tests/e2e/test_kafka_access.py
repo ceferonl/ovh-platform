@@ -301,7 +301,7 @@ def test_failed_delete_keeps_the_result() -> None:
 def test_missing_secret_stops_before_the_job() -> None:
     """Without the Secret no Job is created."""
     kubectl = FakeKubectl(failing=("get secret",))
-    with pytest.raises(StackError, match=r"kafka-subscriber.*azure-integration-up"):
+    with pytest.raises(StackError, match=r"kafka-subscriber.*-integration-up"):
         run_access_check_job(kubectl, "srdp", FakeClock())
     assert "create" not in kubectl.verbs()
 

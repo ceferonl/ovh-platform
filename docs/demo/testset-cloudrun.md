@@ -32,7 +32,7 @@ Het recept stopt met code 2 bij een onbekend profiel, een onbekend target of een
 
 Het profiel `integratie` draait na de pytest-run ook het SOAP-geval `valid`.
 Op target `kubernetes` slaat het recept die stap over en schrijft het de regel `NOT RUN: SOAP case valid, the recipe of the environment sends it`.
-Het recept van de omgeving stuurt dan zelf het SOAP-bericht, zoals `just azure-testset integratie`.
+Het recept van de omgeving stuurt dan zelf het SOAP-bericht, zoals `just azure-testset integratie` of `just scaleway-testset integratie`.
 
 Op de Beelink draai je het recept via `beelink-run`.
 Het runbook beschrijft dat in de sectie "Testset voor een cloudrun" van `docs/demo/beelink-runbook.md`.
@@ -84,21 +84,27 @@ De eerste live run was op 24 december 2026 (#401), en daar was de hele set groen
 Het [draaiboek voor Azure](testrun-azure.md) beschrijft de hele run, ook met het profiel `integratie`.
 De standaardwaarden van regio en groottes staan in `deploy/opentofu/azure/variables.tf`.
 Weigert Azure een regio of een grootte, zet dan `TF_VAR_location`, `TF_VAR_node_vm_size` of `TF_VAR_postgres_sku_name` in het bestand met instellingen.
+Op Scaleway draait `just scaleway-testset` het profiel `lakehouse`.
+Dat recept is alleen offline getest.
+De set zelf was daar op 24 december 2026 groen met het recept `testset` ([notitie](../research/2026-12-24-testrun-scaleway-lakehouse.md)).
+Het [draaiboek voor Scaleway](testrun-scaleway.md) beschrijft de hele run, ook met het profiel `integratie`.
 
 ## Profiel integratie
 
 Dit profiel draait alle controles van het profiel `lakehouse` en daarnaast de volgende.
 Op Azure draait `just azure-testset integratie` dit profiel.
-Dat recept opent een port-forward naar de gateway en zet `SRDP_TESTSET_GATEWAY_URL`.
-Het profiel op target `kubernetes` is alleen offline getest, en de live run staat in #523.
+Op Scaleway draait `just scaleway-testset integratie` dit profiel.
+Beide recepten openen een port-forward naar de gateway en zetten `SRDP_TESTSET_GATEWAY_URL`.
+Het profiel op target `kubernetes` is alleen offline getest.
+De live run op Azure staat in #523 en die op Scaleway in #541.
 
 | Onderdeel | Controle | Commando | Op een cloud |
 |---|---|---|---|
 | CDC tot gold | `test_step_6_cdc`, `test_cdc_chain_present` | `just testset <domein> integratie` | ja |
 | ODS | `test_ods_matches_gold` | `just testset <domein> integratie` | ja |
-| Kafka-toegang | `test_kafka_access_rules`, gelijk aan `just check-kafka-access` | `just testset <domein> integratie` | Ja, op Azure. |
+| Kafka-toegang | `test_kafka_access_rules`, gelijk aan `just check-kafka-access` | `just testset <domein> integratie` | Ja, op Azure en Scaleway. |
 | UC3 door Camel | `test_uc3_delivery_lineage` | `just testset <domein> integratie` | ja |
-| SOAP | geen pytest-test | `just soap-send valid` met Compose, `just azure-testset integratie` op Azure | Ja, via het recept van de omgeving. Dat start een Job met de soap-stub en controleert of er een nieuw bericht op `srdp.hr.contract.changed` staat. |
+| SOAP | geen pytest-test | `just soap-send valid` met Compose, `just azure-testset integratie` op Azure, `just scaleway-testset integratie` op Scaleway | Ja, via het recept van de omgeving. Dat start een Job met de soap-stub en controleert of er een nieuw bericht op `srdp.hr.contract.changed` staat. |
 | Gateway | `test_gateway_serves_oeapi_v2` | `just testset <domein> integratie` | ja |
 | TLS van `gateway` en `portal` | `test_tls_certificate_valid_integration` | `just testset <domein> integratie` | Alleen met een publieke gateway. Met `SRDP_TESTSET_GATEWAY_URL` slaat de controle zich over, en een publieke route volgt in #444. |
 | Monitoring | `test_gateway_metrics_in_prometheus` | `just testset <domein> integratie` | Alleen met Compose. De controle vraagt Prometheus met een curl-container op het netwerk `srdp-monitoring`. Op target `kubernetes` slaat ze zich over. |
@@ -111,11 +117,13 @@ De controle op Kafka-toegang heeft twee varianten.
   De derde controle biedt een vervalst certificaat van een vreemde CA aan.
 
 De Job verdwijnt na afloop.
-Het recept `azure-integration-up` maakt het Secret `kafka-subscriber` in de namespace van de release.
+De recepten `azure-integration-up` en `scaleway-integration-up` maken het Secret `kafka-subscriber` in de namespace van de release.
 De Job gebruikt het image van `hr`, dus dat image moet uit een release met #516 komen.
-`azure_platform_version` staat nu op `0.1.0-rc.9`, en die release heeft de controle met mTLS nog niet.
+`azure_platform_version` staat nu op `0.1.0-rc.9` en `scaleway_platform_version` op `0.1.0-rc.11`.
+Beide releases hebben de controle met mTLS nog niet.
 De controlemodule is tegen een lokale broker gedraaid.
-De Job is alleen offline getest, en de live run staat in #523.
+De Job is alleen offline getest.
+De live run op Azure staat in #523 en die op Scaleway in #541.
 
 Het profiel `integratie` op target `kubernetes` heeft het Secret `kafka-subscriber` nodig.
 OVHcloud heeft dat Secret niet, dus daar faalt deze controle en stopt de testset.

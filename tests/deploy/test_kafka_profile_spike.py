@@ -45,6 +45,14 @@ def test_profile_spike_backend_is_local() -> None:
     assert re.search(r'backend\s+"local"\s*\{\s*\}', text)
 
 
+def test_node_pool_waits_for_ip_restrictions() -> None:
+    """OVHcloud refuses a change of the IP restrictions while a node pool installs."""
+    text = (PROFILE_SPIKE_DIR / "main.tf").read_text()
+    pool = re.search(r'resource "ovh_cloud_project_kube_nodepool" "spike" \{.*?^\}', text, re.DOTALL | re.MULTILINE)
+    assert pool is not None
+    assert re.search(r"depends_on\s*=\s*\[ovh_cloud_project_kube_iprestrictions\.spike\]", pool.group())
+
+
 CFG = Path(".config") / "platform"
 PROFILE_DIR = CFG / "kafka-profile-spike"
 TFSTATE = CFG / "ovhcloud-kafka-profile-spike.tfstate"

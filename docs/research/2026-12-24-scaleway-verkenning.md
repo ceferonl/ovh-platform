@@ -94,6 +94,8 @@ Een koppeling binnen het cluster verandert niet, en staat er alleen in als de te
 | Gravitee naar de OEAPI-API | in het cluster | in het cluster | niets |
 | Prometheus naar de doelen | in het cluster | in het cluster | niets |
 
+De uitvoering in #350 gebruikt mTLS per client waar deze tabel SCRAM noemt, en de brokers krijgen elk 20Gi op StorageClass `sbs-default` ([draaiboek](../demo/testrun-scaleway.md#koppelingen-van-de-integratielaag)).
+
 ## Advies over Kafka
 
 Het advies is een eigen Kafka in het cluster met de Strimzi-operator, en Kafka Connect ook in het cluster.

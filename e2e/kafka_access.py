@@ -178,7 +178,10 @@ def run_access_check_job(kubectl: Runner, namespace: str, clock: Clock) -> str:
     try:
         kubectl(["-n", namespace, "get", "secret", SECRET_NAME, "-o", "name"], None)
     except StackError as err:
-        msg = f"cannot read Secret {SECRET_NAME} in namespace {namespace}, run `just azure-integration-up`: {err}"
+        msg = (
+            f"cannot read Secret {SECRET_NAME} in namespace {namespace}, "
+            f"run the recipe `<cloud>-integration-up` of this environment: {err}"
+        )
         raise StackError(msg) from err
     workload = KUBERNETES_WORKLOADS[DAGSTER_CONTAINER]
     deployment = json.loads(kubectl(["-n", namespace, "get", workload, "-o", "json"], None))

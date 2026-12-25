@@ -54,6 +54,23 @@ variable "node_type" {
   default     = "DEV1-L"
 }
 
+variable "integration_enabled" {
+  description = "Prepares the stack for the integration layer: more nodes and logical WAL on the database, set as TF_VAR_integration_enabled."
+  type        = bool
+  default     = false
+}
+
+variable "integration_node_count" {
+  description = "Number of nodes with the integration layer, set as TF_VAR_integration_node_count. Three brokers need a node each, and the DEV1-L quota is 5."
+  type        = number
+  default     = 5
+
+  validation {
+    condition     = var.integration_node_count >= 3 && var.integration_node_count <= 5
+    error_message = "integration_node_count must be from 3 to 5."
+  }
+}
+
 variable "postgres_engine" {
   description = "Engine of the Managed Database for PostgreSQL."
   type        = string
