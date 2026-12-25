@@ -1,0 +1,18 @@
+# The monitoring pods prefer a node without the search index, because that node has little free memory.
+# The rule is preferred, so every pod also starts when there is only one node.
+- op: add
+  path: /spec/postRenderers/0/kustomize/patches/-
+  value:
+    target:
+      kind: Deployment
+      name: monitoring-(prometheus|loki|alloy|grafana)
+    patch: |
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          podAntiAffinity:
+            preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  topologyKey: kubernetes.io/hostname
+                  labelSelector: {matchLabels: {app.kubernetes.io/instance: openmetadata-search}}
