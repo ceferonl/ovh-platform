@@ -2,10 +2,13 @@
 """Tests for the maintenance operations of the DuckLake catalog."""
 
 import os
+import re
 import shutil
 import subprocess
+import textwrap
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import psycopg2
 import pytest
@@ -18,10 +21,11 @@ FUTURE = timedelta(days=1)
 NO_WAIT = timedelta(milliseconds=200)
 DOCKER = shutil.which("docker")
 BACKUP_SCRIPT = rf"""SELECT pg_advisory_lock({FILE_LOCK_KEY});
-\! {{command}}
+\! {{command}} </dev/null
 \if :SHELL_ERROR
 DO $$ BEGIN RAISE EXCEPTION 'backup failed'; END $$;
 \endif
+SELECT 1;
 """
 
 
@@ -114,6 +118,19 @@ def _wait_until_locked(postgres, database: str) -> None:
     pytest.fail("the backup did not take the lock within 10 s")
 
 
+def _end_lock_holder(postgres, database: str) -> None:
+    sql = """SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"""
+    conn = psycopg2.connect(host="127.0.0.1", port=postgres.port, user="postgres", password="pw", dbname=database)  # noqa: S106
+    try:
+        conn.autocommit = True
+        with conn.cursor() as cursor:
+            cursor.execute(sql)
+            assert cursor.fetchall() == [(True,)]
+    finally:
+        conn.close()
+
+
 def _expired_lake(catalog, conn) -> None:
     for value in range(3):
         _replace(conn, value)
@@ -189,6 +206,27 @@ def test_psql_backup_reports_a_failure(lake, postgres):
     script = BACKUP_SCRIPT.format(command="false")
     result = subprocess.run(argv, input=script, text=True, check=False)  # noqa: S603
     assert result.returncode == 3
+
+
+def test_psql_backup_reports_a_lost_lock(lake, postgres):
+    """The documented psql form exits non-zero when its session ends while the backup command runs."""
+    database = os.environ["DUCKLAKE_PG_DB"]
+    with subprocess.Popen(_psql_argv(postgres, database), stdin=subprocess.PIPE, text=True) as backup:  # noqa: S603
+        assert backup.stdin
+        backup.stdin.write(BACKUP_SCRIPT.format(command="sleep 5"))
+        backup.stdin.close()
+        _wait_until_locked(postgres, database)
+        _end_lock_holder(postgres, database)
+        assert backup.wait(timeout=30) != 0
+
+
+def test_docs_show_the_tested_script():
+    """The script block in the deployment docs is the script that these tests run."""
+    docs = (Path(__file__).parents[2] / "docs" / "06-deployment.md").read_text(encoding="utf-8")
+    blocks = [textwrap.dedent(block) for block in re.findall(r"```sql\n(.*?)^ *```", docs, re.DOTALL | re.MULTILINE)]
+    assert [block for block in blocks if "pg_advisory_lock" in block] == [
+        BACKUP_SCRIPT.format(command="./lake-backup.sh")
+    ]
 
 
 def test_running_deletion_holds_the_lock(lake, monkeypatch):

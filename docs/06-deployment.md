@@ -2086,12 +2086,13 @@ The databases share one PostgreSQL instance.
 The dump stays on a volume in the same cluster.
 If you lose the cluster, you also lose this dump.
 The chart does not copy the data files of DuckLake.
-Without a bucket copy, a dump restores reliably only within 2 days.
-After that, the [DuckLake maintenance](#ducklake-maintenance) can have deleted files that the dump names.
-An older dump needs a bucket copy from the same moment.
 The chart alone therefore gives you no backup after the loss of the cluster.
 [#422](https://github.com/ceferonl/polder/issues/422) adds a nightly copy outside the cluster.
 Until then, make that copy yourself.
+
+Without a bucket copy, a dump restores reliably only within 2 days, and only while the original data files exist.
+After that, the [DuckLake maintenance](#ducklake-maintenance) can have deleted files that the dump names.
+An older dump needs a bucket copy from the same moment.
 
 The volume stays after `helm uninstall`.
 The recipe `just prod-uninstall` deletes the volume with the dumps.
@@ -2379,8 +2380,9 @@ The 145 kept versions cover a longer stop of the chain.
 #### Removed personal data
 
 The job deletes only files that no kept version uses, such as files of replaced or dropped tables.
-While the chain runs, such a file is gone after at most about 10 days.
-These days are the retention time of 7 days, the 2 days of step 3 and the daily schedule.
+While the chain runs and each daily run succeeds, such a file is gone after at most about 11 days.
+These days are 7 days of retention, 2 days of step 3 and up to 2 days for the daily runs.
+A failed run makes this period longer.
 A longer retention time makes this period longer.
 While the chain stands still, the kept versions can hold a file longer.
 A backup keeps its own copy.
@@ -2393,14 +2395,19 @@ The job does not erase these rows:
 These rows stay in their Parquet file while DuckLake uses that file.
 An erasure request remains a separate operation, as [ADR-0004](adr/0004-data-organization-and-ingestion.md) describes.
 After the `DELETE`, also run `ducklake_rewrite_data_files` with `delete_threshold => 0`.
-Run it before you expire snapshots and clean up files.
 The job does not do this rewrite.
-A local test with a small table showed that the rewrite removes the deleted rows.
+The next daily runs of the job then expire the old snapshots and delete the old file, within the periods above.
+A one-time check showed that the rewrite removes the deleted rows.
+That check used a small table and a local catalog file, not PostgreSQL.
 
 #### Backup while Dagster runs
 
 [Make a backup outside the cluster](#make-a-backup-outside-the-cluster) stops all schedules.
 To make a backup while Dagster runs, hold the file lock of DuckLake.
+This backup holds only the `ducklake` database and the data files.
+It holds no other database, no roles and no Secrets.
+It does not replace [Make a backup outside the cluster](#make-a-backup-outside-the-cluster).
+[Restore in an empty environment](#restore-in-an-empty-environment) needs the dump of all databases.
 The job takes this lock before it deletes files.
 A manual cleanup in a SQL client does not take the lock.
 
@@ -2412,9 +2419,12 @@ Nobody has tested it on a cluster.
 
 1. Use `psql` 16 or newer, because the script uses `SHELL_ERROR`.
 2. Write a script `lake-backup.sh` that runs `pg_dump` of the database `ducklake`.
-3. Let the same script then copy the data files from the bucket.
+3. Let the same script then copy the data files.
+   The files are in a bucket, or in the volume `ducklake-data` with the Compose default.
+   Copy them to a place outside the cluster or the host.
 4. Make the script stop with a non-zero exit code when a step fails.
-5. Save the lines below as `lake-backup.sql`.
+5. Make `lake-backup.sh` executable.
+6. Save the lines below as `lake-backup.sql`.
 
    ```sql
    SELECT pg_advisory_lock(450422);
@@ -2422,25 +2432,29 @@ Nobody has tested it on a cluster.
    \if :SHELL_ERROR
    DO $$ BEGIN RAISE EXCEPTION 'backup failed'; END $$;
    \endif
+   SELECT 1;
    ```
 
-6. Connect directly to PostgreSQL, not through a pooler in transaction mode.
-7. Connect to the catalog database, because the lock applies to one database.
-8. Run the script and check that the exit code is 0.
+7. Connect directly to PostgreSQL, not through a pooler in transaction mode.
+8. Connect to the catalog database, because the lock applies to one database.
+9. Run `psql` from the directory that holds both files.
 
    ```bash
-   psql -v ON_ERROR_STOP=1 -d ducklake < lake-backup.sql
+   psql -v ON_ERROR_STOP=1 -h <host> -U <user> -d ducklake < lake-backup.sql
    ```
+
+10. Check that the exit code is 0.
 
 The lock stays until the `psql` session ends.
 The text `</dev/null` stops your script from reading the rest of the SQL script.
+The line `SELECT 1;` makes `psql` fail when its session ended during the copy, because the lock is then gone.
 
 #### When the job fails
 
 | Error | What to do |
 |:---|:---|
 | `LakeLockedError` | A backup still holds the lock. Wait until the backup is complete. Then start the job again |
-| `KnownFileError` | Do not bypass this error. Compare `DATA_PATH` with the catalog, see [duckdb/ducklake#1105](https://github.com/duckdb/ducklake/issues/1105) |
+| `KnownFileError` | Do not bypass this error. Compare `DUCKLAKE_DATA_PATH`, or for `s3` the bucket and prefix in `DUCKLAKE_S3_*`, with the `data_path` row in `ducklake_metadata`. See [duckdb/ducklake#1105](https://github.com/duckdb/ducklake/issues/1105) |
 
 The job waits 30 minutes for the lock before it raises `LakeLockedError`.
 
