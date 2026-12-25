@@ -187,6 +187,7 @@ fi
   | `srdp-ods-pg-reader` | `password` (the read-only `ods_reader` role of the OEAPI router, required by the `srdp-setup` Job) |
   | `srdp-ducklake-s3-writer` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
   | `srdp-ducklake-s3-reader` | `key-id`, `secret` (only with `ducklakeStorage.backend: s3`) |
+  | `srdp-backup-s3-writer` | `key-id`, `secret` (only with `offsiteBackup.enabled`, the key that writes to the backup bucket) |
   | `srdp-grafana` | `admin-password` (only with `monitoring.enabled`, the admin user of a new Grafana volume) |
   | `srdp-postgres-monitoring` | `password` (only with `monitoring.postgresExporter.enabled`, the `monitoring` role of postgres-exporter) |
   | `srdp-monitoring-write` | `username` (`integration`), `password` (only on dev of pad C, type `kubernetes.io/basic-auth`, the login for the metrics from the integration cluster) |
@@ -222,7 +223,10 @@ fi
 - **Master key format**: ZITADEL expects a 32-character master key string. Generate one, for example, with `tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32`.
 - **Password complexity**: Zitadel's first human/admin password must include uppercase, lowercase, digits, and at least one symbol. For example, use `SrdpTest123!` rather than `srdpTest123`.
 
-The production values template enables PostgreSQL replication (`architecture: replication`) with a read replica. Daily backups via a CronJob are already configured in the base `values.yaml`.
+The production values template enables PostgreSQL replication (`architecture: replication`) with a read replica.
+The base `values.yaml` turns on a nightly dump of PostgreSQL to a volume in the cluster.
+A nightly backup outside the cluster is off by default.
+[Backup and recovery](#backup-and-recovery) describes both.
 
 ### Resource requests and limits
 
@@ -1816,6 +1820,10 @@ KUBECONFIG=deploy/opentofu/ovhcloud/kubeconfig.yaml \
   uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind srdp <LB_IP>.nip.io
 just prod-hr-chain
 just prod-oeapi-check
+
+# 6. Nightly backup outside the cluster (optional)
+just prod-backup-bucket
+# → Follow the steps in "Turn on the nightly backup"
 ```
 
 ## Verifying published images
@@ -2103,33 +2111,56 @@ Secrets are managed through environment-specific mechanisms and are never commit
 
 ### What the chart backs up
 
-The chart makes a dump of PostgreSQL each night with the CronJob of the Bitnami subchart.
-The settings are in `values.yaml`:
+The chart has two nightly CronJobs for backups.
+The schedules are in UTC.
+
+| CronJob | What it saves | Where | Default |
+|:---|:---|:---|:---|
+| `db-postgresql-primary-pgdumpall` | A dump of PostgreSQL | A volume in the cluster | On, at 02:00 |
+| `srdp-offsite-backup` | A dump of PostgreSQL and the data files of DuckLake | An S3 bucket outside the cluster | Off, at 01:00 when you turn it on |
+
+The first name applies with `architecture: replication`, which `values-prod.example.yaml` sets.
+Without replication, the name is `db-postgresql-pgdumpall`.
+The volume has the same name as its CronJob.
+
+If you lose the cluster, you also lose the dump on the volume.
+That dump also has no data files of DuckLake.
+Turn on the [nightly backup outside the cluster](#nightly-backup-outside-the-cluster) for a backup that survives this loss.
+
+Both dumps hold all roles and all six databases: `zitadel`, `dagster`, `marquez`, `ducklake`, `ods` and `hr`.
+The database `hr` exists only with the HR layer.
+The databases share one PostgreSQL instance.
+
+The rest of this section is about the dump on the volume.
+Its settings are in `values.yaml`, under `zitadel-db`:
 
 ```yaml
 backup:
   enabled: true
   cronjob:
     schedule: "0 2 * * *"
+    retentionDays: 14
     storage:
       size: 8Gi
       resourcePolicy: "keep"   # PVC survives helm uninstall
 ```
 
-The dump holds all roles and all six databases: `zitadel`, `dagster`, `marquez`, `ducklake`, `ods` and `hr`.
-The database `hr` exists only with the HR layer.
-The databases share one PostgreSQL instance.
+A Job deletes dumps that are `retentionDays` old or older.
+It does this only after its own dump is complete.
+The first good run after an upgrade to this version therefore deletes all dumps of 14 days and older.
+Set `retentionDays` to a whole number of 1 or more.
 
-The dump stays on a volume in the same cluster.
-If you lose the cluster, you also lose this dump.
-The chart does not copy the data files of DuckLake.
-The chart alone therefore gives you no backup after the loss of the cluster.
-[#422](https://github.com/ceferonl/polder/issues/422) adds a nightly copy outside the cluster.
-Until then, make that copy yourself.
+Make sure that the volume has room for all dumps of the retention period.
+The volume must be larger than `(retentionDays + 2) × the size of one dump`.
+The 2 extra dumps are the new dump and a margin of one day.
+With 14 days and 8Gi, one dump can be at most 512 MiB.
+On a full volume, each dump fails, and the Job then deletes nothing.
+The volume does not recover by itself.
+[Troubleshooting](07-troubleshooting.md#the-dump-on-the-volume-fails-with-no-space-left-on-device) gives the manual recovery.
 
-Without a bucket copy, a dump restores reliably only within 2 days, and only while the original data files exist.
+Without a copy of the data files, a dump restores reliably only within 2 days, and only while the original data files exist.
 After that, the [DuckLake maintenance](#ducklake-maintenance) can have deleted files that the dump names.
-An older dump needs a bucket copy from the same moment.
+An older dump needs a copy of the data files from the same moment, as the nightly backup outside the cluster makes.
 
 These 2 days hold only while the same catalog runs.
 After a loss of PostgreSQL, `srdp-setup` makes a new, empty catalog that knows none of the old files.
@@ -2185,36 +2216,249 @@ The test does not cover these cases:
 - The integration layer of path D.
 - Recovery to a point in time.
 - Kubernetes of another provider.
+- The nightly Job `srdp-offsite-backup` and a restore from its backup.
+  No run on a cluster has tested them, as [What was tested for the nightly backup](#what-was-tested-for-the-nightly-backup) describes.
 
-### Make a backup outside the cluster
+### Nightly backup outside the cluster
 
-The recipe `just restore-test-backup` did these steps on the test cluster.
-Nobody has done them by hand on another cluster.
+The CronJob `srdp-offsite-backup` makes a dump of PostgreSQL and then copies the data files of DuckLake.
+It writes both to one folder in a separate S3 bucket.
+Dagster can continue to run during the backup.
 
-1. Write down which schedules and sensors of Dagster run.
-2. Stop these schedules and sensors.
-3. Wait until no Dagster run is active.
-4. Write down the suspend value of the CronJob of the chart.
-5. Suspend this CronJob, because two Jobs in the same minute can write to the same file.
-6. Wait until no Job of the CronJob runs.
-7. Start a Job from the CronJob with `kubectl create job --from=cronjob/<name>`.
-8. Wait until the new Job is `Complete`.
-9. Make sure that the dump ends with `-- PostgreSQL database cluster dump complete`.
-10. Copy the dump to a separate backup bucket outside the cluster.
-    Do not use the data bucket of DuckLake, because the maintenance job can delete the copies there.
-11. Compare the checksum of the copy with the checksum of the dump.
-12. Set the CronJob back to its old suspend value.
-13. Copy all data files of DuckLake to the backup bucket of step 10.
-    Do this after the dump, so that the catalog is never newer than the files.
-    Do not run a cleanup of DuckLake between the two copies.
-    The schedule `lake_maintenance_schedule` runs such a cleanup, as [DuckLake maintenance](#ducklake-maintenance) describes.
-14. Save the Secrets outside the cluster, with mode 600.
-    Do not put them in the backup bucket.
-15. Start the schedules and sensors from step 1 again.
+The Job holds the file lock of DuckLake during the dump and the copy.
+The [DuckLake maintenance](#ducklake-maintenance) takes the same lock before it deletes files.
+No file that the dump names can therefore disappear before its copy is complete.
+A cleanup by hand in a SQL client does not take the lock, so do not run one during the backup.
+
+The CronJob is off by default.
+It needs `ducklakeStorage.backend: s3` and the PostgreSQL of the chart (`zitadel-db.enabled: true`).
+The chart refuses the setting without these two values.
+It also refuses the data bucket as backup bucket.
+The Compose stack has no backup.
+
+#### Rights for the backup bucket
+
+The recipe `just prod-backup-bucket` uses the account in `~/.config/platform/ovhcloud.secrets`.
+An account with all actions on the project, as in [section 1](#1-prepare-the-ovhcloud-account), has enough rights.
+An account with separate actions needs these rights:
+
+- `user/create` and the other actions for project users.
+- The actions for the S3 keys and the S3 policy of a user.
+- The actions to create, read and change a bucket.
+- `storage/object/bucket/lifecycle/get` and `storage/object/bucket/lifecycle/edit`.
+
+In the project `srdp-hhs-demo`, the account `srdp-hhs-demo-opentofu` does not have `user/create` or the two lifecycle actions.
+[ADR 0023](adr/0023-dev-integration-cluster-in-demo-project.md) lists its rights.
+Use another account that has these rights.
+
+The recipe also needs the state bucket of sections 2 and 3.
+The state bucket of `srdp-hhs-demo` was removed in [#356](https://github.com/ceferonl/polder/issues/356).
+Without a new state bucket, the recipe does not work in that project.
+
+#### Turn on the nightly backup
+
+1. Create the backup bucket.
+
+   ```bash
+   just prod-backup-bucket
+   ```
+
+   The recipe applies the plan without a question.
+   The bucket is in region `DE`, outside the region of the cluster.
+   Its OpenTofu state is separate, so `just prod-destroy` keeps the bucket.
+   The bucket is in the same OVHcloud project, so it does not protect against the loss of that project.
+2. Create the Secret `srdp-backup-s3-writer` from the outputs `writer_access_key_id` and `writer_secret_access_key`.
+
+   ```bash
+   cd deploy/opentofu/ovhcloud/backup
+   source ../secrets.sh
+   export KUBECONFIG="$PWD/../kubeconfig.yaml"
+   kubectl -n srdp create secret generic srdp-backup-s3-writer --dry-run=client -o yaml \
+     --from-file=key-id=<(tofu output -raw writer_access_key_id) \
+     --from-file=secret=<(tofu output -raw writer_secret_access_key) | kubectl apply -f -
+   tofu output bucket
+   tofu output s3_host
+   tofu output s3_region
+   cd -
+   ```
+
+3. Add this block to `values-prod.yaml`, with the last three outputs of step 2.
+
+   ```yaml
+   offsiteBackup:
+     enabled: true
+     s3:
+       bucket: "<bucket>"
+       endpoint: "<s3_host>"
+       region: "<s3_region>"
+   ```
+
+4. Use a platform release that contains [#422](https://github.com/ceferonl/polder/issues/422) for the chart and for `setup.image.tag`.
+   The Job runs in the image `srdp-platform-setup`.
+   The releases up to `0.1.0-rc.7` do not have the backup module.
+5. Deploy with `just prod-full-platform <version>`, or with `just prod-full` without the platform layer.
+6. Make sure that DuckLake has data files, because the Job fails on an empty data bucket.
+7. Start the first backup by hand.
+
+   ```bash
+   kubectl create job srdp-offsite-backup-manual --from=cronjob/srdp-offsite-backup -n srdp
+   kubectl get job srdp-offsite-backup-manual -n srdp
+   ```
+
+8. Look at the logs, as [See if a backup failed](#see-if-a-backup-failed) shows.
+   The last line of a good backup has the text `is complete`.
+9. Delete the Job, so that you can use its name again.
+
+   ```bash
+   kubectl delete job srdp-offsite-backup-manual -n srdp
+   ```
+
+10. [Save the Secrets](#save-the-secrets), because the backup does not hold them.
+
+The work volume holds the dump and one data file at a time.
+Set `offsiteBackup.workSize` higher when these two together are larger than 10Gi.
+
+#### What a backup folder holds
+
+The name of a folder is the start time in UTC and a random part, such as `20261225T010003Z-1a2b3c4d`.
+With `offsiteBackup.s3.prefix`, the folders are below that prefix.
+
+| Object in the folder | Content |
+|:---|:---|
+| `dump/pg_dumpall-<time>.pgdump` | The dump with all roles and databases |
+| `dump/pg_dumpall-<time>.pgdump.sha256` | The checksum of the dump |
+| `lake/` | The data files of DuckLake, without the prefix of the data bucket |
+| `manifest.json` | The start and end time, the data path, the name and checksum of the dump, and the number and total size of the data files |
+
+The Job compares the size of each object in the bucket with the size that it sent.
+Then it writes `manifest.json` as the last object.
+A folder without `manifest.json` is not a backup, so do not restore from it.
+Such a folder stays after a failed run, until the retention period of the bucket removes it.
+
+#### See if a backup failed
+
+A failed backup gives a failed Job.
+The Job does not try again, so the next backup is in the next night.
+
+1. Find the Job.
+
+   ```bash
+   kubectl get jobs -n srdp
+   ```
+
+2. Read the logs of both containers.
+
+   ```bash
+   kubectl logs job/<name> -n srdp -c backup
+   kubectl logs job/<name> -n srdp -c dump
+   ```
+
+3. If there are no logs, read the events and the conditions of the Job.
+   Kubernetes stops a Job after 2 hours (`offsiteBackup.activeDeadlineSeconds`) and then removes its pod.
+
+   ```bash
+   kubectl describe job <name> -n srdp
+   ```
+
+4. Find the message in [Troubleshooting](07-troubleshooting.md#the-nightly-backup-fails-with-lakelockederror).
+
+A missed night gives no failed Job.
+Kubernetes skips a backup that cannot start within 1 hour of its scheduled time.
+Check the time of the last good backup too:
+
+```bash
+kubectl get cronjob srdp-offsite-backup -n srdp -o jsonpath='{.status.lastSuccessfulTime}'
+```
+
+The platform sends no alert for a failed or missed backup.
+
+#### The keys of the backup bucket
+
+The Secret `srdp-backup-s3-writer` has the key of a user that only writes backups.
+Its policy lets it write objects and list the bucket.
+It cannot read or delete an object, and it cannot delete an old version.
+
+The key can overwrite an object.
+The bucket has versioning, so the overwritten object stays in the bucket as an old version.
+
+A restore needs the key of the owner of the bucket.
+This key is in the outputs `access_key_id` and `secret_access_key`.
+Do not put it in the cluster, because it can delete backups and their versions.
+
+This command lists all versions of the objects in one folder.
+It needs the [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html).
+
+```bash
+cd deploy/opentofu/ovhcloud/backup
+source ../secrets.sh
+bucket="$(tofu output -raw bucket)"
+endpoint="https://$(tofu output -raw s3_host)"
+region="$(tofu output -raw s3_region)"
+key_id="$(tofu output -raw access_key_id)"
+secret="$(tofu output -raw secret_access_key)"
+AWS_ACCESS_KEY_ID="$key_id" AWS_SECRET_ACCESS_KEY="$secret" AWS_DEFAULT_REGION="$region" \
+  aws s3api list-object-versions --bucket "$bucket" --prefix "<folder>/" --endpoint-url "$endpoint" \
+  --query 'Versions[].[Key,VersionId,IsLatest,LastModified]' --output table
+unset key_id secret
+cd -
+```
+
+In a correct folder, each object has one version.
+With a second version, a retry of the Job or another user of the key wrote the object again.
+Then compare the dump with its checksum in `manifest.json` before you use the folder.
+
+#### Retention period
+
+The bucket and the volume each have their own retention period.
+
+| Place | Setting | Default |
+|:---|:---|:---|
+| Backup bucket | `retention_days` in `deploy/opentofu/ovhcloud/backup` | 14 days |
+| Volume in the cluster | `zitadel-db.backup.cronjob.retentionDays` in the values file | 14 days |
+
+To change the period of the bucket, add `export TF_VAR_retention_days="<days>"` to `~/.config/platform/ovhcloud.secrets`.
+Then run `just prod-backup-bucket` again.
+
+A backup in the bucket expires after `retention_days`.
+It then becomes an old version, and its data stays in the bucket.
+The bucket deletes an old version `retention_days` after it became old.
+The data of a backup is therefore gone after about two times `retention_days`.
+OVHcloud does this cleanup asynchronously, so the data can stay longer.
+Count on this longer period for personal data and for the costs.
+
+#### What the backup does not hold
+
+- The Secrets of the cluster, also not `login-client`, `iam-admin-pat` and `iam-admin` of Zitadel.
+  [Save the Secrets](#save-the-secrets) yourself.
+- A managed PostgreSQL, such as path C.
+  Use the backup of the provider for its databases.
+- The data files with `ducklakeStorage.backend: local`.
+- A dump or a data file larger than 5 GiB.
+  Such a file makes the whole backup fail.
+
+#### What was tested for the nightly backup
+
+No run on a cluster has tested the nightly Job or a restore from its backup.
+Nobody has tested the restricted key, the versioning or the retention period at OVHcloud.
+
+These tests ran without a cluster and without OVHcloud:
+
+- Unit tests of the backup module and of the rendered chart.
+- A test of the S3 code against a Garage container.
+- A run of the rendered dump script against a temporary PostgreSQL 18 container.
+- `tofu test` of the bucket with a mocked provider.
+- The local rehearsal of the recovery test, which does not run the backup module.
+
+### Save the Secrets
+
+Save the Secrets outside the cluster, with mode 600.
+Do not put them in the backup bucket.
+Save them again after each change of a Secret.
 
 Save these Secrets and files:
 
-- Every Secret in `deploy/secrets.toml` without a `scope`, except `srdp-ducklake-s3-writer` and `srdp-ducklake-s3-reader`.
+- Every Secret in `deploy/secrets.toml` without a `scope`, except `srdp-ducklake-s3-writer`, `srdp-ducklake-s3-reader` and `srdp-backup-s3-writer`.
+  These three hold S3 keys, which come from the OpenTofu outputs.
 - The key `replication-password` of `srdp-postgres`.
 - The Secrets `login-client`, `iam-admin-pat` and `iam-admin`, which Zitadel makes at the first install.
 - The file `zitadel-service-accounts-kind.secrets` with the service accounts of the OEAPI.
@@ -2230,6 +2474,11 @@ The need for the `masterkey` follows from the design, and no test left it out.
 On the test cluster, `just restore-test-lose` did step 1 and `just restore-test-restore` did steps 2 to 18.
 The recipe `just restore-test-check` did steps 19 and 20.
 Nobody has done them by hand on another cluster.
+That run used a backup from before the nightly Job, so nobody has restored from a folder of the nightly Job yet.
+
+First choose the backup folder with the key of the owner of the backup bucket.
+Take the newest folder with a `manifest.json` from before the loss.
+[What a backup folder holds](#what-a-backup-folder-holds) describes its objects.
 
 1. Remove the load balancer, the volumes, the gateway and the private network of the old cluster.
    The quota of a region can allow only one gateway and one load balancer.
@@ -2238,18 +2487,22 @@ Nobody has done them by hand on another cluster.
 3. Create the namespace `srdp`.
 4. Apply the saved Secrets.
    Take the S3 keys of DuckLake from the new OpenTofu outputs.
-5. Copy the data files from the backup into the new data bucket.
+   Take `srdp-backup-s3-writer` from the outputs of the backup bucket, as [Turn on the nightly backup](#turn-on-the-nightly-backup) shows.
+5. Copy the data files from the folder `lake/` of the backup into the new data bucket.
+   Put them below the prefix in `ducklakeStorage.s3.prefix`.
 6. Apply the custom resource definitions of Traefik.
 7. Wait until these definitions are `Established`.
 8. Install only Traefik and PostgreSQL.
    Set the other components to `enabled: false`.
 9. Point the DNS records of the old domain at the new load balancer.
    Keep the old domain, because the restored Zitadel knows only that domain.
-10. Write down the suspend value of the CronJob of the chart.
+10. Write down the suspend value of the CronJob `db-postgresql-primary-pgdumpall`.
+    Without replication, the name is `db-postgresql-pgdumpall`.
 11. Suspend this CronJob, because a dump keeps the databases open.
 12. Wait until no Job of the CronJob runs.
 13. Make sure that no other pod uses the databases.
-14. Load the dump with `psql` as the user `postgres`.
+14. Compare the checksum of the dump with its `.sha256` file.
+    Then load the dump with `psql` as the user `postgres`.
     Accept only the errors `current user cannot be dropped` and `role "postgres" already exists`.
 15. Set the CronJob back to its old suspend value.
     Without this step, the new cluster can stay without nightly dumps.
@@ -2259,6 +2512,7 @@ Nobody has done them by hand on another cluster.
     UPDATE public.ducklake_metadata SET value = '<new path>' WHERE key = 'data_path' AND value = '<old path>';
     ```
 
+    The key `data_path` in `manifest.json` gives the old path.
     Make sure that `psql` reports `UPDATE 1`.
 17. Install the rest of the platform with the same chart version.
     The Job `srdp-setup` sets the password of each database role to the value in its Secret.
@@ -2319,13 +2573,19 @@ Only one recipe can run at a time.
 | Step | Command | What it does | Time in the run |
 |:---|:---|:---|:---|
 | 1 | `just restore-test-up <version>` | Creates the temporary client, the backup bucket, the cluster and the DNS records. Installs the chart, runs the HR chain and checks the platform | 35 min in three attempts |
-| 2 | `just restore-test-backup` | Records the state of all tables and makes the backup | 138 s |
+| 2 | `just restore-test-backup` | Proves that the key of the nightly backup cannot read or delete. Records the state of all tables, waits for the next nightly Job, compares its backup with the data bucket and saves the Secrets | 138 s, with the old recipe that made the backup itself |
 | 3 | `just restore-test-film before` | [Films](#film-the-test) the platform before the loss. [Look at this part](#film-the-test) before step 4 | Not measured in the run |
 | 4 | `just restore-test-lose` | Changes data after the backup. Then it destroys the cluster and the data bucket | 361 s |
 | 5 | `just restore-test-restore` | Builds an empty cluster and restores the backup | 937 s |
 | 6 | `just restore-test-check` | Compares all tables with the backup, runs the HR chain, checks the OEAPI and the login, and writes the report | 159 s |
 | 7 | `just restore-test-film after` | [Films](#film-the-test) the restored platform and makes the video | Not measured in the run |
 | 8 | `just restore-test-down` | Removes everything and checks that nothing is left | 207 s |
+
+On the test cluster, the CronJob `srdp-offsite-backup` starts every 15 minutes.
+The recipe `just restore-test-backup` stops the schedules and sensors of Dagster and starts no Job itself.
+It waits at most 30 minutes for a Job that starts after it recorded the tables.
+It stops when that Job fails, or when a data file in the backup differs in name or size from the data bucket.
+Nobody has run this version of the recipe on a cluster.
 
 The recipe `just restore-test-lose` also removes the old load balancer, volumes, gateway and private network.
 The restore needs this, because GRA11 has room for only one gateway and one load balancer.
@@ -2334,8 +2594,10 @@ For `<version>`, use a chart version that holds the same Python modules as your 
 The recipes start these modules in the published images.
 The recipe refuses the versions `0.1.0-rc.1` to `0.1.0-rc.7`, because #467 moved modules after these releases.
 It also stops before it creates anything when the registry does not have the version.
-Use a release from after #467.
-If there is none, [make a release](#make-a-release) first.
+Use a release that contains #422, because older charts do not have the CronJob `srdp-offsite-backup`.
+The recipe `just restore-test-up` does not check this.
+With an older chart, `just restore-test-backup` stops after 30 minutes with `new Jobs: none`.
+If there is no such release, [make a release](#make-a-release) first.
 
 The recipes print long output, and a recipe can take 35 minutes.
 To run a recipe outside your terminal session, use these commands on a host with systemd:
@@ -2399,7 +2661,7 @@ The finished video is outside this directory and stays.
 | Recipe | What to do |
 |:---|:---|
 | `restore-test-up` | Run it again with the same version. It continues where it stopped. If the message names `restore-test-down`, run that recipe first |
-| `restore-test-backup` | Run it again. It makes the whole backup again |
+| `restore-test-backup` | Run it again. It records the tables again and waits for a new Job. If a Job failed, first [read its logs](#see-if-a-backup-failed) |
 | `restore-test-lose` | Run it again |
 | `restore-test-restore` | Run `just restore-test-lose` first. Then run the restore again |
 | `restore-test-check` | Run it again. It does not repeat a comparison that succeeded |
@@ -2522,16 +2784,21 @@ That check used a small table and a local catalog file, not PostgreSQL.
 
 #### Backup while Dagster runs
 
-[Make a backup outside the cluster](#make-a-backup-outside-the-cluster) stops all schedules.
-To make a backup while Dagster runs, hold the file lock of DuckLake.
+The [nightly backup outside the cluster](#nightly-backup-outside-the-cluster) takes the file lock of DuckLake itself.
+It needs no other steps while Dagster runs.
+The backup starts at 01:00 UTC, and the maintenance starts at 04:30 (Europe/Amsterdam).
+If the two overlap, the second one waits at most 30 minutes for the lock.
+
+Use the steps below only when you cannot use the nightly backup, such as with the `local` backend.
+They hold the same lock.
 This backup holds only the `ducklake` database and the data files.
 It holds no other database, no roles and no Secrets.
-It does not replace [Make a backup outside the cluster](#make-a-backup-outside-the-cluster).
+It does not replace the nightly backup outside the cluster.
 [Restore in an empty environment](#restore-in-an-empty-environment) needs the dump of all databases.
 The job takes this lock before it deletes files.
 A manual cleanup in a SQL client does not take the lock.
 
-The CronJob of 02:00 does not take the lock, and its dump holds no data files.
+The CronJob of 02:00 UTC does not take the lock, and its dump holds no data files.
 [What the chart backs up](#what-the-chart-backs-up) gives the limit of such a dump.
 
 The test suite tested the lock with `psql` against a PostgreSQL container.
@@ -2596,6 +2863,8 @@ This runs `prod-uninstall` first.
 That recipe deletes the Traefik LoadBalancer service so OVHcloud releases the load balancer, uninstalls the Helm release, and then removes leftover jobs and PVCs.
 Then `tofu destroy` removes the cluster, the node pool, the DuckLake bucket and its users.
 The state bucket stays, so the same recipes can build the cluster again.
+The backup bucket of `just prod-backup-bucket` also stays, and OVHcloud charges for its data.
+No recipe removes that bucket.
 
 Check the OVHcloud Control Panel after the recipe.
 Public Cloud must show no instances, volumes, load balancers or gateways, because each of them costs money.

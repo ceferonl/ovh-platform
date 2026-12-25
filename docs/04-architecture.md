@@ -334,7 +334,8 @@ Shared across all services. The `srdp-setup` service (`src/srdp/setup/`) creates
 Project and app code reaches the lake through the `LakeCatalog` base class in `src/srdp/io/lake.py`.
 It attaches the catalog to a DuckDB connection under the alias `ducklake`, creates, replaces and drops schemas and tables, lists the versions of a table, hands dlt what it needs to write, and prepares the catalog during setup.
 It also does the maintenance of the lake, which merges small files, expires snapshots and deletes files.
-The deletion of scheduled files and the deletion of orphaned files hold a file lock, a PostgreSQL advisory lock that a backup can take too.
+The deletion of scheduled files and the deletion of orphaned files hold a file lock, a PostgreSQL advisory lock that the nightly backup in `src/srdp/backup/` takes too.
+[Nightly backup outside the cluster](06-deployment.md#nightly-backup-outside-the-cluster) describes that backup.
 `get_lake_catalog(LakeSettings())` in the same module builds the variant of the deploy.
 
 | Module | What it holds |

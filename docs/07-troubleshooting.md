@@ -118,6 +118,95 @@ icon: lucide/life-buoy
   Setup grants the rights and creates the catalog tables on every run.
 - With `setup.manageDatabases: false`, grant the rights yourself, as the deployment page describes.
 
+### The nightly backup fails with `LakeLockedError`
+
+- Symptom: The log of the container `backup` ends with `LakeLockedError` and `the file lock of catalog ducklake is still held after 0:30:00`.
+- Cause: Another session holds the file lock of DuckLake for more than 30 minutes.
+  That session is the DuckLake maintenance, another backup or a `psql` session with the lock.
+- Find the session that holds the lock.
+  Without replication, the pod is `db-postgresql-0`.
+
+  ```bash
+  kubectl exec -i db-postgresql-primary-0 -n srdp -c postgresql -- bash -c \
+    'PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")" psql -X -h 127.0.0.1 -U postgres -d ducklake' <<'SQL'
+  SELECT a.pid, a.usename, a.backend_start
+  FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+  WHERE l.locktype = 'advisory' AND l.objid = 450422 AND l.granted;
+  SQL
+  ```
+
+  The user `ducklake_writer` is the maintenance in Dagster, and `ducklake_reader` is a nightly backup.
+- Fix: Wait until that work is complete.
+  Then start a backup by hand, as [Turn on the nightly backup](06-deployment.md#turn-on-the-nightly-backup) shows.
+- If the same error comes back each night, change `offsiteBackup.schedule`, so that the backup and the maintenance do not overlap.
+
+### The nightly backup fails with `fill Secret srdp-backup-s3-writer`
+
+- Symptom: The log of the container `backup` shows `Invalid backup config (settings): Value error, fill Secret srdp-backup-s3-writer`.
+- Cause: The Secret still holds a value that starts with `CHANGE_ME_`.
+  The script `local_secrets.py` creates the Secret with these values.
+- Fix: Create the Secret from the OpenTofu outputs, with step 2 of [Turn on the nightly backup](06-deployment.md#turn-on-the-nightly-backup).
+  Then start a backup by hand.
+- If the Secret does not exist, the pod waits with `CreateContainerConfigError`.
+  The fix is the same.
+
+### The nightly backup fails because the dump failed
+
+- Read the log of the container `dump` with `kubectl logs job/<name> -n srdp -c dump`.
+- `the dump failed, see the log of the dump container`: `pg_dumpall` stopped with an error.
+  With `password authentication failed`, compare the password of the user `postgres` with the key `password` in `srdp-postgres`.
+- The pod has the status `Evicted`: The dump and one data file together were larger than the work volume.
+  Check the status with `kubectl get pods -n srdp -l job-name=<name>`, and raise `offsiteBackup.workSize`.
+- `no dump after 1800 seconds`: The dump took more than 30 minutes, or Kubernetes stopped the container `dump`.
+  Look for `OOMKilled` with `kubectl describe pod -n srdp -l job-name=<name>`.
+  If you find it, raise `offsiteBackup.dumpResources.limits.memory`.
+  The chart has no setting for the limit of 30 minutes.
+- `the dump has no closing line`: The dump is not complete.
+  Start a backup by hand, and read the log of the container `dump` if the error comes back.
+- `the backup ended, no dump` in the log of `dump` is a result of an earlier error.
+  Read the log of the container `backup` for the cause.
+- Each of these errors leaves no `manifest.json`, so the folder of that night is not a backup.
+
+### The dump on the volume fails with `No space left on device`
+
+- This is the CronJob that writes to a volume in the cluster.
+  Its name is `db-postgresql-primary-pgdumpall`, or `db-postgresql-pgdumpall` without replication.
+- Cause: The volume is full.
+  A Job deletes old dumps only after its own dump is complete, so each next dump fails too.
+- Fix: Delete old dumps by hand with the steps below.
+  Nobody has tested these steps on a cluster.
+
+1. Set the name of the CronJob, and list the dumps.
+
+   ```bash
+   cronjob=db-postgresql-primary-pgdumpall
+   script='df -h "$PGDUMP_DIR"; ls -lh "$PGDUMP_DIR"'
+   kubectl create job pgdump-volume --from="cronjob/$cronjob" -n srdp --dry-run=client -o json \
+     | jq --arg script "$script" '.spec.template.spec.containers[0].command = ["/bin/bash", "-c", $script]' \
+     | kubectl create -f -
+   kubectl wait --for=condition=complete job/pgdump-volume -n srdp --timeout=5m
+   kubectl logs job/pgdump-volume -n srdp
+   kubectl delete job pgdump-volume -n srdp
+   ```
+
+2. Make sure that you can miss the dumps that are older than 7 days, because step 3 deletes them permanently.
+3. Run the commands of step 1 again, with this line in place of the line that starts with `script=`.
+
+   ```bash
+   script='find "$PGDUMP_DIR" -maxdepth 1 -type f -name "pg_dumpall-*" -mtime +6 -print -delete'
+   ```
+
+4. Start a new dump.
+
+   ```bash
+   kubectl create job pgdump-manual --from="cronjob/$cronjob" -n srdp
+   ```
+
+5. Wait until the Job `pgdump-manual` is `Complete`, and then delete it.
+6. Lower `zitadel-db.backup.cronjob.retentionDays`, or make the volume larger.
+   [What the chart backs up](06-deployment.md#what-the-chart-backs-up) shows how to calculate the size.
+   Otherwise the volume becomes full again.
+
 ### Updated container image not picked up after rebuild
 
 - Cause: The default `imagePullPolicy` is `IfNotPresent`. If you rebuild an image with the same tag, Kubernetes keeps using the cached version.
