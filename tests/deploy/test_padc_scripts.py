@@ -486,6 +486,45 @@ def test_padc_tofu_exit_code_of_file(padc_vm: PadcVm, broken: str, code: int) ->
     assert log_values(padc_vm, "args") == []
 
 
+@pytest.mark.parametrize("account", ["plan", "apply"])
+def test_padc_run_names_missing_env(padc_vm: PadcVm, account: str) -> None:
+    """An environment without any file on the VM fails before tofu, with the steps to set it up."""
+    stage = project_dir(padc_vm, "stage")
+    stage.mkdir(parents=True)
+    (stage / "default.tfplan").write_bytes(PLAN_BYTES)
+    (padc_vm.etc / "stage").mkdir()
+    result = run_padc_run(padc_vm, "stage", account)
+    assert result.returncode == 1
+    assert result.stderr.decode().splitlines() == [
+        (
+            "padc-run: environment stage is not set up on this Atlantis server. "
+            'See "Add an environment to Atlantis" in docs/06-deployment.md.'
+        ),
+        f"padc-run: {account} of stage failed (rc 7)",
+    ]
+    assert log_values(padc_vm, "args") == []
+
+
+def test_padc_run_shows_plan_failure(padc_vm: PadcVm) -> None:
+    """A tofu error in an environment that is set up fails the plan, with one fixed line."""
+    padc_vm.tofu_fails.touch()
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 1
+    assert result.stderr == b"padc-run: plan of dev failed (rc 1)\n"
+    assert log_values(padc_vm, "args")
+
+
+def test_padc_run_hides_tar_errors(padc_vm: PadcVm) -> None:
+    """A file name of the pull request in an error of tar does not reach the output."""
+    unreadable = project_dir(padc_vm, "dev") / "text-of-the-pull-request.tf"
+    unreadable.write_text("x\n")
+    unreadable.chmod(0)
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 1
+    assert result.stderr == b"padc-run: cannot pack the checkout\n"
+    assert result.stdout == b""
+
+
 def test_padc_tofu_missing_key_exits_3(padc_vm: PadcVm) -> None:
     """plan.secrets without OVH_PLAN_CLIENT_SECRET exits 3 before tofu."""
     secrets = padc_vm.etc / "dev/plan.secrets"
