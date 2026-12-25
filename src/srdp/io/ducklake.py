@@ -2,7 +2,8 @@
 
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
@@ -268,6 +269,13 @@ WHERE list_contains(changes['tables_created'], ?)
 ORDER BY snapshot_id DESC LIMIT ?
 """  # noqa: S608
 
+_EXPIRABLE_SQL = f"""
+SELECT snapshot_id FROM ducklake_snapshots('{LAKE_ALIAS}')
+WHERE snapshot_time < ?
+  AND snapshot_id < (SELECT max(snapshot_id) FROM ducklake_snapshots('{LAKE_ALIAS}'))
+  AND NOT list_contains(?::BIGINT[], snapshot_id)
+"""  # noqa: S608
+
 
 class DuckLakeCatalog(LakeCatalog):
     """The DuckLake table format: a Postgres catalog with data files on ``storage``.
@@ -360,6 +368,35 @@ class DuckLakeCatalog(LakeCatalog):
         """
         for schema in schemas:
             conn.execute(f"DROP SCHEMA IF EXISTS {LAKE_ALIAS}.{schema} CASCADE")
+
+    def merge_small_files(self, conn: duckdb.DuckDBPyConnection) -> int:
+        """Merge adjacent data files of each table into larger ones.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+
+        Returns:
+            The number of files that were merged.
+        """
+        rows = conn.execute(f"CALL ducklake_merge_adjacent_files('{LAKE_ALIAS}')").fetchall()
+        return sum(files_processed for _schema, _table, files_processed, _files_created in rows)
+
+    def expire_snapshots(self, conn: duckdb.DuckDBPyConnection, older_than: datetime, keep: Collection[int]) -> int:
+        """Expire the snapshots from before ``older_than``. The newest snapshot and ``keep`` stay.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+            older_than: Time zone aware limit.
+            keep: Snapshot ids that stay.
+
+        Returns:
+            The number of expired snapshots.
+        """
+        versions = [row[0] for row in conn.execute(_EXPIRABLE_SQL, [older_than, list(keep)]).fetchall()]
+        if not versions:
+            return 0
+        sql = f"CALL ducklake_expire_snapshots('{LAKE_ALIAS}', versions => ?)"
+        return len(conn.execute(sql, [versions]).fetchall())
 
     def dlt_credentials(self) -> DltLakeTarget:
         """Return the Postgres catalog URL, the attach statements, the data location and the extension directory.

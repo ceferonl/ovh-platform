@@ -1,7 +1,7 @@
 """Table format settings and the ``LakeCatalog`` interface that the lake variants implement."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Literal
 
@@ -162,6 +162,30 @@ class LakeCatalog(ABC):
         Args:
             conn: A connection with the catalog attached.
             schemas: Schema names.
+        """
+
+    @abstractmethod
+    def merge_small_files(self, conn: duckdb.DuckDBPyConnection) -> int:
+        """Merge small data files of each table into larger ones.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+
+        Returns:
+            The number of files that were merged.
+        """
+
+    @abstractmethod
+    def expire_snapshots(self, conn: duckdb.DuckDBPyConnection, older_than: datetime, keep: Collection[int]) -> int:
+        """Expire the snapshots from before ``older_than``. The newest snapshot and ``keep`` stay.
+
+        Args:
+            conn: A writer connection with the catalog attached.
+            older_than: Time zone aware limit.
+            keep: Snapshot ids that stay.
+
+        Returns:
+            The number of expired snapshots.
         """
 
     @abstractmethod
