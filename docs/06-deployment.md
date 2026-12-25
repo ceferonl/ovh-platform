@@ -2169,6 +2169,7 @@ The chart has these values for monitoring.
 | `monitoring.<part>.resources` | requests and limits for CPU and memory | Sets the resources of `prometheus`, `loki`, `alloy`, `grafana` or `postgresExporter`. |
 | `monitoring.prometheus.remoteWriteReceiver` | `false` | Lets Prometheus accept metrics on `/api/v1/write`. |
 | `monitoring.postgresExporter.enabled` | `false` | Runs postgres-exporter for an external Postgres. |
+| `monitoring.postgresExporter.pgMonitor` | `true` | Makes the role `monitoring` a member of `pg_monitor`. |
 
 Dev raises the memory limit of Alloy to 256Mi and of Grafana to 512Mi.
 Each of the two used more than 80% of the limit of the chart.
@@ -2178,16 +2179,28 @@ The limit of 256Mi was not measured yet.
 
 The chart refuses `monitoring.postgresExporter.enabled` together with `zitadel-db.enabled`.
 For the bundled Postgres, set `zitadel-db.metrics.enabled` instead.
-With the exporter on, `srdp-setup` creates the role `monitoring` and makes it a member of `pg_monitor`.
+With the exporter on, `srdp-setup` creates the role `monitoring`.
+With `pgMonitor` on `true`, it also makes this role a member of `pg_monitor`.
 Restart the Deployment `monitoring-prometheus` after you turn on the exporter in a running installation.
 Prometheus does not reload its configuration by itself.
 
-Dev sets `monitoring.postgresExporter.enabled` to `false`.
-OVHcloud does not let `avnadmin` give `pg_monitor` to another role, so `srdp-setup` would fail.
-Dev therefore has no `postgres` target ([#564](https://github.com/ceferonl/polder/issues/564)).
-
 Grafana has the three dashboards of Compose and the dashboard "SRDP logs per pod".
 It runs on `/grafana` of the platform domain, behind the login of the platform.
+
+### Postgres metrics on OVHcloud
+
+On the managed Postgres of OVHcloud, `avnadmin` cannot give `pg_monitor` to another role.
+With `monitoring.postgresExporter.pgMonitor` on `false`, `srdp-setup` creates the role `monitoring` without that membership.
+The exporter then skips the collectors `database` and `wal`.
+The metrics therefore miss the size of the databases and of the WAL.
+The role can read the statistics views.
+Postgres hides the details of the sessions of other roles, such as the query text.
+The role cannot connect to a database of the platform.
+`srdp-setup` does not remove a membership that already exists.
+This setup is measured with PostgreSQL 18.7 in a container and not yet on dev.
+
+Dev keeps the exporter off until a chart release has the value `pgMonitor`.
+Dev therefore has no `postgres` target, and the panel "Postgres connections" is empty there ([#564](https://github.com/ceferonl/polder/issues/564)).
 
 ### Storage and retention
 

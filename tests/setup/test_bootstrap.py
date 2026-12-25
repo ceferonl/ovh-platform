@@ -627,6 +627,47 @@ def test_monitoring_role_gets_pg_monitor(postgres_cluster: "Postgres", monkeypat
         assert cur.fetchone() == (True, False, True)
 
 
+def test_monitoring_role_without_pg_monitor(postgres_cluster: "Postgres", monkeypatch: pytest.MonkeyPatch) -> None:
+    """An admin that cannot grant pg_monitor sets up the role twice, and the role opens no platform database."""
+    monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
+    settings = SetupSettings(  # ty: ignore[missing-argument]
+        pg_host="127.0.0.1",
+        pg_port=postgres_cluster.port,
+        pg_user="limited_admin",
+        databases=[DatabaseTarget(name="platform_data")],
+        monitoring_role="monitoring_basic",
+        monitoring_pg_monitor=False,
+        passwords={"monitoring_basic": SecretStr("monitoring-pw")},
+    )
+    conn = psycopg2.connect(
+        host="127.0.0.1",
+        port=postgres_cluster.port,
+        user="postgres",
+        password="pw",  # noqa: S106
+    )
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            cur.execute("CREATE ROLE limited_admin LOGIN CREATEROLE CREATEDB PASSWORD 'pw'")
+
+            bootstrap_databases(settings)
+            bootstrap_databases(settings)
+
+            cur.execute(
+                "SELECT pg_has_role('monitoring_basic', 'pg_monitor', 'MEMBER'), rolsuper, rolcanlogin"
+                " FROM pg_roles WHERE rolname = 'monitoring_basic'"
+            )
+            assert cur.fetchone() == (False, False, True)
+            cur.execute("SELECT has_database_privilege('monitoring_basic', 'platform_data', 'CONNECT')")
+            assert cur.fetchone() == (False,)
+    finally:
+        with conn.cursor() as cur:
+            cur.execute("DROP DATABASE IF EXISTS platform_data")
+            cur.execute("DROP ROLE IF EXISTS monitoring_basic")
+            cur.execute("DROP ROLE IF EXISTS limited_admin")
+        conn.close()
+
+
 REPO_TOML = Path(__file__).resolve().parents[2] / "srdp.toml"
 REPO_ROLES = (
     "ZITADEL",
