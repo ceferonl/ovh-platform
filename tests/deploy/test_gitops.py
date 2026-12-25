@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -1467,12 +1468,18 @@ def private_pod_spec(manifests_: list[dict]) -> dict:
     return find(manifests_, "Deployment", "srdp-traefik-private")["spec"]["template"]["spec"]
 
 
-def test_private_traefik_pins_subchart() -> None:
-    """The private Traefik uses the chart version and image of the SRDP subchart."""
+def gateway_edge_release() -> dict:
+    """Return the HelmRelease gateway-edge of integration-dev."""
+    return find(built_documents(ovhcloud("integration-dev/apps")), "HelmRelease", "gateway-edge")
+
+
+@pytest.mark.parametrize("release", [private_release, gateway_edge_release])
+def test_traefik_release_pins_subchart(release: Callable[[], dict]) -> None:
+    """The private Traefik and the edge use the chart version and image of the SRDP subchart."""
     chart = yaml.safe_load((CHART_DIR / "Chart.yaml").read_text())
     (dependency,) = [d for d in chart["dependencies"] if d["name"] == "traefik"]
     subchart_tag = yaml.safe_load((CHART_DIR / "values.yaml").read_text())["traefik"]["image"]["tag"]
-    spec = private_release()["spec"]
+    spec = release()["spec"]
     assert spec["chart"]["spec"]["version"] == dependency["version"]
     assert spec["values"]["image"]["tag"] == subchart_tag
 
