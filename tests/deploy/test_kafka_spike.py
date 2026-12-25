@@ -187,7 +187,7 @@ def test_keystore_from_pem(tmp_path: Path) -> None:
             *[openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=spike", "-days", "1"],
             *["-keyout", str(pkcs8), "-out", str(keydir / "spike-camel.cert")],
         ],
-        [openssl, "rsa", "-traditional", "-in", str(pkcs8), "-out", str(keydir / "spike-camel.key")],
+        [openssl, "pkey", "-traditional", "-in", str(pkcs8), "-out", str(keydir / "spike-camel.key")],
     ):
         subprocess.run(argv, capture_output=True, check=True)  # noqa: S603
     assert (keydir / "spike-camel.key").read_text().startswith(f"-----BEGIN RSA {PEM_KEY_LABEL}-----")

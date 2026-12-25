@@ -163,7 +163,7 @@ class PadcVm(NamedTuple):
 
 @pytest.fixture(scope="module")
 def pid_namespace() -> None:
-    """Skip without unprivileged user and PID namespaces, and fail in CI."""
+    """Skip without unprivileged user and PID namespaces, and fail in CI on Linux."""
     unshare = shutil.which(UNSHARE[0])
     # Fixed argv, no shell string: the arguments are constants of this module.
     usable = (
@@ -174,7 +174,7 @@ def pid_namespace() -> None:
         == 0
     )
     if not usable:
-        if os.environ.get("CI"):
+        if os.environ.get("CI") and sys.platform == "linux":
             pytest.fail("padc-tofu needs unprivileged user and PID namespaces in CI")
         pytest.skip("needs unprivileged user and PID namespaces")
 
@@ -888,8 +888,8 @@ def test_padc_run_leaves_no_temp(padc_vm: PadcVm) -> None:
     assert list(tmpdir.iterdir()) == []
 
 
-def split(tmp_path: Path, text: str) -> tuple[subprocess.CompletedProcess[str], Path]:
-    """Run padc-split-secrets with sh on text, into a new empty output directory."""
+def split(tmp_path: Path, text: str, locale: str = "C") -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run padc-split-secrets with sh on text in this locale, into a new empty output directory."""
     source = tmp_path / "ovhcloud-dev.secrets"
     source.write_text(text)
     out = tmp_path / "out"
@@ -897,6 +897,7 @@ def split(tmp_path: Path, text: str) -> tuple[subprocess.CompletedProcess[str], 
     # Fixed argv, no shell string: all values are test paths.
     result = subprocess.run(  # noqa: S603
         ["/bin/sh", str(SPLIT), str(source), str(out)],
+        env={**os.environ, "LC_ALL": locale},
         capture_output=True,
         text=True,
         check=False,
@@ -973,6 +974,14 @@ def test_split_error_hides_value(tmp_path: Path, tail: str, message: str, hidden
     assert result.returncode == 1
     assert message in result.stderr
     assert hidden not in result.stderr + result.stdout
+
+
+def test_split_hides_value_in_utf8_locale(tmp_path: Path) -> None:
+    """A lowercase key stays hidden in a UTF-8 locale, where sh on macOS sorts b to z inside A-Z."""
+    result, _ = split(tmp_path, f"{BOTH_OVH}hunter2=rest\n", locale="en_US.UTF-8")
+    assert result.returncode == 1
+    assert "line 3: unknown key" in result.stderr
+    assert "hunter2" not in result.stderr + result.stdout
 
 
 def test_split_rejects_spaced_key(tmp_path: Path) -> None:
