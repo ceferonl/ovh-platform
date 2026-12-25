@@ -430,7 +430,7 @@ model {
       }
 
       hub = container 'Hub page' {
-        description 'Landing page with links to the apps of the platform.'
+        description 'Start page with an overview of the data flow and links to the active apps.'
       }
     }
 

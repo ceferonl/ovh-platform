@@ -12,6 +12,18 @@ applyTo:
 
 Always use `just`. Run `just` at the repo root to list all commands.
 
+Recipes and scripts run on Linux and on macOS.
+Give `sed -i` a suffix, such as `sed -i.bak`, and remove the copy after the edit.
+Do not use `\|` in a `sed` pattern, because `sed` on macOS then matches nothing and gives no error.
+Use `sed -E` or a separate `-e` for each pattern.
+Do not use `stat -c`, because macOS does not have that option.
+Do not use `realpath --relative-to`, because macOS does not have that option.
+Do not use `timeout` in the `Justfile`, because macOS does not have it. Use `{{_limit}}`.
+Set `LC_ALL=C` in a script that matches `[A-Z]` in a `case`, because `sh` on macOS can match lowercase letters.
+Give `mktemp -d` a template in `"${TMPDIR:-/tmp}"` when a test sets `TMPDIR`.
+Change a secrets file only with `put` or `edit_secrets` from `_secrets_edit` in the `Justfile`.
+These functions leave no copy of the secrets file.
+
 ### Secrets
 
 Never commit secrets. These are gitignored:

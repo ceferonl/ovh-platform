@@ -8,6 +8,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import time
 import tomllib
@@ -26,8 +27,10 @@ from tests.deploy.chart_schemas import (
     offline_env,
     unpack_chart,
 )
+from tests.deploy.hub_env import hub_active
 from tests.deploy.test_compose_monitoring import ALLOY_CONFIG, redact_expressions
 
+from srdp.hub.config import HubSettings
 from srdp.resources.k8s import BASE_RUN_K8S_CONFIG
 from srdp.setup.bootstrap import DATABASE_WAIT_SECONDS, DatabaseTarget
 from srdp.setup.garage import GARAGE_WAIT_SECONDS
@@ -452,7 +455,6 @@ def test_the_justfile_registry_moves_every_srdp_image() -> None:
     platform = {i for i in manifest_images(manifests) if i.startswith(f"{PLATFORM_REGISTRY}/")}
     assert {i.rsplit("/", 1)[1].split(":")[0] for i in platform} >= {
         "duckdb-ui",
-        "hub",
         "dagster-webserver",
     }
     for name in ("marimo", "api", "streamlit", "srdp-setup"):
@@ -1875,7 +1877,7 @@ def test_gated_hosts_match_compose(local: list[Manifest]) -> None:
 
 
 PROJECT_REGISTRY = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["project_registry"]
-OWN_REGISTRY_IMAGES = {"srdp-oeapi-api", "hr", "srdp-hr-dashboard", "srdp-platform-setup"}
+OWN_REGISTRY_IMAGES = {"srdp-oeapi-api", "hr", "srdp-hr-dashboard", "srdp-platform-setup", "platform-hub"}
 
 
 def chart_version() -> str:
@@ -1896,11 +1898,12 @@ def test_project_images_come_from_project_registry() -> None:
         f"{PROJECT_REGISTRY}/srdp-platform-setup:{chart_version()}",
         f"{PROJECT_REGISTRY}/hr:{chart_version()}",
         f"{PROJECT_REGISTRY}/hr:dev",
+        f"{PROJECT_REGISTRY}/platform-hub:{chart_version()}",
     }
     others = [i for i in images if image_name(i) not in OWN_REGISTRY_IMAGES]
     assert not [i for i in others if i.startswith(f"{PROJECT_REGISTRY}/")]
     srdp = {image_name(i) for i in others if i.startswith(f"{PLATFORM_REGISTRY}/")}
-    assert srdp >= {"dagster-webserver", "duckdb-ui", "hub", "cbs-example", "marimo"}
+    assert srdp >= {"dagster-webserver", "duckdb-ui", "cbs-example", "marimo"}
 
 
 def setup_image(*values_files: str, set_values: tuple[str, ...] = ()) -> str:
@@ -1933,6 +1936,13 @@ def test_kind_builds_and_loads_the_setup_image() -> None:
     assert "{{project_registry}}/srdp-platform-setup:dev" in recipe.split("kind load docker-image", 1)[1]
 
 
+def test_kind_builds_and_loads_the_hub_image() -> None:
+    """Kind never pulls, so the image of the start page is built and loaded."""
+    recipe = (REPO_ROOT / "Justfile").read_text().split("\nkind-load-images:", 1)[1].split("\n\n", 1)[0]
+    assert "docker build -t {{project_registry}}/platform-hub:dev -f services/hub/Dockerfile ." in recipe
+    assert "{{project_registry}}/platform-hub:dev" in recipe.split("kind load docker-image", 1)[1]
+
+
 def test_project_registry_matches_srdp_toml() -> None:
     """The chart default global.projectRegistry equals srdp.toml [deploy] project_registry."""
     values = yaml.safe_load((CHART_DIR / "values.yaml").read_text())
@@ -1949,6 +1959,7 @@ def test_project_image_follows_global_image_tag() -> None:
         f"{PROJECT_REGISTRY}/srdp-hr-dashboard:dev",
         f"{PROJECT_REGISTRY}/srdp-platform-setup:dev",
         f"{PROJECT_REGISTRY}/hr:dev",
+        f"{PROJECT_REGISTRY}/platform-hub:dev",
     }
 
 
@@ -2018,8 +2029,9 @@ def test_packaged_chart_pins_platform_version(tmp_path: Path) -> None:
         f"{PROJECT_REGISTRY}/srdp-hr-dashboard:0.1.0-rc.1",
         f"{PROJECT_REGISTRY}/srdp-platform-setup:0.1.0-rc.1",
         f"{PROJECT_REGISTRY}/hr:0.1.0-rc.1",
+        f"{PROJECT_REGISTRY}/platform-hub:0.1.0-rc.1",
     }
-    assert f"{PLATFORM_REGISTRY}/hub:{chart_app_version()}" in images
+    assert f"{PLATFORM_REGISTRY}/duckdb-ui:{chart_app_version()}" in images
 
 
 PLATFORM = ("values.yaml", "values-platform.yaml", "values-hr.yaml")
@@ -2049,7 +2061,7 @@ def test_platform_layer_alone_has_no_hr() -> None:
     """values-platform.yaml turns on the OEAPI without a database, code location, job or dashboard of HR."""
     manifests = render("values.yaml", "values-platform.yaml")
     images = {image_name(i) for i in manifest_images(manifests)}
-    assert images & OWN_REGISTRY_IMAGES == {"srdp-oeapi-api", "srdp-platform-setup"}
+    assert images & OWN_REGISTRY_IMAGES == {"srdp-oeapi-api", "srdp-platform-setup", "platform-hub"}
     assert "OEAPI_ISSUER" in pod_env(manifests, "Deployment", "api")
     assert not {m["metadata"]["name"] for m in manifests} & {"hr-source-seed", "srdp-dagster-user-deployments-hr"}
 
@@ -3363,6 +3375,86 @@ def test_padc_requests_fit_dev(padc: list[Manifest]) -> None:
     assert sum(memory_mib(r["memory"]) for r in main) <= DEV_MEMORY_MIB
 
 
+HUB_BASE = {"dagster", "marimo", "streamlit", "api", "duckdb", "marquez", "zitadel"}
+
+
+def hub_environment(manifests: list[Manifest]) -> dict[str, str]:
+    """Return the environment of the start page in the render."""
+    return {name: variable["value"] for name, variable in pod_env(manifests, "Deployment", "hub").items()}
+
+
+def test_hub_follows_the_enabled_apps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the default values the start page gets the domain and every app that is on."""
+    manifests = render("values.yaml")
+    environment = hub_environment(manifests)
+
+    assert hub_active(environment, monkeypatch) == HUB_BASE
+    assert environment["HUB_DOMAIN"] == yaml.safe_load((CHART_DIR / "values.yaml").read_text())["global"]["domain"]
+
+
+@pytest.mark.parametrize(
+    ("setting", "component"), [("quarto.enabled=true", "quarto"), ("monitoring.enabled=true", "grafana")]
+)
+def test_hub_shows_an_app_that_is_on(setting: str, component: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app that a value turns on is on the start page."""
+    environment = hub_environment(render("values.yaml", set_values=(setting,)))
+
+    assert hub_active(environment, monkeypatch) == HUB_BASE | {component}
+
+
+@pytest.mark.parametrize(
+    ("setting", "component"),
+    [
+        ("dagster.enabled=false", "dagster"),
+        ("marimo.enabled=false", "marimo"),
+        ("streamlit.enabled=false", "streamlit"),
+        ("api.enabled=false", "api"),
+        ("marquez.enabled=false", "marquez"),
+        ("duckdbUi.enabled=false", "duckdb"),
+    ],
+)
+def test_hub_hides_an_app_that_is_off(setting: str, component: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app that a value turns off is not on the start page."""
+    environment = hub_environment(render("values.yaml", set_values=(setting,)))
+
+    assert hub_active(environment, monkeypatch) == HUB_BASE - {component}
+
+
+def test_hub_name_default_matches_the_code() -> None:
+    """The chart default of hub.platformName equals the default of the hub."""
+    values = yaml.safe_load((CHART_DIR / "values.yaml").read_text())
+
+    assert values["hub"]["platformName"] == HubSettings.model_fields["name"].default
+
+
+def test_hub_name_comes_from_the_values() -> None:
+    """hub.platformName sets the name on the page."""
+    manifests = render("values.yaml", set_values=("hub.platformName=Proef",))
+
+    assert hub_environment(manifests)["HUB_NAME"] == "Proef"
+
+
+def test_hub_is_ready_when_it_serves() -> None:
+    """The hub gets traffic only when it answers on the port of its Service."""
+    manifests = render("values.yaml")
+    container = find(manifests, "Deployment", "hub")["spec"]["template"]["spec"]["containers"][0]
+    port = find(manifests, "Service", "hub")["spec"]["ports"][0]["targetPort"]
+
+    assert container["readinessProbe"]["httpGet"] == {"path": "/", "port": port}
+
+
+def test_auth_only_stage_links_zitadel_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The auth stage of production runs no app, so the start page links the accounts only."""
+    # The example domain is a placeholder that the hub refuses.
+    manifests = render(
+        "values-prod.example.yaml",
+        set_values=("global.domain=example.test",),
+        extra_args=just_args("prod_auth_only_args"),
+    )
+
+    assert hub_active(hub_environment(manifests), monkeypatch) == {"zitadel"}
+
+
 PADC_KEY_SECRETS = {
     "api": "srdp-ducklake-s3-api",
     "duckdb-ui": "srdp-ducklake-s3-duckdb-ui",
@@ -3584,6 +3676,8 @@ def local_backup_cronjob() -> Manifest:
 
 def run_local_dump(work: Path, hostname: str = "pod-a", dumpall_exit: int = 0) -> subprocess.CompletedProcess[str]:
     """Run the rendered local dump script on `work/dumps`, with the clock at 2026-12-25 02:00:07."""
+    if sys.platform != "linux":
+        pytest.skip("the script runs in a Linux container and needs GNU date and timeout")
     [(_, spec)] = workload_pod_specs([local_backup_cronjob()])
     (work / "bin").mkdir(exist_ok=True)
     (work / "dumps").mkdir(exist_ok=True)

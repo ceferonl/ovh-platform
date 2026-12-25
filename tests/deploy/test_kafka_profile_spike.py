@@ -877,8 +877,8 @@ def stub_up_cluster(home: Path, *, tls_ok: bool) -> dict[str, str]:
         f"*user*key*) base64 < {data}/user.key;;\n"
         "esac",
     )
-    # openssl s_client runs under timeout, so a timeout stub decides the TLS check.
-    stub(home, "timeout", "exit 0" if tls_ok else "exit 1")
+    # openssl s_client runs under perl of _limit, so a perl stub decides the TLS check.
+    stub(home, "perl", "exit 0" if tls_ok else "exit 1")
     return env
 
 

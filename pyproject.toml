@@ -78,6 +78,10 @@ streamlit = [
 marimo = [
     "marimo>=0.13",
 ]
+hub = [
+    "jinja2>=3.1.6",
+    "pydantic-settings>=2.9.0",
+]
 dev = [
     { include-group = "lint" },
     { include-group = "test" },
@@ -89,6 +93,7 @@ dev = [
 # is part of dev, because `uv sync --no-dev` in the images skips only the dev group.
 projects = [
     "srdp[api,backup,dbt,ducklake,platform,openlineage]",
+    { include-group = "hub" },
 ]
 lint = [
     "ruff>=0.15.0",

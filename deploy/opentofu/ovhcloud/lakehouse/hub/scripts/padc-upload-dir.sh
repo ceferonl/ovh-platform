@@ -16,7 +16,7 @@ fi
 dir=$1
 [ ! -L "$dir" ] || fail "$dir is a symlink"
 if [ -e "$dir" ]; then
-  [ "$(stat -c %u -- "$dir")" = "$(id -u)" ] || fail "$dir has another owner"
+  [ -n "$(find "$dir" -prune -user "$(id -u)")" ] || fail "$dir has another owner"
 fi
 # A leftover split/ subdirectory can belong to root.
 rm -rf -- "$dir" 2>/dev/null || sudo rm -rf -- "$dir"

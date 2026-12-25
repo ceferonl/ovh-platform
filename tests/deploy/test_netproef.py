@@ -117,6 +117,19 @@ def test_apply_refuses_dev_project(tmp_path: Path) -> None:
     assert "refuse" in result.stderr
 
 
+def test_access_destroy_removes_only_client(tmp_path: Path) -> None:
+    """netproef-access-destroy removes the client lines, keeps the other lines and leaves no copy of the file."""
+    write_secrets(tmp_path, "ovhcloud-dev.secrets", TF_VAR_service_name="dev-project")
+    write_secrets(tmp_path, "ovhcloud-admin.secrets", OVH_CLIENT_ID="x")
+    write_secrets(tmp_path, "ovhcloud-netproef.secrets", TF_VAR_service_name="demo-project", **CLIENT_KEYS)
+    path = fake_command(tmp_path, "tofu", "#!/bin/sh\nexit 0\n")
+    result = run_just("netproef-access-destroy", env={**os.environ, "HOME": str(tmp_path), "PATH": path})
+    assert result.returncode == 0, result.stderr
+    cfg = tmp_path / ".config" / "platform"
+    assert (cfg / "ovhcloud-netproef.secrets").read_text() == "TF_VAR_service_name=demo-project\n"
+    assert not list(cfg.glob("*.bak"))
+
+
 def test_demo_project_policy_is_demo_only() -> None:
     """The project policy names the demo project URN and project actions only."""
     block = policy_block("demo_project")
@@ -172,7 +185,7 @@ def test_dev_plan_works_on_a_copy_only() -> None:
     """The recipe never applies, and every tofu call runs in the temporary copy."""
     recipe = run_just("--show", "netproef-dev-plan").stdout
     assert not re.search(r"\bapply\b", recipe)
-    assert "work=$(mktemp -d)" in recipe
+    assert 'work=$(mktemp -d "${TMPDIR:-/tmp}/netproef.XXXXXX")' in recipe
     assert 'cp -r deploy/opentofu/ovhcloud/lakehouse "$work/lakehouse"' in recipe
     assert 'root="$work/lakehouse/envs/dev"' in recipe
     calls = re.findall(r"\btofu (\S+) (\S+)", recipe)
@@ -214,7 +227,7 @@ def test_dev_plan_runs_four_variants(tmp_path: Path) -> None:
     assert (pool_line in pool, route_line in pool) == (True, False)
     assert (pool_line in route, route_line in route) == (False, True)
     assert (pool_line in both, route_line in both) == (True, True)
-    assert not list(temp.glob("tmp.*"))
+    assert list(temp.iterdir()) == []
 
 
 def test_dev_plan_stops_on_failed_plan(tmp_path: Path) -> None:
@@ -228,7 +241,7 @@ def test_dev_plan_stops_on_failed_plan(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "Error: denied" in result.stderr
     assert "==" not in result.stdout
-    assert not list(temp.glob("tmp.*"))
+    assert list(temp.iterdir()) == []
 
 
 def run_netproef_empty(home: Path, busy: str, body: str) -> subprocess.CompletedProcess[str]:

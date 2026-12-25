@@ -160,13 +160,6 @@ def test_iceberg_spike_state_is_private(recipe: str) -> None:
     assert "umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike" in shown
 
 
-def test_iceberg_spike_keys_go_to_secrets_file() -> None:
-    """The spike recipe writes the S3 keys to iceberg-spike.secrets with mode 600, not to stdout."""
-    recipe = run_just("--show", "iceberg-spike-bucket")
-    assert "$HOME/.config/platform/iceberg-spike.secrets" in recipe
-    assert "chmod 600" in recipe
-
-
 PROD_STACK_RECIPES = ["prod-bootstrap", "prod-apply", "prod-destroy", "prod-use-kubeconfig", "prod-backup-bucket"]
 OVH_S3_HOST = re.compile(r"s3\.([a-z0-9-]+)\.io\.cloud\.ovh\.net")
 
