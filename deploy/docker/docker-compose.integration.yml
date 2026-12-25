@@ -116,9 +116,9 @@ services:
       gravitee_api_properties_encryption_secret: "${GRAVITEE_PROPERTIES_ENCRYPTION_SECRET:?set it in deploy/docker/.env}"
       gravitee_services_metrics_enabled: "true"
       gravitee_services_metrics_prometheus_enabled: "true"
-      gravitee_services_metrics_labels_0: http_method
-      gravitee_services_metrics_labels_1: http_code
-      gravitee_services_metrics_labels_2: http_path
+      # A visitor chooses the path and the method, so as a label each new value makes new series.
+      gravitee_services_metrics_labels_0: http_code
+      gravitee_services_metrics_labels_1: local
       JAVA_TOOL_OPTIONS: "-Djavax.net.ssl.trustStore=/tmp/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit -Dvertx.disableDnsResolver=true"
     volumes:
       - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
