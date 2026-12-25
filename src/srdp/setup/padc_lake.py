@@ -133,19 +133,23 @@ def read_settings(environ: Mapping[str, str]) -> LakeSettings:
 def make_client(
     settings: LakeSettings,
     import_module: Callable[[str], ModuleType] = importlib.import_module,
+    attempts: int | None = None,
 ) -> S3Client:
     """Create the S3 client, with checksums only when the operation requires them.
 
     Args:
         settings: The bucket settings.
         import_module: Loads ``boto3`` and ``botocore.config`` on demand.
+        attempts: The total number of attempts of each request. Without a value the default of botocore applies.
 
     Returns:
         A boto3 S3 client for the endpoint in the settings.
     """
+    retries = {} if attempts is None else {"retries": {"total_max_attempts": attempts}}
     config = import_module("botocore.config").Config(
         request_checksum_calculation="when_required",
         response_checksum_validation="when_required",
+        **retries,
     )
     return import_module("boto3").client(
         "s3",

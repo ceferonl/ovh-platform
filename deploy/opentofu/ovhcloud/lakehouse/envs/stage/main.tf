@@ -73,12 +73,13 @@ module "public_lb" {
   ]))
 }
 
-module "storage" {
-  source = "../../modules/storage"
+module "storage_per_service" {
+  source = "../../modules/storage-per-service"
 
   service_name   = var.service_name
   storage_region = "RBX"
   name_prefix    = local.name
+  lake_prefix    = "stage"
 }
 
 module "postgres" {
@@ -124,18 +125,12 @@ module "secrets" {
     host           = module.postgres.host
     ca_certificate = module.postgres.ca_certificate
   }
-  ducklake_s3 = {
-    writer_access_key_id     = module.storage.ducklake_writer_access_key_id
-    writer_secret_access_key = module.storage.ducklake_writer_secret_access_key
-    reader_access_key_id     = module.storage.ducklake_reader_access_key_id
-    reader_secret_access_key = module.storage.ducklake_reader_secret_access_key
-  }
   chart_values = {
     postgres_host   = module.postgres.host
     postgres_port   = module.postgres.port
-    s3_host         = module.storage.s3_host
-    s3_region       = module.storage.s3_region
-    ducklake_bucket = module.storage.ducklake_bucket
+    s3_host         = module.storage_per_service.s3_host
+    s3_region       = module.storage_per_service.s3_region
+    ducklake_bucket = module.storage_per_service.bucket
     public_ip       = module.public_lb.floating_ip
     subnet_cidr     = module.network.subnet_cidr
     ops_lb_ip       = local.ops_lb_ip

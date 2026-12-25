@@ -16,8 +16,9 @@ variable "ducklake_s3" {
     reader_access_key_id     = string
     reader_secret_access_key = string
   })
+  default     = null
   sensitive   = true
-  description = "S3 access keys of the DuckLake writer and reader, from the object storage outputs of the environment."
+  description = "S3 access keys of the DuckLake writer and reader, from the object storage outputs of the environment. Null leaves out both paths, for an environment with a key per service."
 }
 
 variable "chart_values" {
