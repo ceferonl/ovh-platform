@@ -442,7 +442,8 @@ De lezer mocht in beide controles `SELECT` doen, en de S3-sleutel weigerde in be
 Met rechtencontrole weigerde Lakekeeper `CREATE TABLE`, `CREATE SCHEMA` en `DROP TABLE`.
 Zonder rechtencontrole waren die drie toegestaan.
 
-Na de tweede keten had elke tabel met rijen twee versies.
+Na de tweede keten had elke tabel met rijen in silver, quarantine, gold en platinum twee versies.
+De tabellen in brons schrijft dlt, en die hebben geen register van versies.
 Een tabel die nooit rijen had, heeft op Iceberg nul versies en op DuckLake één.
 
 Na de terugkeer naar DuckLake slaagden `hr-seed reset`, `hr-seed init` en een nieuwe keten.
