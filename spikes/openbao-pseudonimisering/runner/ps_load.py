@@ -21,9 +21,8 @@ from ps_vault import vault_client
 from psycopg2 import sql
 
 from seed.generate import REFERENCE_DATE
-from srdp.io.dlt_ducklake import BRONZE_DATASET
 from srdp.io.lake_dlt import dlt_destination
-from srdp.layers import GOLD_SCHEMA, QUARANTINE_SCHEMA, SILVER_SCHEMA
+from srdp.layers import BRONZE_SCHEMA, GOLD_SCHEMA, QUARANTINE_SCHEMA, SILVER_SCHEMA
 from srdp.ods.tables import connect
 
 LAYERS = ("bronze", "silver", "gold", "ods")
@@ -100,7 +99,7 @@ class RunLoader:
     def absence_pairs(self, run: str) -> frozenset[tuple[str, str]]:
         """Return the distinct pairs of ``verzuim_id`` and ``bsn`` in bronze."""
         with closing(self._settings.lake(run).connect()) as lake:
-            rows = lake.execute(f"SELECT verzuim_id, bsn FROM ducklake.{BRONZE_DATASET}.hr_verzuim").fetchall()  # noqa: S608 - fixed names
+            rows = lake.execute(f"SELECT verzuim_id, bsn FROM ducklake.{BRONZE_SCHEMA}.hr_verzuim").fetchall()  # noqa: S608 - fixed names
         return frozenset(rows)
 
     def bronze_rows(self, run: str) -> dict[str, int]:
@@ -111,7 +110,7 @@ class RunLoader:
     def bronze_names(self, run: str) -> list[str]:
         """Return the names of the source tables that exist in bronze."""
         with closing(self._settings.lake(run).connect()) as lake:
-            return [name for name in table_names(lake, BRONZE_DATASET) if name.startswith("hr_")]
+            return [name for name in table_names(lake, BRONZE_SCHEMA) if name.startswith("hr_")]
 
 
 def table_names(lake: DuckDBPyConnection, schema: str) -> list[str]:
@@ -179,7 +178,7 @@ def load_changes(loader: RunLoader, run: str, read: ReadPages, treat: TreatPage)
 
 
 def _bronze_table(lake: DuckDBPyConnection, name: str) -> pl.DataFrame:
-    return lake.sql(f"SELECT * FROM ducklake.{BRONZE_DATASET}.{name}").pl()  # noqa: S608 - name comes from BRONZE_TABLES
+    return lake.sql(f"SELECT * FROM ducklake.{BRONZE_SCHEMA}.{name}").pl()  # noqa: S608 - name comes from BRONZE_TABLES
 
 
 def write_tables(lake: DuckDBPyConnection, schema: str, tables: Tables) -> None:

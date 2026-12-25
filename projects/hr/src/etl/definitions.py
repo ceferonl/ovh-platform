@@ -12,7 +12,7 @@ from etl.cdc_silver import CDC_SILVER_ASSETS, LINKED_ENTITY, UNLINKED_TABLE
 from etl.gold import GOLD_ASSET_KEYS, make_gold_assets
 from etl.gold_ods import make_gold_ods_asset
 from etl.ingest import make_hr_assets
-from etl.location import EVENT_SOURCE
+from etl.location import CODE_LOCATION_NAME, EVENT_SOURCE
 from etl.platinum import PLATINUM_ASSETS
 from etl.platinum_columns import MAX_LOOKBACK_VERSIONS, PLATINUM_SCHEMA
 from etl.quarantine import make_quarantine_assets, rejected_table
@@ -40,10 +40,10 @@ from srdp.ods.tables import OdsSettings
 from srdp.openmetadata.client import OpenMetadataSettings
 from srdp.openmetadata.sensor import make_openmetadata_sensor
 from srdp.orchestration.chain import (
-    hr_run_failure_sensor,
-    hr_run_success_sensor,
     make_chain_job,
     make_chain_schedule,
+    run_failure_sensor,
+    run_success_sensor,
 )
 from srdp.orchestration.freshness import make_freshness_checks, make_freshness_sensor
 
@@ -102,10 +102,13 @@ def _build_definitions() -> dg.Definitions:
         assets=[*route, *PLATINUM_ASSETS, make_gold_ods_asset(ods), *uc3_assets],
         asset_checks=[*freshness_checks],
         jobs=[chain_job, maintenance_job],
-        schedules=[make_chain_schedule(chain_job), make_lake_maintenance_schedule(maintenance_job)],
+        schedules=[
+            make_chain_schedule(chain_job, CODE_LOCATION_NAME),
+            make_lake_maintenance_schedule(maintenance_job),
+        ],
         sensors=[
-            hr_run_success_sensor,
-            hr_run_failure_sensor,
+            run_success_sensor,
+            run_failure_sensor,
             make_freshness_sensor(freshness_checks),
             make_lineage_sensor(lineage, lineage_namespace(lake.format)),
             *([make_gold_event_sensor(gold_events, EVENT_SOURCE)] if gold_events is not None else []),

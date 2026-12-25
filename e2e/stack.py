@@ -11,13 +11,18 @@ import polars as pl
 from pydantic import BaseModel, ConfigDict, Field
 
 from etl.location import CODE_LOCATION_NAME
-from srdp.orchestration.chain import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
-from srdp.orchestration.check import REPOSITORY_NAME
+from srdp.orchestration.chain import (
+    ACTIVE_RUN_STATUSES,
+    CHAIN_JOB_NAME,
+    CHAIN_SCHEDULE_NAME,
+    REPOSITORY_NAME,
+    REPOSITORY_TAG_KEY,
+    repository_tag_value,
+)
 from srdp.orchestration.freshness import FRESHNESS_SENSOR_NAME
 
 DAGSTER_CONTAINER = "srdp-dagster-code-hr"
 API_CONTAINER = "srdp-api"
-REPOSITORY_TAG = ".dagster/repository"
 SENSOR_TAG = "dagster/sensor_name"
 RUN_WINDOW = 100
 ERROR_PREFIX = b"ERROR "
@@ -467,7 +472,7 @@ class Chain:
 
     @staticmethod
     def _location_filter() -> dict[str, object]:
-        return {"tags": [{"key": REPOSITORY_TAG, "value": f"{REPOSITORY_NAME}@{CODE_LOCATION_NAME}"}]}
+        return {"tags": [{"key": REPOSITORY_TAG_KEY, "value": repository_tag_value(CODE_LOCATION_NAME)}]}
 
     @staticmethod
     def _schedule_selector(name: str) -> dict[str, str]:

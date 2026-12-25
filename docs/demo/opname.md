@@ -67,7 +67,7 @@ Het recept `demo-record` wist de demodata.
    Een uitrol tijdens een ketenrun kan daarom een run op `Started` achterlaten zonder proces.
    `beelink-up` zet zo'n run op `Failure` ([#215](https://github.com/ceferonl/polder/issues/215)).
    Controleer het toch, want zonder deze controle wacht `demo-record` 600 seconden en stopt het daarna.
-   De melding is dan `run <id> of job hr_chain_job is still active`.
+   De melding is dan `run <id> of job chain_job is still active`.
    1. Open `https://dagster.<domein>` en open de lijst met runs.
    2. Filter op de status `Started`.
    3. Zoek een run die vóór de uitrol is gestart.

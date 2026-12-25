@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Dagster parts of an asset that lives in the ODS."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 import dagster as dg
 import polars as pl
@@ -28,6 +28,23 @@ class OdsIOManager(dg.IOManager):
         """
         msg = f"asset {context.asset_key} lives in the Postgres ODS and has no Dagster loader"
         raise NotImplementedError(msg)
+
+
+def ods_asset_keys(assets: Iterable[dg.AssetsDefinition]) -> set[dg.AssetKey]:
+    """Select the assets that write to the ODS, which is not a DuckLake table.
+
+    Args:
+        assets: The asset definitions of the code location.
+
+    Returns:
+        The keys of the assets with the ODS IO manager key.
+    """
+    return {
+        key
+        for definition in assets
+        for key in definition.keys
+        if definition.get_io_manager_key_for_asset_key(key) == ODS_IO_MANAGER_KEY
+    }
 
 
 def ods_check(

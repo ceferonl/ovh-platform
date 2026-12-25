@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 NAMESPACE = "srdp"
 RELEASE = "openmetadata"
 # The chart release names the code location, so the sensor and the location differ per release.
-SENSOR_SUFFIX = "_openmetadata_sensor"
+SENSOR_SUFFIX = "openmetadata_sensor"
 SETUP_MODULE = "etl.openmetadata_setup"
 CHECK_MODULE = "etl.openmetadata_check"
 SETUP_ATTEMPTS = 30
@@ -142,7 +142,7 @@ class Dagster:
         self._call(RELOAD_MUTATION, {}, "reloadWorkspace", "Workspace")
 
     def openmetadata_sensors(self) -> tuple[SensorRef, ...]:
-        """Return every sensor whose name ends in ``_openmetadata_sensor``.
+        """Return every sensor whose name ends in ``openmetadata_sensor``.
 
         A code location that did not load has no sensors here.
 

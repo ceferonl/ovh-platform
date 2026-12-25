@@ -15,6 +15,7 @@ from openlineage.client.event_v2 import InputDataset, Job, OutputDataset, Run, R
 
 from srdp.delivery.model import SENSOR_INTERVAL_SECONDS, DeliveryRoute
 from srdp.lineage.openlineage_bridge import (
+    JOB_NAMESPACE,
     OPENLINEAGE_PRODUCER,
     dataset_identity,
     lineage_run_id,
@@ -22,7 +23,6 @@ from srdp.lineage.openlineage_bridge import (
 )
 
 FETCH_LIMIT = 25
-JOB_NAMESPACE = "srdp"
 
 
 class DeliveryLineageError(RuntimeError):

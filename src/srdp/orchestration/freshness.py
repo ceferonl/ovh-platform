@@ -8,7 +8,7 @@ from datetime import timedelta
 import dagster as dg
 
 FRESHNESS_LOWER_BOUND = timedelta(minutes=30)
-FRESHNESS_SENSOR_NAME = "hr_freshness_sensor"
+FRESHNESS_SENSOR_NAME = "freshness_sensor"
 
 
 def make_freshness_checks(assets: Sequence[dg.AssetKey | dg.AssetsDefinition]) -> Sequence[dg.AssetChecksDefinition]:
