@@ -34,6 +34,7 @@ Door G5 kan niemand van buiten inloggen op de portal.
 De catalogus blijft leesbaar, omdat beide API's de zichtbaarheid `PUBLIC` hebben (`scripts/gravitee_setup.py:261-267`).
 Op 25 december 2026 gaf de edge op dev de catalogus zonder login, met `OEAPI` en `OEAPI v2`.
 Die meting liep via een proefpod op het datacluster en niet via de publieke Traefik.
+De tweede uitrol van die dag gaf via het publieke adres dezelfde catalogus.
 
 Het verkeer van de edge naar Gravitee blijft binnen het integratiecluster en gebruikt HTTP.
 
@@ -66,13 +67,16 @@ De pod is daarna verwijderd.
 De proef toont alleen dat de nodes over TCP bereikbaar zijn.
 NodePort 30445 bestond toen nog niet en is dus in deze proef niet getest.
 Ook het bronadres dat de node ziet was niet gemeten, en de NetworkPolicy van G4 hing daarvan af.
-De uitrol op dev controleert beide.
 
 Later op 25 december 2026 riep een proefpod op het datacluster de edge op NodePort 30445 aan.
 Het verkeer kwam aan, dus de regel van G4 laat de nodes van het datacluster door.
 Volgens de node-adressen liggen die in het databereik en buiten het integratiebereik.
 Het bronadres zelf is niet gelogd.
 Deze meting liep via de proefpod en niet via de publieke Traefik.
+
+Daarna bevestigde de uitrol op dev dat de publieke Traefik NodePort 30445 ook bereikt.
+Het bronadres is ook toen niet gelogd.
+De [notitie van de uitrol](../research/2026-12-25-issue-444-publieke-ingang-dev.md) noemt alle metingen.
 
 ## Kosten per maand
 

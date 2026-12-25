@@ -984,8 +984,8 @@ No test ran the Gravitee pods under this quota.
 Only dev has a public entry for the gateway and the developer portal.
 The [design](https://github.com/ceferonl/polder/blob/main/docs/specs/2026-12-25-issue-444-publieke-ingang-gateway-design.md) gives the reasons.
 
-On 2026-12-25, only the edge was tested on dev, through a probe pod with the client certificate.
-DNS, the Let's Encrypt certificate, the EndpointSlice, the limits and the browser are not tested yet.
+On 2026-12-25, an upgrade of dev with this entry was tested through the public hosts.
+The [test note](https://github.com/ceferonl/polder/blob/main/docs/research/2026-12-25-issue-444-publieke-ingang-dev.md) gives the results and the parts that are not tested.
 
 A call passes these steps.
 
@@ -1022,6 +1022,34 @@ The parts come from three places.
 
 The commands below use the kubeconfigs of both clusters.
 Run `just padc-use-kubeconfig dev` and `just padd-use-kubeconfig dev` first.
+
+#### If the certificate is `TRAEFIK DEFAULT CERT`
+
+At the first rollout, Traefik can ask Let's Encrypt for a certificate before the DNS names exist.
+Let's Encrypt then answers `NXDOMAIN`.
+After five failures for a host name in one hour, it refuses new requests with `rateLimited`.
+Traefik does not try again at a fixed time.
+This occurred on dev on 2026-12-25, and one restart was necessary.
+
+1. Check that both host names resolve.
+2. Find the time after `retry after` in the log of Traefik.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     logs deploy/srdp-traefik -c srdp-traefik | grep rateLimited
+   ```
+
+3. Wait until that time.
+4. Restart Traefik one time.
+   All public hosts of dev are unavailable for a short time.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp rollout restart deploy/srdp-traefik
+   ```
+
+Traefik keeps the certificates in `acme.json` on the persistent volume `srdp-traefik`.
+On dev, both certificates were still in that file after the entry was removed.
+Never print that file, because it contains private keys.
 
 #### After a change of an integration node
 
