@@ -156,6 +156,7 @@ DUCKLAKE_* or ICEBERG_*. The TLS env stays on both, because the API also reads
 the ODS in Postgres.
 With DuckLake the S3 key comes from the app's own Secret, see srdp.ducklakeKeySecret.
 Usage: {{ include "srdp.ducklakeEnv" (dict "root" . "app" "api") }}
+A workload that is not an app names its Secret: (dict "root" . "secret" "srdp-ducklake-s3-reader").
 */}}
 {{- define "srdp.ducklakeEnv" -}}
 {{- if eq .root.Values.lake.format "iceberg" }}
@@ -180,7 +181,11 @@ Usage: {{ include "srdp.ducklakeEnv" (dict "root" . "app" "api") }}
   value: "true"
 - name: DUCKLAKE_DATA_PATH
   value: {{ .root.Values.ducklakeData.mountPath | quote }}
+{{- if .secret }}
+{{ include "srdp.ducklakeS3Key" .secret }}
+{{- else }}
 {{ include "srdp.ducklakeS3Key" (include "srdp.ducklakeKeySecret" .) }}
+{{- end }}
 {{- end }}
 {{- if .root.Values.global.postgresqlSslMode }}
 {{- include "srdp.postgresTlsEnv" .root | nindent 0 }}

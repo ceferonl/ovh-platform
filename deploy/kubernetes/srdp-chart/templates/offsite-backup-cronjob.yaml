@@ -34,7 +34,7 @@ spec:
               envFrom:
                 {{- include "srdp.ducklakeEnvFrom" . | nindent 16 }}
               env:
-                {{- include "srdp.ducklakeEnv" . | nindent 16 }}
+                {{- include "srdp.ducklakeEnv" (dict "root" . "secret" "srdp-ducklake-s3-reader") | nindent 16 }}
                 - name: TMPDIR
                   value: /work
                 - name: BACKUP_S3_BUCKET
