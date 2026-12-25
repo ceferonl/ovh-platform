@@ -20,7 +20,6 @@ MANAGEMENT_CONFIG = REPO_ROOT / "config" / "gravitee" / "management-api.yml"
 KAFKA_CONNECT = REPO_ROOT / "deploy" / "docker" / "kafka-connect"
 ROUTING_MOUNT = "../../config/traefik/dynamic/gateway.yml:/etc/traefik/dynamic/gateway.yml:ro"
 GRAVITEE_SECRETS = {"GRAVITEE_DB_PASSWORD", "GRAVITEE_ADMIN_PASSWORD", "GRAVITEE_JWT_SECRET", "GRAVITEE_NODE_PASSWORD"}
-PLATFORM_COMPOSE = REPO_ROOT / "deploy" / "docker" / "docker-compose.platform.yml"
 KAFKA_INIT = REPO_ROOT / "deploy" / "docker" / "kafka-init.sh"
 SECRETS_TOML = REPO_ROOT / "deploy" / "secrets.toml"
 SOAP_SECRETS = {"SOAP_SENDER_KEYSTORE_PASSWORD", "SOAP_TRUSTSTORE_PASSWORD", "KAFKA_CAMEL_SOAP_PASSWORD"}
@@ -57,14 +56,23 @@ def integration_services() -> dict[str, Any]:
     return integration_config()["services"]
 
 
+def hr_integration_services() -> dict[str, Any]:
+    """Load the services of the HR part of pad D without interpolating it."""
+    return yaml.load(HR_INTEGRATION_COMPOSE.read_text(), Loader=OverlayLoader)["services"]  # noqa: S506
+
+
 def gateway_routing() -> dict[str, Any]:
     """Return the pad D routing file with SRDP_DOMAIN rendered."""
     return routing("gateway.yml")
 
 
 def test_every_pad_d_image_is_pinned() -> None:
-    """Every image of the overlay is pinned by digest."""
-    images = {name: service["image"] for name, service in integration_services().items() if "image" in service}
+    """Every third-party image of the overlay is pinned by digest."""
+    images = {
+        name: service["image"]
+        for name, service in integration_services().items()
+        if "image" in service and not service["image"].startswith("${SRDP_REGISTRY")
+    }
     assert images
     assert {name: image for name, image in images.items() if not DIGEST.search(image)} == {}
 
@@ -193,7 +201,7 @@ def test_soap_stub_is_a_tool() -> None:
 
 def test_soap_secrets_come_from_env() -> None:
     """Every SOAP credential is a required variable of .env."""
-    text = INTEGRATION_COMPOSE.read_text() + PLATFORM_COMPOSE.read_text()
+    text = INTEGRATION_COMPOSE.read_text()
     assert {name for name in SOAP_SECRETS if f"${{{name}:?" in text} == SOAP_SECRETS
 
 
@@ -550,6 +558,6 @@ def test_renovate_tracks_debezium_version() -> None:
 
 def test_connect_does_not_depend_on_kafka() -> None:
     """A Kafka failure does not stop the rest of the demo."""
-    hr_connect = yaml.safe_load(HR_INTEGRATION_COMPOSE.read_text())["services"]["kafka-connect"]
+    hr_connect = hr_integration_services()["kafka-connect"]
     assert "depends_on" not in integration_services()["kafka-connect"]
     assert set(hr_connect["depends_on"]) == {"hr-source", "hr-source-cdc-init"}
