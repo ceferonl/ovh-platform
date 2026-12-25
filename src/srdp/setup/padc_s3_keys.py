@@ -3,7 +3,8 @@
 
 ``check`` lets every service key read, list and write in each layer, in rounds.
 It passes when every answer matches the rights of the services for ``GOOD_SECONDS`` without a break.
-``old-key <file>`` waits until S3 refuses a replaced key. The JSON file holds ``key-id`` and ``secret``.
+``old-key <file>`` waits until S3 refuses a replaced key for ``GOOD_SECONDS`` without a break.
+The JSON file holds ``key-id`` and ``secret``.
 
 Run through ``just padc-s3-key-check <env> [old_key_file]``.
 The bucket, the owner key, the prefix and the services come from ``PADC_LAKE_*`` environment variables, never from argv.
@@ -42,7 +43,6 @@ ROUND_SECONDS = 30
 GOOD_SECONDS = 300
 LIMIT_SECONDS = 1200
 OLD_KEY_LIMIT_SECONDS = 1800
-REFUSALS_IN_A_ROW = 3
 CHECK_FOLDER = "_s3_key_check"
 CHECK_CONTENT = b"Test object of just padc-s3-key-check.\n"
 CLEAN_PASSES = 10
@@ -291,7 +291,7 @@ def check(
 
 
 def old_key_refused(attempt: Callable[[], Outcome], clock: Clock) -> float:
-    """Wait until S3 refuses the old key ``REFUSALS_IN_A_ROW`` times in a row.
+    """Wait until S3 refuses the old key for ``GOOD_SECONDS`` without a break.
 
     Args:
         attempt: Sends one request with the old key.
@@ -301,19 +301,26 @@ def old_key_refused(attempt: Callable[[], Outcome], clock: Clock) -> float:
         The seconds from the start to the first refusal of that row.
 
     Raises:
-        RuntimeError: No such row within ``OLD_KEY_LIMIT_SECONDS``.
+        RuntimeError: No such row that started within ``OLD_KEY_LIMIT_SECONDS``. The message names the last answer.
     """
     start = clock.now()
-    refusals: list[float] = []
+    refused_since: float | None = None
     while True:
+        attempt_start = clock.now() - start
         outcome = attempt()
         elapsed = clock.now() - start
-        refusals = [*refusals, elapsed] if outcome is Outcome.REFUSED else []
-        if len(refusals) == REFUSALS_IN_A_ROW:
-            return refusals[0]
+        if outcome is not Outcome.REFUSED:
+            refused_since = None
+        elif refused_since is None:
+            # The row runs from the end of its first request to the start of its last request.
+            refused_since = elapsed
+        elif attempt_start - refused_since >= GOOD_SECONDS:
+            return refused_since
         logger.info("%.0f s: %s", elapsed, outcome)
-        if elapsed >= OLD_KEY_LIMIT_SECONDS:
-            msg = f"S3 still accepts the old key after {OLD_KEY_LIMIT_SECONDS} s, last answer: {outcome}"
+        row_may_finish = refused_since is not None and refused_since <= OLD_KEY_LIMIT_SECONDS
+        if elapsed >= OLD_KEY_LIMIT_SECONDS and not row_may_finish:
+            msg = f"S3 did not refuse the old key during {GOOD_SECONDS} s without a break within {elapsed:.0f} s"
+            msg += f", last answer: {outcome}"
             raise CheckError(msg)
         clock.sleep(ROUND_SECONDS)
 
@@ -561,7 +568,7 @@ def run_old_key(environ: Mapping[str, str], connect: Connect, clock: Clock, path
     """Wait until S3 refuses the key in the file, and log the time.
 
     Raises:
-        CheckError: The environment or the file is wrong, or S3 still accepts the key.
+        CheckError: The environment or the file is wrong, or S3 does not refuse the key for ``GOOD_SECONDS``.
     """
     owner = read_owner(environ)
     prefix = read_variable(environ, "PREFIX")

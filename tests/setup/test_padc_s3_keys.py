@@ -342,31 +342,90 @@ def test_series_that_ends_past_the_limit_fails() -> None:
         check(slow_at_the_end, EXPECTED, clock)
 
 
-def test_old_key_needs_three_refusals_in_a_row() -> None:
-    """A 404, a denial and an error count as accepted and start the count again."""
-    clock = FakeClock()
-    refused = Outcome.REFUSED
-    answers = iter(
-        [Outcome.ERROR, refused, refused, Outcome.DENIED, refused, Outcome.ALLOWED, refused, refused, refused]
-    )
-    seconds: list[float] = []
+def answers_at(clock: FakeClock, other: Mapping[float, Outcome], refused_from: float = 0) -> Callable[[], Outcome]:
+    """Return attempts that S3 refuses from a second on, except at the seconds in ``other``."""
 
     def attempt() -> Outcome:
-        seconds.append(clock.now())
-        return next(answers)
+        now = clock.now()
+        return other.get(now, Outcome.REFUSED if now >= refused_from else Outcome.ALLOWED)
 
-    assert old_key_refused(attempt, clock) == seconds[6]
-    assert next(answers, None) is None
+    return attempt
 
 
-def test_old_key_still_accepted() -> None:
-    """After the limit the error says that S3 accepts the key."""
+def test_old_key_refused_for_300_seconds() -> None:
+    """Refusals from 60 s on count at 360 s, and the result is the second of the first one."""
     clock = FakeClock()
 
-    with pytest.raises(RuntimeError, match="still accepts the old key"):
-        old_key_refused(lambda: Outcome.DENIED, clock)
+    assert old_key_refused(answers_at(clock, {}, refused_from=60), clock) == 60
+    assert clock.now() == 360
+
+
+@pytest.mark.parametrize("outcome", [Outcome.ALLOWED, Outcome.DENIED, Outcome.ERROR])
+def test_other_answer_restarts_the_refusals(outcome: Outcome) -> None:
+    """Another answer after 270 s of refusals starts the row again at 300 s."""
+    clock = FakeClock()
+
+    assert old_key_refused(answers_at(clock, {270: outcome}), clock) == 300
+    assert clock.now() == 600
+
+
+def test_slow_requests_do_not_count() -> None:
+    """The row runs from the end of the first request to the start of the last one."""
+    clock = FakeClock()
+    starts: list[float] = []
+
+    def slow() -> Outcome:
+        starts.append(clock.now())
+        clock.sleep(50)
+        return Outcome.REFUSED
+
+    assert old_key_refused(slow, clock) == 50
+    assert starts[-1] == 400
+
+
+def test_running_row_may_pass_the_limit() -> None:
+    """A row that starts at the limit of 1800 s still finishes."""
+    clock = FakeClock()
+
+    assert old_key_refused(answers_at(clock, {}, refused_from=1800), clock) == 1800
+    assert clock.now() == 2100
+
+
+def test_broken_row_past_the_limit_fails() -> None:
+    """A row that breaks after the limit does not start again."""
+    clock = FakeClock()
+
+    with pytest.raises(RuntimeError, match="last answer: error"):
+        old_key_refused(answers_at(clock, {1890: Outcome.ERROR}, refused_from=1710), clock)
+
+    assert clock.now() == 1890
+
+
+def test_no_new_row_past_the_limit() -> None:
+    """A first refusal after the limit is too late."""
+    clock = FakeClock()
+
+    def slow() -> Outcome:
+        clock.sleep(7)
+        return Outcome.REFUSED if clock.now() > 1800 else Outcome.ALLOWED
+
+    with pytest.raises(RuntimeError, match="last answer: refused key"):
+        old_key_refused(slow, clock)
+
+    assert clock.now() == 1820
+
+
+@pytest.mark.parametrize("outcome", [Outcome.ALLOWED, Outcome.DENIED, Outcome.ERROR])
+def test_old_key_not_refused(outcome: Outcome) -> None:
+    """At the limit the error gives the last answer, and does not say that S3 accepts the key."""
+    clock = FakeClock()
+
+    with pytest.raises(RuntimeError) as err:
+        old_key_refused(lambda: outcome, clock)
 
     assert clock.now() == OLD_KEY_LIMIT_SECONDS == 1800
+    message = f"S3 did not refuse the old key during 300 s without a break within 1800 s, last answer: {outcome.value}"
+    assert str(err.value) == message
 
 
 @pytest.mark.usefixtures("environ")
@@ -555,14 +614,15 @@ def test_main_old_key(old_key_file: Path, caplog: pytest.LogCaptureFixture) -> N
 
     main(["old-key", str(old_key_file)], s3.connect, clock)
 
-    assert "90 s" in caplog.text
+    assert "S3 refuses the old key, first seen 90 s after" in caplog.text
+    assert clock.now() == 390
     assert s3.written == []
 
 
 @pytest.mark.usefixtures("environ")
 def test_main_old_key_accepted(old_key_file: Path) -> None:
     """An old key that S3 accepts ends with exit code 1."""
-    with pytest.raises(SystemExit, match="still accepts the old key"):
+    with pytest.raises(SystemExit, match="last answer: allowed"):
         main(["old-key", str(old_key_file)], FakeS3().connect, FakeClock())
 
 

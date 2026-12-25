@@ -126,10 +126,10 @@ def test_public_lb_module_tests_pass() -> None:
 
 
 def test_storage_per_service_module() -> None:
-    """Each service gets a policy on its own layers, and a separate user owns the bucket."""
+    """Each service has its own user, key and policy on its own layers, and a separate user owns the bucket."""
     result = run_module_tests("storage-per-service")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b7 passed\b", result.stdout)
+    assert re.search(r"\b10 passed\b", result.stdout)
 
 
 @pytest.mark.parametrize("env", ENVS)

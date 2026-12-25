@@ -2115,7 +2115,7 @@ padc-secret-paths env:
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token
 	PYTHONPATH=src uv run --no-project python -m srdp.setup.okms_paths
 
-# Pad C (#388): measure live which lake layers the S3 key of each service opens (plan account for the outputs). It takes 5 to 20 minutes and removes its test objects at the end. With old_key_file, a JSON file with key-id and secret, it waits up to 30 minutes until S3 refuses that key.
+# Pad C (#388): measure live which lake layers the S3 key of each service opens (plan account for the outputs). It takes 5 to 20 minutes and removes its test objects at the end. With old_key_file, a JSON file with key-id and secret, it waits until S3 refuses that key for 5 minutes without a break. That takes 5 to 35 minutes.
 padc-s3-key-check env old_key_file="":
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -2139,7 +2139,7 @@ padc-s3-key-check env old_key_file="":
 	export PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key" PADC_LAKE_SERVICES="$services" PADC_LAKE_SERVICE_SECRETS="$service_secrets"
 	PYTHONPATH=src exec uv run --no-project --with 'boto3==1.44.21' python -m srdp.setup.padc_s3_keys "${command[@]}"
 
-# Pad C (#388): replace the S3 user of one service after its key leaked, with the apply account. The leaked key goes to ~/.config/platform/s3-old-key-<env>-<service>.json. From the apply until the restart the service has no valid key. It runs padc-secrets before the apply too, so a missing file or login stops it while the service still works. After a stop, run the recipe again. Needs the mesh or the break-glass address. Env PADC_SYNC_TIMEOUT (seconds) overrides the wait for the Secret.
+# Pad C (#388): replace the S3 user of one service after its key leaked, with the apply account. The leaked key goes to ~/.config/platform/s3-old-key-<env>-<service>.json. From the apply until the restart the service has no valid key. It runs padc-secrets before the apply too, so a missing file or login stops it before it changes the S3 user. After a stop, run the recipe again. Needs the mesh or the break-glass address. Env PADC_SYNC_TIMEOUT (seconds) overrides the wait for the Secret.
 padc-s3-key-replace env service:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -2161,13 +2161,13 @@ padc-s3-key-replace env service:
 	case "$service" in hr|cbs-example) deployment="srdp-dagster-user-deployments-$service";; *) deployment="$service";; esac
 	[ -f "$kubeconfig" ] || { echo "$kubeconfig not found, run just padc-use-kubeconfig $env" >&2; exit 1; }
 	k get externalsecret "$external_secret" -o name >/dev/null \
-	  || { echo "cannot read ExternalSecret $external_secret with $kubeconfig, nothing was changed. Check the mesh, or run just padc-use-kubeconfig $env" >&2; exit 1; }
+	  || { echo "cannot read ExternalSecret $external_secret with $kubeconfig, so this run did not change the S3 user of $service, and this run saved no key. Check the mesh, or run just padc-use-kubeconfig $env" >&2; exit 1; }
 	# The run after the apply needs the same files, variables and login. Existing generated values stay.
 	just padc-secrets "$env" \
-	  || { echo "just padc-secrets $env failed, so the S3 user of $service was not changed and no key was saved. Fix the error above and run just padc-s3-key-replace $env $service again" >&2; exit 1; }
+	  || { echo "just padc-secrets $env failed, so this run did not change the S3 user of $service, and this run saved no key. Fix the error above and run just padc-s3-key-replace $env $service again" >&2; exit 1; }
 	old_key="$cfg/s3-old-key-$env-$service.json"
 	current=$(service_secrets) \
-	  || { echo "cannot read the output lake_service_secrets of lakehouse/envs/$env, so the S3 user of $service was not changed. An environment without it has no S3 user per service" >&2; exit 1; }
+	  || { echo "cannot read the output lake_service_secrets of lakehouse/envs/$env, so this run did not change the S3 user of $service, and this run saved no key. An environment without it has no S3 user per service" >&2; exit 1; }
 	# printf is a shell builtin, so no secret reaches argv.
 	printf '%s' "$current" | replace save "$service" "$old_key"
 	# The saved plan holds secret values.
@@ -2182,7 +2182,7 @@ padc-s3-key-replace env service:
 	  fi
 	}
 	trap on_exit EXIT
-	read_state "$dir/state" "cannot read the state of lakehouse/envs/$env, nothing was planned or applied" just _padc-tofu "$env" APPLY state list
+	read_state "$dir/state" "cannot read the state of lakehouse/envs/$env, so this run did not change the S3 user of $service" just _padc-tofu "$env" APPLY state list
 	[ "$state_missing" = no ] || { echo "lakehouse/envs/$env has no state, so there is no S3 user to replace" >&2; exit 1; }
 	# Quotes in an address do not survive the nested just calls, and an environment variable does.
 	TF_CLI_ARGS_plan="$plan_args" just _padc-tofu "$env" APPLY plan -input=false -out="$dir/plan.tfplan"

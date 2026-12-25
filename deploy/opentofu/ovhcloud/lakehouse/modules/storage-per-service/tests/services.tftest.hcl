@@ -9,11 +9,109 @@ override_resource {
   }
 }
 
-# The mock gives all resources of one type the same id, so the owner needs its own.
+# The mock gives all resources of one type the same values, so each user and each key needs its own.
 override_resource {
   target = ovh_cloud_project_user.owner
   values = {
-    id = "owner-user"
+    id = "user-owner"
+  }
+}
+
+override_resource {
+  target = ovh_cloud_project_user_s3_credential.owner
+  values = {
+    access_key_id     = "id-owner"
+    secret_access_key = "secret-owner"
+  }
+}
+
+override_resource {
+  target = ovh_cloud_project_user.service["hr"]
+  values = {
+    id = "user-hr"
+  }
+}
+
+override_resource {
+  target = ovh_cloud_project_user.service["cbs-example"]
+  values = {
+    id = "user-cbs-example"
+  }
+}
+
+override_resource {
+  target = ovh_cloud_project_user.service["api"]
+  values = {
+    id = "user-api"
+  }
+}
+
+override_resource {
+  target = ovh_cloud_project_user.service["duckdb-ui"]
+  values = {
+    id = "user-duckdb-ui"
+  }
+}
+
+override_resource {
+  target = ovh_cloud_project_user.service["streamlit"]
+  values = {
+    id = "user-streamlit"
+  }
+}
+
+override_resource {
+  target = ovh_cloud_project_user.service["marimo"]
+  values = {
+    id = "user-marimo"
+  }
+}
+
+override_resource {
+  target = ovh_cloud_project_user_s3_credential.service["hr"]
+  values = {
+    access_key_id     = "id-hr"
+    secret_access_key = "secret-hr"
+  }
+}
+
+override_resource {
+  target = ovh_cloud_project_user_s3_credential.service["cbs-example"]
+  values = {
+    access_key_id     = "id-cbs-example"
+    secret_access_key = "secret-cbs-example"
+  }
+}
+
+override_resource {
+  target = ovh_cloud_project_user_s3_credential.service["api"]
+  values = {
+    access_key_id     = "id-api"
+    secret_access_key = "secret-api"
+  }
+}
+
+override_resource {
+  target = ovh_cloud_project_user_s3_credential.service["duckdb-ui"]
+  values = {
+    access_key_id     = "id-duckdb-ui"
+    secret_access_key = "secret-duckdb-ui"
+  }
+}
+
+override_resource {
+  target = ovh_cloud_project_user_s3_credential.service["streamlit"]
+  values = {
+    access_key_id     = "id-streamlit"
+    secret_access_key = "secret-streamlit"
+  }
+}
+
+override_resource {
+  target = ovh_cloud_project_user_s3_credential.service["marimo"]
+  values = {
+    access_key_id     = "id-marimo"
+    secret_access_key = "secret-marimo"
   }
 }
 
@@ -123,6 +221,169 @@ run "one_key_per_service" {
       for key in values(output.service_keys) : toset(keys(key)) == toset(["key-id", "secret"])
     ])
     error_message = "Each key must have the fields key-id and secret."
+  }
+}
+
+run "each_service_has_its_own_user_and_key" {
+  command = apply
+
+  assert {
+    condition = jsonencode({
+      for name, key in ovh_cloud_project_user_s3_credential.service : name => key.user_id
+      }) == jsonencode({
+      "hr"          = "user-hr"
+      "cbs-example" = "user-cbs-example"
+      "api"         = "user-api"
+      "duckdb-ui"   = "user-duckdb-ui"
+      "streamlit"   = "user-streamlit"
+      "marimo"      = "user-marimo"
+    })
+    error_message = "Each credential must belong to the user of its own service."
+  }
+
+  assert {
+    condition = jsonencode({
+      for name, policy in ovh_cloud_project_user_s3_policy.service : name => policy.user_id
+      }) == jsonencode({
+      "hr"          = "user-hr"
+      "cbs-example" = "user-cbs-example"
+      "api"         = "user-api"
+      "duckdb-ui"   = "user-duckdb-ui"
+      "streamlit"   = "user-streamlit"
+      "marimo"      = "user-marimo"
+    })
+    error_message = "Each policy must hang on the user of its own service."
+  }
+
+  assert {
+    condition = jsonencode(output.service_keys) == jsonencode({
+      "hr"          = { "key-id" = "id-hr", secret = "secret-hr" }
+      "cbs-example" = { "key-id" = "id-cbs-example", secret = "secret-cbs-example" }
+      "api"         = { "key-id" = "id-api", secret = "secret-api" }
+      "duckdb-ui"   = { "key-id" = "id-duckdb-ui", secret = "secret-duckdb-ui" }
+      "streamlit"   = { "key-id" = "id-streamlit", secret = "secret-streamlit" }
+      "marimo"      = { "key-id" = "id-marimo", secret = "secret-marimo" }
+    })
+    error_message = "service_keys must hold the key of each service itself, and never the owner key."
+  }
+
+  assert {
+    condition = (
+      ovh_cloud_project_user_s3_credential.owner.user_id == "user-owner" &&
+      ovh_cloud_project_user_s3_policy.owner.user_id == "user-owner" &&
+      output.owner_access_key_id == "id-owner" &&
+      output.owner_secret_access_key == "secret-owner"
+    )
+    error_message = "The owner key and the owner policy must belong to the owner user."
+  }
+}
+
+run "whole_policy_of_a_reader" {
+  command = apply
+
+  assert {
+    condition = jsonencode(jsondecode(ovh_cloud_project_user_s3_policy.service["api"].policy)) == jsonencode({
+      Statement = [
+        {
+          Sid    = "LayerObjects"
+          Effect = "Allow"
+          Action = ["s3:GetObject"]
+          Resource = [
+            "arn:aws:s3:::platform-dev-lakehouse-0a1b2c3d/dev/main/*",
+            "arn:aws:s3:::platform-dev-lakehouse-0a1b2c3d/dev/gold/*",
+            "arn:aws:s3:::platform-dev-lakehouse-0a1b2c3d/dev/platinum/*",
+          ]
+        },
+        {
+          Sid      = "LayerList"
+          Effect   = "Allow"
+          Action   = ["s3:ListBucket"]
+          Resource = ["arn:aws:s3:::platform-dev-lakehouse-0a1b2c3d"]
+          Condition = {
+            StringLike = {
+              "s3:prefix" = [
+                "dev/",
+                "dev/main/",
+                "dev/main/*",
+                "dev/gold/",
+                "dev/gold/*",
+                "dev/platinum/",
+                "dev/platinum/*",
+              ]
+            }
+          }
+        },
+        {
+          Sid      = "LayerLocation"
+          Effect   = "Allow"
+          Action   = ["s3:GetBucketLocation"]
+          Resource = ["arn:aws:s3:::platform-dev-lakehouse-0a1b2c3d"]
+        },
+      ]
+    })
+    error_message = "The policy of api must be exactly this document."
+  }
+}
+
+run "whole_policy_of_a_writer" {
+  command = apply
+
+  assert {
+    condition = jsonencode(jsondecode(ovh_cloud_project_user_s3_policy.service["hr"].policy)) == jsonencode({
+      Statement = [
+        {
+          Sid    = "LayerObjects"
+          Effect = "Allow"
+          Action = [
+            "s3:GetObject",
+            "s3:PutObject",
+            "s3:DeleteObject",
+            "s3:ListMultipartUploadParts",
+            "s3:AbortMultipartUpload",
+          ]
+          Resource = [
+            "arn:aws:s3:::platform-dev-lakehouse-0a1b2c3d/dev/main/*",
+            "arn:aws:s3:::platform-dev-lakehouse-0a1b2c3d/dev/bronze/*",
+            "arn:aws:s3:::platform-dev-lakehouse-0a1b2c3d/dev/silver/*",
+            "arn:aws:s3:::platform-dev-lakehouse-0a1b2c3d/dev/gold/*",
+            "arn:aws:s3:::platform-dev-lakehouse-0a1b2c3d/dev/platinum/*",
+            "arn:aws:s3:::platform-dev-lakehouse-0a1b2c3d/dev/quarantine/*",
+          ]
+        },
+        {
+          Sid      = "LayerList"
+          Effect   = "Allow"
+          Action   = ["s3:ListBucket"]
+          Resource = ["arn:aws:s3:::platform-dev-lakehouse-0a1b2c3d"]
+          Condition = {
+            StringLike = {
+              "s3:prefix" = [
+                "dev/",
+                "dev/main/",
+                "dev/main/*",
+                "dev/bronze/",
+                "dev/bronze/*",
+                "dev/silver/",
+                "dev/silver/*",
+                "dev/gold/",
+                "dev/gold/*",
+                "dev/platinum/",
+                "dev/platinum/*",
+                "dev/quarantine/",
+                "dev/quarantine/*",
+              ]
+            }
+          }
+        },
+        {
+          Sid      = "LayerLocation"
+          Effect   = "Allow"
+          Action   = ["s3:GetBucketLocation"]
+          Resource = ["arn:aws:s3:::platform-dev-lakehouse-0a1b2c3d"]
+        },
+      ]
+    })
+    error_message = "The policy of hr must be exactly this document."
   }
 }
 

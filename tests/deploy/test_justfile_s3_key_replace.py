@@ -169,6 +169,8 @@ STEPS = [
     "kubectl -n srdp rollout status deployment/srdp-dagster-user-deployments-cbs-example --timeout=10m",
 ]
 CHECK_PLAN = 9
+UNCHANGED = "this run did not change the S3 user of cbs-example"
+NOT_SAVED = "this run saved no key"
 
 
 def test_order_of_the_steps(sandbox: Sandbox) -> None:
@@ -242,7 +244,8 @@ def test_unreachable_cluster_stops_first(sandbox: Sandbox) -> None:
     """A kubeconfig that does not work stops before the key is read."""
     result = sandbox.run(FAIL_AT="get externalsecret")
     assert result.returncode != 0
-    assert "nothing was changed" in result.stderr
+    assert UNCHANGED in result.stderr
+    assert NOT_SAVED in result.stderr
     assert sandbox.steps == STEPS[:2]
 
 
@@ -250,7 +253,8 @@ def test_failing_secrets_stop_first(sandbox: Sandbox) -> None:
     """A padc-secrets that cannot run stops before the save, the plan and the apply."""
     result = sandbox.run(FAIL_AT="padc-secrets")
     assert result.returncode != 0
-    assert "the S3 user of cbs-example was not changed" in result.stderr
+    assert UNCHANGED in result.stderr
+    assert NOT_SAVED in result.stderr
     assert sandbox.steps == STEPS[:3]
     assert not sandbox.saved.exists()
 
@@ -268,7 +272,8 @@ def test_missing_output_stops_first(sandbox: Sandbox) -> None:
     """An env without the output, such as one that is not built, saves no key."""
     result = sandbox.run(FAIL_AT="output -json")
     assert result.returncode != 0
-    assert "the S3 user of cbs-example was not changed" in result.stderr
+    assert UNCHANGED in result.stderr
+    assert NOT_SAVED in result.stderr
     assert sandbox.steps == STEPS[:4]
 
 
@@ -277,6 +282,15 @@ def test_missing_state_stops_before_plan(sandbox: Sandbox) -> None:
     result = sandbox.run(NO_STATE="1")
     assert result.returncode != 0
     assert "has no state" in result.stderr
+    assert sandbox.steps == STEPS[:6]
+
+
+def test_unreadable_state_stops_before_plan(sandbox: Sandbox) -> None:
+    """A state that tofu cannot read stops after the save, so the message is only about the S3 user."""
+    result = sandbox.run(FAIL_AT="APPLY state list")
+    assert result.returncode != 0
+    assert UNCHANGED in result.stderr
+    assert NOT_SAVED not in result.stderr
     assert sandbox.steps == STEPS[:6]
 
 
