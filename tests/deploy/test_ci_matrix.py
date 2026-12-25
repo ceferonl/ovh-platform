@@ -84,6 +84,7 @@ def test_macos_job_runs_recipe_tests() -> None:
         "tests/deploy/test_iceberg_s3_spike.py",
         "tests/deploy/test_justfile_record_install.py",
         "tests/deploy/test_justfile_record_kafka.py",
+        "tests/deploy/test_justfile_s3_key_replace.py",
         "tests/deploy/test_kafka_profile_spike.py",
         "tests/deploy/test_kafka_spike.py",
         "tests/deploy/test_netproef.py",

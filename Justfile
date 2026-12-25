@@ -2196,7 +2196,7 @@ padc-s3-key-replace env service:
 	# printf is a shell builtin, so no secret reaches argv.
 	printf '%s' "$current" | replace save "$service" "$old_key"
 	# The saved plan holds secret values.
-	dir=$(mktemp -d)
+	dir=$(mktemp -d "${TMPDIR:-/tmp}/s3-key.XXXXXX")
 	apply_started=no
 	finished=no
 	on_exit() {
