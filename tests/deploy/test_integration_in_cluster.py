@@ -9,7 +9,7 @@ import yaml
 from tests.deploy.test_chart import REPO_ROOT, find, render
 from tests.deploy.test_gitops import built_documents, chart_secret_keys, gravitee_secret_keys
 from tests.deploy.test_integration_chart import INTEGRATION_CHART, KAFKA_DEPLOYMENTS
-from tests.deploy.test_kafka_profile_azure import OVERLAY
+from tests.deploy.test_kafka_profile_clouds import OVERLAY
 
 LAYER = REPO_ROOT / "deploy" / "kubernetes" / "integration-in-cluster"
 VALUES = LAYER / "values.yaml"
