@@ -734,7 +734,16 @@ def ensure_entra_idp(admin: ZitadelApi, entra: str) -> None:
     Args:
         admin: A caller for the Zitadel admin API with an admin token.
         entra: The text of ``entra.secrets``, with the tenant, the client ID and the client secret.
+
+    Raises:
+        RuntimeError: A key is missing or empty. The message names the key and no value.
     """
+    keys = ("ENTRA_TENANT_ID", "ENTRA_CLIENT_ID_ZITADEL", "ENTRA_CLIENT_SECRET_ZITADEL")
+    values = {key: env_value(entra, key) for key in keys}
+    missing = [key for key, value in values.items() if not value]
+    if missing:
+        msg = f"The Entra settings lack {', '.join(missing)}, so Zitadel gets no Entra IdP."
+        raise RuntimeError(msg)
     query = {"queries": [{"idpNameQuery": {"name": LOGIN_IDP, "method": _EQUALS}}]}
     found = admin("POST", "idps/templates/_search", query).get("result") or []
     if found:
@@ -742,9 +751,9 @@ def ensure_entra_idp(admin: ZitadelApi, entra: str) -> None:
     else:
         body = {
             "name": LOGIN_IDP,
-            "clientId": env_value(entra, "ENTRA_CLIENT_ID_ZITADEL"),
-            "clientSecret": env_value(entra, "ENTRA_CLIENT_SECRET_ZITADEL"),
-            "tenant": {"tenantId": env_value(entra, "ENTRA_TENANT_ID")},
+            "clientId": values["ENTRA_CLIENT_ID_ZITADEL"],
+            "clientSecret": values["ENTRA_CLIENT_SECRET_ZITADEL"],
+            "tenant": {"tenantId": values["ENTRA_TENANT_ID"]},
             "emailVerified": True,
             "providerOptions": {
                 "isLinkingAllowed": True,
@@ -759,6 +768,15 @@ def ensure_entra_idp(admin: ZitadelApi, entra: str) -> None:
     if idp_id not in {idp["idpId"] for idp in shown}:
         admin("POST", "policies/login/idps", {"idpId": idp_id})
         logger.info("The IdP %s is on the login screen.", LOGIN_IDP)
+
+
+def _ensure_entra_login(secrets_dir: Path, domain: str, token: str) -> None:
+    """Add the Entra IdP from ``entra.secrets`` in the folder, or log that the file is missing."""
+    entra = _read_private(secrets_dir / "entra.secrets")
+    if entra is None:
+        logger.info("No entra.secrets in %s, so Zitadel gets no Entra IdP.", secrets_dir)
+        return
+    ensure_entra_idp(zitadel_admin_api(domain, token), entra)
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -821,11 +839,7 @@ def ensure_compose_demo_accounts(env_path: Path, domain: str, secrets_dir: Path)
     if changed:
         _replace_env(env_path, set_env(text, uc3))
         logger.info("Saved %s in %s.", ", ".join(changed), env_path)
-    entra = _read_private(secrets_dir / "entra.secrets")
-    if entra is None:
-        logger.info("No entra.secrets in %s, so Zitadel gets no Entra IdP.", secrets_dir)
-        return
-    ensure_entra_idp(_zitadel_api(f"https://auth.{domain}", (_read_private(pat) or "").strip(), "admin/v1"), entra)
+    _ensure_entra_login(secrets_dir, domain, (_read_private(pat) or "").strip())
 
 
 OPENMETADATA_SECRETS_FILE = "openmetadata.secrets"
@@ -907,12 +921,16 @@ def ensure_openmetadata_env(env_path: Path, secrets_dir: Path, mode: str) -> Non
     logger.info("Set %s in %s.", ", ".join(values), env_path)
 
 
-def ensure_kind_oidc(namespace: str, domain: str) -> None:
+def ensure_kind_oidc(namespace: str, domain: str, secrets_dir: Path | None = None) -> None:
     """Create or update the oauth2-proxy app, store its client in ``srdp-oauth2-proxy`` and restart oauth2-proxy.
 
     Args:
         namespace: The namespace of the release.
         domain: The base domain from ``srdp.toml``, so Zitadel is ``auth.<domain>``.
+        secrets_dir: The folder with ``entra.secrets`` for the Entra IdP, or None to set no IdP.
+
+    Raises:
+        RuntimeError: A Secret is missing, a key in ``entra.secrets`` is missing or a call fails.
     """
     # Check where the client goes first, because a new secret in Zitadel invalidates the old one.
     if _read_secret(namespace, "srdp-oauth2-proxy") is None:
@@ -933,6 +951,9 @@ def ensure_kind_oidc(namespace: str, domain: str) -> None:
         store_oidc_client(namespace, *client)
     if client is not None:
         roll_oauth2_proxy(namespace, *client)
+    if secrets_dir is not None:
+        token = (secret_value(namespace, "iam-admin-pat", "pat") or "").strip()
+        _ensure_entra_login(secrets_dir, domain, token)
 
 
 def _configmap_value(namespace: str, name: str, key: str) -> str | None:
@@ -1058,6 +1079,8 @@ def main(argv: list[str]) -> None:
             ensure_compose_oidc(Path(env_path), domain)
         case ["oidc-kind", namespace, domain]:
             ensure_kind_oidc(namespace, domain)
+        case ["oidc-kind", namespace, domain, secrets_dir]:
+            ensure_kind_oidc(namespace, domain, Path(secrets_dir).expanduser())
         case ["demo-accounts-compose", env_path, domain, secrets_dir]:
             ensure_compose_demo_accounts(Path(env_path), domain, Path(secrets_dir).expanduser())
         case ["demo-accounts-kind", namespace, domain, secrets_dir]:
@@ -1067,7 +1090,7 @@ def main(argv: list[str]) -> None:
         case _:
             sys.exit(
                 "usage: local_secrets.py compose <env> <example> | kind <namespace>"
-                " | oidc-compose <env> <domain> | oidc-kind <namespace> <domain>"
+                " | oidc-compose <env> <domain> | oidc-kind <namespace> <domain> [<secrets-dir>]"
                 " | demo-accounts-compose <env> <domain> <secrets-dir> | demo-accounts-kind <namespace> <domain> <secrets-dir>"
                 " | openmetadata-env <env> <secrets-dir> <mode>"
             )
