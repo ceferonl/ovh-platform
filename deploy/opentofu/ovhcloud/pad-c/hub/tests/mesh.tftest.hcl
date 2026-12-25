@@ -145,6 +145,11 @@ run "extra_records_are_full_names" {
     ])
     error_message = "Every extra record must be a full A name under ops.dev.hhs that points to the ops load balancer."
   }
+
+  assert {
+    condition     = toset([for r in jsondecode(local.extra_records) : r.name]) == toset(["dagster.ops.dev.hhs.${var.parent_zone}", "openmetadata.ops.dev.hhs.${var.parent_zone}"])
+    error_message = "The extra records must cover dagster and openmetadata under ops.dev.hhs."
+  }
 }
 
 run "headscale_sg_off_by_default" {

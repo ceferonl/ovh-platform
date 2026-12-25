@@ -1,0 +1,55 @@
+# The search index of OpenMetadata. It holds nothing that Postgres does not hold.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: openmetadata-search
+  namespace: srdp
+spec:
+  releaseName: openmetadata-search
+  interval: 30m
+  # Pulling the image can take longer than the default of 5 minutes.
+  timeout: 15m
+  install:
+    remediation:
+      retries: 3
+  chart:
+    spec:
+      chart: opensearch
+      version: "3.4.0"
+      sourceRef:
+        kind: HelmRepository
+        name: opensearch
+  values:
+    fullnameOverride: openmetadata-search
+    # Without this the Service is opensearch-cluster-master.
+    masterService: openmetadata-search
+    clusterName: openmetadata
+    # The chart parses the tag as a version, which fails with a digest.
+    majorVersion: "3"
+    singleNode: true
+    replicas: 1
+    image:
+      repository: docker.io/opensearchproject/opensearch
+      tag: "3.4.0@sha256:1647ce2e07371f1ac8bbad28890a64ef77c5a694a61f656120f0ace09e66bf48"
+    opensearchJavaOpts: "-Xms1g -Xmx1g"
+    config:
+      opensearch.yml: |
+        cluster.name: openmetadata
+        network.host: 0.0.0.0
+        node.store.allow_mmap: false
+        plugins.security.disabled: true
+    extraEnvs:
+      - {name: DISABLE_INSTALL_DEMO_CONFIG, value: "true"}
+    persistence: {size: 8Gi, enableInitChown: false}
+    resources: {requests: {cpu: 250m, memory: 1536Mi}, limits: {memory: 2560Mi}}
+    # Helm merges these maps with the defaults of the chart.
+    podSecurityContext: {seccompProfile: {type: RuntimeDefault}}
+    securityContext: {allowPrivilegeEscalation: false}
+    # Preferred, not required: every node can run an SRDP pod, so a required rule would leave the pod Pending.
+    antiAffinity: custom
+    customAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            topologyKey: kubernetes.io/hostname
+            labelSelector: {matchLabels: {app.kubernetes.io/instance: srdp}}

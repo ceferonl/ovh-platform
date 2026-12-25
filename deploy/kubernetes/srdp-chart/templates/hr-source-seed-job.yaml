@@ -5,6 +5,8 @@
 {{- $command := index . 2 }}
 - name: {{ $name }}
   {{- include "srdp.containerSecurityContext" $root | nindent 2 }}
+  resources:
+    {{- toYaml $root.Values.hrSource.resources | nindent 4 }}
   image: {{ include "srdp.image" (list $root $root.Values.hrSource.image) }}
   imagePullPolicy: {{ $root.Values.hrSource.image.pullPolicy }}
   command: ["python", "-m", "seed", {{ $command | quote }}]

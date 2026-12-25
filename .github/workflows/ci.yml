@@ -107,6 +107,14 @@ jobs:
           key: chart-deps-${{ hashFiles('deploy/kubernetes/srdp-chart/Chart.lock') }}
       - run: just chart-deps
         if: steps.chart-cache.outputs.cache-hit != 'true'
+      # The HelmReleases pin the OpenMetadata charts, so a hit on their hash skips the fetch.
+      - id: openmetadata-chart-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: deploy/gitops/openmetadata/charts
+          key: openmetadata-charts-${{ hashFiles('deploy/gitops/openmetadata/base/helmrelease*.yaml') }}
+      - run: just openmetadata-charts
+        if: steps.openmetadata-chart-cache.outputs.cache-hit != 'true'
       # tests/deploy/test_padc_scripts.py runs padc-tofu, which runs `kill -KILL -1`, in its own
       # user and PID namespaces. Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
