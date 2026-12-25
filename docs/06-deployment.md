@@ -2123,6 +2123,18 @@ This state was measured on 2026-12-25.
 - From that pod, `/api/v1/query` on the metrics host answered HTTP 404.
 - A pod in the namespace `default` got a time-out on Prometheus and on Loki.
 
+Memory was measured from 17:08 to 18:15 UTC, with a sample every 30 seconds.
+Each node has 5912Mi for pods, and the limit is 85% of it (5025Mi).
+
+| Node | Median memory | Share |
+|:---|:---|:---|
+| dev, with the search index | 4233Mi | 72% |
+| dev, with the monitoring pods and the OpenMetadata server | 4755Mi | 80% |
+| `integration-dev` | 3135Mi | 53% |
+
+Each dev node was above 85% only in the first 7 minutes after the rollout at 17:06 UTC, with a peak of 86%.
+After 17:14 UTC, both dev nodes stayed under 85%, also during Dagster runs.
+
 [Some panels have no data](#panels-without-data).
 
 ### Parts
@@ -2158,7 +2170,9 @@ The chart has these values for monitoring.
 
 Dev raises the memory limit of Alloy to 256Mi and of Grafana to 512Mi.
 Each of the two used more than 80% of the limit of the chart.
-At a limit of 192Mi, Alloy still used 147 to 174Mi.
+Dev first gave Alloy 192Mi.
+Alloy then used 147 to 183Mi for more than an hour.
+The limit of 256Mi was not measured yet.
 
 The chart refuses `monitoring.postgresExporter.enabled` together with `zitadel-db.enabled`.
 For the bundled Postgres, set `zitadel-db.metrics.enabled` instead.
