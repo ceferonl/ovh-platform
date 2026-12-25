@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CHART_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "pad-c" / "modules" / "flux" / "chart"
+CHART_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "lakehouse" / "modules" / "flux" / "chart"
 LEAF = "deploy/gitops/clusters/ovhcloud/dev"
 SOURCE_REF = {"kind": "GitRepository", "name": "flux2-sync"}
 

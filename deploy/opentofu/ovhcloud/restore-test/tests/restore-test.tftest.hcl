@@ -21,7 +21,7 @@ run "bucket_is_own_only" {
   }
 
   assert {
-    condition     = startswith(ovh_cloud_storage_object_bucket.restore_test.name, "srdp-hhs-restore-test-")
+    condition     = startswith(ovh_cloud_storage_object_bucket.restore_test.name, "platform-restore-test-")
     error_message = "The bucket must carry the restore test prefix."
   }
 

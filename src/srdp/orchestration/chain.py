@@ -6,13 +6,15 @@ from collections.abc import Sequence
 import dagster as dg
 from dagster._core.definitions.unresolved_asset_job_definition import UnresolvedAssetJobDefinition
 
-CHAIN_JOB_NAME = "hr_chain_job"
-CHAIN_SCHEDULE_NAME = "hr_chain_schedule"
+CHAIN_JOB_NAME = "chain_job"
+CHAIN_SCHEDULE_NAME = "chain_schedule"
 EVERY_TEN_MINUTES = "*/10 * * * *"
 TIMEZONE = "Europe/Amsterdam"
-RUN_SUCCESS_SENSOR_NAME = "hr_run_success_sensor"
-RUN_FAILURE_SENSOR_NAME = "hr_run_failure_sensor"
+RUN_SUCCESS_SENSOR_NAME = "run_success_sensor"
+RUN_FAILURE_SENSOR_NAME = "run_failure_sensor"
 BACKGROUND_PRIORITY = "-1"
+REPOSITORY_NAME = "__repository__"
+REPOSITORY_TAG_KEY = ".dagster/repository"
 ACTIVE_RUN_STATUSES = [
     dg.DagsterRunStatus.QUEUED,
     dg.DagsterRunStatus.NOT_STARTED,
@@ -20,6 +22,18 @@ ACTIVE_RUN_STATUSES = [
     dg.DagsterRunStatus.STARTED,
     dg.DagsterRunStatus.CANCELING,
 ]
+
+
+def repository_tag_value(code_location: str) -> str:
+    """Build the value of the run tag that names the repository of a code location.
+
+    Args:
+        code_location: The code location.
+
+    Returns:
+        The tag value.
+    """
+    return f"{REPOSITORY_NAME}@{code_location}"
 
 
 def make_chain_job(freshness_checks: Sequence[dg.AssetChecksDefinition]) -> UnresolvedAssetJobDefinition:
@@ -36,11 +50,12 @@ def make_chain_job(freshness_checks: Sequence[dg.AssetChecksDefinition]) -> Unre
     )
 
 
-def make_chain_schedule(job: UnresolvedAssetJobDefinition) -> dg.ScheduleDefinition:
+def make_chain_schedule(job: UnresolvedAssetJobDefinition, code_location: str) -> dg.ScheduleDefinition:
     """Build the running schedule of the chain job.
 
     Args:
         job: The chain job.
+        code_location: The code location whose active chain runs hold the schedule back.
 
     Returns:
         The schedule.
@@ -53,8 +68,8 @@ def make_chain_schedule(job: UnresolvedAssetJobDefinition) -> dg.ScheduleDefinit
         execution_timezone=TIMEZONE,
         default_status=dg.DefaultScheduleStatus.RUNNING,
     )
-    def hr_chain_schedule(context: dg.ScheduleEvaluationContext) -> dg.RunRequest | dg.SkipReason:
-        """Request a chain run, or skip while a chain run is still active.
+    def chain_schedule(context: dg.ScheduleEvaluationContext) -> dg.RunRequest | dg.SkipReason:
+        """Request a chain run, or skip while a chain run of the code location is still active.
 
         Args:
             context: Schedule evaluation context.
@@ -62,13 +77,17 @@ def make_chain_schedule(job: UnresolvedAssetJobDefinition) -> dg.ScheduleDefinit
         Returns:
             A background-priority run request, or a skip reason that names the active run.
         """
-        active_runs = dg.RunsFilter(job_name=CHAIN_JOB_NAME, statuses=ACTIVE_RUN_STATUSES)
+        active_runs = dg.RunsFilter(
+            job_name=CHAIN_JOB_NAME,
+            statuses=ACTIVE_RUN_STATUSES,
+            tags={REPOSITORY_TAG_KEY: repository_tag_value(code_location)},
+        )
         active = context.instance.get_run_records(active_runs, limit=1)
         if active:
             return dg.SkipReason(f"Job {CHAIN_JOB_NAME} still has active run {active[0].dagster_run.run_id}")
         return dg.RunRequest(tags={"dagster/priority": BACKGROUND_PRIORITY})
 
-    return hr_chain_schedule
+    return chain_schedule
 
 
 @dg.run_status_sensor(
@@ -76,7 +95,7 @@ def make_chain_schedule(job: UnresolvedAssetJobDefinition) -> dg.ScheduleDefinit
     run_status=dg.DagsterRunStatus.SUCCESS,
     default_status=dg.DefaultSensorStatus.RUNNING,
 )
-def hr_run_success_sensor(context: dg.RunStatusSensorContext) -> None:
+def run_success_sensor(context: dg.RunStatusSensorContext) -> None:
     """Log every successful run.
 
     Args:
@@ -86,7 +105,7 @@ def hr_run_success_sensor(context: dg.RunStatusSensorContext) -> None:
 
 
 @dg.run_failure_sensor(name=RUN_FAILURE_SENSOR_NAME, default_status=dg.DefaultSensorStatus.RUNNING)
-def hr_run_failure_sensor(context: dg.RunFailureSensorContext) -> None:
+def run_failure_sensor(context: dg.RunFailureSensorContext) -> None:
     """Log every failed run.
 
     Args:

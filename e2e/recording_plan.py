@@ -44,6 +44,7 @@ MONTHS_NL = (
     "december",
 )
 
+CHAIN_HEADING = "Eén wijziging door de HR-keten"
 BACKGROUND = "#EDE6DA"
 RAISED = "#FAF7F1"
 TEXT = "#1F1B16"
@@ -279,18 +280,19 @@ pre {{
 """
 
 
-def title_page(meta: RecordingMeta) -> str:
+def title_page(meta: RecordingMeta, heading: str = CHAIN_HEADING) -> str:
     """Build the title page.
 
     Args:
         meta: Environment, commit and date of the recording.
+        heading: Title of the video.
 
     Returns:
         A complete HTML document.
     """
     esc = html.escape
     return local_page(
-        "<h1>Eén wijziging door de HR-keten</h1>\n"
+        f"<h1>{esc(heading)}</h1>\n"
         "<p>Synthetische data</p>\n"
         f"<p>{esc(format_date_nl(meta.recorded_on))}</p>\n"
         f"<p>Omgeving: {esc(meta.environment)}</p>\n"

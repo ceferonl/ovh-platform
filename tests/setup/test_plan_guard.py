@@ -171,6 +171,21 @@ def test_tainted_message_skips_rerun() -> None:
     assert "again." not in message
 
 
+@pytest.mark.parametrize(
+    ("tainted", "expected"),
+    [(False, "bootstrap/main.tf"), (True, "Pad C: accounts per environment")],
+    ids=["replace", "tainted"],
+)
+def test_state_bucket_message(*, tainted: bool, expected: str) -> None:
+    """A delete of the state bucket gives advice for the state bucket, without a new run."""
+    finding = Finding("ovh_cloud_storage_object_bucket.state", ("delete", "create"), tainted=tainted)
+    message = format_stop([finding], RETRY)
+    assert "OpenTofu state bucket" in message
+    assert expected in message
+    assert "DuckLake" not in message
+    assert "again." not in message
+
+
 def test_main_exit_codes(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Findings give 1 and the message, none give 0, a bad plan gives 2, a bad call gives 2."""
     state = tmp_path / "state"

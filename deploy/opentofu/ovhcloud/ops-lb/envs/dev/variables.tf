@@ -1,5 +1,5 @@
 variable "integration_service_name" {
-  description = "ID of the Public Cloud project srdp-hhs-demo, which holds the integration cluster of dev (ADR 0023). Set it as TF_VAR_integration_service_name in ~/.config/platform/ovhcloud-dev.secrets."
+  description = "ID of the Public Cloud project platform-demo, which holds the integration cluster of dev (ADR 0023). Set it as TF_VAR_integration_service_name in ~/.config/platform/ovhcloud-dev.secrets."
   type        = string
 }
 

@@ -19,7 +19,7 @@ terraform {
   # Bucket, region and endpoints come from backend.hcl (see backend.hcl.example).
   # The keys come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in secrets.sh.
   backend "s3" {
-    key                         = "srdp-hhs/prod.tfstate"
+    key                         = "platform/prod.tfstate"
     skip_credentials_validation = true
     skip_region_validation      = true
     skip_requesting_account_id  = true

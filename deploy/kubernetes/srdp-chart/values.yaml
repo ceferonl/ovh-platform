@@ -816,12 +816,19 @@ ducklakeStorage:
   backend: local
   s3:
     bucket: ""
+    # One bucket and prefix belong to one catalog. An empty prefix is the whole bucket.
+    # The lake maintenance deletes old Parquet files below it that the catalog does not know,
+    # so keep no other Parquet files, backups or prefixes of another catalog there.
     prefix: ""
     # Bare host[:port], no scheme; useSsl picks https or http.
     endpoint: ""
     urlStyle: path
     region: ""
     useSsl: true
+
+# The daily lake maintenance expires snapshots older than retentionDays, at least 1.
+ducklakeMaintenance:
+  retentionDays: 7
 
 # Garage, an S3-compatible server for testing DuckLake on S3 in kind. Not for
 # production. templates/garage.yaml runs it with one node and a setup Job that

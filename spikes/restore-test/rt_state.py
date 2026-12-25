@@ -36,6 +36,8 @@ class Command(StrEnum):
     LOSE = "lose"
     RESTORE = "restore"
     CHECK = "check"
+    FILM_BEFORE = "film-before"
+    FILM_AFTER = "film-after"
     DOWN = "down"
 
 
@@ -53,6 +55,8 @@ ALLOWED_PHASES: dict[Command, tuple[Phase, ...]] = {
     ),
     Command.RESTORE: (Phase.LOST,),
     Command.CHECK: (Phase.RESTORED, Phase.CHECK_STARTED),
+    Command.FILM_BEFORE: (Phase.BACKED_UP,),
+    Command.FILM_AFTER: (Phase.CHECKED,),
     Command.DOWN: tuple(Phase),
 }
 

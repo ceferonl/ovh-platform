@@ -17,9 +17,10 @@ from psycopg2.extras import RealDictCursor
 from seed.lakehouse import HR_PIPELINE_NAME
 from seed.settings import SourceSettings
 from seed.source import TABLES
-from srdp.io.dlt_ducklake import BRONZE_DATASET, BRONZE_IO_MANAGER_KEY
+from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY
 from srdp.io.lake import LakeCatalog
 from srdp.io.lake_dlt import dlt_destination
+from srdp.layers import BRONZE_SCHEMA
 
 CURSOR_COLUMN = "mutatiedatum"
 
@@ -92,7 +93,7 @@ def make_pipeline(destination: Destination) -> dlt.Pipeline:
     Returns:
         The dlt pipeline named ``HR_PIPELINE_NAME``.
     """
-    return dlt.pipeline(pipeline_name=HR_PIPELINE_NAME, destination=destination, dataset_name=BRONZE_DATASET)
+    return dlt.pipeline(pipeline_name=HR_PIPELINE_NAME, destination=destination, dataset_name=BRONZE_SCHEMA)
 
 
 def ingest(pipeline: dlt.Pipeline, source_dsn: str, table_format: Literal["iceberg"] | None = None) -> LoadInfo:

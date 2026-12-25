@@ -2,15 +2,19 @@
 """Tests for the chain job and the run sensors."""
 
 import dagster as dg
+import pytest
+from dagster._core.remote_origin import InProcessCodeLocationOrigin, RemoteJobOrigin, RemoteRepositoryOrigin
+from dagster._core.types.loadable_target_origin import LoadableTargetOrigin
 
 from srdp.orchestration.chain import (
     CHAIN_JOB_NAME,
+    CHAIN_SCHEDULE_NAME,
     RUN_FAILURE_SENSOR_NAME,
     RUN_SUCCESS_SENSOR_NAME,
-    hr_run_failure_sensor,
-    hr_run_success_sensor,
     make_chain_job,
     make_chain_schedule,
+    run_failure_sensor,
+    run_success_sensor,
 )
 from srdp.orchestration.freshness import make_freshness_checks
 
@@ -32,11 +36,28 @@ def test_chain_job_leaves_out_given_checks():
         assets=[orders],
         asset_checks=[orders_are_complete, *checks],
         jobs=[job],
-        schedules=[make_chain_schedule(job)],
+        schedules=[make_chain_schedule(job, "hr")],
     )
     resolved = defs.resolve_job_def(CHAIN_JOB_NAME)
     assert resolved.asset_layer.selected_asset_keys == {orders.key}
     assert resolved.asset_layer.asset_graph.asset_check_keys == {orders_are_complete.check_key}
+
+
+@pytest.mark.parametrize(("location", "skips"), [("hr", True), ("education", False)])
+def test_schedule_looks_at_own_location(location: str, *, skips: bool) -> None:
+    """An active chain_job of another code location does not hold the schedule back."""
+    job = make_chain_job([])
+    defs = dg.Definitions(assets=[orders], jobs=[job], schedules=[make_chain_schedule(job, "hr")])
+    origin = InProcessCodeLocationOrigin(LoadableTargetOrigin(module_name="etl.definitions"), location_name=location)
+    with dg.instance_for_test() as instance:
+        instance.create_run_for_job(
+            job_def=defs.resolve_job_def(CHAIN_JOB_NAME),
+            status=dg.DagsterRunStatus.STARTED,
+            remote_job_origin=RemoteJobOrigin(RemoteRepositoryOrigin(origin, "__repository__"), CHAIN_JOB_NAME),
+        )
+        result = defs.resolve_schedule_def(CHAIN_SCHEDULE_NAME)(dg.build_schedule_context(instance=instance))
+
+    assert isinstance(result, dg.SkipReason) is skips
 
 
 def test_sensor_logs_succeeded_run(capfd):
@@ -57,7 +78,7 @@ def test_sensor_logs_succeeded_run(capfd):
             dagster_event=record.event_log_entry.dagster_event,
         )
         capfd.readouterr()
-        hr_run_success_sensor(context)
+        run_success_sensor(context)
         logged = capfd.readouterr().err
 
     assert f"Run {run_id} of job {result.dagster_run.job_name} succeeded" in logged
@@ -82,7 +103,7 @@ def test_failure_sensor_logs_failed_run(capfd):
             dagster_event=record.event_log_entry.dagster_event,
         ).for_run_failure()
         capfd.readouterr()
-        hr_run_failure_sensor(context)
+        run_failure_sensor(context)
         logged = capfd.readouterr().err
 
     assert f"Run {run_id} of job {result.dagster_run.job_name} failed" in logged

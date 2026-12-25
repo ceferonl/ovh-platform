@@ -8,6 +8,7 @@ import importlib
 import importlib.util
 import io
 import json
+import logging
 import os
 import re
 import shlex
@@ -63,6 +64,7 @@ rt_compare = importlib.import_module("rt_compare")
 rt_diagnose = importlib.import_module("rt_diagnose")
 rt_restore = importlib.import_module("rt_restore")
 rt_check = importlib.import_module("rt_check")
+rt_recording = importlib.import_module("rt_recording")
 seed_source = importlib.import_module("seed.source")
 # run.py has no rt_ prefix, so it gets a name of its own in sys.modules.
 RUN_SPEC = importlib.util.spec_from_file_location("rt_run_cli", REPO_ROOT / "spikes" / "restore-test" / "run.py")
@@ -112,6 +114,8 @@ def test_phase_refuses(command: str, phase: str) -> None:
         ),
         ("restore", {"lost"}),
         ("check", {"restored", "check_started"}),
+        ("film-before", {"backed_up"}),
+        ("film-after", {"checked"}),
     ],
 )
 def test_phase_table(command: str, allowed: set[str]) -> None:
@@ -1167,7 +1171,9 @@ def volume(volume_id: str, region: str = "GRA11") -> dict[str, str]:
 
 
 OWN = rt_state.RunState(cluster_ids=("mine",), volume_ids=("vol-mine",), lb_ips=("203.0.113.1", "203.0.113.2"))
-GATEWAYS = ("k8s-cluster-mine", "k8s-cluster-other", "srdp-hhs-dev-integration", "k8s-cluster-mine-2")
+# The integration cluster of dev runs in the same project and gets its new name later than the code (#356).
+DEV_NAMES = ("srdp-hhs-dev-integration", "platform-dev-integration")
+GATEWAYS = ("k8s-cluster-mine", "k8s-cluster-other", *DEV_NAMES, "platform", "k8s-cluster-mine-2")
 
 
 def leftover_region() -> dict[str, object]:
@@ -1887,8 +1893,8 @@ DEMO = "demo-project-1"
 DEMO_CLOUD = f"/v1/cloud/project/{DEMO}"
 DEMO_REGION = f"{DEMO_CLOUD}/region/GRA11"
 DEMO_LB = f"{DEMO_REGION}/loadbalancing/loadbalancer"
-DEV_CLUSTER = {"id": "dev", "name": "srdp-hhs-dev-integration", "region": "RBX-A", "status": "READY"}
-DEV_NETWORK = {"id": "pn-dev", "name": "srdp-hhs-dev-integration", "vlanId": 10}
+DEV_CLUSTER = {"id": "dev", "name": "platform-dev-integration", "region": "RBX-A", "status": "READY"}
+DEV_NETWORK = {"id": "pn-dev", "name": "platform-dev-integration", "vlanId": 10}
 LB_IP = "203.0.113.1"
 RUN_ID = "12241000"
 TOFU_ROOTS = {"ovhcloud": "platform", "restore-test": "bucket", "access": "access"}
@@ -1977,6 +1983,8 @@ class World:
         self.buckets: list[str] = ["lake-of-others"]
         self.records: dict[int, dict[str, object]] = {}
         self.pvs = ["v1", "v2"]
+        self.project_id = "project-1"
+        self.stderr: dict[str, str] = {}
         self.service = False
         self.vlan = 20
         self.reachable = True
@@ -1993,8 +2001,8 @@ class World:
         self.instigators = [
             {"kind": kind, "location": "hr", "name": name, "id": f"id-{name}", "status": status}
             for kind, name, status in (
-                ("schedule", "hr_chain_schedule", "RUNNING"),
-                ("sensor", "hr_run_success_sensor", "RUNNING"),
+                ("schedule", "chain_schedule", "RUNNING"),
+                ("sensor", "run_success_sensor", "RUNNING"),
                 ("sensor", "optional_sensor", "STOPPED"),
             )
         ]
@@ -2175,7 +2183,7 @@ class World:
         """Put a cluster with a node, a gateway and a network in the project."""
         cluster_id = cluster_id or self.new_platform[0]
         name = f"k8s-cluster-{cluster_id}"
-        self.clusters[cluster_id] = {"id": cluster_id, "name": "srdp-hhs", "region": "GRA11", "status": "READY"}
+        self.clusters[cluster_id] = {"id": cluster_id, "name": "platform", "region": "GRA11", "status": "READY"}
         self.region["instance"] = [{"id": "node", "name": "node", "region": "GRA11"}]
         self.region["volume"] = [volume(item) for item in self.pvs]
         self.tofu["platform"] = ([cluster_resource(cluster_id), BUCKET_RESOURCE], self.new_platform[1])
@@ -2311,7 +2319,7 @@ class FakeShell(rt_shell.Shell):
             msg = "Unable to connect to the server: EOF"
             raise rt_shell.ShellError(msg)
         if "psql" not in call.argv:
-            return answer, ""
+            return answer, next((shown for part, shown in self._world.stderr.items() if part in text), "")
         if DUMP_BODY in call.stdin:
             return answer, self._world.load_errors
         return answer, self._world.sql_errors.get(call.argv[call.argv.index("psql") + 1], "")
@@ -2408,6 +2416,7 @@ class FakeShell(rt_shell.Shell):
                     world.secrets[item["metadata"]["name"]] = item["data"]
             return ""
         answers = {
+            " get configmap srdp-oeapi ": world.project_id,
             " get pv ": json.dumps({"items": [*volumes, {"spec": {}}]}),
             " get pods ": json.dumps({"items": world.pods}),
             " get events ": json.dumps({"items": [{"reason": "FailedMount", "message": 'secret "x" not found'}]}),
@@ -2839,8 +2848,13 @@ def test_up_after_half_cluster_stops(half: "rt_cluster.Context", world: World) -
 
 @pytest.mark.parametrize(
     "change",
-    [{"name": "srdp-hhs-other"}, {"region": "RBX-A"}, None, "named"],
-    ids=["name", "region", "two", "provider-id"],
+    [
+        *({"name": name} for name in (*DEV_NAMES, "srdp-hhs", "platform-kafka-profile-spike")),
+        {"region": "RBX-A"},
+        None,
+        "named",
+    ],
+    ids=["dev-old", "dev-new", "old-name", "spike", "region", "two", "provider-id"],
 )
 def test_unclear_half_cluster_is_refused(
     ctx: "rt_cluster.Context", world: World, change: dict[str, str] | str | None
@@ -2946,12 +2960,40 @@ def test_provider_names_the_cluster(ctx: "rt_cluster.Context", world: World) -> 
 
 def test_later_cluster_is_never_adopted(built: "rt_cluster.Context", world: World) -> None:
     """After a good apply, a new cluster with the same name and region is of somebody else."""
-    world.clusters["c2"] = {"id": "c2", "name": "srdp-hhs", "region": "GRA11", "status": "READY"}
+    world.clusters["c2"] = {"id": "c2", "name": "platform", "region": "GRA11", "status": "READY"}
     world.tofu["platform"] = ([BUCKET_RESOURCE], PLATFORM_OUTPUTS)
     world.clusters.pop("c1")
     with pytest.raises(rt_cluster.StepError, match="cluster added: c2"):
         rt_phases.down(built)
     assert "c2" in world.clusters
+
+
+@pytest.mark.parametrize("name", DEV_NAMES)
+def test_down_keeps_dev(built: "rt_cluster.Context", world: World, name: str) -> None:
+    """The cluster, network, gateway and state bucket of dev stay, also in the region of the test."""
+    world.clusters["dev"] |= {"name": name, "region": "GRA11"}
+    world.networks[0] |= {"name": name}
+    world.region["gateway"].append({"id": "gw-dev", "name": name})
+    world.region["network"].append(private("net-dev", name))
+    world.buckets.append("platform-tfstate-1a2b3c4d")
+    with pytest.raises(rt_cluster.StepError, match=f"gateway {name}, network {name}"):
+        rt_phases.down(built)
+    assert world.clusters["dev"]["status"] == "READY"
+    assert [item["id"] for item in world.networks] == ["pn-dev"]
+    assert [item["id"] for item in world.region["gateway"]] == ["gw-dev"]
+    assert [item["id"] for item in world.region["network"]] == ["net-dev"]
+    assert world.emptied == ["rt-lake", "rt-backup"]
+    assert world.buckets == ["lake-of-others", "platform-tfstate-1a2b3c4d"]
+
+
+def test_down_fails_without_tofu_state(built: "rt_cluster.Context", world: World) -> None:
+    """When the state key holds no cluster of the run, such as after a new key, `down` names it and keeps the client."""
+    world.tofu.pop("platform")
+    with pytest.raises(rt_cluster.StepError, match="cluster added: c1"):
+        rt_phases.down(built)
+    assert list(world.clusters) == ["dev", "c1"]
+    assert world.count("tofu access destroy") == 0
+    assert built.state_dir.exists()
 
 
 def test_delete_refuses_other_cluster(world: World) -> None:
@@ -3132,11 +3174,51 @@ def test_platform_state_is_separate(ctx: "rt_cluster.Context", world: World) -> 
     calls = [call for call in world.calls if call.argv[0] == "tofu" and call.argv[1].endswith("/ovhcloud")]
     inits = [call for call in calls if call.argv[2] == "init"]
     assert inits
-    assert all("-backend-config=key=srdp-hhs/restore-test.tfstate" in call.argv for call in inits)
+    assert all("-backend-config=key=platform/restore-test.tfstate" in call.argv for call in inits)
     assert {call.env["TF_DATA_DIR"] for call in calls} == {str(ctx.state_dir / "tofu-platform")}
     assert {call.env["TF_VAR_kube_region"] for call in calls} == {"GRA11"}
     data_dirs = {call.env["TF_DATA_DIR"] for call in world.calls if call.argv[0] == "tofu"}
     assert len(data_dirs) == 3
+
+
+def test_state_key_is_not_shared() -> None:
+    """No root in the repo uses the state key of the test, because `down` destroys all that this state holds."""
+    texts = [path.read_text() for path in (REPO_ROOT / "deploy" / "opentofu").rglob("*.tf")]
+    keys = {key for text in texts for key in re.findall(r'^\s*key\s*=\s*"([^"]+\.tfstate)"', text, re.MULTILINE)}
+    assert "platform/prod.tfstate" in keys
+    assert rt_cluster.STATE_KEY == "platform/restore-test.tfstate"
+    assert rt_cluster.STATE_KEY not in keys
+
+
+def _cleanup_lists() -> tuple[str, str]:
+    """Return what the manual cleanup lets the operator delete, and what it says must stay."""
+    runbook = (REPO_ROOT / "docs" / "06-deployment.md").read_text().split("### Runbook: recovery test")[1]
+    delete, keep = runbook.split("#### When a recipe fails")[1].split("## 8) Clean up")[0].split("Never delete ")
+    return delete, keep
+
+
+def test_runbook_names_what_to_delete() -> None:
+    """The manual cleanup gives the full names of the users and buckets of the test, and no short name."""
+    root = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud"
+    test_roots = (root / "storage.tf").read_text() + (RESTORE_DIR / "main.tf").read_text()
+    users = re.findall(r'description\s*=\s*"([^"]+)"\s*role_names', test_roots)
+    buckets = re.findall(r'bucket\s*=\s*"([^"$]+)\$\{random_id', test_roots)
+    assert (len(users), len(buckets)) == (3, 2)
+    delete, _ = _cleanup_lists()
+    assert all(f"`{name}`" in delete for name in users)
+    assert all(f"`{name}<suffix>`" in delete for name in buckets)
+    assert "`platform`" not in delete
+    assert "`srdp-hhs`" not in delete
+
+
+def test_runbook_names_what_to_keep() -> None:
+    """The manual cleanup names the state user, the state bucket and the cluster of dev as resources that stay."""
+    bootstrap = (REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "bootstrap" / "main.tf").read_text()
+    (state_user,) = re.findall(r'description\s*=\s*"([^"]+)"', bootstrap)
+    (state_bucket,) = re.findall(r'state_bucket\s*=\s*"([^"$]+)\$\{random_id', bootstrap)
+    _, keep = _cleanup_lists()
+    kept = (state_user, f"{state_bucket}<suffix>", "srdp-hhs OpenTofu state", "srdp-hhs-tfstate-<suffix>", *DEV_NAMES)
+    assert all(f"`{name}`" in keep for name in kept)
 
 
 def test_access_uses_admin_only(ctx: "rt_cluster.Context", world: World) -> None:
@@ -3728,6 +3810,48 @@ def in_order(world: World, *texts: str) -> bool:
 SAVED_DUMP = f"dump/{World.NEW_DUMP}"
 
 
+def test_film_starts_the_recorder(
+    backed_up: "rt_cluster.Context", world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The film gets the project ID of the cluster, shows its result and keeps the phase."""
+    world.stderr["rt_film.py"] = "Scene title is filmed.\nThe part before is filmed.\n"
+    with caplog.at_level("INFO"):
+        rt_recording.film(backed_up, "before")
+    assert in_order(world, "get configmap srdp-oeapi", "playwright install chromium", "rt_film.py before")
+    env = world.calls[-1].env
+    assert env["RESTORE_TEST_PROJECT_ID"] == "project-1"
+    assert env["RESTORE_TEST_DOMAIN"] == rt_state.domain(backed_up.store.load().run_id)
+    assert env["RESTORE_TEST_STATE_DIR"] == str(backed_up.state_dir)
+    assert str(REPO_ROOT / "e2e") in env["PYTHONPATH"].split(":")
+    assert "The part before is filmed." in caplog.messages
+    assert backed_up.store.load().phase == "backed_up"
+
+
+def test_film_refuses_other_phase(backed_up: "rt_cluster.Context", world: World) -> None:
+    """The phase check comes before every other call."""
+    looked_up: list[str] = []
+    effects = backed_up.effects.model_copy(update={"which": looked_up.append})
+    with pytest.raises(rt_state.PhaseError, match="backed_up"):
+        rt_recording.film(backed_up.model_copy(update={"effects": effects}), "after")
+    assert (looked_up, world.calls) == ([], [])
+
+
+def test_film_names_missing_program(backed_up: "rt_cluster.Context", world: World) -> None:
+    """A missing program stops the film before every call."""
+    effects = backed_up.effects.model_copy(update={"which": lambda name: None if name == "ffprobe" else name})
+    with pytest.raises(rt_cluster.StepError, match="ffprobe"):
+        rt_recording.film(backed_up.model_copy(update={"effects": effects}), "before")
+    assert world.calls == []
+
+
+def test_film_needs_project_id(backed_up: "rt_cluster.Context", world: World) -> None:
+    """An empty project ID stops the film before the recorder starts."""
+    world.project_id = ""
+    with pytest.raises(rt_cluster.StepError, match="project-id"):
+        rt_recording.film(backed_up, "before")
+    assert world.count("playwright") == 0
+
+
 def test_backup_order(ready: "rt_cluster.Context", world: World) -> None:
     """A backup runs its steps in the order of the plan."""
     rt_backup.backup(ready)
@@ -3780,7 +3904,7 @@ def test_backup_writes_private_files(ready: "rt_cluster.Context", world: World) 
     assert stand.services["dagster_runs"] == set(world.runs)
     assert stand.services["marquez_jobs"] == {"hr/chain", "hr/gold"}
     running = json.loads((ready.state_dir / "instigators.json").read_text())
-    assert [item["name"] for item in running] == ["hr_chain_schedule", "hr_run_success_sensor"]
+    assert [item["name"] for item in running] == ["chain_schedule", "run_success_sensor"]
 
 
 def test_backup_saves_values_of_secrets(ready: "rt_cluster.Context", world: World) -> None:
@@ -3839,7 +3963,7 @@ def test_backup_retry_keeps_schedules(ready: "rt_cluster.Context", world: World)
     world.instigators = [item | {"status": "STOPPED"} for item in world.instigators]
     set_state(ready, phase="backup_started")
     rt_backup.backup(ready)
-    assert world.running() == ["hr_chain_schedule"]
+    assert world.running() == ["chain_schedule"]
     assert path.read_text() == before
 
 
@@ -3862,8 +3986,8 @@ def test_failed_backup_starts_schedules(ready: "rt_cluster.Context", world: Worl
 def test_failed_stop_starts_schedules(ready: "rt_cluster.Context", world: World) -> None:
     """A schedule that stays on stops the backup before T1."""
     before = world.running()
-    world.stuck = "hr_run_success_sensor"
-    with pytest.raises(rt_cluster.StepError, match="hr_run_success_sensor"):
+    world.stuck = "run_success_sensor"
+    with pytest.raises(rt_cluster.StepError, match="run_success_sensor"):
         rt_backup.backup(ready)
     assert world.running() == before
     assert world.count("probe_stand") == 0
@@ -5019,7 +5143,7 @@ def test_check_passes(restored: "rt_cluster.Context", world: World) -> None:
     state = restored.store.load()
     assert (state.phase, state.compared) == ("checked", True)
     assert state.stamps["restore_ended"] <= state.stamps["usable_at"]
-    assert world.running() == ["hr_chain_schedule", "hr_run_success_sensor"]
+    assert world.running() == ["chain_schedule", "run_success_sensor"]
     assert all(item.ok for item in findings(restored).values())
     assert world.count("rt_login.py ensure") == world.count("local_secrets.py") == 0
     assert rt_findings.report_file(restored).stat().st_mode & 0o777 == 0o600
@@ -5109,7 +5233,7 @@ def test_other_schedules_fail_check(restored: "rt_cluster.Context", world: World
         world.instigators[2]["status"] = "RUNNING"
     else:
         world.instigators.pop(0)
-    with pytest.raises(rt_cluster.StepError, match="optional_sensor" if other == "extra" else "hr_chain_schedule"):
+    with pytest.raises(rt_cluster.StepError, match="optional_sensor" if other == "extra" else "chain_schedule"):
         rt_check.check(restored)
     assert world.count("prod-hr-chain") == 0
 
@@ -5362,7 +5486,7 @@ def just(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedP
 
 def test_recipes_call_run_py() -> None:
     """Every recipe exists, and a version with shell syntax stays one argument."""
-    for name in ("up", "backup", "lose", "restore", "check", "down"):
+    for name in ("up", "backup", "lose", "restore", "check", "down", "film"):
         recipe = f"restore-test-{name}"
         shown = just("--show", recipe)
         assert shown.returncode == 0, shown.stderr
@@ -5373,6 +5497,14 @@ def test_recipes_call_run_py() -> None:
     for args, mode in (((), "full"), (("omit-zitadel-secrets",), "omit-zitadel-secrets")):
         dry = just("--dry-run", "restore-test-restore", *args)
         assert shlex.split(dry.stderr)[-2:] == ["restore", mode]
+
+
+def test_film_recipe() -> None:
+    """The part of the video reaches run.py as one argument."""
+    dry = just("--dry-run", "restore-test-film", "before; id")
+    assert dry.returncode == 0, dry.stderr
+    assert shlex.split(dry.stderr)[-2:] == ["film", "before; id"]
+    assert "spikes/restore-test/run.py" in just("--show", "restore-test-film").stdout
 
 
 @pytest.mark.parametrize("recipe", ["_restore-test-bg", "_restore-test-wait"])
@@ -5408,6 +5540,10 @@ def test_background_run_keeps_its_result(tmp_path: Path) -> None:
     done = run("_restore-test-wait", "restore-test-up", "5")
     assert done.returncode == 4
     assert "<restore-test-up><0.1.0; id><network>" in done.stdout
+    assert run("_restore-test-bg", "restore-test-film", "before").returncode == 0
+    done = run("_restore-test-wait", "restore-test-film", "5")
+    assert done.returncode == 4
+    assert "<restore-test-film><before>" in done.stdout
 
 
 def test_wait_reports_a_dead_unit(tmp_path: Path) -> None:
@@ -5436,6 +5572,18 @@ def test_wait_reports_the_exit_code(tmp_path: Path) -> None:
 QUIET = "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL"
 
 
+@pytest.fixture
+def root_logger_restored() -> Iterator[None]:
+    """Remove the handlers that ``run.py`` adds to the root logger, because their stream closes with the test."""
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    yield
+    for handler in [handler for handler in root.handlers if handler not in handlers]:
+        root.removeHandler(handler)
+    root.setLevel(level)
+
+
+@pytest.mark.usefixtures("root_logger_restored")
 def test_cli_masks_unexpected_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -5456,6 +5604,21 @@ def test_cli_masks_unexpected_errors(
     assert "demo-project-1" not in shown
 
 
+@pytest.mark.usefixtures("root_logger_restored")
+def test_cli_runs_the_film(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The subcommand film hands the part to the recorder, not to another command."""
+    config = tmp_path / ".config/platform"
+    config.mkdir(parents=True)
+    write_settings(config)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    parts: list[str] = []
+    monkeypatch.setattr(run_cli.rt_recording, "film", lambda _ctx, part: parts.append(part))
+    monkeypatch.setattr(run_cli.rt_phases, "down", lambda _ctx: parts.append("down"))
+    assert run_cli.main(["film", "after"]) == 0
+    assert parts == ["after"]
+
+
+@pytest.mark.usefixtures("root_logger_restored")
 @pytest.mark.parametrize("held", [True, False])
 def test_lock_lives_as_long_as_the_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, held: bool) -> None:
     """A tofu that outlives its command still refuses the next one, and another program does not."""
@@ -5483,6 +5646,7 @@ def test_cli_runs_one_command_at_a_time(tmp_path: Path) -> None:
         pass
 
 
+@pytest.mark.usefixtures("root_logger_restored")
 @pytest.mark.parametrize(
     ("args", "module", "extra"),
     [

@@ -478,6 +478,38 @@ demo-record-platform env="dev":
 	uv run "${extras[@]}" playwright install chromium
 	exec scripts/padc-mesh-session.sh "$env" uv run --no-sync "${extras[@]}" python e2e/record_platform.py
 
+# Film one stage of a fresh installation on OVHcloud as video 4: empty, cluster, platform, login, chain or answers, and then finish.
+# Give retake as second argument to film a stage again. The recorder only reads, so run each prod recipe yourself before its stage.
+demo-record-install stage retake="":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	stage={{quote(stage)}}
+	retake={{quote(retake)}}
+	unset SSL_CERT_FILE SRDP_DOMAIN
+	case "$stage" in
+	  platform|login|chain|answers)
+	    SRDP_DOMAIN="$(KUBECONFIG="{{kubeconfig}}" helm get values srdp --namespace {{namespace}} -o json | jq -er .global.domain)" || { echo "the release srdp has no domain" >&2; exit 1; }
+	    export SRDP_DOMAIN ;;
+	esac
+	export SRDP_KUBECONFIG="{{kubeconfig}}" PYTHONPATH=projects/hr/src:e2e
+	extras=(--group recording --extra api --extra ducklake --extra platform --extra openlineage)
+	uv run "${extras[@]}" playwright install chromium
+	exec uv run --no-sync "${extras[@]}" python e2e/record_install.py "$stage" ${retake:+"$retake"}
+
+# Film one stage of a Kafka video, and then finish. The variant is managed (video 5: cluster, change, flow, upgrade, count) or strimzi (video 6: cluster, flow, broker, broker_count, node, node_count).
+# Give retake as third argument to film a stage again. The recorder only reads, so run each kafka-spike recipe yourself, as docs/demo/videos.md describes.
+demo-record-kafka variant stage retake="":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	variant={{quote(variant)}}
+	stage={{quote(stage)}}
+	retake={{quote(retake)}}
+	unset SSL_CERT_FILE
+	export PYTHONPATH=projects/hr/src:e2e
+	extras=(--group recording --extra api --extra ducklake --extra platform --extra openlineage)
+	uv run "${extras[@]}" playwright install chromium
+	exec uv run --no-sync "${extras[@]}" python e2e/record_kafka.py "$variant" "$stage" ${retake:+"$retake"}
+
 # Pack demo/presentatie with a recording into presentatie.zip next to the video. Pass the demo date as YYYY-MM-DD, or nothing.
 demo-presentation video date="":
 	PYTHONPATH=projects/hr/src:e2e uv run python e2e/presentation_package.py {{quote(video)}} {{quote(stack_owner / "deploy/docker/.env")}} {{quote(date)}}
@@ -994,6 +1026,52 @@ spike-openbao-run: _spike-openbao-secret
 	run check scan-logs || rc=1
 	exit "$rc"
 
+# Run the split Gold (#421) from empty volumes: load batch and CDC, build and check four catalogs, let an analyst try to link persons, and rotate the key. Logs a RESULT line per outcome, and exits with 1 if a check fails.
+spike-pseudo-split-run: _spike-openbao-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	secrets={{quote(spike_openbao_secrets)}}
+	logs={{quote(justfile_directory() / ".data" / "openbao-spike")}}
+	cd spikes/openbao-pseudonimisering
+	compose=(docker compose --env-file "$secrets")
+	# An init phase prints secrets on stdout, so only its stderr goes to the screen and to a log that the scan reads.
+	run_init() { local log=$1; shift; { "${compose[@]}" --profile run run --rm --no-deps -T runner "$@" 2>&1 1>&3 | tee -a "$logs/$log.log" >&2; } 3>&1; }
+	# Every other phase logs both streams, because a library can print a source value on stdout.
+	# dlt logs the error of a load job itself, with the message of the database. That can hold a source value.
+	# The analyst mounts `/cache`, so the home of these phases is a volume that only the runner has.
+	run() { "${compose[@]}" --profile run run --rm --no-deps -T -e HOME=/work -e RUNTIME__LOG_LEVEL=CRITICAL -e SPIKE_SCRIPT=split.py runner "$@" 2>&1 | tee -a "$logs/split.log" >&2; }
+	run_analyst() { "${compose[@]}" --profile run run --rm --no-deps -T analist "$@" 2>&1 | tee -a "$logs/analist.log" >&2; }
+	mkdir -p "$logs"
+	"${compose[@]}" --profile run down -v --remove-orphans
+	rm -f "$logs"/*.log
+	chmod 600 "$secrets"
+	sed -i '/^OPENBAO_SPIKE_PG_PASSWORD=/!d' "$secrets"
+	for role in WRITER READER ANALYST; do printf 'OPENBAO_SPIKE_SPLIT_%s_PASSWORD=%s\n' "$role" "$(openssl rand -hex 24)"; done >> "$secrets"
+	"${compose[@]}" up -d --wait hr-source lake-db
+	"${compose[@]}" up -d klantkluis
+	run_init setup init-klant >> "$secrets"
+	"${compose[@]}" up -d kluis
+	run_init setup init-kluis >> "$secrets"
+	run prepare
+	run source
+	run bronze batch
+	run change
+	run bronze batch
+	run bronze cdc
+	run silver batch
+	run silver cdc
+	rc=0
+	run build batch || rc=1
+	run build cdc || rc=1
+	run check || rc=1
+	# Both vaults and the source stay up, so that a refused connection says something about the network.
+	run_analyst analist || rc=1
+	run rotate || rc=1
+	"${compose[@]}" logs --no-log-prefix kluis klantkluis > "$logs/openbao.log" 2>&1
+	run scan-logs || rc=1
+	exit "$rc"
+
 # Stop the OpenBao spike stack, then remove its volumes, its logs and its secret file.
 spike-openbao-down:
 	{{_spike_cube_docker}}; f={{quote(spike_openbao_secrets)}}; if [ -f "$f" ]; then cd spikes/openbao-pseudonimisering && docker compose --env-file "$f" --profile run down -v --remove-orphans; fi
@@ -1105,7 +1183,7 @@ spike-stackable-down:
 # Secret file of the spike: the keys of the bucket recipe and the Lakekeeper secrets of the Compose project.
 spike_access_secrets := home_directory() / ".config" / "platform" / "storage-access-spike.secrets"
 
-# Shell prelude of the access recipes: apply account of srdp-hhs-dev, refuse the demo project, define put, get and put_layer_keys.
+# Shell prelude of the access recipes: apply account of platform-dev, refuse the demo project, define put, get and put_layer_keys.
 _spike_access_prelude := '''
 set -euo pipefail
 umask 077
@@ -1130,7 +1208,7 @@ get() { [ -f "$secrets" ] && sed -n "s/^$1=//p" "$secrets" || true; }
 put_layer_keys() { tofu output -json layer_keys | jq -r --arg g "$1" 'to_entries[] | select(.key | endswith("_" + $g)) | [(.key | sub("_" + $g + "$"; "") | ascii_upcase), .value.access_key_id, .value.secret_access_key] | @tsv' | while IFS=$'\t' read -r layer id sec; do put "STORAGE_ACCESS_SPIKE_${layer}_ACCESS_KEY_ID" "$id"; put "STORAGE_ACCESS_SPIKE_${layer}_SECRET_ACCESS_KEY" "$sec"; done; }
 '''
 
-# Spike #164: create the bucket and one S3 user per layer in srdp-hhs-dev and write their keys to the spike secret file. Extra arguments go to tofu apply, such as -var list_prefix_condition=false.
+# Spike #164: create the bucket and one S3 user per layer in platform-dev and write their keys to the spike secret file. Extra arguments go to tofu apply, such as -var list_prefix_condition=false.
 spike-access-bucket *args:
 	#!/usr/bin/env bash
 	{{_spike_access_prelude}}
@@ -1175,7 +1253,7 @@ spike-access-rotate:
 	just spike-access-run revoked
 	echo "ROTATION steps=8 seconds=$SECONDS"
 
-# Spike #164: destroy everything of the access root in srdp-hhs-dev, check that its state is empty, and remove its lines from the spike secret file. The Lakekeeper secrets stay.
+# Spike #164: destroy everything of the access root in platform-dev, check that its state is empty, and remove its lines from the spike secret file. The Lakekeeper secrets stay.
 spike-access-destroy:
 	#!/usr/bin/env bash
 	{{_spike_access_prelude}}
@@ -1331,7 +1409,7 @@ spike-ducklake-down:
 # Secret file of the spike: the keys of the bucket recipe and the two secrets of the Compose project.
 spike_iceberg_secrets := home_directory() / ".config" / "platform" / "iceberg-s3-spike.secrets"
 
-# Spike #369: create the bucket, one owner and two readers in srdp-hhs-dev and write their keys to the spike secret file.
+# Spike #369: create the bucket, one owner and two readers in platform-dev and write their keys to the spike secret file.
 spike-iceberg-s3-bucket:
 	#!/usr/bin/env bash
 	{{_spike_access_prelude}}
@@ -1446,7 +1524,7 @@ spike-iceberg-s3:
 	just spike-iceberg-s3-run race
 	just spike-iceberg-s3-down
 
-# Spike #369: stop the stack, empty the bucket, destroy everything of the root in srdp-hhs-dev, check that its state is empty, and remove its lines from the spike secret file. The two secrets of the Compose project stay.
+# Spike #369: stop the stack, empty the bucket, destroy everything of the root in platform-dev, check that its state is empty, and remove its lines from the spike secret file. The two secrets of the Compose project stay.
 spike-iceberg-s3-destroy:
 	#!/usr/bin/env bash
 	{{_spike_access_prelude}}
@@ -1497,7 +1575,7 @@ destroy_on_main() {
     echo "${2:-cannot fetch origin/main, so the DESTROY file of $env is not checked}" >&2
     exit 1
   fi
-  if git cat-file -e "origin/main:deploy/opentofu/ovhcloud/pad-c/envs/$env/DESTROY" 2>/dev/null; then
+  if git cat-file -e "origin/main:deploy/opentofu/ovhcloud/lakehouse/envs/$env/DESTROY" 2>/dev/null; then
     echo "$1" >&2
     exit 1
   fi
@@ -1550,7 +1628,7 @@ export TF_VAR_state_s3_region="${region:?region missing in $backend, run padc-bo
 export TF_VAR_state_s3_endpoint="${endpoint:?s3 endpoint missing in $backend, run padc-bootstrap}"
 '''
 
-# Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/platform. A project such as srdp-hhs-dev gets its own state and secrets file. Apply a saved plan after the plan guard (#286).
+# Create the OpenTofu state bucket on OVHcloud, once. Its own state stays in ~/.config/platform. A project such as platform-dev gets its own state and secrets file. Apply a saved plan after the plan guard (#286).
 prod-bootstrap project="":
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -1567,19 +1645,22 @@ prod-bootstrap project="":
 	  source ../secrets.sh
 	  state="$cfg/ovhcloud-bootstrap.tfstate"
 	else
-	  case "$project" in srdp-hhs-dev|srdp-hhs-stage|srdp-hhs-prod) ;; *) echo "unknown project '$project', use srdp-hhs-dev, srdp-hhs-stage or srdp-hhs-prod" >&2; exit 1;; esac
-	  env="${project#srdp-hhs-}"
+	  case "$project" in platform-dev|platform-stage|platform-prod) ;; *) echo "unknown project '$project', use platform-dev, platform-stage or platform-prod" >&2; exit 1;; esac
+	  env="${project#platform-}"
 	  retry="just padc-bootstrap $env"
+	  state="$cfg/ovhcloud-bootstrap-$project.tfstate"
+	  # An empty state under the new name creates a second state bucket.
+	  old_state="$cfg/ovhcloud-bootstrap-srdp-hhs-$env.tfstate"
+	  if [ -e "$old_state" ] && [ ! -e "$state" ]; then echo "refuse: rename $old_state to $state, then run $retry again" >&2; exit 1; fi
 	  unset OVH_ACCESS_TOKEN OVH_APPLICATION_KEY OVH_APPLICATION_SECRET OVH_CONSUMER_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
 	  f="$cfg/ovhcloud-$env.secrets"
 	  [ -f "$f" ] || { echo "$f not found" >&2; exit 1; }
 	  set -a; . "$f"; set +a
 	  export OVH_ENDPOINT=ovh-eu OVH_CLIENT_ID="${OVH_APPLY_CLIENT_ID:?OVH_APPLY_CLIENT_ID missing in $f, run padc-access first}" OVH_CLIENT_SECRET="${OVH_APPLY_CLIENT_SECRET:?OVH_APPLY_CLIENT_SECRET missing in $f, run padc-access first}"
 	  unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
-	  state="$cfg/ovhcloud-bootstrap-$project.tfstate"
 	fi
 	tofu init -reconfigure -input=false -backend-config="path=$state"
-	guarded_apply "$retry" "" "$PWD"
+	guarded_apply "$retry" "ovh_cloud_storage_object_bucket." "$PWD"
 
 # Pad C: create the state bucket of one environment and write the apply S3 key, TF_VAR_state_bucket and the backend file.
 padc-bootstrap env:
@@ -1587,7 +1668,7 @@ padc-bootstrap env:
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
-	just prod-bootstrap "srdp-hhs-$env"
+	just prod-bootstrap "platform-$env"
 	cd deploy/opentofu/ovhcloud/bootstrap
 	put_output PADC_APPLY_S3_ACCESS_KEY_ID state_access_key_id
 	put_output PADC_APPLY_S3_SECRET_ACCESS_KEY state_secret_access_key
@@ -1603,14 +1684,18 @@ padc-access env:
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
+	# An empty state under the new name creates a second set of accounts.
+	old_state="$cfg/ovhcloud-access-srdp-hhs-$env.tfstate"
+	new_state="$cfg/ovhcloud-access-platform-$env.tfstate"
+	if [ -e "$old_state" ] && [ ! -e "$new_state" ]; then echo "refuse: rename $old_state to $new_state, then run just padc-access $env again" >&2; exit 1; fi
 	set -a; . "$cfg/ovhcloud-admin.secrets"; . "$secrets"; set +a
 	: "${TF_VAR_vrack_id:?TF_VAR_vrack_id missing in $secrets, set the vRack of the project}"
 	export OVH_ENDPOINT=ovh-eu TF_VAR_env="$env"
 	root="$PWD"
 	tf=(tofu)
 	{{_tofu_guarded_apply}}
-	cd deploy/opentofu/ovhcloud/pad-c/access
-	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-access-srdp-hhs-$env.tfstate"
+	cd deploy/opentofu/ovhcloud/lakehouse/access
+	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-access-platform-$env.tfstate"
 	guarded_apply "just padc-access $env" "" "$PWD"
 	put_output TF_VAR_vrack_id vrack_id
 	put_output TF_VAR_okms_id okms_id
@@ -1635,7 +1720,7 @@ padc-access env:
 	fi
 	echo "keys written to $secrets"
 
-# Owner recipe of _padc-tofu, _padd-tofu, _padd-kafka-tofu and _ops-lb-tofu. Run tofu in <stack>/envs/<env> (pad-c, pad-d or ops-lb) or in pad-d/envs/<env>-kafka (pad-d-kafka) with the keys of an account (PLAN or APPLY).
+# Owner recipe of _padc-tofu, _padd-tofu, _padd-kafka-tofu and _ops-lb-tofu. Run tofu in <stack>/envs/<env> (lakehouse, integration or ops-lb) or in integration/envs/<env>-kafka (integration-kafka) with the keys of an account (PLAN or APPLY).
 _ovhcloud-tofu stack env account *args:
 	#!/usr/bin/env bash
 	stack={{quote(stack)}}
@@ -1644,16 +1729,16 @@ _ovhcloud-tofu stack env account *args:
 	umask 077
 	{{_padc_prelude}}
 	case "$stack" in
-	  pad-c|pad-d|ops-lb) root_dir="$stack/envs/$env";;
-	  pad-d-kafka) root_dir="pad-d/envs/$env-kafka";;
-	  *) echo "unknown stack '$stack', use pad-c, pad-d, pad-d-kafka or ops-lb" >&2; exit 1;;
+	  lakehouse|integration|ops-lb) root_dir="$stack/envs/$env";;
+	  integration-kafka) root_dir="integration/envs/$env-kafka";;
+	  *) echo "unknown stack '$stack', use lakehouse, integration, integration-kafka or ops-lb" >&2; exit 1;;
 	esac
 	set -a; . "$secrets"; set +a
 	# Each stack keeps only its own ESO token. The Kafka root and the ops load balancer need none.
 	case "$stack" in
-	  pad-c) unset TF_VAR_integration_eso_okms_token;;
-	  pad-d) unset TF_VAR_eso_okms_token;;
-	  pad-d-kafka|ops-lb) unset TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token;;
+	  lakehouse) unset TF_VAR_integration_eso_okms_token;;
+	  integration) unset TF_VAR_eso_okms_token;;
+	  integration-kafka|ops-lb) unset TF_VAR_eso_okms_token TF_VAR_integration_eso_okms_token;;
 	esac
 	key_id="OVH_${account}_CLIENT_ID"; key_secret="OVH_${account}_CLIENT_SECRET"
 	s3_id="PADC_${account}_S3_ACCESS_KEY_ID"; s3_secret="PADC_${account}_S3_SECRET_ACCESS_KEY"
@@ -1662,12 +1747,12 @@ _ovhcloud-tofu stack env account *args:
 	export AWS_ACCESS_KEY_ID="${!s3_id:?$s3_id missing in $secrets, run padc-access}" AWS_SECRET_ACCESS_KEY="${!s3_secret:?$s3_secret missing in $secrets, run padc-access}"
 	unset OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
 	cd "deploy/opentofu/ovhcloud/$root_dir"
-	tofu init -input=false -backend-config="$cfg/ovhcloud-$env-backend.hcl" >&2
+	tofu init -reconfigure -input=false -backend-config="$cfg/ovhcloud-$env-backend.hcl" >&2
 	tofu {{args}}
 
-# Owner recipe of padc-plan, padc-apply and padc-use-kubeconfig. Run tofu in pad-c/envs/<env> with the keys of an account (PLAN or APPLY).
+# Owner recipe of padc-plan, padc-apply and padc-use-kubeconfig. Run tofu in lakehouse/envs/<env> with the keys of an account (PLAN or APPLY).
 _padc-tofu env account *args:
-	@just _ovhcloud-tofu pad-c {{quote(env)}} {{quote(account)}} {{args}}
+	@just _ovhcloud-tofu lakehouse {{quote(env)}} {{quote(account)}} {{args}}
 
 # Owner recipe of padc-apply, padd-apply, padd-kafka-up and ops-lb-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes or replaces a protected object (#261, #483).
 _ovhcloud-guarded-apply stack env *plan_args:
@@ -1677,11 +1762,11 @@ _ovhcloud-guarded-apply stack env *plan_args:
 	umask 077
 	{{_padc_prelude}}
 	case "$stack" in
-	  pad-c) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage."; where="pad-c/envs/$env";;
-	  pad-d) wrapper=_padd-tofu; retry="just padd-apply $env"; prefix=""; where="pad-d/envs/$env";;
-	  pad-d-kafka) wrapper=_padd-kafka-tofu; retry="just padd-kafka-up $env --yes"; prefix=""; where="pad-d/envs/$env-kafka";;
+	  lakehouse) wrapper=_padc-tofu; retry="just padc-apply $env"; prefix="module.storage."; where="lakehouse/envs/$env";;
+	  integration) wrapper=_padd-tofu; retry="just padd-apply $env"; prefix=""; where="integration/envs/$env";;
+	  integration-kafka) wrapper=_padd-kafka-tofu; retry="just padd-kafka-up $env --yes"; prefix=""; where="integration/envs/$env-kafka";;
 	  ops-lb) wrapper=_ops-lb-tofu; retry="just ops-lb-apply $env"; prefix=""; where="ops-lb/envs/$env";;
-	  *) echo "unknown stack '$stack', use pad-c, pad-d, pad-d-kafka or ops-lb" >&2; exit 1;;
+	  *) echo "unknown stack '$stack', use lakehouse, integration, integration-kafka or ops-lb" >&2; exit 1;;
 	esac
 	root="$PWD"
 	tf=(just "$wrapper" "$env" APPLY)
@@ -1698,8 +1783,8 @@ padc-apply env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	{{_padc_prelude}}
-	just _ovhcloud-guarded-apply pad-c "$env" -target=module.cluster
-	just _ovhcloud-guarded-apply pad-c "$env"
+	just _ovhcloud-guarded-apply lakehouse "$env" -target=module.cluster
+	just _ovhcloud-guarded-apply lakehouse "$env"
 
 # Pad C: write the kubeconfig of one environment to ~/.config/platform/kubeconfig-padc-<env>.yaml
 padc-use-kubeconfig env:
@@ -1719,19 +1804,19 @@ _padd_tfvars := _state_bucket_env + '''
 . "$secrets"
 export TF_VAR_okms_id="${OKMS_ID:?OKMS_ID missing in $secrets, run padc-access}"
 export TF_VAR_integration_okms_id="${INTEGRATION_OKMS_ID:?INTEGRATION_OKMS_ID missing in $secrets, run padc-access}"
-[ "$env" != dev ] || : "${TF_VAR_integration_service_name:?TF_VAR_integration_service_name missing in $secrets, set the project ID of srdp-hhs-demo, then run just padc-access dev}"
+[ "$env" != dev ] || : "${TF_VAR_integration_service_name:?TF_VAR_integration_service_name missing in $secrets, set the project ID of platform-demo, then run just padc-access dev}"
 '''
 
-# Owner recipe of padd-plan, padd-apply and padd-use-kubeconfig. Run tofu in pad-d/envs/<env> with both OKMS IDs and the region and endpoint of the state bucket.
+# Owner recipe of padd-plan, padd-apply and padd-use-kubeconfig. Run tofu in integration/envs/<env> with both OKMS IDs and the region and endpoint of the state bucket.
 _padd-tofu env account *args:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
 	{{_padd_tfvars}}
-	just _ovhcloud-tofu pad-d {{quote(env)}} {{quote(account)}} {{args}}
+	just _ovhcloud-tofu integration {{quote(env)}} {{quote(account)}} {{args}}
 
-# Owner recipe of padd-kafka-plan, padd-kafka-up, padd-kafka-down, padd-down and padd-kafka-probe. Run tofu in pad-d/envs/dev-kafka with the same TF_VAR_* as _padd-tofu. Only dev has a Kafka root.
+# Owner recipe of padd-kafka-plan, padd-kafka-up, padd-kafka-down, padd-down and padd-kafka-probe. Run tofu in integration/envs/dev-kafka with the same TF_VAR_* as _padd-tofu. Only dev has a Kafka root.
 _padd-kafka-tofu env account *args:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1739,7 +1824,7 @@ _padd-kafka-tofu env account *args:
 	{{_padc_prelude}}
 	[ "$env" = dev ] || { echo "only dev has a Kafka root, got '$env'" >&2; exit 1; }
 	{{_padd_tfvars}}
-	just _ovhcloud-tofu pad-d-kafka {{quote(env)}} {{quote(account)}} {{args}}
+	just _ovhcloud-tofu integration-kafka {{quote(env)}} {{quote(account)}} {{args}}
 
 # Pad D: plan the integration cluster of one environment with the plan account.
 padd-plan env:
@@ -1747,7 +1832,7 @@ padd-plan env:
 
 # Pad D: apply the integration cluster of one environment with the apply account. The recipe applies a checked saved plan (#261).
 padd-apply env:
-	just _ovhcloud-guarded-apply pad-d {{quote(env)}}
+	just _ovhcloud-guarded-apply integration {{quote(env)}}
 
 # Pad D: write the kubeconfig of the integration cluster of one environment to ~/.config/platform/kubeconfig-padd-<env>.yaml
 padd-use-kubeconfig env:
@@ -1761,7 +1846,7 @@ padd-use-kubeconfig env:
 	chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
 	echo "kubeconfig written to $f"
 
-# Owner recipe of ops-lb-apply and ops-lb-down. Run tofu in ops-lb/envs/<env> with the project of srdp-hhs-demo and the region and endpoint of the state bucket.
+# Owner recipe of ops-lb-apply and ops-lb-down. Run tofu in ops-lb/envs/<env> with the project of platform-demo and the region and endpoint of the state bucket.
 _ops-lb-tofu env account *args:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1770,19 +1855,19 @@ _ops-lb-tofu env account *args:
 	[ -d "deploy/opentofu/ovhcloud/ops-lb/envs/$env" ] || { echo "no ops-lb root for $env" >&2; exit 1; }
 	# Without set -a: _ovhcloud-tofu loads the secrets file again.
 	. "$secrets"
-	: "${TF_VAR_integration_service_name:?TF_VAR_integration_service_name missing in $secrets, set the project ID of srdp-hhs-demo, then run just padc-access dev}"
+	: "${TF_VAR_integration_service_name:?TF_VAR_integration_service_name missing in $secrets, set the project ID of platform-demo, then run just padc-access dev}"
 	{{_state_bucket_env}}
 	just _ovhcloud-tofu ops-lb {{quote(env)}} {{quote(account)}} {{args}}
 
-# Pad C dev (#236): apply the ops load balancer in srdp-hhs-demo with the apply account. Run it after every change of the dev nodes, after just padc-apply dev.
+# Pad C dev (#236): apply the ops load balancer in platform-demo with the apply account. Run it after every change of the dev nodes, after just padc-apply dev.
 ops-lb-apply env:
 	just _ovhcloud-guarded-apply ops-lb {{quote(env)}}
 
-# Pad C dev (#236): remove the ops load balancer in srdp-hhs-demo with the apply account.
+# Pad C dev (#236): remove the ops load balancer in platform-demo with the apply account.
 ops-lb-down env:
 	just _ops-lb-tofu {{quote(env)}} APPLY destroy -input=false -auto-approve
 
-# Pad D: remove the integration cluster of one environment. For dev the cluster runs in srdp-hhs-demo, and its state stays in the bucket of dev. Stops before any change while ops-lb/envs/<env> has resources. Turn off Kafka if its state has resources, suspend Flux, delete the HelmReleases, wait until no LoadBalancer is left, then destroy. Env PADD_DOWN_LB_TIMEOUT and PADD_DOWN_LB_INTERVAL (seconds) override the wait.
+# Pad D: remove the integration cluster of one environment. For dev the cluster runs in platform-demo, and its state stays in the bucket of dev. Stops before any change while ops-lb/envs/<env> has resources. Turn off Kafka if its state has resources, suspend Flux, delete the HelmReleases, wait until no LoadBalancer is left, then destroy. Env PADD_DOWN_LB_TIMEOUT and PADD_DOWN_LB_INTERVAL (seconds) override the wait.
 padd-down env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
@@ -1806,7 +1891,7 @@ padd-down env:
 	fi
 	# Kafka is on the network of the integration cluster, and its slot drop needs a pod in that cluster, so Kafka goes before the cluster. Only dev has a Kafka root.
 	if [ "$env" = dev ]; then
-		read_state "$dir/kafka-state" "cannot read the state of pad-d/envs/dev-kafka, padd-down stopped before any change" just _padd-kafka-tofu "$env" PLAN state list
+		read_state "$dir/kafka-state" "cannot read the state of integration/envs/dev-kafka, padd-down stopped before any change" just _padd-kafka-tofu "$env" PLAN state list
 		[ ! -s "$dir/kafka-state" ] || just padd-kafka-down "$env"
 	fi
 	# The state tells whether the cluster exists. A failure here stops the recipe, so it never reads as "no cluster".
@@ -2125,17 +2210,17 @@ padd-kafka-up env *flags:
 	  command -v "$tool" >/dev/null || { echo "$tool not found, nothing was changed" >&2; exit 1; }
 	done
 	policy_port="$(just _padd-tofu "$env" PLAN output -raw kafka_port)" && [[ "$policy_port" =~ ^[0-9]+$ ]] \
-	  || { echo "cannot read the output kafka_port of pad-d/envs/$env, which the network policy uses. Nothing was changed: run just padd-apply $env with that output first" >&2; exit 1; }
+	  || { echo "cannot read the output kafka_port of integration/envs/$env, which the network policy uses. Nothing was changed: run just padd-apply $env with that output first" >&2; exit 1; }
 	# Each successful sync gives an ExternalSecret a new refreshTime, so a Secret of an earlier Kafka does not count.
 	refresh_times() { local k="$1"; shift; "$k" get externalsecrets.external-secrets.io "$@" -o jsonpath='{range .items[*]}{.metadata.name}={.status.refreshTime}{"\n"}{end}'; }
 	{ refresh_times ki {{padd_kafka_secrets}} && refresh_times kd {{padc_kafka_secrets}}; } >/dev/null \
 	  || { echo "cannot read the ExternalSecrets of Kafka in both clusters. Nothing was changed: check the API of the cluster and the Flux Kustomization apps first" >&2; exit 1; }
 	trap '[ "$?" = 0 ] || echo "padd-kafka-up stopped. Kafka may be on and cost EUR {{padd_kafka_price}} per month: fix the error and run the recipe again, or run just padd-kafka-down dev" >&2' EXIT
 	started="$(date -u '+%Y-%m-%d %H:%M UTC')"
-	just _ovhcloud-guarded-apply pad-d-kafka "$env"
+	just _ovhcloud-guarded-apply integration-kafka "$env"
 	port="$(just _padd-kafka-tofu "$env" PLAN output -raw kafka_port)"
 	if [ "$port" != "$policy_port" ]; then
-	  echo "Kafka listens on port '$port', but kafka_port of pad-d/envs/$env is $policy_port, so the network policy blocks Kafka" >&2
+	  echo "Kafka listens on port '$port', but kafka_port of integration/envs/$env is $policy_port, so the network policy blocks Kafka" >&2
 	  exit 1
 	fi
 	wait_secrets() {
@@ -2213,7 +2298,7 @@ padd-kafka-down env:
 	  [ "$rc" = 0 ] || [ "$kafka_on" = no ] || echo "padd-kafka-down stopped. Kafka may still be on and cost EUR {{padd_kafka_price}} per month: fix the error and run just padd-kafka-down $env again" >&2
 	}
 	trap cleanup EXIT
-	read_state "$dir/state" "cannot read the state of pad-d/envs/$env-kafka, nothing was changed" just _padd-kafka-tofu "$env" PLAN state list
+	read_state "$dir/state" "cannot read the state of integration/envs/$env-kafka, nothing was changed" just _padd-kafka-tofu "$env" PLAN state list
 	[ ! -s "$dir/state" ] || kafka_on=yes
 	ki delete configmap integration-kafka-replicas --ignore-not-found
 	# Helm sets the Deployments to 0 replicas before it runs the hook gravitee-setup. So a failed upgrade can still stop the pods, and only the pods decide.
@@ -2298,14 +2383,14 @@ padd-kafka-down env:
 	  just _padd-kafka-tofu "$env" APPLY destroy -input=false -auto-approve
 	  kafka_on=no
 	else
-	  echo "pad-d/envs/$env-kafka has no resources, skip the destroy"
+	  echo "integration/envs/$env-kafka has no resources, skip the destroy"
 	fi
 	# ESO keeps the Secrets (deletionPolicy Retain), and hr reads Kafka as long as they exist.
 	ki delete secrets {{padd_kafka_secrets}} --ignore-not-found
 	kd delete secrets {{padc_kafka_secrets}} --ignore-not-found
 	restart_hr
 	remaining="$(just _padd-tofu "$env" PLAN state list)"
-	echo "Kafka of $env is off. These resources of pad-d/envs/$env still exist:"
+	echo "Kafka of $env is off. These resources of integration/envs/$env still exist:"
 	echo "${remaining:-none}"
 
 # Pad D: send one signed SOAP message in dev, and check as the Kafka user verify that srdp.hr.contract.changed has an event with a timestamp from the send or later, with 5 seconds for clock skew. The check reads only timestamps, so it does not show which message made that event. Env PADD_SOAP_READY_TIMEOUT and PADD_JOB_TIMEOUT (seconds) override the waits.
@@ -2518,7 +2603,7 @@ secrets="$cfg/ovhcloud-netproef.secrets"
 mkdir -p "$cfg" && chmod 700 "$cfg"
 [ -f "$secrets" ] || { echo "$secrets not found" >&2; exit 1; }
 set -a; . "$secrets"; set +a
-: "${TF_VAR_service_name:?TF_VAR_service_name of srdp-hhs-demo missing in $secrets}"
+: "${TF_VAR_service_name:?TF_VAR_service_name of platform-demo missing in $secrets}"
 dev_project=$(set -a; . "$cfg/ovhcloud-dev.secrets"; printf '%s' "${TF_VAR_service_name:-}")
 if [ -z "$dev_project" ] || [ "$dev_project" = "$TF_VAR_service_name" ]; then echo "refuse: the trial project is the dev project, or ovhcloud-dev.secrets has no TF_VAR_service_name" >&2; exit 1; fi
 # Replace one KEY=value line and keep every other line of the secrets file.
@@ -2538,7 +2623,7 @@ export OS_USERNAME OS_PASSWORD OS_AUTH_URL=https://auth.cloud.ovh.net/v3 OS_IDEN
 openstack() { uvx -q --from python-openstackclient openstack "$@"; }
 '''
 
-# Netwerkproef (#274): create the temporary OAuth2 client with rights in srdp-hhs-demo only, with the admin account, and write its keys to ovhcloud-netproef.secrets.
+# Netwerkproef (#274): create the temporary OAuth2 client with rights in platform-demo only, with the admin account, and write its keys to ovhcloud-netproef.secrets.
 netproef-access:
 	#!/usr/bin/env bash
 	umask 077
@@ -2575,11 +2660,11 @@ _netproef-tofu *args:
 	tofu init -reconfigure -input=false -backend-config="path=$cfg/ovhcloud-netproef.tfstate" >&2
 	tofu {{args}}
 
-# Netwerkproef (#274): apply one stage in srdp-hhs-demo (0 network, 1 gateway, 2 VM, 3 port in the subnet of dev); clean up with netproef-destroy, not with a lower stage
+# Netwerkproef (#274): apply one stage in platform-demo (0 network, 1 gateway, 2 VM, 3 port in the subnet of dev); clean up with netproef-destroy, not with a lower stage
 netproef-apply stage:
 	just _netproef-tofu apply -input=false -auto-approve -var stage={{quote(stage)}}
 
-# Netwerkproef (#274): remove every trial resource in srdp-hhs-demo
+# Netwerkproef (#274): remove every trial resource in platform-demo
 netproef-destroy:
 	just _netproef-tofu destroy -input=false -auto-approve
 
@@ -2627,7 +2712,7 @@ logs="$cfg/kafka-spike-logs"
 mkdir -p "$cfg" "$dir" "$logs" && chmod 700 "$cfg" "$dir" "$logs"
 [ -f "$secrets" ] || { echo "$secrets not found" >&2; exit 1; }
 set -a; . "$secrets"; set +a
-: "${TF_VAR_service_name:?TF_VAR_service_name of srdp-hhs-demo missing in $secrets}"
+: "${TF_VAR_service_name:?TF_VAR_service_name of platform-demo missing in $secrets}"
 : "${TF_VAR_client_cidr:?TF_VAR_client_cidr missing in $secrets}"
 case "$TF_VAR_client_cidr" in */32) ;; *) echo "TF_VAR_client_cidr must end in /32" >&2; exit 1;; esac
 dev_project=$(set -a; . "$cfg/ovhcloud-dev.secrets" 2>/dev/null; printf '%s' "${TF_VAR_service_name:-}")
@@ -2635,7 +2720,7 @@ if [ -z "$dev_project" ] || [ "$dev_project" = "$TF_VAR_service_name" ]; then ec
 # Replace one KEY=value line and keep every other line of the secrets file.
 put() { touch "$secrets"; chmod 600 "$secrets"; sed -i "/^$1=/d" "$secrets"; printf '%s=%s\n' "$1" "$2" >> "$secrets"; }
 # Hide the project ID, the own IP, database hosts and every password or secret field.
-redact() { local ip; ip=$(printf '%s' "${TF_VAR_client_cidr%/32}" | sed 's/\./\\./g'); sed -E -e "s/$TF_VAR_service_name/srdp-hhs-demo/g" -e "s/$ip/<client-ip>/g" -e 's/[A-Za-z0-9-]+\.database\.cloud\.ovh\.net/<host>.database.cloud.ovh.net/g' -e 's/("[^"]*(password|secret)[^"]*"[[:space:]]*:[[:space:]]*)"[^"]*"/\1"<redacted>"/Ig'; }
+redact() { local ip; ip=$(printf '%s' "${TF_VAR_client_cidr%/32}" | sed 's/\./\\./g'); sed -E -e "s/$TF_VAR_service_name/platform-demo/g" -e "s/$ip/<client-ip>/g" -e 's/[A-Za-z0-9-]+\.database\.cloud\.ovh\.net/<host>.database.cloud.ovh.net/g' -e 's/("[^"]*(password|secret)[^"]*"[[:space:]]*:[[:space:]]*)"[^"]*"/\1"<redacted>"/Ig'; }
 hdr=$(mktemp)
 trap 'rm -f "$hdr"' EXIT
 # Write the bearer header of an OAuth2 client to a private file. printf is a builtin, so no secret reaches an argument list.
@@ -2644,7 +2729,7 @@ login() { local tok; tok=$(printf 'grant_type=client_credentials&scope=all&clien
 api() { if [ "${3:-}" = "-" ]; then curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' -d @- "https://eu.api.ovh.com/v1$2"; else curl -sS --fail-with-body -X "$1" -H @"$hdr" -H 'Content-Type: application/json' ${3:+-d "$3"} "https://eu.api.ovh.com/v1$2"; fi; }
 '''
 
-# Kafka spike (#165): create the temporary OAuth2 client and its policy with the admin account, write its keys to ovhcloud-kafka-spike.secrets and set a budget alert on srdp-hhs-demo.
+# Kafka spike (#165): create the temporary OAuth2 client and its policy with the admin account, write its keys to ovhcloud-kafka-spike.secrets and set a budget alert on platform-demo.
 kafka-spike-access:
 	#!/usr/bin/env bash
 	umask 077
@@ -2657,7 +2742,7 @@ kafka-spike-access:
 	put KAFKA_SPIKE_CLIENT_ID "$(tofu output -raw client_id)"
 	put KAFKA_SPIKE_CLIENT_SECRET "$(tofu output -raw client_secret)"
 	echo "keys written to $secrets"
-	# The admin account cannot read srdp-hhs-demo, so the spike client sets the alert. A new policy works only after some seconds.
+	# The admin account cannot read platform-demo, so the spike client sets the alert. A new policy works only after some seconds.
 	login "$OVH_CLIENT_ID" "$OVH_CLIENT_SECRET"
 	email=$(api GET /me | jq -r .email)
 	set -a; . "$secrets"; set +a
@@ -2700,9 +2785,10 @@ _kafka-spike-api method path body="":
 	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
 	api {{quote(method)}} {{quote(path)}} {{quote(body)}} | redact
 
-# Kafka spike (#165): estimate the cost of the spike resources from their creation times, output through redact.
+# Kafka spike (#165): estimate the cost of the spike resources from their creation times, output through redact. KAFKA_SPIKE_HIDE_COST=1 hides it.
 kafka-spike-cost:
 	#!/usr/bin/env bash
+	if [ "${KAFKA_SPIKE_HIDE_COST:-}" = 1 ]; then echo "cost: hidden (KAFKA_SPIKE_HIDE_COST is set)"; exit 0; fi
 	umask 077
 	{{_kafka_spike_prelude}}
 	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
@@ -2711,11 +2797,11 @@ kafka-spike-cost:
 	for kind in kafka kafkaConnect postgresql; do
 		ids=$(api GET "$base/database/$kind" | jq -r '.[]')
 		for id in $ids; do
-			item=$(api GET "$base/database/$kind/$id" | jq -c --arg kind "$kind" 'select((.description // "") | startswith("srdp-hhs-kafka-spike-")) | {kind: $kind, plan, flavor, nodes: .nodeNumber, created_at: .createdAt}')
+			item=$(api GET "$base/database/$kind/$id" | jq -c --arg kind "$kind" 'select((.description // "") | startswith("platform-kafka-spike-")) | {kind: $kind, plan, flavor, nodes: .nodeNumber, created_at: .createdAt}')
 			items+="$item"$'\n'
 		done
 	done
-	item=$(api GET "$base/instance" | jq -c '.[] | select((.name // "") | startswith("srdp-hhs-kafka-spike-")) | {kind: "instance", plan: "", flavor: "d2-2", nodes: 1, created_at: .created}')
+	item=$(api GET "$base/instance" | jq -c '.[] | select((.name // "") | startswith("platform-kafka-spike-")) | {kind: "instance", plan: "", flavor: "d2-2", nodes: 1, created_at: .created}')
 	items+="$item"$'\n'
 	printf '%s' "$items" | jq -s . | (cd docs/research/2026-12-23-managed-kafka-ovhcloud && uv run --no-project --python 3.13 --with pydantic==2.13.4 python cost.py) | redact
 
@@ -2880,12 +2966,12 @@ kafka-spike-destroy:
 		for id in $ids; do
 			item=$(api GET "$base/$path/$id" | jq -c --arg path "$path" '{path: $path, id, description: (.description // "")}')
 			printf '%s\n' "$item" | redact
-			left+=$(printf '%s' "$item" | jq -c 'select(.description | startswith("srdp-hhs-kafka-spike-"))')$'\n'
+			left+=$(printf '%s' "$item" | jq -c 'select(.description | startswith("platform-kafka-spike-"))')$'\n'
 		done
 	done
 	instances=$(api GET "$base/instance")
 	printf '%s' "$instances" | jq -c '{path: "instance", names: [.[].name]}' | redact
-	left+=$(printf '%s' "$instances" | jq -c '.[] | select((.name // "") | startswith("srdp-hhs-kafka-spike-")) | {path: "instance", id, name}')
+	left+=$(printf '%s' "$instances" | jq -c '.[] | select((.name // "") | startswith("platform-kafka-spike-")) | {path: "instance", id, name}')
 	left=$(printf '%s' "$left" | sed '/^$/d')
 	if [ -n "$left" ] || [ "$destroy_rc" != 0 ]; then
 		printf '%s\n' "$left" | redact
@@ -3202,6 +3288,8 @@ kafka-spike-run target:
 	run_probe_stop() {
 		local row_seq
 		echo "run $run, target $target"
+		# demo-record-kafka compares this moment with the end of the upgrade or the fault.
+		echo "producer stops at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 		# produce flushes for up to 30 s after SIGTERM, so send SIGTERM and wait; the 10 s grace of a stop would cut it.
 		step "stop producer" bash -c 'docker kill --signal TERM kafka-spike-probe-produce && timeout 60 docker wait kafka-spike-probe-produce'
 		step "probe_stop" dc exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -c "INSERT INTO probe_stop (run_id) VALUES ('$run')"
@@ -3227,6 +3315,13 @@ kafka-spike-run target:
 		probe-stop) run_probe_stop 2>&1 | redact | tee "$log";;
 	esac
 
+# Kafka spike (#165): print the counter of a running probe, which is probe_seq of employee 1 in the local source. demo-record-kafka reads it.
+_kafka-spike-probe-seq:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	docker compose -f docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml --env-file "$dir/spike.env" exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -At -c "SELECT probe_seq FROM employee WHERE id = 1"
+
 # Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-destroy, kafka-spike-build or kafka-profile-spike-up, -down, -upgrade, -fault) in its own user unit, outside the session
 [positional-arguments]
 kafka-spike-bg recipe *args:
@@ -3241,8 +3336,8 @@ kafka-spike-bg recipe *args:
 	rm -f "$logs/$recipe".{start,end,rc,log}
 	epoch=$(date +%s)
 	echo "$epoch" > "$logs/$recipe.start"
-	# The unit does not inherit the environment of this shell. DOCKER_HOST points the docker CLI to rootless Podman.
-	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" ${DOCKER_HOST:+"--setenv=DOCKER_HOST=$DOCKER_HOST"} -p WorkingDirectory="$PWD" \
+	# The unit does not inherit the environment of this shell. DOCKER_HOST points the docker CLI to rootless Podman, KAFKA_SPIKE_HIDE_COST keeps amounts out of the log.
+	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" ${DOCKER_HOST:+"--setenv=DOCKER_HOST=$DOCKER_HOST"} ${KAFKA_SPIKE_HIDE_COST:+"--setenv=KAFKA_SPIKE_HIDE_COST=$KAFKA_SPIKE_HIDE_COST"} -p WorkingDirectory="$PWD" \
 		bash -c 'umask 077; logs=$1; recipe=$2; shift 2; rc=0; just "$recipe" "$@" > "$logs/$recipe.log" 2>&1 || rc=$?; date +%s > "$logs/$recipe.end"; echo "$rc" > "$logs/$recipe.rc.tmp"; mv "$logs/$recipe.rc.tmp" "$logs/$recipe.rc"' bash "$logs" "$recipe" "$@"; then
 		rm -f "$logs/$recipe.start"
 		exit 1
@@ -3585,10 +3680,10 @@ kafka-profile-spike-down:
 			fi
 		done
 		printf '%s' "$clusters" | jq -sc '{path: "kube", names: map(.name)}'
-		left+=$(printf '%s' "$clusters" | jq -c 'select(.name | startswith("srdp-hhs-kafka-profile-spike-")) | {path: "kube", id, name}')$'\n'
+		left+=$(printf '%s' "$clusters" | jq -c 'select(.name | startswith("platform-kafka-profile-spike-")) | {path: "kube", id, name}')$'\n'
 		instances=$(api GET "$base/instance")
 		printf '%s' "$instances" | jq -c '{path: "instance", names: [.[].name]}'
-		left+=$(printf '%s' "$instances" | jq -c '.[] | select((.name // "") | startswith("srdp-hhs-kafka-profile-spike-")) | {path: "instance", id, name}')$'\n'
+		left+=$(printf '%s' "$instances" | jq -c '.[] | select((.name // "") | startswith("platform-kafka-profile-spike-")) | {path: "instance", id, name}')$'\n'
 		volumes=$(api GET "$base/volume")
 		printf '%s' "$volumes" | jq -c '{path: "volume", ids: [.[].id]}'
 		want=$(cat "$pdir/pv-volumes.txt" 2>/dev/null || true)
@@ -3707,8 +3802,8 @@ kafka-profile-spike-fault kind:
 			spike_login
 			base="/cloud/project/$TF_VAR_service_name"
 			cluster=$(just _kafka-profile-spike-tofu output -raw cluster_id)
-			pool=$(api GET "$base/kube/$cluster/nodepool" | jq -r '.[] | select(.name == "srdp-hhs-kafka-profile-spike-pool") | .id')
-			[ -n "$pool" ] || { echo "node pool srdp-hhs-kafka-profile-spike-pool not found" >&2; return 1; }
+			pool=$(api GET "$base/kube/$cluster/nodepool" | jq -r '.[] | select(.name == "platform-kafka-profile-spike-pool") | .id')
+			[ -n "$pool" ] || { echo "node pool platform-kafka-profile-spike-pool not found" >&2; return 1; }
 			instance=$(api GET "$base/kube/$cluster/nodepool/$pool/nodes" | jq -r --arg n "$node" '.[] | select(.name == $n) | .instanceId')
 			[ -n "$instance" ] || { echo "no instance for node $node" >&2; return 1; }
 			start=$(date +%s)
@@ -3772,7 +3867,7 @@ kafka-profile-spike-access-check:
 	}
 	check 2>&1 | mask | tee "$log"
 
-# Recovery test (#383): build the platform on a temporary cluster in GRA11 of srdp-hhs-demo, fill it and check it. It costs money until restore-test-down. With stop_after=network it stops after the check of the cluster network. A second call goes on where the first stopped.
+# Recovery test (#383): build the platform on a temporary cluster in GRA11 of platform-demo, fill it and check it. It costs money until restore-test-down. With stop_after=network it stops after the check of the cluster network. A second call goes on where the first stopped.
 restore-test-up version stop_after="":
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py up {{quote(version)}} {{quote(stop_after)}}
 
@@ -3792,6 +3887,10 @@ restore-test-restore mode="full":
 restore-test-check:
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py check
 
+# Recovery test (#383): film the test. Run it with part=before after restore-test-backup, and with part=after after restore-test-check. The second call joins both parts into ~/.local/share/platform/opname/<time>/hersteltest-platform.webm with its .srt. Do both before restore-test-down.
+restore-test-film part:
+	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py film {{quote(part)}}
+
 # Recovery test (#383): remove everything of the run, from every phase, and check with the API that nothing is left. The client and the state directory stay when a step failed, so that a second call can finish.
 restore-test-down:
 	PYTHONPATH=src uv run --extra ducklake --extra platform --with boto3==1.43.117 python spikes/restore-test/run.py down
@@ -3803,7 +3902,7 @@ _restore-test-bg recipe *args:
 	set -euo pipefail
 	umask 077
 	recipe=$1; shift
-	case "$recipe" in restore-test-up|restore-test-backup|restore-test-lose|restore-test-restore|restore-test-check|restore-test-down) ;; *) echo "_restore-test-bg: '$recipe' is not a restore-test recipe" >&2; exit 1;; esac
+	case "$recipe" in restore-test-up|restore-test-backup|restore-test-lose|restore-test-restore|restore-test-check|restore-test-film|restore-test-down) ;; *) echo "_restore-test-bg: '$recipe' is not a restore-test recipe" >&2; exit 1;; esac
 	logs="$HOME/.config/platform/restore-test-logs"
 	mkdir -p "$logs" && chmod 700 "$logs"
 	# A unit that died without an exit code does not block a new start.
@@ -3821,7 +3920,7 @@ _restore-test-wait recipe timeout="540":
 	#!/usr/bin/env bash
 	set -euo pipefail
 	recipe=$1; timeout=$2
-	[[ "$recipe" =~ ^restore-test-(up|backup|lose|restore|check|down)$ ]] || { echo "bad recipe '$recipe'" >&2; exit 1; }
+	[[ "$recipe" =~ ^restore-test-(up|backup|lose|restore|check|film|down)$ ]] || { echo "bad recipe '$recipe'" >&2; exit 1; }
 	[[ "$timeout" =~ ^[0-9]+$ ]] || { echo "bad timeout '$timeout'" >&2; exit 1; }
 	logs="$HOME/.config/platform/restore-test-logs"
 	[ -f "$logs/$recipe.current" ] || { echo "not started" >&2; exit 1; }
@@ -3854,7 +3953,7 @@ netproef-watch:
 	date -u +%Y-%m-%dT%H:%M:%SZ
 	if diff <(grep -v '^srdp_not_running' "$base") <(grep -v '^srdp_not_running' <<< "$now") && [ "$n" -le "$b" ]; then echo "dev unchanged, srdp pods not running: $n (baseline $b)"; else echo "dev CHANGED, srdp pods not running: $n (baseline $b): stop and clean up" >&2; exit 1; fi
 
-# Netwerkproef (#274): plan the subnet of dev in four variants (base, pool, route, both) in a temporary copy of pad-c, with the plan account and without a state lock. Shows the actions on module.network and changes nothing.
+# Netwerkproef (#274): plan the subnet of dev in four variants (base, pool, route, both) in a temporary copy of lakehouse/, with the plan account and without a state lock. Shows the actions on module.network and changes nothing.
 netproef-dev-plan:
 	#!/usr/bin/env bash
 	env=dev
@@ -3867,9 +3966,9 @@ netproef-dev-plan:
 	unset TF_VAR_integration_eso_okms_token OVH_PLAN_CLIENT_ID OVH_PLAN_CLIENT_SECRET OVH_APPLY_CLIENT_ID OVH_APPLY_CLIENT_SECRET PADC_PLAN_S3_ACCESS_KEY_ID PADC_PLAN_S3_SECRET_ACCESS_KEY PADC_APPLY_S3_ACCESS_KEY_ID PADC_APPLY_S3_SECRET_ACCESS_KEY
 	work=$(mktemp -d)
 	trap 'rm -rf "$work"' EXIT
-	cp -r deploy/opentofu/ovhcloud/pad-c "$work/pad-c"
-	root="$work/pad-c/envs/dev"
-	override="$work/pad-c/modules/network/zz_netproef_override.tf"
+	cp -r deploy/opentofu/ovhcloud/lakehouse "$work/lakehouse"
+	root="$work/lakehouse/envs/dev"
+	override="$work/lakehouse/modules/network/zz_netproef_override.tf"
 	pool='allocation_pools = [{ start = "10.10.0.2", end = "10.10.11.254" }]'
 	route='host_routes = [{ destination = "10.10.16.0/20", next_hop = "10.10.15.1" }]'
 	tofu -chdir="$root" init -reconfigure -input=false -backend-config="$cfg/ovhcloud-dev-backend.hcl" >&2
@@ -3902,7 +4001,7 @@ netproef-dev-read:
 	api GET "$dev/region/RBX-A/loadbalancing/loadbalancer" | jq -r '.[] | "address \(.vipAddress) lb \(.name)"'
 	api GET "$dev/instance" | jq -r '.[] | .name as $n | .ipAddresses[] | "address \(.ip) instance \($n)"'
 
-# Netwerkproef (#274): fail when srdp-hhs-demo still has an instance, network, gateway, load balancer or console user. Run it before netproef-access-destroy, because only the trial client can read demo.
+# Netwerkproef (#274): fail when platform-demo still has an instance, network, gateway, load balancer or console user. Run it before netproef-access-destroy, because only the trial client can read demo.
 netproef-empty:
 	#!/usr/bin/env bash
 	umask 077
@@ -3913,10 +4012,10 @@ netproef-empty:
 	  found=$(api GET "/cloud/project/$TF_VAR_service_name/$path" | jq -rn --arg path "$path" 'input | if type == "array" then .[] else error("no list") end | "\($path) \(.name)"')
 	  left+="${found:+$found$'\n'}"
 	done
-	found=$(api GET "/cloud/project/$TF_VAR_service_name/user" | jq -rn 'input | if type == "array" then .[] else error("no list") end | select(.description | startswith("srdp-hhs-netproef")) | "user \(.description)"')
+	found=$(api GET "/cloud/project/$TF_VAR_service_name/user" | jq -rn 'input | if type == "array" then .[] else error("no list") end | select(.description | startswith("platform-netproef")) | "user \(.description)"')
 	left+="${found:+$found$'\n'}"
-	if [ -n "$left" ]; then printf 'left in srdp-hhs-demo:\n%s' "$left" >&2; exit 1; fi
-	echo "srdp-hhs-demo is empty"
+	if [ -n "$left" ]; then printf 'left in platform-demo:\n%s' "$left" >&2; exit 1; fi
+	echo "platform-demo is empty"
 
 # Delta Lake spike (#248): run spike.py against the local S3 store or the prefix delta-spike/ in the bucket of #94 (target local or ovh)
 delta-spike-run target:
@@ -3946,7 +4045,7 @@ padc-hub-plan *args:
 			printf '%s\t%s\n' "${name%.key}" "$(sed -n 's/^ROUTER_[A-Z]*_AUTH_KEY=//p' "$f")"
 		done | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {(.[0]): .[1]}) | add // {}'
 	)"
-	umask 077 && cd deploy/opentofu/ovhcloud/pad-c/hub && source "$HOME/.config/platform/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-padc-hub.tfstate" && tofu plan -input=false -var="parent_zone={{padc_zone}}" -out="$HOME/.config/platform/ovhcloud-padc-hub.tfplan" {{args}}
+	umask 077 && cd deploy/opentofu/ovhcloud/lakehouse/hub && source "$HOME/.config/platform/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-padc-hub.tfstate" && tofu plan -input=false -var="parent_zone={{padc_zone}}" -out="$HOME/.config/platform/ovhcloud-padc-hub.tfplan" {{args}}
 
 # Pad C hub (#125): create a reusable pre-auth key for the mesh router of one environment, store it and write it to OKMS
 padc-mesh-key env:
@@ -3958,7 +4057,7 @@ padc-mesh-key env:
 	cfg="$HOME/.config/platform"
 	mkdir -p "$cfg" && chmod 700 "$cfg"
 	f="$cfg/ovhcloud-padc-router-$env.key"
-	hub=deploy/opentofu/ovhcloud/pad-c/hub
+	hub=deploy/opentofu/ovhcloud/lakehouse/hub
 	ip="$(cd "$hub" && source "$cfg/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null && tofu output -raw mesh_public_ip)"
 	# The key leaves the VM on stdout of ssh and goes straight into a variable, never into an argument.
 	key="$(ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$ip" sudo headscale preauthkeys create --reusable --expiration 2160h --tags "tag:router-$env" -o json | jq -er .key)"
@@ -3977,7 +4076,7 @@ padc-atlantis-mesh-key server:
 	cfg="$HOME/.config/platform"
 	mkdir -p "$cfg" && chmod 700 "$cfg"
 	f="$cfg/ovhcloud-padc-atlantis-$server.key"
-	hub=deploy/opentofu/ovhcloud/pad-c/hub
+	hub=deploy/opentofu/ovhcloud/lakehouse/hub
 	ip="$(cd "$hub" && source "$cfg/ovhcloud-hub.secrets" && tofu init -input=false -backend-config="path=$cfg/ovhcloud-padc-hub.tfstate" >/dev/null && tofu output -raw mesh_public_ip)"
 	# The key leaves the VM on stdout of ssh and goes straight into a variable, never into an argument.
 	key="$(ssh -i "$cfg/padc-hub-ssh" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new "debian@$ip" sudo headscale preauthkeys create --reusable --expiration 2160h --tags "tag:atlantis-$server" -o json | jq -er .key)"
@@ -4104,7 +4203,7 @@ padc-atlantis-probe server:
 	esac
 	host="atlantis.$zone_env.hhs.{{padc_zone}}"
 	cfg="$HOME/.config/platform"
-	hub=deploy/opentofu/ovhcloud/pad-c/hub
+	hub=deploy/opentofu/ovhcloud/lakehouse/hub
 	tmp="$(mktemp -d)"
 	sock="$tmp/ts.sock"
 	proxy=localhost:1055
@@ -4246,7 +4345,7 @@ padc-hub-apply:
 	trap 'rm -rf "$dir"' EXIT
 	{{_tofu_guarded_apply}}
 	(
-	  cd deploy/opentofu/ovhcloud/pad-c/hub
+	  cd deploy/opentofu/ovhcloud/lakehouse/hub
 	  source "$HOME/.config/platform/ovhcloud-hub.secrets"
 	  tofu init -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-padc-hub.tfstate"
 	  read_state "$dir/state" "cannot read the hub state, nothing was applied" tofu state list
@@ -4255,7 +4354,7 @@ padc-hub-apply:
 	  tofu apply -input=false "$HOME/.config/platform/ovhcloud-padc-hub.tfplan"
 	  rm -f "$HOME/.config/platform/ovhcloud-padc-hub.tfplan"
 	)
-	umask 077 && set -o pipefail && cd deploy/opentofu/ovhcloud/pad-c/hub && f="$HOME/.config/platform/ovhcloud-padc-dns.secrets" && tofu output -json | jq -r '. as $o | ("dev", "stage", "prod") as $e | "DNS_\($e | ascii_upcase)_CLIENT_ID=\($o.dns_client_ids.value[$e] // error("no client ID for \($e)"))", "DNS_\($e | ascii_upcase)_CLIENT_SECRET=\($o.dns_client_secrets.value[$e] // error("no client secret for \($e)"))"' > "$f.new" && mv "$f.new" "$f" && echo "keys written to $f" || exit 1
+	umask 077 && set -o pipefail && cd deploy/opentofu/ovhcloud/lakehouse/hub && f="$HOME/.config/platform/ovhcloud-padc-dns.secrets" && tofu output -json | jq -r '. as $o | ("dev", "stage", "prod") as $e | "DNS_\($e | ascii_upcase)_CLIENT_ID=\($o.dns_client_ids.value[$e] // error("no client ID for \($e)"))", "DNS_\($e | ascii_upcase)_CLIENT_SECRET=\($o.dns_client_secrets.value[$e] // error("no client secret for \($e)"))"' > "$f.new" && mv "$f.new" "$f" && echo "keys written to $f" || exit 1
 	tofu output parent_name_servers
 
 # Pad C hub (#123): prove that the dev DNS key writes only in its own zone (OVHcloud answers 404 for a zone without rights)
@@ -4313,7 +4412,7 @@ padc-up env:
 	umask 077
 	{{_padc_prelude}}
 	{{_padc_destroy_on_main}}
-	destroy_on_main "origin/main has deploy/opentofu/ovhcloud/pad-c/envs/$env/DESTROY: merge the PR that removes it, then run just padc-up $env again"
+	destroy_on_main "origin/main has deploy/opentofu/ovhcloud/lakehouse/envs/$env/DESTROY: merge the PR that removes it, then run just padc-up $env again"
 	just padc-apply "$env"
 	just padc-use-kubeconfig "$env"
 	just padc-secrets "$env"
@@ -4334,24 +4433,24 @@ padc-up env:
 	  just padc-openmetadata-setup "$env"
 	fi
 
-# Pad C: remove SRDP, its load balancers, DNS records and volumes from one environment, then open the destroy PR for Atlantis. Secret Manager keeps its values. Stops while pad-d/envs/<env> has resources.
+# Pad C: remove SRDP, its load balancers, DNS records and volumes from one environment, then open the destroy PR for Atlantis. Secret Manager keeps its values. Stops while integration/envs/<env> has resources.
 padc-down env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}
 	umask 077
 	{{_padc_prelude}}
-	# The integration cluster hangs on the network of pad C, also in srdp-hhs-demo for dev (ADR 0023), so pad D goes first.
+	# The integration cluster hangs on the network of pad C, also in platform-demo for dev (ADR 0023), so pad D goes first.
 	dir=$(mktemp -d)
 	trap 'rm -rf "$dir"' EXIT
 	{{_tofu_guarded_apply}}
 	# state list needs none of the TF_VAR_* of _padd-tofu, so a secrets file without INTEGRATION_OKMS_ID still works.
-	read_state "$dir/padd-state" "cannot read the state of pad-d/envs/$env, padc-down stopped before any change; run just padc-access $env first if its access state predates the pad D policy" just _ovhcloud-tofu pad-d "$env" PLAN state list
+	read_state "$dir/padd-state" "cannot read the state of integration/envs/$env, padc-down stopped before any change; run just padc-access $env first if its access state predates the pad D policy" just _ovhcloud-tofu integration "$env" PLAN state list
 	if [ "$state_missing" = yes ]; then
-	  echo "pad-d/envs/$env has no state, go on"
+	  echo "integration/envs/$env has no state, go on"
 	fi
 	padd_state="$(cat "$dir/padd-state")"
 	if [ -n "$padd_state" ]; then
-	  echo "pad-d/envs/$env still has resources: run just padd-down $env first, then run just padc-down $env again" >&2
+	  echo "integration/envs/$env still has resources: run just padd-down $env first, then run just padc-down $env again" >&2
 	  exit 1
 	fi
 	just padc-use-kubeconfig "$env"
@@ -4359,8 +4458,8 @@ padc-down env:
 	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_env drain "$env" "$env.hhs.{{padc_zone}}" "$cfg/ovhcloud-padc-dns.secrets"
 	just _padc-destroy "$env"
 
-# Owner recipe of padc-down: open the destroy PR of pad-c/envs/<env> for Atlantis (#337).
-# Step 1 stops when a destroy of the env is not finished, or its branch is on origin. Step 2 copies the lake bucket to ~/.local/share/srdp-hhs. Step 3 empties the bucket. Step 4 opens the PR as the agent App.
+# Owner recipe of padc-down: open the destroy PR of lakehouse/envs/<env> for Atlantis (#337).
+# Step 1 stops when a destroy of the env is not finished, or its branch is on origin. Step 2 copies the lake bucket to ~/.local/share/platform. Step 3 empties the bucket. Step 4 opens the PR as the agent App.
 # Atlantis plans and applies after a comment in the PR. The recipe prints those commands.
 _padc-destroy env:
 	#!/usr/bin/env bash
@@ -4371,10 +4470,10 @@ _padc-destroy env:
 	fail() { echo "_padc-destroy: step $1 ($2) of $env failed; run just padc-down $env again after the fix$3" >&2; exit 1; }
 	destroy_pr() { PYTHONPATH=src uv run --no-project --with 'pyjwt[crypto]==2.15.0' python -m srdp.setup.padc_destroy_pr "$@"; }
 	lake() { PYTHONPATH=src uv run --no-project --with 'boto3==1.44.21' python -m srdp.setup.padc_lake "$@"; }
-	destroy_on_main "an earlier destroy of $env is not finished: origin/main has deploy/opentofu/ovhcloud/pad-c/envs/$env/DESTROY" "_padc-destroy: step 1 (check) of $env failed; run just padc-down $env again after the fix"
+	destroy_on_main "an earlier destroy of $env is not finished: origin/main has deploy/opentofu/ovhcloud/lakehouse/envs/$env/DESTROY" "_padc-destroy: step 1 (check) of $env failed; run just padc-down $env again after the fix"
 	origin=$(git remote get-url origin) || fail 1 check ""
 	destroy_pr check "$env" "$origin" "$cfg" || fail 1 check ""
-	copy="$HOME/.local/share/srdp-hhs/lake-$env-$(date -u +%Y%m%dT%H%M%SZ)"
+	copy="$HOME/.local/share/platform/lake-$env-$(date -u +%Y%m%dT%H%M%SZ)"
 	bucket=$(just _padc-tofu "$env" PLAN output -raw ducklake_bucket) || fail 2 copy ""
 	s3_host=$(just _padc-tofu "$env" PLAN output -raw s3_host) || fail 2 copy ""
 	region=$(just _padc-tofu "$env" PLAN output -raw s3_region) || fail 2 copy ""
@@ -4387,13 +4486,26 @@ _padc-destroy env:
 	url=$(destroy_pr open "$env" "$origin" "$cfg") || fail 4 open "; the copy of the bucket is in $copy"
 	case "$env" in prod) atlantis=atlantis-prod;; *) atlantis=atlantis;; esac
 	echo "Destroy PR of $env: $url"
-	echo "Wait for green checks and the plan of Atlantis. Without a plan, comment: $atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/$env"
+	echo "Wait for green checks and the plan of Atlantis. Without a plan, comment: $atlantis plan -d deploy/opentofu/ovhcloud/lakehouse/envs/$env"
 	echo "Read the plan in the PR."
-	echo "Then comment: $atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/$env"
+	echo "Then comment: $atlantis apply -d deploy/opentofu/ovhcloud/lakehouse/envs/$env"
 
 # Provision the OVHcloud cluster with OpenTofu
 prod-apply:
 	cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -backend-config=backend.hcl && tofu apply -auto-approve
+
+# List the resources in the OpenTofu state of the OVHcloud cluster. A state that does not exist yet gives no lines. Run tofu init first.
+prod-state-list:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	cd deploy/opentofu/ovhcloud
+	source ./secrets.sh
+	errors="$(mktemp)"
+	trap 'rm -f "$errors"' EXIT
+	if ! tofu state list 2> "$errors" && ! grep -qF 'No state file was found' "$errors"; then
+		cat "$errors" >&2
+		exit 1
+	fi
 
 # Tear down the OVHcloud cluster
 prod-destroy:
@@ -4454,6 +4566,24 @@ prod-demo-accounts secrets_dir="~/.config/platform/ovhcloud":
 	mkdir -p -m 700 "$dir"
 	domain="$(helm get values srdp --namespace {{namespace}} -o json | jq -r .global.domain)"
 	uv run --no-project python src/srdp/setup/local_secrets.py demo-accounts-kind {{namespace}} "$domain" "$dir"
+
+# Create the Zitadel user demo-viewer for demo-record-install on the OVHcloud cluster, without admin rights
+prod-demo-viewer secrets_dir="~/.config/platform/ovhcloud":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
+	export KUBECONFIG="{{kubeconfig}}"
+	dir={{quote(secrets_dir)}}
+	dir="${dir/#\~/$HOME}"
+	mkdir -p -m 700 "$dir"
+	domain="$(helm get values srdp --namespace {{namespace}} -o json | jq -er .global.domain)"
+	token_file="$(mktemp)"
+	trap 'rm -f "$token_file"' EXIT
+	kubectl -n {{namespace}} get secret iam-admin-pat -o jsonpath='{.data.pat}' | base64 -d > "$token_file" || true
+	[ -s "$token_file" ] || { echo "Secret iam-admin-pat not found, is Zitadel deployed?" >&2; exit 1; }
+	unset SSL_CERT_FILE
+	SRDP_DOMAIN="$domain" SRDP_ADMIN_PAT_PATH="$token_file" SRDP_SECRETS_DIR="$dir" PYTHONPATH=projects/hr/src:e2e uv run python e2e/record_viewer.py
 
 # Start the HR chain job in the HR code location and wait for its result
 prod-hr-chain:

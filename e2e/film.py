@@ -87,6 +87,27 @@ def _probe(video: Path) -> tuple[bytes, MediaReport]:
     return output, MediaReport.model_validate_json(output)
 
 
+def narrations(segments: Sequence[FilmSegment], limit_seconds: float) -> list[Narration]:
+    """Measure the segment files, for `place_cues`.
+
+    Args:
+        segments: Filmed segments in video order.
+        limit_seconds: Longest file that passes.
+
+    Returns:
+        The measured length and the subtitle texts of each segment.
+
+    Raises:
+        RuntimeError: ffprobe cannot read a file.
+        ValueError: A file has no length.
+        RecordingTooLongError: A file is longer than the limit.
+    """
+    return [
+        Narration(seconds=media_duration(_probe(segment.path)[1], limit_seconds), texts=segment.texts)
+        for segment in segments
+    ]
+
+
 def _report_text(meta: FilmMeta, seconds: float, video_name: str, segments: Sequence[FilmSegment]) -> str:
     lines = [
         f"omgeving: {meta.environment}",
@@ -146,11 +167,7 @@ def finish_film(output_dir: Path, segments: Sequence[FilmSegment], meta: FilmMet
     frames = [output_dir / name for name in FRAME_NAMES]
     list_file, table, report = (output_dir / name for name in (LIST_NAME, TABLE_NAME, REPORT_NAME))
     try:
-        narrations = [
-            Narration(seconds=media_duration(_probe(segment.path)[1], meta.limit_seconds), texts=segment.texts)
-            for segment in segments
-        ]
-        cues = place_cues(narrations)
+        cues = place_cues(narrations(segments, meta.limit_seconds))
         list_file.write_text(concat_list([segment.path.absolute() for segment in segments]), encoding="utf-8")
         run_tool(labelled_concat_argv(list_file, meta.label, video), ENCODE_TIMEOUT_SECONDS)
         list_file.unlink()

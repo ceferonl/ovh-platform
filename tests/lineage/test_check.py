@@ -14,7 +14,6 @@ from srdp.lineage.check import (
     check_lineage,
     expected_names,
     missing_lines,
-    ods_asset_keys,
     parse_names,
 )
 from srdp.lineage.openlineage_bridge import OPENLINEAGE_NAME_KEY, OPENLINEAGE_NAMESPACE_KEY
@@ -77,16 +76,8 @@ def test_bronze_key_maps_to_table_ref():
     assert ("ducklake", "ducklake.bronze.hr_employee") in datasets
 
 
-def test_ods_asset_has_job_and_dataset():
-    """An ODS asset is expected as a job, and the ODS asset keeps its ODS IO manager key."""
-
-    @dg.asset(key="gold_ods", io_manager_key=ODS_IO_MANAGER_KEY)
-    def gold_ods() -> None: ...
-
-    @dg.asset(key=["gold", "hr_employee"])
-    def gold_employee() -> None: ...
-
-    assert ods_asset_keys([gold_ods, gold_employee]) == {dg.AssetKey("gold_ods")}
+def test_ods_asset_is_expected_as_job():
+    """An ODS asset is expected as a job."""
     assert "gold_ods" in EXPECTED[0]
 
 

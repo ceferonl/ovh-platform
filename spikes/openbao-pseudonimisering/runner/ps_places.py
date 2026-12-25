@@ -26,8 +26,7 @@ from ps_scan import KINDS, decode_state, frame_text, to_text
 from ps_settings import SpikeSettings, run_paths
 from psycopg2 import sql
 
-from srdp.io.dlt_ducklake import BRONZE_DATASET
-from srdp.layers import GOLD_SCHEMA, QUARANTINE_SCHEMA, SILVER_SCHEMA
+from srdp.layers import BRONZE_SCHEMA, GOLD_SCHEMA, QUARANTINE_SCHEMA, SILVER_SCHEMA
 from srdp.ods.reader import POOL_SIZE, OdsReader, open_pool
 from srdp.ods.tables import OdsSettings, connect
 
@@ -37,7 +36,7 @@ type AbsenceRow = tuple[str, date, date | None]
 # The key of an absence, and its moments by column.
 type MomentRow = tuple[str, dict[str, datetime | None]]
 
-LAKE_LAYERS = (BRONZE_DATASET, SILVER_SCHEMA, GOLD_SCHEMA, QUARANTINE_SCHEMA)
+LAKE_LAYERS = (BRONZE_SCHEMA, SILVER_SCHEMA, GOLD_SCHEMA, QUARANTINE_SCHEMA)
 LOG_DIR = Path("/logs")
 OPENBAO_LOG = LOG_DIR / "openbao.log"
 AUDIT_LOG = Path("/audit/audit.log")
@@ -206,7 +205,7 @@ class PlaceReader:
         if layer == "ods":
             return {
                 name: pl.DataFrame(table.rows, schema=table.columns, orient="row", infer_schema_length=None)
-                for name, table in _postgres_tables(self._settings.ods(run)).items()
+                for name, table in postgres_tables(self._settings.ods(run)).items()
             }
         with closing(self._settings.lake(run).connect()) as lake:
             return {
@@ -216,7 +215,7 @@ class PlaceReader:
 
     def dlt_states(self, run: str) -> list[str]:
         """Return the unpacked states that dlt keeps in bronze, the newest one last."""
-        states = self.tables(run, BRONZE_DATASET)["_dlt_pipeline_state"].sort("version")
+        states = self.tables(run, BRONZE_SCHEMA)["_dlt_pipeline_state"].sort("version")
         return [decode_state(state) for state in states["state"]]
 
     def workdir_states(self, run: str) -> list[str]:
@@ -228,7 +227,7 @@ class PlaceReader:
         return Content("\n".join(map(frame_text, frames)), absence_rows(frames), absence_moments(frames))
 
     def _catalog_content(self, run: str) -> Content:
-        tables = _postgres_tables(self._settings.catalog(run))
+        tables = postgres_tables(self._settings.catalog(run))
         return Content(to_text([[name, table.columns, table.rows] for name, table in tables.items()]))
 
     def _api_content(self, run: str) -> Content:
@@ -252,7 +251,7 @@ async def _api_bodies(app: FastAPI) -> dict[str, list[str]]:
     return bodies
 
 
-def _postgres_tables(settings: OdsSettings) -> dict[str, _PostgresTable]:
+def postgres_tables(settings: OdsSettings) -> dict[str, _PostgresTable]:
     """Return all tables of a database, in every schema that is not part of Postgres."""
     tables: dict[str, _PostgresTable] = {}
     with closing(connect(settings)) as conn, conn.cursor() as cur:

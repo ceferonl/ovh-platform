@@ -6,7 +6,10 @@ import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DUCKLAKE_LEAKS = "ducklake_snapshots|DuckLakeCredentials|dlt.destinations.ducklake|ducklake_set_option"
+DUCKLAKE_LEAKS = (
+    "ducklake_snapshots|DuckLakeCredentials|dlt.destinations.ducklake|ducklake_set_option"
+    "|ducklake_merge_adjacent_files|ducklake_expire_snapshots|ducklake_cleanup_old_files|ducklake_delete_orphaned_files"
+)
 GIT_GREP_NO_MATCH = 1
 
 
