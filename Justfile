@@ -5394,6 +5394,9 @@ integration-mvn *args:
 
 # ─── Integration layer in one cluster ─────────────────────────────────────────
 
+# Runs a recipe of this Justfile from another recipe.
+_self_just := quote(just_executable()) + " --justfile " + quote(justfile())
+
 # Install Strimzi, Kafka, Gravitee and the integration chart next to a running lakehouse, on any cloud. A second run is safe.
 # overlay is a folder in deploy/kubernetes/kafka-profile/overlays, accounts the file with the UC3 client, version a platform release.
 # The caller first turns on logical WAL and fills srdp-hr-source/cdc-password and srdp-gravitee/properties-encryption-secret.
@@ -5547,6 +5550,57 @@ _cluster-soap-send kubeconfig:
 	{{_integration_jobs}}
 	send_soap 300
 
+# Run the test set in a running cluster with profile lakehouse or integratie, on any cloud. It wipes the demo data.
+# accounts is the file with the demo clients. The gateway has no public host, so profile integratie reaches it through a port-forward
+# that ends with the recipe. After the set it sends one SOAP message.
+[positional-arguments]
+_cluster-testset kubeconfig domain profile accounts:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	domain="$2"
+	profile="$3"
+	accounts="$4"
+	case "$profile" in
+	  lakehouse|integratie) ;;
+	  *) echo "unknown profile '$profile', use lakehouse or integratie" >&2; exit 2 ;;
+	esac
+	[ -f "$1" ] || { echo "$1 not found" >&2; exit 1; }
+	export KUBECONFIG="$1"
+	project_id="$(kubectl --namespace {{namespace}} get configmap srdp-oeapi -o jsonpath='{.data.project-id}')"
+	export SRDP_PROJECT_ID="$project_id"
+	export DEMO_CLIENTS_FILE="$accounts"
+	if [ "$profile" = lakehouse ]; then
+		{{_self_just}} testset "$domain" lakehouse kubernetes
+		exit
+	fi
+	forward_log="$(mktemp)"
+	forward=""
+	stop_forward() {
+		if [ -n "$forward" ]; then kill "$forward" 2>/dev/null || true; wait "$forward" 2>/dev/null || true; fi
+		rm -f "$forward_log"
+	}
+	trap stop_forward EXIT
+	# forward_failed MESSAGE: print the message and the output of the forward.
+	forward_failed() { echo "the forward to gravitee-apim-gateway $1:" >&2; cat "$forward_log" >&2; }
+	kubectl port-forward --namespace integration svc/gravitee-apim-gateway 18082:82 > "$forward_log" 2>&1 &
+	forward=$!
+	export SRDP_TESTSET_GATEWAY_URL=http://127.0.0.1:18082
+	waited=0
+	# Another process can hold the port, so an answer counts only after kubectl reports that it listens. Any HTTP status is an answer.
+	until grep -q '^Forwarding from 127.0.0.1:18082 ' "$forward_log" && curl -s -o /dev/null --max-time 5 "$SRDP_TESTSET_GATEWAY_URL"; do
+		kill -0 "$forward" 2>/dev/null || { forward_failed "ended before the test set"; exit 1; }
+		[ "$waited" -lt 60 ] || { forward_failed "does not answer"; exit 1; }
+		sleep 2; waited=$((waited + 2))
+	done
+	code=0
+	{{_self_just}} testset "$domain" integratie kubernetes || code=$?
+	if ! kill -0 "$forward" 2>/dev/null; then
+		forward_failed "ended during the test set"
+		[ "$code" -ne 0 ] || code=1
+	fi
+	[ "$code" -eq 0 ] || exit "$code"
+	{{_self_just}} _cluster-soap-send "$1"
+
 # ─── Azure testrun ────────────────────────────────────────────────────────────
 
 # Print the helm args for the domain paths of the Azure testrun, one shell-quoted line for eval or shlex.split.
@@ -5597,8 +5651,6 @@ azure_layers := "values.yaml values-prod.example.yaml values-platform.yaml value
 azure_eso_version := "2.15.0"
 # Platform release that publishes the project images of the Azure testrun, see platform-release.yml.
 azure_platform_version := "0.1.0-rc.9"
-# Runs a recipe of this Justfile from an Azure recipe.
-_azure_just := quote(just_executable()) + " --justfile " + quote(justfile())
 
 # Shell prelude of the Azure recipes: umask 077, the paths in ~/.config/platform, and exit 2 when a setting is missing.
 _azure_prelude := '''
@@ -5642,7 +5694,7 @@ azure-up: chart-deps
 	#!/usr/bin/env bash
 	{{_azure_prelude}}
 	. "$settings"
-	tofu_azure() { {{_azure_just}} _azure-tofu "$@"; }
+	tofu_azure() { {{_self_just}} _azure-tofu "$@"; }
 	tofu_azure apply -auto-approve -input=false -target=azurerm_consumption_budget_resource_group.test
 	tofu_azure apply -auto-approve -input=false
 	tofu_azure output -raw kubeconfig > "$kubeconfig_file"
@@ -5680,8 +5732,8 @@ azure-up: chart-deps
 	pg_host="$(tofu_azure output -raw postgres_host)"
 	pg_port="$(tofu_azure output -raw postgres_port)"
 	pip_name="$(tofu_azure output -raw ingress_ip_name)"
-	domain_args="$({{_azure_just}} _azure-domain-args "$domain")"
-	pg_args="$({{_azure_just}} _azure-postgres-args "$pg_host" "$pg_port")"
+	domain_args="$({{_self_just}} _azure-domain-args "$domain")"
+	pg_args="$({{_self_just}} _azure-postgres-args "$pg_host" "$pg_port")"
 	eval "chart_args=($pg_args $domain_args)"
 	# Package a copy of the chart like platform-release.yml does, because only the release version has published project images.
 	chart_dir="$(mktemp -d)"
@@ -5707,7 +5759,7 @@ azure-up: chart-deps
 	done
 	# With entra.secrets in $cfg, oidc-kind also adds the IdP Microsoft. Add the redirect URI of the domain in Entra first.
 	uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind {{namespace}} "$domain" "$cfg"
-	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-demo-accounts "$cfg/azure"
+	{{_self_just}} --set kubeconfig "$kubeconfig_file" prod-demo-accounts "$cfg/azure"
 
 # Add the integration layer to a running Azure testrun: the node pool, logical WAL and role hr_cdc, then Kafka, Gravitee and the integration chart. A second run is safe
 azure-integration-up:
@@ -5715,7 +5767,7 @@ azure-integration-up:
 	{{_azure_prelude}}
 	if [ ! -s "$kubeconfig_file" ]; then echo "kubeconfig not found or empty, run 'just azure-up' first" >&2; exit 1; fi
 	export KUBECONFIG="$kubeconfig_file"
-	tofu_azure() { {{_azure_just}} _azure-tofu "$@"; }
+	tofu_azure() { {{_self_just}} _azure-tofu "$@"; }
 	# The kubeconfig stays after azure-down, so the state decides. Without this check the apply builds a new stack before its budget.
 	# Without outputs in the state, -raw exits 0 with a warning on stdout, and -json exits 1.
 	domain="$(tofu_azure output -json domain | jq -er .)" || { echo "no domain in the state, run 'just azure-up' first" >&2; exit 1; }
@@ -5737,7 +5789,7 @@ azure-integration-up:
 	}
 	wait_key srdp-hr-source cdc-password
 	wait_key srdp-gravitee properties-encryption-secret
-	{{_azure_just}} _cluster-integration-up "$kubeconfig_file" azure "$domain" "$accounts" "{{azure_platform_version}}"
+	{{_self_just}} _cluster-integration-up "$kubeconfig_file" azure "$domain" "$accounts" "{{azure_platform_version}}"
 
 # Tear down the Azure testrun, also after a failed azure-up, and fail when a resource is left.
 # A soft-deleted Key Vault is the expected end state: it is not in the resource group and stays until its purge date.
@@ -5745,14 +5797,14 @@ azure-down:
 	#!/usr/bin/env bash
 	{{_azure_prelude}}
 	. "$settings"
-	tofu_azure() { {{_azure_just}} _azure-tofu "$@"; }
+	tofu_azure() { {{_self_just}} _azure-tofu "$@"; }
 	# A second run finds no outputs, and only -json fails then.
 	node_group="$(tofu_azure output -json node_resource_group 2>/dev/null | jq -er .)" || node_group=""
 	vault_name="$(tofu_azure output -json key_vault_name 2>/dev/null | jq -er .)" || vault_name=""
 	if [ -s "$kubeconfig_file" ]; then
-		{{_azure_just}} _cluster-integration-down "$kubeconfig_file" || echo "integration layer cleanup incomplete, tofu destroy goes on" >&2
+		{{_self_just}} _cluster-integration-down "$kubeconfig_file" || echo "integration layer cleanup incomplete, tofu destroy goes on" >&2
 	fi
-	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-uninstall || echo "Helm uninstall skipped (cluster may already be down)"
+	{{_self_just}} --set kubeconfig "$kubeconfig_file" prod-uninstall || echo "Helm uninstall skipped (cluster may already be down)"
 	# A delete of wal_level lowers it and restarts PostgreSQL, which refuses to start with the slot hr_cdc of Debezium. The delete of the server removes both.
 	wal_level="azurerm_postgresql_flexible_server_configuration.wal_level[0]"
 	state_file="$cfg/azure-lakehouse.tfstate"
@@ -5803,38 +5855,5 @@ azure-testset profile="lakehouse":
 	if [ ! -s "$kubeconfig_file" ]; then echo "kubeconfig not found or empty, run 'just azure-up' first" >&2; exit 1; fi
 	export KUBECONFIG="$kubeconfig_file"
 	# Without outputs in the state, -raw exits 0 with a warning on stdout, and -json exits 1.
-	domain="$({{_azure_just}} _azure-tofu output -json domain | jq -er .)" || { echo "no domain in the state, run 'just azure-up' first" >&2; exit 1; }
-	project_id="$(kubectl --namespace {{namespace}} get configmap srdp-oeapi -o jsonpath='{.data.project-id}')"
-	export SRDP_PROJECT_ID="$project_id"
-	export DEMO_CLIENTS_FILE="$cfg/azure/zitadel-service-accounts-kind.secrets"
-	if [ "$profile" = lakehouse ]; then
-		{{_azure_just}} testset "$domain" lakehouse kubernetes
-		exit
-	fi
-	forward_log="$(mktemp)"
-	forward=""
-	stop_forward() {
-		if [ -n "$forward" ]; then kill "$forward" 2>/dev/null || true; wait "$forward" 2>/dev/null || true; fi
-		rm -f "$forward_log"
-	}
-	trap stop_forward EXIT
-	# forward_failed MESSAGE: print the message and the output of the forward.
-	forward_failed() { echo "the forward to gravitee-apim-gateway $1:" >&2; cat "$forward_log" >&2; }
-	kubectl port-forward --namespace integration svc/gravitee-apim-gateway 18082:82 > "$forward_log" 2>&1 &
-	forward=$!
-	export SRDP_TESTSET_GATEWAY_URL=http://127.0.0.1:18082
-	waited=0
-	# Another process can hold the port, so an answer counts only after kubectl reports that it listens. Any HTTP status is an answer.
-	until grep -q '^Forwarding from 127.0.0.1:18082 ' "$forward_log" && curl -s -o /dev/null --max-time 5 "$SRDP_TESTSET_GATEWAY_URL"; do
-		kill -0 "$forward" 2>/dev/null || { forward_failed "ended before the test set"; exit 1; }
-		[ "$waited" -lt 60 ] || { forward_failed "does not answer"; exit 1; }
-		sleep 2; waited=$((waited + 2))
-	done
-	code=0
-	{{_azure_just}} testset "$domain" integratie kubernetes || code=$?
-	if ! kill -0 "$forward" 2>/dev/null; then
-		forward_failed "ended during the test set"
-		[ "$code" -ne 0 ] || code=1
-	fi
-	[ "$code" -eq 0 ] || exit "$code"
-	{{_azure_just}} _cluster-soap-send "$kubeconfig_file"
+	domain="$({{_self_just}} _azure-tofu output -json domain | jq -er .)" || { echo "no domain in the state, run 'just azure-up' first" >&2; exit 1; }
+	{{_self_just}} _cluster-testset "$kubeconfig_file" "$domain" "$profile" "$cfg/azure/zitadel-service-accounts-kind.secrets"

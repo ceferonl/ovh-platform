@@ -490,17 +490,32 @@ def test_integration_chart_is_pinned(cluster: Stubs) -> None:
 
 def test_shared_recipes_name_no_cloud() -> None:
     """The shared recipes hold no azure, tofu or az."""
-    for recipe in ("_cluster-integration-up", "_cluster-integration-down", "_cluster-soap-send"):
+    for recipe in ("_cluster-integration-up", "_cluster-integration-down", "_cluster-soap-send", "_cluster-testset"):
         assert not re.search(r"azure|tofu|\baz\b", show_recipe(recipe), re.IGNORECASE)
 
 
-@pytest.mark.parametrize("recipe", ["_cluster-integration-up", "_cluster-integration-down", "_cluster-soap-send"])
+@pytest.mark.parametrize(
+    "recipe", ["_cluster-integration-up", "_cluster-integration-down", "_cluster-soap-send", "_cluster-testset"]
+)
 def test_shared_recipes_need_a_kubeconfig(cluster: Stubs, recipe: str) -> None:
     """A path without a file stops the recipe before kubectl and helm."""
-    args = ("azure", DOMAIN, str(accounts_path(cluster)), PLATFORM_VERSION) if recipe.endswith("up") else ()
+    extra = {
+        "_cluster-integration-up": ("azure", DOMAIN, str(accounts_path(cluster)), PLATFORM_VERSION),
+        "_cluster-testset": (DOMAIN, "integratie", str(accounts_path(cluster))),
+    }
+    args = extra.get(recipe, ())
     result = run_recipe(cluster.env, recipe, STALE_KUBECONFIG, *args)
     assert result.returncode == 1
     assert STALE_KUBECONFIG in result.stderr
+    assert read_log(cluster.log) == []
+
+
+def test_cluster_testset_unknown_profile(cluster: Stubs) -> None:
+    """An unknown profile exits 2 before the kubeconfig check and any tool."""
+    args = (STALE_KUBECONFIG, DOMAIN, "half", str(accounts_path(cluster)))
+    result = run_recipe(cluster.env, "_cluster-testset", *args)
+    assert result.returncode == 2
+    assert "unknown profile 'half'" in result.stderr
     assert read_log(cluster.log) == []
 
 
