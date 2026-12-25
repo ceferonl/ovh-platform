@@ -64,6 +64,10 @@ just prod-bootstrap
 The recipe keeps the bootstrap state outside the repository, in `~/.config/platform/ovhcloud-bootstrap.tfstate`.
 That state holds the S3 keys of the state user, so keep the file on your machine.
 
+The recipe names a new state bucket `platform-tfstate-<suffix>`.
+An existing bucket `srdp-hhs-tfstate-<suffix>` does not get a new name.
+A new run for such a bucket plans a replacement, and the recipe stops.
+
 Write the S3 keys of the state user into the secrets file.
 The commands read the bootstrap outputs and replace the two `AWS_*` lines in `~/.config/platform/ovhcloud.secrets`.
 They do not show the keys.
@@ -398,6 +402,12 @@ The command `tofu state rm` writes a `terraform.tfstate.<timestamp>.backup` file
 Delete that file after the import.
 Git ignores it.
 
+For path B, these steps differ.
+
+- Replace steps 2 and 3 with `source ../secrets.sh`.
+- In step 4, use the state file `ovhcloud-bootstrap.tfstate`.
+- In step 8, run `just prod-bootstrap`.
+
 ## Pad C: build and remove an environment
 
 The recipes `just padc-up <env>` and `just padc-down <env>` build and remove one environment.
@@ -420,6 +430,8 @@ The recipe stops when the hub plan has changes.
 Check the plan, run `just padc-hub-apply`, and run `just padc-up <env>` again.
 With a mesh router, `padc-up` stops at the hub plan.
 To leave out the DNS policy, run `just padc-hub-plan -exclude=ovh_iam_policy.dns`, and then `just padc-hub-apply`.
+Do not leave it out when a change renames the DNS policy, such as the change to `platform-dns-<env>` (#356).
+Then run `just padc-hub-plan` without `-exclude`, with a hub account that has `iam/policy/edit`.
 You can run the recipe again after each failure.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
@@ -431,7 +443,7 @@ Each entry of `TF_VAR_github_hook_cidrs` must be a prefix of `/20` or longer.
 Get the ranges with `gh api meta --jq '[.hooks[] | select(contains("."))]'`.
 A new Atlantis pin, a new tailscale pin, a new hook range or a new `operator_ssh_cidr` replaces the VM, and the hub plan shows this.
 For a new operator IP or hook range, follow the steps in `docs/11-operator-mesh.md`.
-Each hub plan with Atlantis on needs `-exclude=ovh_iam_policy.dns`, as described above.
+Each hub plan with Atlantis on needs `-exclude=ovh_iam_policy.dns`, except when a change renames the DNS policy, as described above.
 After a change of `ovhcloud-dev.secrets`, a hub run copies the new file to the VM (replace of `terraform_data.atlantis_env["nonprod/dev"]`).
 
 The Atlantis UI on port 4141 is reachable only over the mesh.
@@ -770,7 +782,9 @@ The resource `ovh_okms.integration` is in the root `deploy/opentofu/ovhcloud/lak
 2. Run `set -a; . ~/.config/platform/ovhcloud-admin.secrets; . ~/.config/platform/ovhcloud-<env>.secrets; set +a`.
 3. Run `export OVH_ENDPOINT=ovh-eu TF_VAR_env=<env>`.
 4. Go to `deploy/opentofu/ovhcloud/lakehouse/access`.
-5. Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-platform-<env>.tfstate"`.
+5. If only `~/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate` exists, first rename it to `ovhcloud-access-platform-<env>.tfstate`.
+   The recipe `padc-access` refuses to run without this rename.
+   Then run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-platform-<env>.tfstate"`.
 6. Run `tofu state rm ovh_okms.integration`.
 7. Run `tofu import ovh_okms.integration '<new-domain-id>'`.
 8. Run `tofu plan -input=false -lock=false` in `deploy/opentofu/ovhcloud/lakehouse/access`.
@@ -1231,7 +1245,8 @@ Do these steps. They are not tested live.
    - Pad C: `just _padc-tofu <env> APPLY state rm <address>`
    - Pad D: `just _padd-tofu <env> APPLY state rm <address>`
    - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/lakehouse/hub`
-   - Access: in `deploy/opentofu/ovhcloud/lakehouse/access`, run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-platform-<env>.tfstate"`, then `tofu state rm <address>`.
+   - Access: if only `~/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate` exists, first rename it to `ovhcloud-access-platform-<env>.tfstate`.
+     Then, in `deploy/opentofu/ovhcloud/lakehouse/access`, run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-platform-<env>.tfstate"`, then `tofu state rm <address>`.
    - Bootstrap: in `deploy/opentofu/ovhcloud/bootstrap`, run the same `tofu init` with the file `ovhcloud-bootstrap-platform-<env>.tfstate`, or `ovhcloud-bootstrap.tfstate` for pad B, then `tofu state rm <address>`.
    - Atlantis: run `just _padc-tofu <env> APPLY state rm <address>` on the machine of the operator, because Atlantis does not run `state rm`.
 4. Run the recipe again.
@@ -1337,7 +1352,7 @@ Do these steps in this order.
 10. Do the steps under "To add the layer to a leaf" for the dev leaf.
     The public Traefik needs the class filter of [#297](https://github.com/ceferonl/polder/issues/297) first.
     Chart `0.1.0-rc.7` of the dev leaf has the filter.
-    It also points the API at the read-only Dagster webserver.
+    The chart also points the API at the read-only Dagster webserver.
     Check that the arguments of the Deployment `srdp-traefik` contain `--providers.kubernetesingress.ingressClass=srdp-traefik`.
     Check that `DAGSTER_GRAPHQL_URL` of the Deployment `api` names `srdp-dagster-webserver-read-only`.
     Merge `ops` last, in a separate change.
@@ -1422,7 +1437,8 @@ The code for monitoring on dev is ready ([#378](https://github.com/ceferonl/pold
 No cluster runs it yet.
 No leaf lists the component, and no Flux Kustomization applies the folder of `integration-dev`.
 The rollout waits for [#356](https://github.com/ceferonl/polder/issues/356) and [#105](https://github.com/ceferonl/polder/issues/105).
-Dev has chart `0.1.0-rc.5`, which has no monitoring, and #356 changes that pin.
+Dev pins chart `0.1.0-rc.7`, which has no monitoring.
+Monitoring needs a newer release.
 Part 1 of #105 is merged, with the code of the integration layer.
 The live rollout of that layer on `integration-dev` is still open.
 Only offline tests cover this section.

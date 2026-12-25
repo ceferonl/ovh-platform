@@ -156,7 +156,7 @@ def format_stop(findings: list[Finding], retry: str) -> str:
         advice = (
             "The OpenTofu state bucket is tainted, and a new run does not help."
             ' See the steps for a failed first bootstrap under "Pad C: accounts per environment"'
-            " in docs/06-deployment.md."
+            " in docs/06-deployment.md. That section also names the differences for path B (just prod-bootstrap)."
         )
     elif state_bucket:
         advice = (

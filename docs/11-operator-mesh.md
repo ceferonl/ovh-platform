@@ -71,6 +71,8 @@ The cloud-init of an Atlantis VM holds `operator_ssh_cidr` and `github_hook_cidr
 A change of either value replaces the Atlantis VM on the next apply.
 The new VM accepts SSH only from the new operator IP.
 The cloud-init of the Headscale VM does not change after the first boot.
+The hub plans in this file leave out the DNS policy with `-exclude=ovh_iam_policy.dns`.
+Do not leave it out when a change renames that policy, as [Pad C: build and remove an environment](06-deployment.md#pad-c-build-and-remove-an-environment) describes.
 Do these steps in this order.
 
 1. From the old IP, plan and apply the hub without the cloud-init hash of the Atlantis VM.

@@ -347,7 +347,7 @@ def test_leaf_pins_one_version() -> None:
 
 
 def render_release(release: dict, tmp_path: Path) -> list[dict]:
-    """Render the chart with the four layers, the valuesFrom scalars and the values of a SRDP HelmRelease."""
+    """Render the chart with the five layers, the valuesFrom scalars and the values of a SRDP HelmRelease."""
     values_file = tmp_path / "leaf-values.yaml"
     values_file.write_text(json.dumps(release["spec"]["values"]))
     scalars = tuple(s for s in PADC_SCALARS if not s.startswith("global.domain="))
@@ -461,7 +461,7 @@ def merge_values(base: dict, overlay: dict) -> dict:
 
 
 def chart_with_layers(tmp_path: Path) -> Path:
-    """Copy the chart with the four layers merged into its values.yaml, as the HelmChart srdp packages it."""
+    """Copy the chart with the five layers merged into its values.yaml, as the HelmChart srdp packages it."""
     chart = tmp_path / "srdp-chart"
     shutil.copytree(CHART_DIR, chart)
     merged: dict = {}
