@@ -47,7 +47,6 @@ Two folders hold the monitoring of dev, and both use `monitoring/base`.
   It needs a Flux Kustomization of its own with `postBuild.substituteFrom`, for the variable `OPS_LB_IP`.
 
 No Flux Kustomization applies these folders yet, so no cluster runs them.
-The rollout waits for the live steps of #388 on dev.
 The section "Pad C: monitoring on dev" in `docs/06-deployment.md` gives the steps.
 
 The Flux path of a cluster is `deploy/gitops/clusters/<cloud>/<env>`.

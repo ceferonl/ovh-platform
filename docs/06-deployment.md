@@ -2172,7 +2172,7 @@ Grafana and the agents keep no data after a restart of the pod.
 Each agent adds the label `cluster`, with the value `dev` or `integration-dev`.
 The agents keep only the kubelet and cAdvisor metrics that `scrape-config.yaml` names.
 The base of the integration layer turns on the metrics of the gateway, as Compose does.
-They have the labels `http_method`, `http_code` and `http_path`.
+They have the labels `method`, `code` and `path`.
 UC3 has 0 replicas while [Kafka](#kafka-on-dev) is off, so the job `uc3-camel` then has no target.
 
 `node-exporter` runs in the pod network.
@@ -2251,21 +2251,23 @@ Start only when all Flux Kustomizations of both clusters are `Ready`.
    It gives the password to `curl` on stdin, so it is not in the output or the process arguments.
 
    ```bash
-   export KUBECONFIG="$HOME/.config/platform/kubeconfig-padd-dev.yaml"
-   kubectl -n integration port-forward deploy/gravitee-apim-gateway 18082:18082 >/dev/null &
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
+     port-forward deploy/gravitee-apim-gateway 18082:18082 >/dev/null &
    forward=$!
    sleep 3
-   password="$(kubectl -n integration get secret integration-gravitee \
-     -o jsonpath='{.data.node-password}' | base64 -d)"
+   password="$(kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n integration \
+     get secret integration-gravitee -o jsonpath='{.data.node-password}' | base64 -d)"
    printf 'user = "admin:%s"\n' "$password" \
-     | curl --config - -sS -w 'HTTP %{http_code}\n' http://127.0.0.1:18082/_node/metrics/prometheus \
+     | curl --config - -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:18082/_node/metrics/prometheus \
      | grep -E '^(HTTP|http_server_requests_total)'
    unset password
    kill "$forward"
    ```
 
    Expect `HTTP 200` and series `http_server_requests_total` with the labels `method`, `code` and `path`.
-   If there are no series, send a request to an API of the gateway and run the block again.
+   The request for the metrics also counts, with `path="/_node/metrics/prometheus"`.
+   Look for a series with the path of an API.
+   If there is none, send a request to an API of the gateway and run the block again.
 
 ### Roll out
 
@@ -2355,7 +2357,8 @@ The UI is at `openmetadata.ops.<domain>`, which only the [private Traefik](#pad-
 Only the leaf of dev has the Component.
 
 The server never shares a node with the search index.
-With one node, the server stays `Pending` until a second node is there.
+With one node, one of the two pods stays `Pending` until a second node is there.
+The reindex job does not have this rule, so it can run on the node of the search index.
 
 To turn it on in a leaf, do these steps in `apps/kustomization.yaml` of the leaf.
 
