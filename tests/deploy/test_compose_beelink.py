@@ -278,10 +278,10 @@ def test_beelink_proxy_uses_podman_socket(tmp_path: Path, monkeypatch: pytest.Mo
 
 @pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
 def test_beelink_socket_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """With every overlay, only the proxy and Alloy join the internal socket network."""
+    """With every overlay and every profile, only the proxy and Alloy join the internal socket network."""
     for name in PLATFORM_REQUIRED_ENV:
         monkeypatch.delenv(name, raising=False)
-    project = render_project(tmp_path, PLATFORM_REQUIRED_ENV, files=tuple(beelink_files()))
+    project = render_project(tmp_path, PLATFORM_REQUIRED_ENV, "*", files=tuple(beelink_files()))
     services = project["services"]
     assert project["networks"]["socket"].get("internal") is True
     assert {name for name, service in services.items() if "socket" in (service.get("networks") or {})} == {

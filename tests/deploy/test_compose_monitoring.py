@@ -383,9 +383,9 @@ def test_monitoring_networks(services: dict[str, Any]) -> None:
 
 @needs_docker
 def test_socket_network_is_isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The socket network is internal and joins only the socket proxy and Alloy."""
+    """With every profile on, the internal socket network joins only the socket proxy and Alloy."""
     clear_env(monkeypatch)
-    project = render_project(tmp_path, {}, PROFILE, files=BASE_FILES)
+    project = render_project(tmp_path, {}, "*", files=BASE_FILES)
     network = project["networks"]["socket"]
     assert (network["name"], network.get("internal")) == ("srdp-socket", True)
     members = {name for name, service in project["services"].items() if "socket" in (service.get("networks") or {})}

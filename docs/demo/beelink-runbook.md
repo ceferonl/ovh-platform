@@ -339,15 +339,19 @@ Elk verzoek was `GET /_ping` op poort 2375 van de proxy, op naam en op IP-adres.
 | `srdp-postgres-exporter` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
 | `srdp-alloy` (controle) | HTTP 200, exitcode 0 | HTTP 200, exitcode 0 |
 
+Exitcode 6 betekent dat de naam niet oplost, en exitcode 28 betekent een time-out.
+
 De nulmeting is van 2026-12-25, rond 01:05 UTC, op de stack met commit `15db1d1`.
-Dezelfde opdracht gaf toen op naam HTTP 200 en exitcode 0 voor alle vijf containers en voor `srdp-alloy`.
+Dezelfde verzoeken gaven toen op naam HTTP 200 en exitcode 0 voor alle vijf containers en voor `srdp-alloy`.
 
 De Loki-meting begon om 02:09:42 UTC, met 34 draaiende containers met het projectlabel `srdp`.
+De kolom "Met logregels" is per container geteld met `docker logs --since <start>`.
+De kolom "In Loki" is per container geteld met `count_over_time`.
 
 | Venster | Met logregels | In Loki | Met logregels, niet in Loki |
 |---|---|---|---|
 | Sinds de start van elke container | 34 | 34 | 0 |
-| Sinds de start van `srdp-alloy`, of later de start van de container | 29 | 29 | 0 |
+| Sinds de start van `srdp-alloy`, of sinds de start van de container als die later was | 29 | 29 | 0 |
 
 In het tweede venster hadden deze 5 containers geen logregels:
 
