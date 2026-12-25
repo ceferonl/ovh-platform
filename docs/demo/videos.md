@@ -36,12 +36,26 @@ De maintainer beslist of een video publiek wordt.
 - De opname start met een nagemaakt geheim op een pagina, en stopt als de controle dat geheim niet vindt.
 - Tijdens het filmen leest een scan elke 500 ms de tekst en de invulvelden van de pagina.
 - De scan zoekt de geheimen die de opname kent, en e-mailadressen, IP-adressen, account-ID's en bedragen.
-- Zit er meer dan 2 seconden tussen twee volledige scans, dan stopt de opname.
+- Zit er meer dan 2 seconden tussen twee volledige scans, dan stopt de opname van video 2.
+  De opname van video 1 filmt dat segment opnieuw, hooguit twee keer, en stopt daarna ook.
 - Na het samenvoegen controleert de opname de video en de gegevens over het bestand op de bekende geheimen.
   Ze controleert de ondertitels, `rapport.txt` en `record.log` ook op de persoonsgegevens en accountgegevens.
 - De opname stopt als een ondertitel buiten de grenzen valt of niet in zijn segment past.
-- De opname stopt als de video langer dan 180 seconden is.
-- De scènes van video 2 op het platform controleren een deel van wat de ondertitels zeggen, en de opname stopt als zo'n controle faalt.
+- De opname stopt als video 1 langer dan 360 seconden is, of video 2 langer dan 180 seconden.
+- De scènes op het platform controleren een deel van wat de ondertitels zeggen, en de opname stopt als zo'n controle faalt.
+
+| Scène van video 1 | Controle |
+|---|---|
+| DP-1 | Contract `100042-1` heeft in goud één geldige versie, met fte 0,6. |
+| DP-2 | Het commando meldt dat contract `100042-1` fte 1,0 kreeg. |
+| DP-3 | De run eindigt in `SUCCESS`, en de getoonde duur komt uit Dagster. |
+| DP-4 | Brons en zilver bevatten de oude en de nieuwe fte, en in goud geldt 1,0. |
+| GW-3 | Het antwoord bevat alleen medewerker `100042`, met fte 1,0. |
+| SB-1 | Het nieuwste event is de update naar fte 1,0, na de create met 0,6. |
+| SB-3 | De dead letter heeft het run-id van DP-3 en noemt vijf pogingen. |
+| SB-4 | De replay eindigt met exitcode 0, en de CSV van de run heeft een `.done`-bestand en medewerker `100042` met fte 1,0. |
+| ML-1 | De map `/upload/hr` staat in beeld. |
+| ML-2 | Beide lijnen stijgen na de start van de run van 0 naar 1. |
 
 | Scène van video 2 | Controle |
 |---|---|
@@ -53,7 +67,14 @@ De maintainer beslist of een video publiek wordt.
 | Met mesh | De pagina toont een actieve knop `Reload`. |
 
 De titelpagina, de knip en de slotpagina zijn eigen pagina's van de opname, zonder controle.
-Geen controle toetst de volgende uitspraken uit de ondertitels.
+Geen controle toetst de volgende uitspraken uit de ondertitels van video 1.
+
+- Alle gegevens zijn verzonnen.
+- Het platform krijgt elke wijziging uit het logboek van de database.
+- Marquez tekent de hele weg van de gegevens.
+- De groene lijn in Grafana hoort bij de mislukte leveringen.
+
+Geen controle toetst de volgende uitspraken uit de ondertitels van video 2.
 
 - Het platform draait in de cloud van OVHcloud.
 - Alle gegevens zijn verzonnen.
@@ -69,6 +90,80 @@ Geen controle toetst de volgende uitspraken uit de ondertitels.
 De scan leest geen afbeeldingen, canvassen, gesloten shadow roots of tekst uit CSS.
 Ze mist ook een waarde die alleen tussen twee volledige scans in beeld staat, en dat kan bijna 2 seconden duren.
 Bekijk daarom na elke opname de hele video voordat iemand anders hem krijgt.
+
+## Video 1: de hele HR-keten op de Beelink
+
+Het bestand heet `video-1-hr-keten`.
+De video volgt de wijziging van contract `100042-1` van de bron tot het CSV-bestand bij de ontvanger.
+De ontvanger staat tijdens de levering met opzet uit, zodat het bericht op de dead-letter-topic komt.
+Daarna start de ontvanger weer en levert een replay het bestand alsnog af.
+De scènes volgen [het draaiboek](draaiboek.md): DP-1 tot en met DP-4, GW-3, SB-1, SB-3, SB-4, ML-1 en ML-2.
+
+### Voorwaarden
+
+- De voorwaarden van [Opname en presentatie](opname.md#voorwaarden) gelden ook hier.
+- De kijkgebruiker `demo-viewer` bestaat, zoals [Opname en presentatie](opname.md#eenmalig-na-elke-verse-stack) beschrijft.
+- Er is geen demo bezig of in voorbereiding, want het recept wist de demodata en stopt de ontvanger enkele minuten.
+
+### Opnemen
+
+De opname duurt ongeveer een kwartier.
+
+1. Rol de commit met de opnamecode uit.
+   Dit commando neemt ook de lease.
+
+   ```bash
+   just beelink-up 9
+   ```
+
+2. Verleng de lease.
+
+   ```bash
+   just beelink-claim 120
+   ```
+
+3. Neem de video op.
+
+   ```bash
+   just beelink-run demo-record-full
+   ```
+
+4. Zet de demodata terug.
+
+   ```bash
+   just beelink-run hr-seed reset
+   just beelink-run hr-seed init
+   just beelink-run uc3-reset
+   ```
+
+5. Controleer dat `uc3-sftp-receiver` draait en dat `hr_chain_schedule` aanstaat.
+6. Geef de lease vrij.
+
+   ```bash
+   just beelink-release
+   ```
+
+Doe de stappen 4 tot en met 6 ook als de opname is mislukt.
+Het recept start de ontvanger en `uc3-camel` na een fout zelf weer, en zet de schedule terug.
+Na een fout verwijdert het ook de hele map van de opname.
+
+### Wat afwijkt van de live demo
+
+- DP-2, GW-3, SB-3 en SB-4 tonen een nagemaakte terminalpagina met echte uitvoer.
+  Het script draait het recept buiten beeld en past het getoonde filter zelf toe.
+- Het wachten op de ketenrun, de dead letter en de replay is geknipt.
+  De ondertitels noemen de echte duur van de run en van de vijf pogingen.
+- Grafana toont de laatste 15 minuten.
+  Daarin staat ook de geslaagde levering uit de voorbereiding, als gele lijn.
+- Marquez kan ook jobs met een oude naam tonen, omdat de stack oude lineage bewaart.
+
+### Opnames
+
+| Omgeving | Commit | Datum | Duur | Bestandsnaam |
+|---|---|---|---|---|
+| Beelink, Compose | `94465538` | 2026-12-25 | 172,3 s | `video-1-hr-keten.webm` en `.srt` |
+
+![Begin, midden en einde van video 1](images/video-1.jpg)
 
 ## Video 2: het platform bij OVHcloud gebruiken
 
@@ -145,7 +240,6 @@ Neem dan opnieuw op wanneer de machine rustig is.
 
 | Video | Onderwerp | Bestandsnaam | Status |
 |---|---|---|---|
-| 1 | De hele HR-keten op de Beelink | `video-1-hr-keten` | nog niet opgenomen |
 | 3 | Van pull request tot draaiend platform op dev | `video-3-pr-tot-platform` | nog niet opgenomen |
 | 4 | Een verse installatie op OVHcloud | `video-4-installatie-ovhcloud` | nog niet opgenomen |
 | 5 | De CDC-keten op managed Kafka | `video-5-managed-kafka` | nog niet opgenomen |
