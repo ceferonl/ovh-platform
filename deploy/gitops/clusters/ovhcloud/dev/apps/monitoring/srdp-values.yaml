@@ -14,5 +14,6 @@ spec:
       retention: 7d
       prometheus:
         remoteWriteReceiver: true
+      # OVHcloud does not let avnadmin give pg_monitor to the role monitoring (#564).
       postgresExporter:
-        enabled: true
+        enabled: false

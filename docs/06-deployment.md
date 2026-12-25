@@ -2121,7 +2121,7 @@ The operator part runs in the namespace `monitoring` and reads the nodes.
 | Part | Source | Cluster |
 |:---|:---|:---|
 | Prometheus, Loki, Alloy and Grafana | the chart, with `monitoring.enabled` | dev |
-| `monitoring-postgres-exporter` | the chart, with `monitoring.postgresExporter.enabled` | dev |
+| `monitoring-postgres-exporter` | the chart, with `monitoring.postgresExporter.enabled` | none |
 | `monitoring-agent`, a Prometheus in agent mode | `deploy/gitops/monitoring/base` | dev and `integration-dev` |
 | `node-exporter`, one pod on each node | `deploy/gitops/monitoring/base` | dev and `integration-dev` |
 
@@ -2143,6 +2143,10 @@ With the exporter on, `srdp-setup` creates the role `monitoring` and makes it a 
 Restart the Deployment `monitoring-prometheus` after you turn on the exporter in a running installation.
 Prometheus does not reload its configuration by itself.
 
+Dev sets `monitoring.postgresExporter.enabled` to `false`.
+OVHcloud does not let `avnadmin` give `pg_monitor` to another role, so `srdp-setup` would fail.
+Dev therefore has no `postgres` target, and the panel "Postgres connections" is empty there ([#564](https://github.com/ceferonl/polder/issues/564)).
+
 Grafana has the three dashboards of Compose and the dashboard "SRDP logs per pod".
 It runs on `/grafana` of the platform domain, behind the login of the platform.
 
@@ -2161,7 +2165,7 @@ Grafana and the agents keep no data after a restart of the pod.
 | `prometheus` | Prometheus | itself |
 | `traefik` | Prometheus | `srdp-traefik-metrics:9100` |
 | `zitadel` | Prometheus | `srdp-zitadel:8080`, path `/debug/metrics` |
-| `postgres` | Prometheus | `monitoring-postgres-exporter:9187` |
+| `postgres` | Prometheus | `monitoring-postgres-exporter:9187`, only with the exporter on, so not on dev |
 | `monitoring-agent` | each agent | itself |
 | `node` | each agent | `node-exporter` on each node, port 9100 |
 | `kubelet` | each agent | the kubelet of each node, port 10250 |
@@ -2238,13 +2242,11 @@ Start only when all Flux Kustomizations of both clusters are `Ready`.
    Continue only when one node has 1000Mi of memory free, with at most 3 nodes.
    The monitoring requests 848Mi on two nodes.
    That is 704Mi in `srdp`, 96Mi for the agent and 24Mi for `node-exporter` on each node.
-3. Check that `avnadmin` can give the role `pg_monitor` to another role.
-   Run `SELECT admin_option FROM pg_auth_members WHERE roleid = 'pg_monitor'::regrole AND member = 'avnadmin'::regrole`.
-   If the result is not true, set `monitoring.postgresExporter.enabled` to `false`, because `srdp-setup` fails without this right.
-4. Check the certificate of the kubelet from a temporary pod.
-   Request `https://<node>:10250/metrics` with the CA of the ServiceAccount.
-   HTTP 401 shows that TLS is correct.
-   Delete the pod after the check.
+3. Keep `monitoring.postgresExporter.enabled` on `false`.
+   `avnadmin` cannot give the role `pg_monitor` to another role, so `srdp-setup` would fail ([#564](https://github.com/ceferonl/polder/issues/564)).
+4. Expect no certificate check on the kubelet.
+   The kubelet of MKS has a self-signed certificate on port 10250, which the CA of the ServiceAccount does not verify.
+   The jobs `kubelet` and `cadvisor` therefore set `insecure_skip_verify`.
 5. Check that the gateway of `integration-dev` serves its metrics.
    Run `just padd-use-kubeconfig dev` first.
    The block reads the password from the key `node-password` of the Secret `integration-gravitee`.
@@ -2312,7 +2314,7 @@ Each series in a result must have the value 1.
 | `up{job="prometheus"}` | one |
 | `up{job="traefik"}` | one |
 | `up{job="zitadel"}` | one |
-| `up{job="postgres"}` | one, and `pg_up` must also be 1 |
+| `up{job="postgres"}` | none on dev, because the exporter is off |
 | `up{job="monitoring-agent"}` | one for each cluster |
 | `up{job="node"}` | one for each node of both clusters |
 | `up{job="kubelet"}` | one for each node of both clusters |

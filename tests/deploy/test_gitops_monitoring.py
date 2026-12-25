@@ -109,13 +109,15 @@ def test_agent_role_is_bound_to_its_account() -> None:
 
 
 def test_agent_scrapes_nodes_and_kubelets() -> None:
-    """The jobs cover the agent itself, node-exporter, the kubelet and cAdvisor, with verified TLS."""
+    """The jobs cover the agent itself, node-exporter, the kubelet and cAdvisor, and only the last two skip the TLS check."""
     jobs = {j["job_name"]: j for j in scrape_jobs()}
     assert set(jobs) == {"monitoring-agent", "node", "kubelet", "cadvisor"}
+    skipping = {n for n, j in jobs.items() if j.get("tls_config", {}).get("insecure_skip_verify")}
+    assert skipping == {"kubelet", "cadvisor"}
     assert jobs["cadvisor"]["metrics_path"] == "/metrics/cadvisor"
     for name in ("kubelet", "cadvisor"):
         assert jobs[name]["scheme"] == "https"
-        assert not jobs[name]["tls_config"].get("insecure_skip_verify", False)
+        assert jobs[name]["tls_config"] == {"insecure_skip_verify": True}
         assert jobs[name]["metric_relabel_configs"][0]["action"] == "keep"
 
 
@@ -290,7 +292,7 @@ def test_dev_component_turns_monitoring_on(tmp_path: Path) -> None:
         "enabled": True,
         "retention": "7d",
         "prometheus": {"remoteWriteReceiver": True},
-        "postgresExporter": {"enabled": True},
+        "postgresExporter": {"enabled": False},
     }
     assert values["global"]["imagePullSecrets"] == [{"name": "dhi-pull"}]
     assert values["global"]["domain"] == "dev.hhs.demo-platform.eu"
@@ -305,7 +307,6 @@ def test_dev_component_renders_with_chart(tmp_path: Path) -> None:
         "monitoring-loki",
         "monitoring-alloy",
         "monitoring-grafana",
-        "monitoring-postgres-exporter",
     }
     hardened = [s for s in specs.values() if any(c["image"].startswith("dhi.io/") for c in containers(s))]
     assert hardened
