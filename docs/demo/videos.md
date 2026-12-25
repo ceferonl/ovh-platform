@@ -404,6 +404,34 @@ Geen controle toetst de volgende uitspraken uit het beeld en de ondertitels.
   De tabel bevat alleen de naam, het interval, de status en de eerste 8 tekens van de revisie.
 - Het wachten tussen de stappen is geknipt, en de ondertitels noemen de echte duur.
 
+### Bekende beperkingen
+
+- Vlak na een nieuwe comment kan een stap met een timeout stoppen.
+  Waarschijnlijk toont GitHub zonder login dan nog de oude pagina.
+  De stap kan na een halve minuut opnieuw.
+- Na de merge is `external-dns-ingress` ongeveer een halve minuut niet `Ready`, omdat Flux het nieuwe interval verwerkt.
+  De stap `after` stopt dan en kan opnieuw.
+
+### Na de opname
+
+Zet beide intervallen terug, ook als de opname is mislukt.
+
+1. Verwijder `sync_interval` en de twee regels met `interval: 10m` op een nieuwe branch.
+2. Controleer met `just padc-plan dev` dat alleen `helm_release.sync` en `helm_release.kustomizations` wijzigen.
+3. Draai `just padc-apply dev`.
+4. Merge de branch.
+   Flux zet daarna het interval van external-dns terug.
+
+### Opnames
+
+| Omgeving | Commit | Datum | Duur | Bestandsnaam |
+|---|---|---|---|---|
+| OVHcloud dev, chart `0.1.0-rc.7` | `df6d5361` | 2026-12-25 | 121,6 s | `video-3-pr-tot-platform.webm` en `.srt` |
+
+De video toont pull request [#500](https://github.com/ceferonl/polder/pull/500).
+
+![Begin, midden en einde van video 3](images/video-3.jpg)
+
 ## Video 4: een verse installatie op OVHcloud
 
 Het bestand heet `video-4-installatie-ovhcloud`.
@@ -920,7 +948,6 @@ Dit geldt voor video 5 en video 6.
 
 | Video | Onderwerp | Bestandsnaam | Status |
 |---|---|---|---|
-| 3 | Van pull request tot draaiend platform op dev | `video-3-pr-tot-platform` | nog niet opgenomen |
 | 4 | Een verse installatie op OVHcloud | `video-4-installatie-ovhcloud` | nog niet opgenomen |
 | 5 | Managed Kafka met een upgrade | `video-5-managed-kafka` | nog niet opgenomen |
 | 6 | Strimzi met uitval | `video-6-strimzi-uitval` | nog niet opgenomen |
