@@ -1322,6 +1322,16 @@ def test_gravitee_probes_need_no_password() -> None:
         assert custom["tcpSocket"] == {"port": "http"}
 
 
+def test_gravitee_gateway_metrics_match_compose() -> None:
+    """The gateway has the five metrics variables of Compose, with the same values."""
+    env = {e["name"]: e.get("value") for e in gravitee_values()["gateway"]["env"]}
+    compose = compose_service("gravitee-gateway")["environment"]
+    prefix = "gravitee_services_metrics_"
+    expected = {name: value for name, value in compose.items() if name.startswith(prefix)}
+    assert len(expected) == 5
+    assert {name: value for name, value in env.items() if name.startswith(prefix)} == expected
+
+
 @pytest.mark.parametrize(("part", "scopes"), [("api", ("management",)), ("gateway", ("management", "ratelimit"))])
 def test_gravitee_jdbc_url_in_env(part: str, scopes: tuple[str, ...]) -> None:
     """Kubernetes expands $(PGHOST) only in an env entry after PGHOST and PGPORT."""
