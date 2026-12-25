@@ -552,8 +552,8 @@ demo-accounts secrets_dir="~/.config/platform":
 stack_owner := env("SRDP_STACK_OWNER", home_directory() / "repositories" / "polder-stack")
 beelink_stack := "uv run --no-project python scripts/beelink_stack.py --owner " + quote(stack_owner)
 
-# Take the lease and start the shared Beelink stack from this worktree. Pass minutes to wait for a busy stack.
-# SRDP_STACK_PROFILE=lakehouse starts it without the integration layer.
+# Pass minutes to wait for a busy stack.
+# Take the lease and start the Beelink stack from this worktree, SRDP_STACK_PROFILE=lakehouse without the integration layer.
 beelink-up wait='0':
 	{{beelink_stack}} up --wait {{quote(wait)}}
 
