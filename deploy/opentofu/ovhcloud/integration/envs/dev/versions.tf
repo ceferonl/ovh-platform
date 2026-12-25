@@ -18,6 +18,10 @@ terraform {
       source  = "hashicorp/kubernetes"
       version = "~> 3.0"
     }
+    tls = {
+      source  = "hashicorp/tls"
+      version = "~> 4.1"
+    }
   }
 
   # Bucket, region and endpoints come from ~/.config/platform/ovhcloud-<env>-backend.hcl, written by padc-bootstrap.

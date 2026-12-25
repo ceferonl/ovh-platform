@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -489,7 +490,7 @@ def test_hub_on_dev_has_only_public_apps(tmp_path: Path, monkeypatch: pytest.Mon
     domain = f"dev.{DOMAIN_ROOT}"
 
     assert environment["HUB_DOMAIN"] == domain
-    assert active == {"dagster", "marimo", "streamlit", "api", "duckdb", "marquez", "zitadel"}
+    assert active == {"dagster", "marimo", "streamlit", "api", "duckdb", "marquez", "zitadel", "portal"}
     assert unrouted_links(manifests_, active, domain) == set()
 
 
@@ -594,21 +595,27 @@ def secret_from_template() -> dict[str, str]:
     return {**FAKE_CHART_VALUES, **rendered}
 
 
-def flux_values(env: str) -> dict:
+def flux_values(env: str, node_addresses: tuple[str, ...] = ()) -> dict:
     """Merge the values of a leaf as helm-controller does: valuesFrom first, then spec.values on top."""
     release = built_release(env)
     secret = secret_from_template()
     values: dict = {}
     for ref in release["spec"]["valuesFrom"]:
-        assert ref["name"] == "srdp-chart-values"
-        set_path(values, ref["targetPath"], secret[ref["valuesKey"]])
+        if "targetPath" in ref:
+            assert ref["name"] == "srdp-chart-values"
+            set_path(values, ref["targetPath"], secret[ref["valuesKey"]])
+            continue
+        entry = {"kind": "Secret", "name": "integration-gateway-entry", "valuesKey": "helm-values", "optional": True}
+        assert ref == entry
+        if node_addresses:
+            values = merge_values(values, {"global": {"integrationNodeAddresses": list(node_addresses)}})
     return merge_values(values, release["spec"]["values"])
 
 
-def render_flux(env: str, tmp_path: Path) -> list[dict]:
+def render_flux(env: str, tmp_path: Path, node_addresses: tuple[str, ...] = ()) -> list[dict]:
     """Render the packaged chart with the values that helm-controller gives a leaf."""
     values_file = tmp_path / "flux-values.yaml"
-    values_file.write_text(json.dumps(flux_values(env)))
+    values_file.write_text(json.dumps(flux_values(env, node_addresses)))
     args = ["helm", "template", "srdp", str(chart_with_layers(tmp_path)), "--namespace", "srdp", "-f", str(values_file)]
     # Fixed argv, no shell: every argument comes from this test module.
     result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
@@ -821,6 +828,9 @@ EXPECTED_INTEGRATION_POLICIES = {
     "integration-stage": BASE_POLICIES,
     "integration-prod": BASE_POLICIES,
 }
+# Only dev has the edge proxy of the public gateway (#444).
+EDGE_NAMESPACES = {"integration-dev": {"gateway-edge"}}
+EDGE_POLICIES = {"default-deny-egress", "allow-dns", "allow-gravitee", "allow-data-cluster"}
 
 
 def built_documents(path: Path) -> list[dict]:
@@ -846,7 +856,7 @@ def test_every_namespace_denies_egress(leaf: str) -> None:
     """Each Namespace except flux-system and external-secrets has default-deny-egress."""
     docs = built_documents(ovhcloud(leaf))
     namespaces = {d["metadata"]["name"] for d in docs if d["kind"] == "Namespace"} - UNGUARDED
-    assert namespaces == {"integration", "srdp"}
+    assert namespaces == {"integration", "srdp"} | EDGE_NAMESPACES.get(leaf, set())
     denied = {
         p["metadata"]["namespace"]
         for p in docs
@@ -865,12 +875,12 @@ def test_allow_policies_per_namespace(leaf: str) -> None:
     policies = egress_policies(leaf)
     names = {
         ns: {p["metadata"]["name"] for p in policies if p["metadata"]["namespace"] == ns}
-        for ns in ("integration", "srdp")
+        for ns in {p["metadata"]["namespace"] for p in policies}
     }
     assert names == {
         "integration": EXPECTED_INTEGRATION_POLICIES[leaf],
         "srdp": {"default-deny-egress", "allow-dns"},
-    }
+    } | dict.fromkeys(EDGE_NAMESPACES.get(leaf, set()), EDGE_POLICIES)
     public = next(p for p in policies if p["metadata"]["name"] == "allow-public")
     ports = [port for rule in public["spec"]["egress"] for port in rule["ports"]]
     assert ports == [{"protocol": "TCP", "port": 443}, {"protocol": "TCP", "port": 22}]
@@ -1210,7 +1220,9 @@ def test_gravitee_runs_the_compose_version() -> None:
     assert chart["sourceRef"] == {"kind": "HelmRepository", "name": "graviteeio"}
     assert integration_object("HelmRepository", "graviteeio")["spec"]["url"] == "https://helm.gravitee.io"
     images = {
-        f"{i['name']}:{i['newTag']}@{i['digest']}" for r in spec["postRenderers"] for i in r["kustomize"]["images"]
+        f"{i['name']}:{i['newTag']}@{i['digest']}"
+        for r in spec["postRenderers"]
+        for i in r["kustomize"].get("images", [])
     }
     assert images == {compose_service(name)["image"] for name in GRAVITEE_SERVICES.values()}
     assert {part: spec["values"][part]["enabled"] for part in ("api", "gateway", "portal", "ui")} == {
@@ -1312,6 +1324,8 @@ def test_gravitee_pods_are_restricted() -> None:
 def test_integration_secrets_map_okms_fields() -> None:
     """Each ExternalSecret of the dev leaf reads exactly its OKMS properties into its own Secret."""
     docs = {d["metadata"]["name"]: d for d in integration_docs() if d["kind"] == "ExternalSecret"}
+    # The Secret of the edge has another namespace and type. test_gateway_entry checks it.
+    del docs["gateway-edge-tls"]
     assert {name: remote_pairs(doc) for name, doc in docs.items()} == INTEGRATION_SECRETS
     for name, doc in docs.items():
         assert doc["metadata"]["namespace"] == INTEGRATION_NAMESPACE
@@ -1380,7 +1394,8 @@ def test_secret_keys_match_the_charts(tmp_path: Path) -> None:
     made = {
         (d["spec"]["target"]["name"], i["secretKey"])
         for d in integration_docs()
-        if d["kind"] == "ExternalSecret"
+        # The edge is no workload of these charts. test_gateway_entry checks its keys.
+        if d["kind"] == "ExternalSecret" and d["metadata"]["name"] != "gateway-edge-tls"
         for i in d["spec"]["data"]
     }
     assert made - NETCHECK_KEYS == read
@@ -1459,12 +1474,18 @@ def private_pod_spec(manifests_: list[dict]) -> dict:
     return find(manifests_, "Deployment", "srdp-traefik-private")["spec"]["template"]["spec"]
 
 
-def test_private_traefik_pins_subchart() -> None:
-    """The private Traefik uses the chart version and image of the SRDP subchart."""
+def gateway_edge_release() -> dict:
+    """Return the HelmRelease gateway-edge of integration-dev."""
+    return find(built_documents(ovhcloud("integration-dev/apps")), "HelmRelease", "gateway-edge")
+
+
+@pytest.mark.parametrize("release", [private_release, gateway_edge_release])
+def test_traefik_release_pins_subchart(release: Callable[[], dict]) -> None:
+    """The private Traefik and the edge use the chart version and image of the SRDP subchart."""
     chart = yaml.safe_load((CHART_DIR / "Chart.yaml").read_text())
     (dependency,) = [d for d in chart["dependencies"] if d["name"] == "traefik"]
     subchart_tag = yaml.safe_load((CHART_DIR / "values.yaml").read_text())["traefik"]["image"]["tag"]
-    spec = private_release()["spec"]
+    spec = release()["spec"]
     assert spec["chart"]["spec"]["version"] == dependency["version"]
     assert spec["values"]["image"]["tag"] == subchart_tag
 
