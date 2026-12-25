@@ -23,7 +23,7 @@ from srdp.setup.local_secrets import LocalSecret, env_value
 NAMESPACE = "integration"
 PLATFORM_NAMESPACE = "srdp"
 PROJECT_CONFIGMAP = "srdp-oeapi"
-UC3_SECRET = "integration-uc3"  # noqa: S105  # name of a Secret
+UC3_SECRET = "integration-uc3"  # noqa: S105  # name of a Secret, gitleaks:allow
 SOAP_SECRET = "integration-soap"  # noqa: S105  # name of a Secret
 SFTP_KEYS = ("client-private-key", "host-private-key")
 SOAP_PASSWORDS = ("sender-keystore-password", "truststore-password")

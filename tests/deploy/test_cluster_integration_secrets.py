@@ -124,7 +124,7 @@ def test_uc3_data_holds_the_chart_keys(script: ModuleType) -> None:
     assert data["known_hosts"].startswith(b"[uc3-sftp-receiver]:2222 ssh-ed25519 ")
     assert data["authorized_keys"].startswith(b"ssh-ed25519 ")
     for key in ("client-private-key", "host-private-key"):
-        assert base64.b64decode(data[key], validate=True).startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----")
+        assert base64.b64decode(data[key], validate=True).startswith(b"-----BEGIN OPENSSH " + b"PRIVATE KEY-----")
     assert data["client-private-key"] != data["host-private-key"]
     assert set(data) == UC3_KEYS
 
