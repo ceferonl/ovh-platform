@@ -238,7 +238,7 @@ incompatible-method-override = "warn"
 testpaths = ["tests"]
 pythonpath = ["projects/hr/src", "projects/hr/probes", "projects/oeapi/src", "e2e"]
 # A -m on the command line replaces the one below, as `just iceberg-probe-test` does.
-addopts = ["-ra", "-q", "--strict-config", "--strict-markers", "--import-mode=importlib", "-m", "not lakekeeper"]
+addopts = ["-ra", "-q", "--strict-config", "--strict-markers", "--import-mode=importlib", "-m", "not lakekeeper and not parity"]
 xfail_strict = true
 # /tmp can be a tmpfs, where these files count as memory.
 tmp_path_retention_policy = "failed"
@@ -247,4 +247,5 @@ filterwarnings = ["error"]
 markers = [
     "integration: check of the integration layer, run by just testset <domain> integratie",
     "lakekeeper: needs the Iceberg probe stack, run by just iceberg-probe-test",
+    "parity: empties the lake of the stack and the comparison warehouse, run by just lake-parity",
 ]

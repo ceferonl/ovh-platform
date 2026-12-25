@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: MPL-2.0
+# Comparison overlay (#382): Lakekeeper next to the DuckLake catalog in one stack that stays on DuckLake, and the
+# one-off service parity, which runs the HR chain on both formats. Load it after every other file, also after
+# docker-compose.beelink.yml, with COMPOSE_PROFILES=iceberg,s3 and SETUP_GARAGE_ENABLED=true.
+#
+# Lakekeeper checks no token and no privilege here, so any service that reaches it can write. That is why it moves
+# to a network of its own, without the apps and the code servers. srdp-setup refuses allowall as long as
+# [setup.lakekeeper] in srdp.toml has authorization = true, and every other service waits for srdp-setup.
+#
+# The warehouse lake-compare is not the one of LAKE_FORMAT=iceberg: OpenFGA knows no table that is made without it.
+
+x-lake-compare-location: &lake-compare-location
+  ICEBERG_S3_PREFIX: lake-compare
+
+services:
+  postgres:
+    networks:
+      - lake-compare
+
+  garage:
+    networks:
+      - lake-compare
+
+  # Judges the backend and the place of the comparison warehouse.
+  srdp-setup:
+    environment:
+      <<: *lake-compare-location
+      LAKEKEEPER_AUTHZ_BACKEND: allowall
+
+  openfga-migrate:
+    networks: !override
+      - lake-compare
+
+  openfga:
+    networks: !override
+      - lake-compare
+
+  lakekeeper-migrate:
+    networks: !override
+      - lake-compare
+    environment:
+      LAKEKEEPER__AUTHZ_BACKEND: allowall
+
+  # Without an issuer it checks no token, so it needs no way to Traefik.
+  lakekeeper:
+    networks: !override
+      - lake-compare
+    environment:
+      LAKEKEEPER__AUTHZ_BACKEND: allowall
+      LAKEKEEPER__OPENID_PROVIDER_URI: !reset null
+      LAKEKEEPER__OPENID_AUDIENCE: !reset null
+      LAKEKEEPER__OPENID_SUBJECT_CLAIM: !reset null
+
+  lakekeeper-init:
+    networks: !override
+      - lake-compare
+    environment:
+      <<: *lake-compare-location
+      LAKEKEEPER_AUTHZ_BACKEND: allowall
+      ICEBERG_AUTHORIZATION: "false"
+      # The step refuses two different names.
+      ICEBERG_WAREHOUSE: lake-compare
+      SETUP_LAKEKEEPER__WAREHOUSE: lake-compare
+
+  # Empties the DuckLake lake of the stack and the comparison warehouse, so it has a profile of its own and starts
+  # only through `just lake-parity`. The writer settings of both lakes come from the code server.
+  parity:
+    extends:
+      file: docker-compose.yml
+      service: dagster-code
+    profiles: [parity]
+    container_name: !reset null
+    image: ${SRDP_REGISTRY:-ghcr.io/srdp-hub}/hr-parity:${SRDP_VERSION:-dev}
+    build:
+      dockerfile: projects/hr/Dockerfile
+      target: parity
+    # The stage parity has the command.
+    command: !reset null
+    environment:
+      ICEBERG_S3_PREFIX: lake-compare
+      ICEBERG_WAREHOUSE: lake-compare
+      ICEBERG_AUTHORIZATION: "false"
+      ICEBERG_CLIENT_ID: !reset null
+      ICEBERG_CLIENT_SECRET: !reset null
+      ICEBERG_OAUTH2_TOKEN_URL: !reset null
+      ICEBERG_OAUTH2_SCOPE: !reset null
+      ICEBERG_CA_CERT_FILE: !reset null
+      DAGSTER_PG_HOST: !reset null
+      DAGSTER_PG_USER: !reset null
+      DAGSTER_PG_PASSWORD: !reset null
+      DAGSTER_PG_DB: !reset null
+      DAGSTER_CURRENT_IMAGE: !reset null
+      MARQUEZ_URL: !reset null
+      # Same dev-only ARM probe skip as docker-compose.override.yml gives dagster-code.
+      OPENSSL_armcap: "0"
+      HR_SOURCE_DSN: "postgresql://hr:${HR_SOURCE_PASSWORD:?set it in deploy/docker/.env}@hr-source:5432/hr"
+      HR_CDC_BOOTSTRAP_SERVERS: kafka:9092
+      HR_CDC_USERNAME: cdc-reader
+      HR_CDC_PASSWORD: "${KAFKA_CDC_READER_PASSWORD:?set it in deploy/docker/.env}"
+      PARITY_REPORT: /var/lib/parity/report.md
+    networks: !override
+      - db
+      - lake-compare
+    # Rootless Podman rejects uid= and gid=, so mode=1777 makes the directories writable for user 65532.
+    tmpfs: !override
+      - /tmp:mode=1777
+      - /home/nonroot:mode=1777
+    # The anonymous volume holds the report until `just lake-parity` copies it.
+    volumes: !override
+      - ducklake-data:/data/ducklake
+      - /var/lib/parity
+    healthcheck: !reset null
+    # The recipe checks the stack and starts parity with --no-deps, so a run changes no container of the stack.
+    depends_on: !reset {}
+
+networks:
+  # Lakekeeper without login: only its database, its storage, its own steps and parity join.
+  lake-compare:
+    name: srdp-lake-compare

@@ -593,6 +593,48 @@ check-lake-access expected:
 	step srdp-dagster-code verify "$expected" || result=1
 	exit $result
 
+# Run the HR chain on DuckLake and on Iceberg and compare gold and platinum. This EMPTIES the lake of the stack and the dlt state in it.
+# The stack must run with docker-compose.lake-compare.yml. The report goes to .lighthouse/work/. Exit code 0 means that both lakes are equal.
+lake-parity:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	authorization=$(uv run --no-project python -c 'import json, tomllib; print(json.dumps(tomllib.load(open("srdp.toml", "rb"))["setup"]["lakekeeper"]["authorization"]))')
+	if [ "$authorization" != false ]; then
+		echo "lake-parity: Lakekeeper runs without login in this comparison. Set 'authorization = false' in [setup.lakekeeper] of srdp.toml, commit it and start the stack again." >&2
+		exit 2
+	fi
+	stamp=$(date +%Y-%m-%d-%H%M%S)
+	report="$PWD/.lighthouse/work/parity-$stamp.md"
+	container="srdp-parity-$stamp"
+	start_hint="Start the stack with docker-compose.lake-compare.yml, COMPOSE_PROFILES with iceberg,s3 and SETUP_GARAGE_ENABLED=true."
+	cd deploy/docker
+	if [ -n "${COMPOSE_FILE:-}" ]; then compose="docker compose"; else compose="{{integration_compose}} -f docker-compose.lake-compare.yml"; fi
+	export SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}'
+	services=$($compose --profile parity config --services)
+	if ! grep -qx parity <<< "$services"; then
+		echo "lake-parity: the Compose files of this stack have no service parity. $start_hint" >&2
+		exit 2
+	fi
+	on_network=$(docker ps --filter network=srdp-lake-compare --format '{{{{.Names}}')
+	for name in srdp-lakekeeper srdp-garage srdp-postgres; do
+		if ! grep -qx "$name" <<< "$on_network"; then
+			echo "lake-parity: $name does not run on the network srdp-lake-compare. $start_hint" >&2
+			exit 2
+		fi
+	done
+	trap 'code=$?; docker rm --force --volumes "$container" >/dev/null || true; exit $code' EXIT
+	code=0
+	DOCKER_BUILDKIT=0 COMPOSE_BAKE=false $compose --profile parity run --build --no-deps -T --name "$container" parity || code=$?
+	mkdir -p "$(dirname "$report")"
+	if docker cp "$container:/var/lib/parity/report.md" "$report"; then
+		cat "$report"
+		echo "lake-parity: the comparison ended with exit code $code, the report is in $report"
+	else
+		echo "lake-parity: the run ended with exit code $code before it wrote a report." >&2
+		if [ "$code" -eq 0 ]; then code=1; fi
+	fi
+	exit "$code"
+
 # ─── Beelink (rootless Podman, loopback only) ────────────────────────────────
 
 # Clone that owns the shared Beelink stack, from SRDP_STACK_OWNER.

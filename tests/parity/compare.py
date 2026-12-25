@@ -49,7 +49,10 @@ def normalize(frame: pl.DataFrame) -> pl.DataFrame:
 
 
 def _first_difference(ducklake: pl.DataFrame, iceberg: pl.DataFrame) -> str | None:
-    """Describe the first difference between two normalized tables, or return `None`."""
+    """Describe the first difference between two normalized tables, or return `None`.
+
+    Both tables are sorted, so the two values of a sorted row can come from two different source rows.
+    """
     if unmatched := set(ducklake.columns) ^ set(iceberg.columns):
         name = min(unmatched)
         side = "Iceberg" if name in ducklake.columns else "DuckLake"
@@ -63,7 +66,7 @@ def _first_difference(ducklake: pl.DataFrame, iceberg: pl.DataFrame) -> str | No
         rows = left.ne_missing(right).arg_true()
         if not rows.is_empty():
             row = rows[0]
-            return f"column {name}: {left[row]!r} on DuckLake, {right[row]!r} on Iceberg"
+            return f"column {name}, sorted row {row + 1}: {left[row]!r} on DuckLake, {right[row]!r} on Iceberg"
     return None
 
 

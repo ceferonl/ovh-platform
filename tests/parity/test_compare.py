@@ -61,14 +61,14 @@ def test_compare_ignores_row_and_column_order() -> None:
 
 
 def test_compare_reports_first_difference() -> None:
-    """Two frames that differ in one value give equal=False and name the column."""
+    """Two frames that differ in one value give equal=False and name the column and the place in the sorted table."""
     ducklake = pl.DataFrame({"id": ["a", "b"], "surname": ["Jansen", "Bakker"]})
     iceberg = pl.DataFrame({"id": ["a", "b"], "surname": ["Jansen", "Baker"]})
 
     diff = compare_tables(ducklake, iceberg, "gold.hr_employee")
 
     assert not diff.equal
-    assert diff.first_difference == "column surname: 'Bakker' on DuckLake, 'Baker' on Iceberg"
+    assert diff.first_difference == "column surname, sorted row 2: 'Bakker' on DuckLake, 'Baker' on Iceberg"
 
 
 def test_compare_reports_null_against_value() -> None:
@@ -78,7 +78,7 @@ def test_compare_reports_null_against_value() -> None:
 
     diff = compare_tables(ducklake, iceberg, "t")
 
-    assert diff.first_difference == "column end_date: None on DuckLake, 'x' on Iceberg"
+    assert diff.first_difference == "column end_date, sorted row 1: None on DuckLake, 'x' on Iceberg"
 
 
 @pytest.mark.parametrize(
@@ -118,7 +118,7 @@ def test_compare_counts_each_duplicate() -> None:
 
     diff = compare_tables(ducklake, iceberg, "t")
 
-    assert diff.first_difference == "column id: 'a' on DuckLake, 'b' on Iceberg"
+    assert diff.first_difference == "column id, sorted row 2: 'a' on DuckLake, 'b' on Iceberg"
 
 
 def test_compare_reports_type_difference() -> None:
