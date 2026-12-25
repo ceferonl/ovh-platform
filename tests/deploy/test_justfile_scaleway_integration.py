@@ -54,8 +54,8 @@ NEEDS_UP = "run 'just scaleway-up' first"
 APPLY_EXIT = 7
 
 # Logs the working directory and the switch of each call. STUB_TOFU_FAILS holds the start of the call that fails.
-TOFU = f"""call="$(basename "$PWD") $*"
-echo "$call switch=${{TF_VAR_integration_enabled-unset}}" >> "$STUB_LOG"
+TOFU = f"""call="$(basename "$PWD") $* switch=${{TF_VAR_integration_enabled-unset}}"
+echo "$call" >> "$STUB_LOG"
 if [ -n "$STUB_TOFU_FAILS" ]; then case "$call" in "$STUB_TOFU_FAILS"*) exit {APPLY_EXIT};; esac; fi
 case "$*" in
 {STACK_STUB_OUTPUTS}
@@ -205,10 +205,10 @@ def test_integration_up_turns_the_switch_on(sandbox: Sandbox) -> None:
 
 def scaleway_up_switch(sandbox: Sandbox) -> str:
     """Run scaleway-up until its full apply, which fails, and return the switch of that apply."""
-    result = sandbox.run("scaleway-up", STUB_TOFU_FAILS="scaleway apply -input=false -auto-approve")
+    result = sandbox.run("scaleway-up", STUB_TOFU_FAILS=FULL_APPLY)
     assert result.returncode == APPLY_EXIT, result.stderr
     calls = sandbox.calls()
-    return calls[first_index(calls, "scaleway apply ")].rpartition("switch=")[2]
+    return calls[first_index(calls, FULL_APPLY)].removeprefix(FULL_APPLY)
 
 
 def test_up_keeps_integration_on(sandbox: Sandbox) -> None:
@@ -257,7 +257,7 @@ def test_integration_up_stops_before_apply(
 
 def test_failed_apply_warns_about_costs(sandbox: Sandbox) -> None:
     """A failed apply keeps its exit code, names the costs and the way out, and keeps the marker."""
-    result = sandbox.run(UP, STUB_TOFU_FAILS="scaleway apply -input=false -auto-approve")
+    result = sandbox.run(UP, STUB_TOFU_FAILS=FULL_APPLY)
     assert result.returncode == APPLY_EXIT
     assert COST_WARNING in result.stderr
     assert "just scaleway-down" in result.stderr
