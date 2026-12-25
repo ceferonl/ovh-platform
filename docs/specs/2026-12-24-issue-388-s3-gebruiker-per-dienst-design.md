@@ -2,7 +2,28 @@
 
 Issue: #388.
 Basis: `main` op `bc352330`.
-Status: goedgekeurd door de maintainer op 2026-12-24.
+Status: goedgekeurd door de maintainer op 2026-12-24, en aangepast bij het plan op 2026-12-25.
+
+## Aanpassingen na de goedkeuring
+
+De paden zijn sinds PR #490 anders: `deploy/opentofu/ovhcloud/pad-c/` heet nu `deploy/opentofu/ovhcloud/lakehouse/`.
+Het plan van 2026-12-25 noemt de actuele paden en regels.
+
+- **`hr` krijgt ook `main`.**
+  Het lake-onderhoud van #450 kwam na de goedkeuring en draait elke nacht in de code location `hr` (`projects/hr/src/etl/definitions.py:100`).
+  Het voegt bestanden samen en verwijdert bestanden in alle schema's, ook in `main` van `cbs-example` (`src/srdp/io/ducklake.py:449-551`).
+  Zonder recht op `main` faalt die job op pad C.
+  Een eigen gebruiker voor het onderhoud beschermt niets extra, want de job draait met de omgeving van `hr`.
+  De sleutel van `hr` opent dus alle zes lagen, en criterium 1 blijft gelden: `cbs-example` leest geen `silver`.
+- **De sleutelcontrole herhaalt.**
+  Spike #369 mat dat een gewijzigde policy minutenlang wisselende antwoorden gaf (`docs/research/2026-12-24-iceberg-s3-ovhcloud.md`).
+  De controle slaagt pas na een reeks goede rondes achter elkaar.
+- **Eén voorvoegsel bewaakt beide modules.**
+  De nieuwe module heet `module.storage_per_service`, en de bewaking gebruikt `module.storage` zonder punt.
+- **De richting van 2026-12-25 in #388 noemt een secret per laag en een instelling in `srdp.toml`.**
+  Dat is aanpak B, en de maintainer koos op 2026-12-24 aanpak A.
+  De titel en de criteria van #388 en de Definition of Done van de milestone zeggen ook "per dienst", dus aanpak A blijft staan.
+  De andere punten van die richting zijn overgenomen: vraag opnieuw vlak voor de eerste live stap, en wacht op #493 en #105.
 
 ## Doel en reden
 
@@ -16,7 +37,7 @@ OVHcloud geeft geen tijdelijke sleutels, en een ingetrokken credential las in sp
 
 | Aanpak | Afweging |
 |---|---|
-| **A. Eén sleutel per dienst, met een policy op de lagen van die dienst** (keuze van de maintainer, 2026-12-24) | Elk proces houdt één sleutel, dus `src/srdp/io/ducklake.py` en dlt veranderen niet. Een gelekte sleutel van `hr` opent alle vijf lagen, want dat ene proces leest en schrijft ze allemaal |
+| **A. Eén sleutel per dienst, met een policy op de lagen van die dienst** (keuze van de maintainer, 2026-12-24) | Elk proces houdt één sleutel, dus `src/srdp/io/ducklake.py` en dlt veranderen niet. Een gelekte sleutel van `hr` opent alle zes lagen, want dat ene proces leest en schrijft ze allemaal |
 | B. Een sleutel per laag en per dienst | Eén losse sleutel opent één laag. Een gelekte pod van `hr` geeft nog steeds alle vijf sleutels. Dit vraagt een DuckDB-secret per laag, een aparte sleutel voor dlt en andere wachtcontainers |
 | C. B met een code location per laag | De sterkste scheiding. De keten van `hr` moet dan in vijf processen worden gesplitst, en dat past niet in dit issue |
 
@@ -47,7 +68,7 @@ Niet in dit issue:
 
 | Dienst | Secret | Recht | Lagen | Reden |
 |---|---|---|---|---|
-| Dagster `hr` | `srdp-ducklake-s3-hr` | lezen en schrijven | `bronze`, `silver`, `gold`, `platinum`, `quarantine` | de vijf schema's van `projects/hr/src/seed/lakehouse.py:15` |
+| Dagster `hr` | `srdp-ducklake-s3-hr` | lezen en schrijven | alle zes | de vijf schema's van `projects/hr/src/seed/lakehouse.py:15`, en `main` voor het lake-onderhoud (`projects/hr/src/etl/definitions.py:100`) |
 | Dagster `cbs-example` | `srdp-ducklake-s3-cbs-example` | lezen en schrijven | `main` | asset keys van één segment komen in `main` |
 | API | `srdp-ducklake-s3-api` | lezen | `main`, `gold`, `platinum` | het draaiboek gebruikt de preview van `platinum` als terugval (`docs/demo/draaiboek.md:316`) |
 | DuckDB UI | `srdp-ducklake-s3-duckdb-ui` | lezen | alle zes | de queries van het draaiboek lezen `bronze` tot en met `platinum` (`docs/demo/draaiboek.md:285-305`) |
@@ -133,7 +154,8 @@ De spike testte deze exacte waarde niet, dus de sleutelcontrole meet haar.
 
 - De eigenaar legt een klein testobject in elke laag en ruimt het na afloop op, ook na een fout.
 - Elke dienstsleutel probeert lezen, opvragen en schrijven op elke laag.
-- Het recept toont per combinatie toegestaan of geweigerd, en stopt met een fout als één uitkomst afwijkt van de tabel hierboven.
+- Het recept toont per combinatie toegestaan of geweigerd.
+  Het slaagt als alle uitkomsten vijf minuten lang gelijk zijn aan de tabel hierboven, en faalt als dat na twintig minuten niet lukt.
 - Met een oude sleutel in de omgeving meldt het recept of S3 die sleutel nog aanneemt.
   Alleen HTTP 403 `SignatureDoesNotMatch` telt als geweigerd, want een 404 betekent in de spike dat S3 de sleutel nog aanneemt.
 - Geen sleutel komt in de uitvoer of in argv.
@@ -197,6 +219,7 @@ De stappen komen uit sectie 5.4 van het ontwerp van #356, aangevuld met de sleut
    Na de merge volgen een hub-apply, `just padc-apply dev` en `just padc-secrets dev`.
    Het platform schrijft nog naar de oude bucket.
 2. Een release van de chart bevat `keySecrets`.
+   Geen ander issue pint dev tussen PR 1 en PR 2 op een nieuwere chart, want `values-padc.yaml` noemt dan al de nieuwe Secrets.
    De pin op dev verandert nog niet, want de nieuwe sleutels openen de oude bucket niet.
 3. Alles wat schrijft, staat stil: de schedules, de sensoren en de lopende runs.
    De uitvoerder legt het aantal rijen per tabel vast.
@@ -224,7 +247,7 @@ Tot stap 11 klaar is, blijft #388 open, en elke PR zegt wat niet getest is.
 ## Tests
 
 - `tofu test` op de opslagmodule controleert per dienst de policy, de eigenaar en de outputs.
-  Eén run toont dat geen enkele `Resource` of `Condition` van `cbs-example` naar een laag van `hr` wijst.
+  Eén run toont dat geen enkele `Resource` of `Condition` van `cbs-example` naar een andere laag dan `main` wijst.
 - De bestaande tests in `tests/deploy/test_pad_c.py`, `tests/deploy/test_gitops.py` en `tests/setup/test_okms_secrets.py` volgen de nieuwe namen.
 - Een charttest toont dat een render zonder `keySecrets` gelijk blijft, en dat pad C elke dienst zijn eigen Secret geeft.
 - Een test vergelijkt de namen in de module, de ExternalSecrets, de chart en het commentaar in `deploy/secrets.toml`.
