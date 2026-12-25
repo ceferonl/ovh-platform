@@ -735,12 +735,16 @@ Herhaal het dan tot exitcode 0.
    KAFKA_SPIKE_HIDE_COST=1 just kafka-spike-bg kafka-spike-apply kafka_version=4.3
    ```
 
-9. Wacht tot de upgrade klaar is.
+9. Wacht tot de apply klaar is en daarna tot de upgrade klaar is.
 
    ```bash
    just kafka-spike-bg-wait kafka-spike-apply
+   just kafka-spike-bg kafka-spike-settle 4.3
+   just kafka-spike-bg-wait kafka-spike-settle
    ```
 
+   De API kan kort `READY` melden voordat OVHcloud de eerste broker vervangt.
+   `kafka-spike-settle` vraagt daarom ook een broker naar zijn versie.
 10. Film de upgrade.
 
     ```bash
@@ -770,6 +774,9 @@ Herhaal het dan tot exitcode 0.
 Doe de stappen 12 en 13 ook als de opname is mislukt, want de dienst kost geld zolang hij bestaat.
 
 Draai `kafka-spike-run local` niet zolang de testprogramma's lopen.
+Zet `COMPOSE_PROJECT_NAME` op een eigen naam voor alle recepten van de opname als er op dezelfde host een testsuite kan draaien.
+Een test van `kafka-spike-destroy` stopt namelijk het Compose-project `kafka-spike`.
+Geef die naam ook aan `kafka-spike-destroy`, want dat recept ruimt anders het verkeerde project op.
 Dat recept verwijdert aan het einde het hele Compose-project, en daarmee ook de testprogramma's.
 Een nieuwe wijziging voor `change` kan dus niet tijdens de upgrade.
 Een `retake` van `change` zonder nieuwe wijziging kan wel, want die stap leest alleen de log.
@@ -786,7 +793,7 @@ Na de afbraak zijn `cluster`, `flow` en `upgrade` niet meer te filmen.
 | Wijziging in de bron | De nieuwste `kafka-spike-run local` startte na het begin van de opname, en Postgres meldt `UPDATE 1`. |
 | Bericht | Het bericht is een update van medewerker 2, met de afdeling van diezelfde run. |
 | Teller | De tweede meting ligt hoger dan de eerste, met minstens vier seconden ertussen. |
-| Upgrade | Het recept startte na het begin van de opname en eindigde met exitcode 0. Beide versies komen uit het plan van OpenTofu, en de duur uit `.start` en `.end`. |
+| Upgrade | Beide recepten startten na het begin van de opname en eindigden met exitcode 0. Beide versies komen uit het plan van OpenTofu. De duur loopt van het begin van `kafka-spike-apply` tot het einde van `kafka-spike-settle`. |
 | Na de upgrade | De API geeft de nieuwe versie uit het plan, en drie nodes hebben de status `READY`. |
 | Telling | Er is minstens één bericht verstuurd, en geen bericht is verloren, dubbel of mislukt. `probe-start` was klaar vóór de upgrade, en `probe-stop` stopte het testprogramma pas erna. |
 
@@ -804,6 +811,23 @@ Geen controle toetst de volgende uitspraken uit het beeld en de ondertitels.
 De telling gaat over de berichten die het testprogramma rechtstreeks naar Kafka stuurt.
 De log van `probe-stop` heeft ook een telling `cdc` van de wijzigingen uit de bron.
 De opname toont en controleert die telling niet.
+
+### Opnames
+
+| Omgeving | Commit | Datum | Duur | Bestandsnaam |
+|---|---|---|---|---|
+| OVHcloud, regio `RBX`, Kafka 4.2 naar 4.3 | `2601c092` | 2026-12-25 | 93,8 s | `video-5-managed-kafka.webm` en `.srt` |
+
+De opname staat op de machine die opnam, in de map `20261225-120604`.
+De commit is die van de titelpagina, van vóór `kafka-spike-settle`.
+`kafka-spike-apply` maakte de dienst in 702 seconden.
+Na `kafka_version=4.3` stopte `tofu apply` al na 41 seconden, omdat de API toen kort `READY` meldde.
+De brokers draaiden op dat moment nog versie 4.2.
+De hele upgrade duurde 1369 seconden, tot het einde van `kafka-spike-settle`.
+Het testprogramma stuurde 14.045 berichten, en alle berichten kwamen precies één keer aan.
+De omgeving en de tijdelijke client zijn op 2026-12-25 verwijderd.
+
+![Begin, midden en einde van video 5](images/video-5.jpg)
 
 ## Video 6: Strimzi met uitval
 
@@ -1083,7 +1107,6 @@ De stap `soap` is gefilmd vóór de stap `uc3`, terwijl de video ze andersom too
 
 | Video | Onderwerp | Bestandsnaam | Status |
 |---|---|---|---|
-| 5 | Managed Kafka met een upgrade | `video-5-managed-kafka` | nog niet opgenomen |
 | 6 | Strimzi met uitval | `video-6-strimzi-uitval` | nog niet opgenomen |
 
 ## De video van de hersteltest
