@@ -594,7 +594,7 @@ services:
       - "${SRDP_CONTAINER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro"
       - "../../config/haproxy/socket-proxy.cfg:/etc/haproxy/haproxy.cfg:ro"
     networks:
-      - monitoring
+      - socket
 
   # Reads the container logs through socket-proxy. It runs as user 473, which
   # owns the tmpfs.
@@ -613,6 +613,7 @@ services:
       - "../../config/alloy/config.alloy:/etc/alloy/config.alloy:ro"
     networks:
       - monitoring
+      - socket
     depends_on:
       - loki
       - socket-proxy
@@ -771,6 +772,10 @@ networks:
     name: srdp-db
   monitoring:
     name: srdp-monitoring
+  # Only socket-proxy and alloy join it, because the proxy has no login.
+  socket:
+    name: srdp-socket
+    internal: true
 
 volumes:
   pgdata:
