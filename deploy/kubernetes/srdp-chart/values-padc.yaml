@@ -46,6 +46,16 @@ setup:
       secret: srdp-gravitee
       key: db-password
 
+# One S3 key per service, so a leaked key opens only the layers of that service.
+# The code locations name theirs in their env lists under dagster below.
+ducklakeStorage:
+  s3:
+    keySecrets:
+      api: srdp-ducklake-s3-api
+      duckdbUi: srdp-ducklake-s3-duckdb-ui
+      marimo: srdp-ducklake-s3-marimo
+      streamlit: srdp-ducklake-s3-streamlit
+
 zitadel-db:
   enabled: false
 
@@ -266,7 +276,7 @@ dagster:
           - &wait-for-ducklake-bucket
             name: wait-for-ducklake-bucket
             # Same container as srdp.waitForDucklakeBucket in templates/_helpers.tpl,
-            # with the writer key. includeConfigInLaunchedRuns copies it into
+            # with the key of cbs-example. includeConfigInLaunchedRuns copies it into
             # every run pod, so no run starts before the bucket exists.
             image: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
             resources: *wait-resources
@@ -284,13 +294,13 @@ dagster:
               - name: DUCKLAKE_S3_KEY_ID
                 valueFrom:
                   secretKeyRef:
-                    name: srdp-ducklake-s3-writer
+                    name: srdp-ducklake-s3-cbs-example
                     key: key-id
                     optional: true
               - name: DUCKLAKE_S3_SECRET
                 valueFrom:
                   secretKeyRef:
-                    name: srdp-ducklake-s3-writer
+                    name: srdp-ducklake-s3-cbs-example
                     key: secret
                     optional: true
             command:
@@ -393,19 +403,19 @@ dagster:
             value: /etc/srdp/postgres-ca/ca.crt
           - name: DUCKLAKE_DATA_PATH
             value: /data/ducklake
-          # The writer key, for DUCKLAKE_STORAGE_BACKEND=s3. Optional, so
-          # local storage needs no such Secret. Only this code location and
-          # its run pods hold it, the apps get the read-only key.
+          # The key of cbs-example, for DUCKLAKE_STORAGE_BACKEND=s3. It reads and
+          # writes only the layer main. Only this code location and its run pods
+          # hold it. Optional, so local storage needs no such Secret.
           - name: DUCKLAKE_S3_KEY_ID
             valueFrom:
               secretKeyRef:
-                name: srdp-ducklake-s3-writer
+                name: srdp-ducklake-s3-cbs-example
                 key: key-id
                 optional: true
           - name: DUCKLAKE_S3_SECRET
             valueFrom:
               secretKeyRef:
-                name: srdp-ducklake-s3-writer
+                name: srdp-ducklake-s3-cbs-example
                 key: secret
                 optional: true
 
@@ -422,7 +432,21 @@ dagster:
         resources: *code-location-resources
         initContainers:
           - *wait-for-ducklake-db
-          - *wait-for-ducklake-bucket
+          # The wait container of cbs-example, with the key of hr.
+          - <<: *wait-for-ducklake-bucket
+            env:
+              - name: DUCKLAKE_S3_KEY_ID
+                valueFrom:
+                  secretKeyRef:
+                    name: srdp-ducklake-s3-hr
+                    key: key-id
+                    optional: true
+              - name: DUCKLAKE_S3_SECRET
+                valueFrom:
+                  secretKeyRef:
+                    name: srdp-ducklake-s3-hr
+                    key: secret
+                    optional: true
         podSecurityContext: *padc-pod-security
         securityContext: *padc-container-security
         # No ducklake-data volume: DuckLake keeps its files in the bucket.
@@ -513,13 +537,13 @@ dagster:
           - name: DUCKLAKE_S3_KEY_ID
             valueFrom:
               secretKeyRef:
-                name: srdp-ducklake-s3-writer
+                name: srdp-ducklake-s3-hr
                 key: key-id
                 optional: true
           - name: DUCKLAKE_S3_SECRET
             valueFrom:
               secretKeyRef:
-                name: srdp-ducklake-s3-writer
+                name: srdp-ducklake-s3-hr
                 key: secret
                 optional: true
           - name: HR_SOURCE_PASSWORD

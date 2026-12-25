@@ -1,6 +1,6 @@
 # Demovideo's
 
-Deze pagina beschrijft de zes end-to-end video's van [#447](https://github.com/ceferonl/polder/issues/447).
+Deze pagina beschrijft de zes end-to-end video's van [#447](https://github.com/ceferonl/polder/issues/447), en video 7 over de integratielaag op dev (#105).
 Ze noemt de eisen aan elke video, de controles tijdens de opname en per video het recept met de voorwaarden.
 [Opname en presentatie](opname.md) beschrijft de oudere opname `demo-keten.webm` van `just demo-record`.
 
@@ -37,7 +37,7 @@ De maintainer beslist of een video publiek wordt.
 - Tijdens het filmen leest een scan elke 500 ms de tekst en de invulvelden van de pagina.
 - De scan zoekt de geheimen die de opname kent, en e-mailadressen, IP-adressen, account-ID's en bedragen.
 - Zit er meer dan 2 seconden tussen twee volledige scans, dan stopt de opname van video 2.
-  De opnames van video 1, 3, 4, 5 en 6 filmen dat segment opnieuw, hooguit twee keer, en stoppen daarna ook.
+  De opnames van video 1, 3, 4, 5, 6 en 7 filmen dat segment opnieuw, hooguit twee keer, en stoppen daarna ook.
 - Na het samenvoegen controleert de opname de video en de gegevens over het bestand op de bekende geheimen.
   Ze controleert de ondertitels, `rapport.txt` en `record.log` ook op de persoonsgegevens en accountgegevens.
 - De opname stopt als een ondertitel buiten de grenzen valt of niet in zijn segment past.
@@ -245,9 +245,10 @@ Neem dan opnieuw op wanneer de machine rustig is.
 
 ## Een video in stappen opnemen
 
-De video's 3, 4, 5 en 6 volgen werk met lange wachttijden, soms van uren.
+De video's 3, 4, 5, 6 en 7 volgen werk met lange wachttijden, soms van uren.
 De opname filmt daarom per aanroep één stap en sluit daarna af.
 De opname leest alleen, en de beheerder doet zelf elke stap die iets wijzigt.
+Video 7 is de uitzondering, want haar stappen `uc3` en `soap` draaien zelf een controle op dev.
 
 - De eerste stap van een video maakt een nieuwe map voor de opname.
   Elke volgende stap gaat verder in de nieuwste map van die video.
@@ -999,6 +1000,84 @@ Dit geldt voor video 5 en video 6.
 - De tabel met de broker die niet gereed is, komt van het moment van de storing.
   De opname filmt haar pas na het herstel.
 - De versie in die tabel is na het herstel gelezen.
+
+## Video 7: de integratielaag op dev
+
+Het bestand heet `video-7-integratielaag`.
+De video toont dat Flux de integratielaag vanuit git installeert.
+Daarna krijgt een medewerker in de HR-bron een andere achternaam, en levert UC3 een nieuw CSV-bestand af.
+Tot slot stuurt een testprogramma een ondertekend SOAP-bericht, en staat er een nieuw bericht op Kafka.
+
+### Voorwaarden
+
+- Kafka staat aan met `just padd-kafka-up dev --yes`, zoals [Kafka on dev](../06-deployment.md#kafka-on-dev) beschrijft.
+- `~/.config/platform/ovhcloud-dev.secrets` bestaat, want de scan zoekt de waarden eruit.
+- Beide kubeconfigs van dev staan in `~/.config/platform/`.
+- De variabelen `DEBUG` en `PWDEBUG` zijn leeg.
+
+### Opnemen
+
+De stap `uc3` duurt tot 20 minuten, want de keten draait elke tien minuten.
+
+1. Film de installatie.
+
+   ```bash
+   just demo-record-integration rollout
+   ```
+
+2. Wijzig de bron en film de levering.
+
+   ```bash
+   just demo-record-integration uc3
+   ```
+
+3. Stuur het SOAP-bericht en film het bericht op Kafka.
+
+   ```bash
+   just demo-record-integration soap
+   ```
+
+4. Maak de video.
+
+   ```bash
+   just demo-record-integration finish
+   ```
+
+5. Bekijk de video en zet Kafka uit.
+
+   ```bash
+   just padd-kafka-down dev
+   ```
+
+Doe stap 5 ook als de opname is mislukt, want Kafka kost geld zolang hij bestaat.
+
+### Controles per scène
+
+| Scène | Controle |
+|---|---|
+| Installatie | De Kustomization `apps` is `Ready` op een commit van git, en de HelmReleases `gravitee` en `integration` zijn `Ready`. |
+| Programma's | `kafka-connect`, `uc3`, `camel-soap` en `gravitee-apim-gateway` hebben elk minstens één pod die klaar is. |
+| CSV-bestand | `padd-uc3-check` eindigde met exitcode 0, en het nieuwe bestand heeft minstens twee regels. |
+| SOAP-bericht | `padd-soap-send` eindigde met exitcode 0, en het bericht is hooguit 5 seconden ouder dan de Job die het bericht verstuurt. Die marge vangt een verschil tussen de klokken op. |
+
+Geen controle toetst de volgende uitspraken uit het beeld en de ondertitels.
+
+- Alle gegevens zijn verzonnen.
+- Het nieuwe bestand komt door de gewijzigde achternaam, zoals de slotpagina en de laatste ondertitel zeggen.
+- De vier programma's vormen samen de keten.
+- Het SOAP-bericht is ondertekend, en het nieuwe bericht op Kafka komt van dat bericht.
+
+### Opnames
+
+| Omgeving | Commit | Datum | Duur | Bestandsnaam |
+|---|---|---|---|---|
+| OVHcloud dev, chart `0.1.0-rc.9` | `a78b2079` | 2026-12-25 | 61,7 s | `video-7-integratielaag.webm` en `.srt` |
+
+De opname staat op de machine die opnam, in de map `20261225-093747`.
+De opnamecode zelf stond toen nog niet in een commit.
+De stap `soap` is gefilmd vóór de stap `uc3`, terwijl de video ze andersom toont.
+
+![Begin, midden en einde van video 7](images/video-7.jpg)
 
 ## Video's zonder opname
 

@@ -2913,7 +2913,9 @@ AZURE_PIP_ANNOTATIONS = {
     "service.beta.kubernetes.io/azure-load-balancer-resource-group": AZURE_PIP_GROUP,
 }
 AZURE_EXTERNALSECRETS = REPO_ROOT / "deploy" / "kubernetes" / "azure" / "externalsecrets.yaml"
-AZURE_WRITER_SECRETS = {"srdp-ducklake-s3-writer", "srdp-ducklake-pg-writer", "srdp-postgres"}
+# The S3 Secrets of the code locations on path C. A cloud with one writer key delivers them as aliases of that key.
+S3_WRITER_ALIASES = {"srdp-ducklake-s3-cbs-example", "srdp-ducklake-s3-hr"}
+AZURE_WRITER_SECRETS = {"srdp-ducklake-s3-writer", "srdp-ducklake-pg-writer", "srdp-postgres", *S3_WRITER_ALIASES}
 AZURE_WRITERS = {"srdp-setup", CODE_LOCATION, HR_LOCATION}
 
 
@@ -3136,6 +3138,19 @@ def test_azure_apps_get_no_writer_secret(azure: list[Manifest]) -> None:
     assert readers == AZURE_WRITERS
 
 
+def s3_secret_names(manifests: list[Manifest]) -> set[str]:
+    """Return every S3 Secret a workload names, also an optional one and one in the Dagster run pod context."""
+    workloads = [m for m in manifests if m["kind"] in WORKLOAD_KINDS]
+    return set(re.findall(r"srdp-ducklake-s3-[a-z-]+", json.dumps(workloads)))
+
+
+def test_azure_delivers_every_s3_secret(azure: list[Manifest]) -> None:
+    """ESO delivers every S3 Secret a workload names, because a missing optional Secret leaves an empty key."""
+    names = s3_secret_names(azure)
+    assert names >= S3_WRITER_ALIASES
+    assert names <= azure_delivered_secrets(), names - azure_delivered_secrets()
+
+
 RESOURCE_KEYS = [(kind, unit) for kind in ("requests", "limits") for unit in ("cpu", "memory")]
 # Turns the off-site backup on, with the lake on S3.
 OFFSITE = (
@@ -3346,6 +3361,68 @@ def test_padc_requests_fit_dev(padc: list[Manifest]) -> None:
     ]
     assert sum(cpu_millis(r["cpu"]) for r in main) <= DEV_CPU_MILLIS
     assert sum(memory_mib(r["memory"]) for r in main) <= DEV_MEMORY_MIB
+
+
+PADC_KEY_SECRETS = {
+    "api": "srdp-ducklake-s3-api",
+    "duckdb-ui": "srdp-ducklake-s3-duckdb-ui",
+    "marimo": "srdp-ducklake-s3-marimo",
+    "streamlit": "srdp-ducklake-s3-streamlit",
+    CODE_LOCATION: "srdp-ducklake-s3-cbs-example",
+    HR_LOCATION: "srdp-ducklake-s3-hr",
+}
+
+
+@pytest.mark.parametrize(("name", "secret"), PADC_KEY_SECRETS.items())
+def test_padc_service_reads_only_its_s3_key(padc: list[Manifest], name: str, secret: str) -> None:
+    """The wait container, the app and the run pods of a service name only its own S3 Secret."""
+    spec = find(padc, "Deployment", name)["spec"]["template"]["spec"]
+    assert set(re.findall(r"srdp-ducklake-s3-[a-z-]+", json.dumps(spec))) == {secret}
+
+
+PADC_APP_IMAGES = {
+    "api": "srdp-oeapi-api",
+    "duckdb-ui": "duckdb-ui",
+    "marimo": "marimo",
+    "streamlit": "srdp-hr-dashboard",
+}
+
+
+@pytest.mark.parametrize(("app", "image"), PADC_APP_IMAGES.items())
+def test_padc_app_images_match_layers(padc: list[Manifest], app: str, image: str) -> None:
+    """The layer rights in storage-per-service fit these apps, so another app behind a service needs other layers there."""
+    spec = find(padc, "Deployment", app)["spec"]["template"]["spec"]
+    assert image_name(spec["containers"][0]["image"]) == image
+
+
+def test_s3_key_secret_of_one_app(local_s3: list[Manifest]) -> None:
+    """keySecrets.api moves the env and the wait container of api, and no other workload."""
+    changed = render(
+        "values.yaml",
+        "values-local.yaml",
+        "values-local-s3.yaml",
+        set_values=("ducklakeStorage.s3.keySecrets.api=x",),
+    )
+    spec = find(changed, "Deployment", "api")["spec"]["template"]["spec"]
+    assert {ref["name"] for ref in s3_key_refs(bucket_wait(spec)["env"])} == {"x"}
+    assert {ref["name"] for ref in s3_key_refs(spec["containers"][0]["env"])} == {"x"}
+    before = dict(pod_specs(local_s3))
+    assert [name for name, other in pod_specs(changed) if other != before[name]] == ["api"]
+
+
+@pytest.mark.parametrize("app", ["api", "duckdbUi", "marimo", "streamlit"])
+def test_empty_s3_key_secret_fails_the_render(app: str) -> None:
+    """An empty keySecrets entry stops the render instead of naming an empty Secret."""
+    error = render_error("values.yaml", "values-local.yaml", set_values=(f"ducklakeStorage.s3.keySecrets.{app}=",))
+    assert f"ducklakeStorage.s3.keySecrets.{app}" in error
+
+
+def test_iceberg_ignores_empty_s3_key_secrets() -> None:
+    """On Iceberg no app reads a DuckLake key, so empty keySecrets entries change nothing."""
+    empty = tuple(f"ducklakeStorage.s3.keySecrets.{app}=" for app in ("api", "duckdbUi", "marimo", "streamlit"))
+    manifests = render(*ICEBERG_FILES, set_values=(*ICEBERG_VALUES, *empty))
+    assert manifests == render(*ICEBERG_FILES, set_values=ICEBERG_VALUES)
+    assert s3_secret_names(manifests) == set()
 
 
 OFFSITE_JOB = "srdp-offsite-backup"

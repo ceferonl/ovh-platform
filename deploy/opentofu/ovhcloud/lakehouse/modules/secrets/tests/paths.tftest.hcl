@@ -112,3 +112,18 @@ run "no_ops_lb_source_cidr_by_default" {
     error_message = "srdp-chart-values must not hold ops-lb-source-cidr when the field is unset."
   }
 }
+
+run "no_s3_paths_without_keys" {
+  command = plan
+
+  variables {
+    ducklake_s3 = null
+  }
+
+  assert {
+    condition = toset(keys(output.secrets)) == toset([
+      "srdp/srdp-postgres", "srdp/postgres-ca", "srdp/srdp-chart-values",
+    ])
+    error_message = "Without ducklake_s3 the module must output no writer or reader path."
+  }
+}
