@@ -2136,19 +2136,30 @@ The chart has these values for monitoring.
 | `monitoring.<part>.resources` | requests and limits for CPU and memory | Sets the resources of `prometheus`, `loki`, `alloy`, `grafana` or `postgresExporter`. |
 | `monitoring.prometheus.remoteWriteReceiver` | `false` | Lets Prometheus accept metrics on `/api/v1/write`. |
 | `monitoring.postgresExporter.enabled` | `false` | Runs postgres-exporter for an external Postgres. |
+| `monitoring.postgresExporter.pgMonitor` | `true` | Makes the role `monitoring` a member of `pg_monitor`. |
 
 The chart refuses `monitoring.postgresExporter.enabled` together with `zitadel-db.enabled`.
 For the bundled Postgres, set `zitadel-db.metrics.enabled` instead.
-With the exporter on, `srdp-setup` creates the role `monitoring` and makes it a member of `pg_monitor`.
+With the exporter on, `srdp-setup` creates the role `monitoring`.
+With `pgMonitor` on `true`, it also makes this role a member of `pg_monitor`.
 Restart the Deployment `monitoring-prometheus` after you turn on the exporter in a running installation.
 Prometheus does not reload its configuration by itself.
 
-Dev sets `monitoring.postgresExporter.enabled` to `false`.
-OVHcloud does not let `avnadmin` give `pg_monitor` to another role, so `srdp-setup` would fail.
-Dev therefore has no `postgres` target, and the panel "Postgres connections" is empty there ([#564](https://github.com/ceferonl/polder/issues/564)).
-
 Grafana has the three dashboards of Compose and the dashboard "SRDP logs per pod".
 It runs on `/grafana` of the platform domain, behind the login of the platform.
+
+### Postgres metrics on OVHcloud
+
+On the managed Postgres of OVHcloud, `avnadmin` cannot give `pg_monitor` to another role.
+With `monitoring.postgresExporter.pgMonitor` on `false`, `srdp-setup` creates the role `monitoring` without that membership.
+The exporter then skips the collectors `database` and `wal`.
+The metrics therefore miss the size of the databases and of the WAL.
+The role can read the statistics views.
+It cannot connect to a database of the platform.
+`srdp-setup` does not remove a membership that already exists.
+
+Dev keeps the exporter off until a chart release has the value `pgMonitor`.
+Dev therefore has no `postgres` target, and the panel "Postgres connections" is empty there ([#564](https://github.com/ceferonl/polder/issues/564)).
 
 ### Storage and retention
 
@@ -2245,7 +2256,7 @@ Start only when all Flux Kustomizations of both clusters are `Ready`.
    The monitoring requests 816Mi on two nodes.
    That is 672Mi in `srdp`, 96Mi for the agent and 24Mi for `node-exporter` on each node.
 3. Keep `monitoring.postgresExporter.enabled` on `false`.
-   `avnadmin` cannot give the role `pg_monitor` to another role, so `srdp-setup` would fail ([#564](https://github.com/ceferonl/polder/issues/564)).
+   Dev does not yet pin a chart release with [the value `pgMonitor`](#postgres-metrics-on-ovhcloud).
 4. Expect no certificate check on the kubelet.
    The kubelet of MKS has a self-signed certificate on port 10250, which the CA of the ServiceAccount does not verify.
    The jobs `kubelet` and `cadvisor` therefore set `insecure_skip_verify`.
