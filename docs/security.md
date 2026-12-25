@@ -92,7 +92,7 @@ A manifest setting alone does not demonstrate enforcement on a running host or c
 |:---|:---|:---|:---|
 | Sign-in and TLS | Traefik and OAuth2-Proxy protect app routes, but base proxy flags skip issuer verification and TLS certificate verification for the OIDC provider. | The base chart also sets both proxy verification skips. | Verify the issuer and certificate on both targets, including with a trusted development CA. |
 | First administrator | The base configuration requires the first password change of the admin, and local development waives it. | The base chart and the production example require the first password change, and `values-local.yaml` waives it. | Require the first password change on both targets. |
-| Self-registration | Compose creates the instance with self-registration off. | The chart creates the instance with self-registration off. | Nobody registers through the login page, on both targets. An external IdP with creation allowed still adds its own users, as [Who Can Sign In](#who-can-sign-in) describes. The Compose platform path adds the Entra IdP, and the chart adds none. |
+| Self-registration | Compose creates the instance with self-registration off. | The chart creates the instance with self-registration off. | Nobody registers through the login page, on both targets. An external IdP with creation allowed still adds its own users, as [Who Can Sign In](#who-can-sign-in) describes. The recipes `just demo-accounts` (Compose), `just azure-up` and `just padc-oidc <env>` can add the Entra IdP, and the chart alone adds none. |
 | Secrets and database access | Local credentials come from `.env` and setup provisions database roles. | Consumers reference named Secrets, with distinct DuckLake reader and writer credentials. | Give each workload only its own credentials and verify denied writes to both catalog and data files. |
 | Container permissions | Services use capability drops and privilege restrictions. | Chart helpers and component values set security contexts, including read-only root filesystems and seccomp profiles for selected workloads. | Check effective permissions on every service and run, including writable mounts. |
 | Workload identity | Host and Docker administration remain trusted capabilities. | The setup Job disables automatic ServiceAccount token mounting, and other components have their own settings. | Limit API access to the Kubernetes workloads that need it and verify their effective RBAC grants. |
@@ -110,7 +110,8 @@ Every active Zitadel user can therefore open every app behind that forwardAuth, 
 Three routes of the platform skip the forwardAuth.
 The Gravitee gateway and portal routes run no forwardAuth (`config/traefik/dynamic/gateway.yml`).
 The OEAPI paths `/persons` and `/organisations` of the OEAPI run no forwardAuth, on Compose and on Kubernetes.
-The API checks the token and the `hr-reader` role itself on every OEAPI route (`projects/hr/src/api/auth.py`).
+The API checks the token and the `hr-reader` role itself on every OEAPI route (`src/srdp/oeapi/auth.py`).
+The app names that role in `projects/oeapi/src/api/app.py`.
 A machine with a service account can therefore call these paths without a browser sign-in.
 Compose routes them in `config/traefik/dynamic/oeapi.yml`.
 The chart routes them in the Ingress `api-oeapi-ingress`, which exists only with `api.oeapi.enabled`.
@@ -121,8 +122,9 @@ A service account without a role would then pass the login of every app.
 On a new installation, self-registration is off, so nobody creates an account through the login page.
 An existing installation keeps its login policy and still allows registration until you turn it off, as the last steps below describe.
 An external IdP with creation allowed still creates a Zitadel user at the first sign-in.
-The Compose platform path (`just platform-up`) adds the Entra IdP this way (`src/srdp/setup/local_secrets.py`, `isCreationAllowed`).
-The chart adds no IdP.
+The Compose recipe (`just demo-accounts`) and `just azure-up` add the Entra IdP this way with `entra.secrets` in `~/.config/platform/`, and so does path C (`just padc-oidc <env>`).
+The function `ensure_entra_idp` in `src/srdp/setup/local_secrets.py` sets `isCreationAllowed`.
+The chart itself adds no IdP.
 Every account of that Entra tenant can then sign in and open every app behind the forwardAuth.
 The setting `AllowRegister` does not cover this path.
 Without such an IdP, a user exists only when an administrator adds one.

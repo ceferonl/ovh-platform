@@ -442,6 +442,8 @@ def login(context: BrowserContext, viewer: ViewerLogin, screens: Screens, domain
 
     def steps() -> None:
         page.goto(dagster, timeout=SCREEN_TIMEOUT_MS)
+        # The login page loses what is typed before its scripts are loaded.
+        page.wait_for_load_state("networkidle", timeout=SCREEN_TIMEOUT_MS)
         name_field = page.locator(LOGIN_NAME_FIELD)
         name_field.fill(viewer.login_name)
         name_field.press("Enter")

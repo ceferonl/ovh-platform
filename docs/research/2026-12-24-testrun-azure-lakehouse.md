@@ -51,7 +51,7 @@ De vergelijking gaat over de testrun op OVHcloud van [#66](https://github.com/ce
 | DNS | Records in een zone bij OVHcloud, met een sleutel die alleen die zone mag wijzigen | Geen. De testrun gebruikt geen Azure DNS. |
 | oauth2-proxy naar Zitadel | OIDC op het eigen domein | Geen. |
 | External Secrets naar de kluis | Federated credential voor de ServiceAccount | Op OVHcloud gebruikt de koppeling een token. |
-| Zitadel naar Entra ID | Niet ingericht | Het recept voor Entra leest zijn gegevens uit de Secret Manager van OVHcloud. Issue [#445](https://github.com/ceferonl/polder/issues/445) beschrijft wat ontbreekt. |
+| Zitadel naar Entra ID | Niet ingericht | Het recept voor Entra las zijn gegevens toen alleen uit de Secret Manager van OVHcloud. Sinds [#445](https://github.com/ceferonl/polder/issues/445) zet `azure-up` de IdP uit een lokale `entra.secrets`. Zie [Inloggen via Entra ID aanzetten](#inloggen-via-entra-id-aanzetten). |
 
 ## Wat alleen de live run liet zien
 
@@ -65,6 +65,55 @@ De vergelijking gaat over de testrun op OVHcloud van [#66](https://github.com/ce
 | Een tweede `azure-up` wilde de zone van Postgres wijzigen en liep daarop vast. Ook wilde OpenTofu waarden terugdraaien die Azure zelf invult. | De zone wordt genegeerd en de andere twee waarden staan nu in de code. |
 | Een Helm-hook die faalt, houdt de hooks erna tegen. Daardoor leek Zitadel stuk, terwijl de oorzaak de seed van de HR-bron was. | Lees bij een mislukte uitrol eerst het log van de eerste mislukte hook. |
 | Verwijderen in Azure vraagt om een aanmelding met MFA. | Meld je aan met `az login` voordat je `azure-down` draait. |
+
+## Inloggen via Entra ID aanzetten
+
+Deze stappen gelden voor een volgende testrun op Azure.
+De login via Entra ID is nog niet live op Azure getest.
+
+Na deze stappen kan elk account van de Entra-tenant alle apps achter de login openen, zoals Dagster en de SQL-console.
+De rol `hr-reader` beschermt alleen de OEAPI-routes.
+Zonder `entra.secrets` in `~/.config/platform/` voegt `azure-up` de IdP niet toe.
+[Who Can Sign In](../security.md#who-can-sign-in) beschrijft wie er kan inloggen.
+
+1. Zet `entra.secrets` in `~/.config/platform/`, met mode 600.
+   Gebruik de keys uit [Gegevens van de app-registratie](../reference/zitadel-entra.md#gegevens-van-de-app-registratie).
+2. Bepaal het domein.
+   Het domein is `<TF_VAR_dns_subdomain>.<TF_VAR_dns_zone>`, met de waarden uit `azure.secrets`.
+3. Open als beheerder *App registrations*, `platform-zitadel` en dan *Authentication*.
+   Voeg onder het platform *Web* deze twee redirect-URI's toe:
+    - `https://auth.<domein>/idps/callback` (Login V2)
+    - `https://auth.<domein>/ui/login/login/externalidp/callback` (Login V1)
+4. Draai `just azure-up`.
+   Zonder `entra.secrets` meldt de uitvoer `No entra.secrets in <map>, so Zitadel gets no Entra IdP.`
+   Ontbreekt in `entra.secrets` een key, dan stopt `azure-up` met een fout die de key noemt.
+   Vul dan het bestand aan.
+   Draai daarna `just azure-up` opnieuw.
+5. Open `https://auth.<domein>/ui/v2/login/loginname` in een privévenster.
+6. Log daar in met Microsoft als de Entra-gebruiker.
+7. Accepteer bij de eerste login de gevraagde rechten.
+8. Vul *Complete your data* in.
+   [Inloggen met Entra](../reference/zitadel-entra.md#inloggen-met-entra) beschrijft deze schermen, met de URL van de lokale stack.
+9. Houd het wachtwoord van de volgende stap uit logs en chats.
+10. Lees het wachtwoord van de Zitadel-beheerder uit:
+
+    ```bash
+    kubectl --kubeconfig ~/.config/platform/kubeconfig-azure.yaml get secret srdp-zitadel --namespace srdp --output jsonpath='{.data.admin-password}' | base64 -d; echo
+    ```
+
+11. Open `https://auth.<domein>/ui/console` in een gewoon venster.
+12. Log in als `zitadel-admin@zitadel.auth.<domein>`.
+    Deze loginnaam volgt het patroon van de lokale stack.
+    Zie [Sign in](../03-configuration.md#sign-in).
+    De loginnaam is nog niet op Azure getest.
+13. Kies een nieuw wachtwoord, want Zitadel vraagt dat bij de eerste aanmelding.
+14. Geef de Entra-gebruiker met de hand `hr-reader`, volgens [De rol toekennen](../reference/zitadel-entra.md#de-rol-toekennen).
+15. Open in het privévenster `https://api.<domein>/oauth2/sign_out`, zodat een nieuwe login volgt.
+16. Open daarna in hetzelfde venster `https://api.<domein>/token`.
+17. Controleer dat het token de rol `hr-reader` heeft.
+    [Het token van de Entra-gebruiker controleren](../reference/zitadel-entra.md#het-token-van-de-entra-gebruiker-controleren) beschrijft hoe, met de URL's van de lokale stack.
+    Het project-id staat in de console bij het project `srdp` als *Resource Id*.
+18. Verwijder na `just azure-down` de twee redirect-URI's in Entra.
 
 ## Wat dit zegt over andere clouds
 

@@ -3,9 +3,9 @@ import uuid
 import dlt
 import pytest
 
-from etl.ingest import BRONZE_DATASET
 from seed import lakehouse
 from seed.source import TABLES
+from srdp.io.dlt_ducklake import BRONZE_DATASET
 from srdp.io.lake import LakeSettings, get_lake_catalog
 from srdp.io.lake_dlt import dlt_destination
 

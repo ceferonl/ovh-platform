@@ -140,11 +140,10 @@ The proxy passes `GET` on `/_ping`, `/networks`, `/containers/json`, `/container
 Here `{id}` is the full 64-character container ID, so a request with a container name gets 403.
 It answers 403 to every other request.
 
-The proxy also gives the other containers on `srdp-monitoring` a new kind of read access.
-Before this change only Alloy reached the container API.
-Now Prometheus, Loki, Grafana, node-exporter and postgres-exporter can also read, without a login, the logs and the `inspect` data of all containers of the engine.
-That data includes environment variables with secrets.
-This is the price of serving the API over TCP on a shared network, and issue #459 plans a separate network for only the proxy and Alloy.
+The proxy asks for no login, and the `inspect` data of a container shows its environment variables, including secrets.
+Since issue #459 the proxy is therefore only on the internal network `srdp-socket`, and Alloy is the only other container on it.
+Alloy is also on `srdp-monitoring` to reach Loki.
+The other containers on `srdp-monitoring` cannot reach the proxy.
 Starting, stopping and removing containers and mounting volumes is no longer possible through the proxy.
 
 Host metrics from node-exporter exist only in Compose.
