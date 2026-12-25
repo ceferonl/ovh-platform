@@ -4514,11 +4514,15 @@ _padc-mesh-probe-checks env:
 	status=0
 	# A userspace tailscaled sends every destination outside the tailnet through the host dialer, so this check proves the API is closed without the mesh.
 	echo "== 0. API without the mesh and the router routes in the tailnet"
-	if curl -sk --noproxy '*' --max-time 10 "$server/version" >/dev/null 2>&1; then
-		echo "API reachable without the mesh: break-glass still open" >&2
-		exit 1
-	fi
-	echo "API unreachable without the mesh (expected)"
+	check_direct() {
+		if curl -sk --noproxy '*' --max-time 10 "$server/version" >/dev/null 2>&1; then
+			echo "API reachable without the mesh: break-glass still open" >&2
+			status=1
+		else
+			echo "API unreachable without the mesh (expected)"
+		fi
+	}
+	check_direct
 	subnet="$(just _padc-tofu "$env" PLAN output -raw subnet_cidr)"
 	api_host="${server#https://}"
 	api_host="${api_host%%/*}"
