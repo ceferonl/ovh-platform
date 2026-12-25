@@ -35,6 +35,7 @@ deploy/opentofu/ovhcloud/lakehouse/modules/**/.terraform.lock.hcl
 terraform.tfstate
 terraform.tfstate.backup
 terraform.tfstate.*.backup
+errored.tfstate
 errored_test.tfstate
 kubeconfig.yaml
 deploy/opentofu/**/backend.hcl

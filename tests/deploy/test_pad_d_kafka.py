@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from tests.deploy.test_chart import PADC_FILES, PADC_SCALARS, find, render
+from tests.deploy.test_chart import PADC_FILES, PADC_SCALARS, find, missing_resources, render
 from tests.deploy.test_pad_c import (
     AMBIENT,
     KEYED_SECRETS,
@@ -572,6 +572,15 @@ def test_kafka_down_goes_on_without_state(chain_sandbox: Sandbox) -> None:
     assert not has_call(chain_sandbox, "destroy")
 
 
+def test_kafka_down_slot_pod_has_resources(chain_sandbox: Sandbox) -> None:
+    """The bare pod sets requests and limits, so a ResourceQuota accepts it."""
+    result = run_chain(chain_sandbox, "padd-kafka-down", "dev", KAFKA_STATE=KAFKA_RESOURCE)
+    assert result.returncode == 0, result.stderr
+    pod = yaml.safe_load((chain_sandbox.root / "log.manifest").read_text())
+    (container,) = pod["spec"]["containers"]
+    assert missing_resources(container) == []
+
+
 @pytest.mark.parametrize("step", ["apply -f -", "wait --for=condition=Ready", "exec padd-kafka-slot"])
 def test_kafka_down_stops_when_slot_drop_fails(chain_sandbox: Sandbox, step: str) -> None:
     """A pod or a query that fails stops the recipe before the destroy, and the recipe prints the SQL."""
@@ -799,6 +808,15 @@ def test_netcheck_reads_kafka_bootstrap(chain_sandbox: Sandbox, secret: str, exp
     assert (volume["secretName"], volume["optional"]) == ("kafka-verify", True)
     mounts = {m["name"]: m["mountPath"] for m in pod["spec"]["containers"][0]["volumeMounts"]}
     assert mounts["kafka"] == "/etc/kafka"
+
+
+def test_netcheck_pod_has_resources(chain_sandbox: Sandbox) -> None:
+    """The bare pod sets requests and limits, so a ResourceQuota accepts it."""
+    result = run_chain(chain_sandbox, "padd-netcheck", "dev")
+    assert result.returncode == 0, result.stderr
+    pod = yaml.safe_load((chain_sandbox.root / "log.manifest").read_text())
+    (container,) = pod["spec"]["containers"]
+    assert missing_resources(container) == []
 
 
 def test_netcheck_stops_on_empty_bootstrap(chain_sandbox: Sandbox) -> None:

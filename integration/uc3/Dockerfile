@@ -8,5 +8,6 @@ RUN mvn -B verify dependency:copy-dependencies -pl uc3 -am \
 FROM dhi.io/eclipse-temurin:21@sha256:940d52bfd2320ff4c8e4c1281e929afdb7640f15a8851c4ec65047c011aacaa9
 WORKDIR /app
 COPY --from=builder /build/uc3/target/uc3-1.0.jar /build/uc3/target/lib/ /app/
+ENV JDK_JAVA_OPTIONS=-Xmx192m
 USER 65532
-ENTRYPOINT ["java", "-Xmx192m", "-cp", "/app/*", "org.apache.camel.main.Main"]
+ENTRYPOINT ["java", "-cp", "/app/*", "org.apache.camel.main.Main"]

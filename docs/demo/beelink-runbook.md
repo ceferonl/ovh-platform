@@ -248,13 +248,10 @@ Elk ander verzoek krijgt 403, zie `config/haproxy/socket-proxy.cfg`.
 De proxy logt alleen weigeringen en ongeldige verzoeken.
 Een geweigerd verzoek op `/_ping` zonder versie logt de proxy nooit, ook niet bij `HEAD`.
 
-De proxy geeft de andere containers op `srdp-monitoring` nieuwe leestoegang.
-Vóór deze wijziging bereikte alleen Alloy de container-API.
-Nu kunnen ook Prometheus, Loki, Grafana, node-exporter en postgres-exporter die API lezen, zonder login.
-Ze lezen daarmee de logs en de `inspect`-gegevens van alle containers van de engine.
-Die gegevens bevatten ook omgevingsvariabelen met secrets.
-Dat is de prijs van TCP op een gedeeld netwerk.
-Issue #459 plant een apart netwerk voor alleen de proxy en Alloy.
+De proxy vraagt geen login, en de `inspect`-gegevens van een container tonen zijn omgevingsvariabelen met secrets.
+Sinds #459 zit de proxy daarom alleen op het interne netwerk `srdp-socket`, en Alloy is de enige andere container daarop.
+Alloy zit ook op `srdp-monitoring` om Loki te bereiken.
+De andere containers op `srdp-monitoring` bereiken de proxy niet.
 Starten, stoppen, verwijderen en volumes koppelen kan niet meer via de proxy.
 
 In de basis-Compose draait `socket-proxy` ook als `65532:0`.
@@ -315,6 +312,58 @@ Het gaat om deze containers:
 De proxy logde 11 regels: 10 weigeringen en 1 keer `<BADREQ>` met status 400.
 De geweigerde `HEAD /_ping` staat volgens de configuratie niet in dat log.
 Alloy gaf een minuut na de start één waarschuwing, `could not transfer logs`.
+
+### Meting van het eigen netwerk
+
+De meting is van 2026-12-25, op de Beelink met Podman 5.8.4.
+De stack ging van commit `6c9bdef` naar commit `9e6e3504`.
+De uitrol eindigde om 02:08:38 UTC met exitcode 0.
+De oude stack had geen `srdp-socket-proxy`, niet in Compose en niet als container.
+De overgang van een bestaande proxy is daarom niet gemeten.
+De meting van 2026-12-24 hierboven beschrijft het oude netwerk, waarop een curl-container op `srdp-monitoring` nog antwoord kreeg.
+
+`srdp-socket` is een intern netwerk met alleen `srdp-alloy` en `srdp-socket-proxy` als leden.
+`srdp-socket-proxy` zit alleen op `srdp-socket`.
+`srdp-alloy` zit op `srdp-monitoring` en `srdp-socket`.
+Beide containers hadden 0 herstarts en geen OOM.
+
+Voor de isolatiemeting deelde een curl-container de netwerk-namespace van de genoemde container.
+Elk verzoek was `GET /_ping` op poort 2375 van de proxy, op naam en op IP-adres.
+
+| Container | Op naam | Op IP-adres |
+|---|---|---|
+| `srdp-prometheus` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-loki` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-grafana` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-node-exporter` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-postgres-exporter` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-alloy` (controle) | HTTP 200, exitcode 0 | HTTP 200, exitcode 0 |
+
+Exitcode 6 betekent dat de naam niet oplost, en exitcode 28 betekent een time-out.
+
+De nulmeting is van 2026-12-25, rond 01:05 UTC, op de stack met commit `15db1d1`.
+Dezelfde verzoeken gaven toen op naam HTTP 200 en exitcode 0 voor alle vijf containers en voor `srdp-alloy`.
+
+De Loki-meting begon om 02:09:42 UTC, met 34 draaiende containers met het projectlabel `srdp`.
+De kolom "Met logregels" is per container geteld met `docker logs --since <start>`.
+De kolom "In Loki" is per container geteld met `count_over_time`.
+
+| Venster | Met logregels | In Loki | Met logregels, niet in Loki |
+|---|---|---|---|
+| Sinds de start van elke container | 34 | 34 | 0 |
+| Sinds de start van `srdp-alloy`, of sinds de start van de container als die later was | 29 | 29 | 0 |
+
+In het tweede venster hadden deze 5 containers geen logregels:
+
+- `srdp-gravitee-db`
+- `srdp-gravitee-portal`
+- `srdp-hub`
+- `srdp-postgres`
+- `srdp-uc3-sftp-receiver`
+
+Een eerdere meting begon om 02:09:00 UTC, 22 seconden na de uitrol.
+Toen stonden in Loki 15 van de 34 containers uit het eerste venster en 10 van de 29 uit het tweede.
+Wacht daarom na een uitrol minstens 60 seconden met deze meting.
 
 ## Pad D: monitoring van de API-gateway
 
