@@ -58,6 +58,7 @@ PLATFORM_REQUIRED_ENV = {
     "GRAVITEE_ADMIN_PASSWORD": "synthetic",
     "GRAVITEE_JWT_SECRET": "synthetic",
     "GRAVITEE_NODE_PASSWORD": "synthetic",
+    "GRAVITEE_PROPERTIES_ENCRYPTION_SECRET": "synthetic",
     "GRAFANA_ADMIN_PASSWORD": "synthetic",
     "POSTGRES_MONITORING_PASSWORD": "synthetic",
     "XDG_RUNTIME_DIR": "/run/user/1000",

@@ -132,6 +132,12 @@ spec:
             secretKeyRef:
               name: integration-gravitee
               key: node-password
+        # The management API encrypts API properties with this key and the gateway decrypts them.
+        - name: gravitee_api_properties_encryption_secret
+          valueFrom:
+            secretKeyRef:
+              name: integration-gravitee
+              key: properties-encryption-secret
       extraVolumes: |
         - name: postgres-ca
           secret:
@@ -215,6 +221,12 @@ spec:
             secretKeyRef:
               name: integration-gravitee
               key: node-password
+        # The management API encrypts API properties with this key and the gateway decrypts them.
+        - name: gravitee_api_properties_encryption_secret
+          valueFrom:
+            secretKeyRef:
+              name: integration-gravitee
+              key: properties-encryption-secret
       extraVolumes: |
         - name: postgres-ca
           secret:

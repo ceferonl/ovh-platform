@@ -75,6 +75,8 @@ Do not run the recipe again for such a bucket.
 Write the S3 keys of the state user into the secrets file.
 The commands read the bootstrap outputs and replace the two `AWS_*` lines in `~/.config/platform/ovhcloud.secrets`.
 They do not show the keys.
+The commands stop when `~/.config/platform/ovhcloud.secrets` has no `AWS_*` lines.
+Add the two `export AWS_*` lines from `secrets.sh.example` first.
 
 ```bash
 cd deploy/opentofu/ovhcloud/bootstrap
@@ -777,7 +779,7 @@ It writes these paths outside OpenTofu.
 | `integration/srdp-ods-pg-reader` | The password of the role `ods_reader` |
 | `integration/srdp-uc3` | The password of the role `uc3` |
 | `integration/srdp-hr-cdc` | The password of the replication role `hr_cdc`. The recipe skips it with a warning when `srdp/srdp-hr-cdc` does not exist. Only the pad C root of dev makes that path |
-| `integration/srdp-gravitee` | The database password, the admin password, the JWT secret and the node password of Gravitee |
+| `integration/srdp-gravitee` | The database password, the admin password, the JWT secret, the node password and the encryption secret for API properties of Gravitee |
 | `integration/srdp-uc3-sftp` | The private SFTP keys of the client and the host |
 | `integration/srdp-uc3-sftp-public` | The files `known_hosts` and `authorized_keys`, made from the private SFTP keys |
 | `integration/srdp-soap` | The passwords of the SOAP keystores |
@@ -792,6 +794,30 @@ Run it after `just padc-secrets <env>` and after `srdp-setup` has created the ro
 It writes nothing and stops when a required source path is missing.
 An environment from before #378 has no `srdp/srdp-dhi-pull` and no `srdp/srdp-monitoring-write`.
 Run `just padc-secrets <env>` again there first.
+
+An environment from before #508 has no key `properties-encryption-secret` in `srdp/srdp-gravitee`.
+Run `just padc-secrets <env>` there before Flux syncs the new HelmRelease.
+Then run `just padd-secrets <env>`, also before Flux syncs the new HelmRelease.
+Without the key, the new pods of Gravitee do not start.
+After a failed upgrade, helm-controller tries no more, so `just padd-secrets <env>` does not repair the HelmRelease `gravitee`.
+The ExternalSecret `integration-gravitee` also refreshes only every hour.
+Do these steps to recover.
+
+1. Run `just padc-secrets <env>`.
+2. Run `just padd-secrets <env>`.
+3. Run `just padd-use-kubeconfig <env>`.
+4. Refresh the ExternalSecret and reset the HelmRelease with these commands.
+   The wait of `flux` is longer than the time limit of 15 minutes of the HelmRelease.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-<env>.yaml -n integration \
+     annotate externalsecrets.external-secrets.io integration-gravitee "force-sync=$(date +%s)" --overwrite
+   flux --kubeconfig ~/.config/platform/kubeconfig-padd-<env>.yaml \
+     reconcile helmrelease gravitee -n integration --reset --timeout=16m
+   ```
+
+Do not change this key later, because Gravitee cannot decrypt the existing encrypted API properties with a new key.
+Enter each API property that was encrypted before #508 again.
 
 The recipe `padc-oidc` writes the Zitadel client of UC3 to `integration/uc3-client`.
 
@@ -1013,6 +1039,10 @@ The recipe does these steps.
 8. It runs the seed command `cdc-reset`, because each new Kafka starts at offset 0.
 9. It restarts `hr`, which reads the Kafka Secrets only at its start.
 
+The Dagster UI keeps its old list of sensors after the restart of `hr`.
+Select **Reload** for the code location `hr` to see `gold_event_sensor`, `uc3_delivery_sensor` and `uc3_lineage_sensor`.
+The sensors run without that reload.
+
 If the recipe stops after step 1, Kafka can be on and cost money.
 Repair the error and run the recipe again, or run `just padd-kafka-down dev`.
 
@@ -1217,7 +1247,19 @@ It had `wal_level = logical`, `max_replication_slots = 20` and `max_wal_senders 
 It used 31 of its 100 connections before Gravitee was installed.
 
 The trial did not measure Kafka Connect with Debezium, UC3 or Camel against this Kafka.
-The recipes `padd-kafka-up`, `padd-kafka-down`, `padd-soap-send`, `padd-uc3-check` and `padd-uc3-replay` have not run on dev yet.
+
+The whole chain ran on dev on 2026-12-25, as a fresh install of the integration layer with `integration-chart` `0.1.0-rc.9`.
+[The verification note](research/2026-12-25-issue-105-verificatie-dev.md) has the versions and all results.
+
+| Question | Result |
+|:---|:---|
+| Duration of `padd-kafka-up` | 9 min 22 s, of which 6 min 39 s for the Kafka service |
+| Duration of `padd-uc3-check` | 8 min 22 s, because the chain starts every ten minutes |
+| Duration of `padd-kafka-down` | 2 min 21 s, and the state was empty after it |
+| Memory of the integration node while Kafka is on | 4006 Mi, which is 67 % |
+| Connections on Postgres before and after `padd-kafka-up` | 62 and 67 of 100 |
+
+The recipe `padd-uc3-replay` ended without an error, but there was no failed event to deliver.
 
 ## Pad C: SRDP through Flux
 
@@ -3381,6 +3423,17 @@ In the live run, MKS left the gateway and the private network of the load balanc
 Both have the name `k8s-cluster-<cluster ID>`.
 Delete the gateway first, and then the private network.
 
+`tofu destroy` can stop with `timeout while waiting kube ... to be DELETED` when the OVHcloud API returns an error 500.
+The cluster can still have the status `DELETING`.
+Wait until the OVHcloud Control Panel no longer shows the cluster.
+Then finish the destroy:
+
+```bash
+(cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu destroy -auto-approve -input=false)
+```
+
+Check that `just prod-state-list` shows nothing.
+
 If you prefer manual commands:
 
 ```bash
@@ -3394,3 +3447,85 @@ kubectl delete pvc --all -n srdp
 cd deploy/opentofu/ovhcloud && source ./secrets.sh
 tofu init -input=false -backend-config=backend.hcl && tofu destroy -auto-approve
 ```
+
+### Remove the state bucket
+
+Keep the state bucket when you want to build the cluster again.
+Remove it only when `just prod-state-list` shows nothing.
+You cannot undo this procedure.
+
+1. Open a shell for this procedure in the repository root.
+   Load the keys and the bootstrap state.
+
+   ```bash
+   umask 077
+   cd deploy/opentofu/ovhcloud/bootstrap
+   source ../secrets.sh
+   tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-bootstrap.tfstate"
+   ```
+
+2. Compare the bucket of the bootstrap state with the bucket of the backend file.
+   The command must print `same bucket`.
+   Stop when it prints nothing.
+
+   ```bash
+   export STATE_BUCKET="$(tofu output -raw state_bucket)" STATE_ENDPOINT="$(tofu output -raw s3_endpoint)" STATE_REGION="$(tofu output -raw s3_region)"
+   grep -qxF "bucket = \"$STATE_BUCKET\"" ~/.config/platform/ovhcloud-backend.hcl && echo "same bucket"
+   ```
+
+3. Delete every object version and every delete marker.
+   The bucket has versioning, so a normal delete leaves the old versions.
+   The script uses the `AWS_*` keys of the state user from `secrets.sh`.
+
+   ```bash
+   uv run --no-project --with 'boto3==1.44.21' python - <<'EOF'
+   import os
+
+   import boto3
+   from botocore.config import Config
+
+   bucket = os.environ["STATE_BUCKET"]
+   config = Config(request_checksum_calculation="when_required", response_checksum_validation="when_required")
+   s3 = boto3.client("s3", endpoint_url=os.environ["STATE_ENDPOINT"], region_name=os.environ["STATE_REGION"], config=config)
+
+
+   def versions():
+       pages = s3.get_paginator("list_object_versions").paginate(Bucket=bucket)
+       return [
+           {"Key": item["Key"], "VersionId": item["VersionId"]}
+           for page in pages
+           for kind in ("Versions", "DeleteMarkers")
+           for item in page.get(kind, [])
+       ]
+
+
+   found = versions()
+   for start in range(0, len(found), 500):
+       s3.delete_objects(Bucket=bucket, Delete={"Objects": found[start : start + 500], "Quiet": True})
+   print("found", len(found), "left", len(versions()))
+   EOF
+   ```
+
+   The last line must end with `left 0`.
+4. Plan the destroy.
+   The plan must show five resources to destroy, and nothing else.
+
+   ```bash
+   tofu plan -destroy -input=false -out="$HOME/.config/platform/state-bucket-destroy.plan"
+   ```
+
+5. Apply that plan.
+
+   ```bash
+   tofu apply -input=false "$HOME/.config/platform/state-bucket-destroy.plan"
+   ```
+
+6. Delete the local files that hold keys or point to the removed bucket.
+
+   ```bash
+   rm -f ~/.config/platform/state-bucket-destroy.plan ~/.config/platform/ovhcloud-backend.hcl
+   rm -f ~/.config/platform/ovhcloud-bootstrap.tfstate ~/.config/platform/ovhcloud-bootstrap.tfstate.backup
+   rm -f .terraform/terraform.tfstate ../.terraform/terraform.tfstate
+   ```
+
+7. Close this shell, because it still holds the keys.
