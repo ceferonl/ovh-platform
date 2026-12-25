@@ -779,7 +779,7 @@ It writes these paths outside OpenTofu.
 | `integration/srdp-ods-pg-reader` | The password of the role `ods_reader` |
 | `integration/srdp-uc3` | The password of the role `uc3` |
 | `integration/srdp-hr-cdc` | The password of the replication role `hr_cdc`. The recipe skips it with a warning when `srdp/srdp-hr-cdc` does not exist. Only the pad C root of dev makes that path |
-| `integration/srdp-gravitee` | The database password, the admin password, the JWT secret and the node password of Gravitee |
+| `integration/srdp-gravitee` | The database password, the admin password, the JWT secret, the node password and the encryption secret for API properties of Gravitee |
 | `integration/srdp-uc3-sftp` | The private SFTP keys of the client and the host |
 | `integration/srdp-uc3-sftp-public` | The files `known_hosts` and `authorized_keys`, made from the private SFTP keys |
 | `integration/srdp-soap` | The passwords of the SOAP keystores |
@@ -794,6 +794,30 @@ Run it after `just padc-secrets <env>` and after `srdp-setup` has created the ro
 It writes nothing and stops when a required source path is missing.
 An environment from before #378 has no `srdp/srdp-dhi-pull` and no `srdp/srdp-monitoring-write`.
 Run `just padc-secrets <env>` again there first.
+
+An environment from before #508 has no key `properties-encryption-secret` in `srdp/srdp-gravitee`.
+Run `just padc-secrets <env>` there before Flux syncs the new HelmRelease.
+Then run `just padd-secrets <env>`, also before Flux syncs the new HelmRelease.
+Without the key, the new pods of Gravitee do not start.
+After a failed upgrade, helm-controller tries no more, so `just padd-secrets <env>` does not repair the HelmRelease `gravitee`.
+The ExternalSecret `integration-gravitee` also refreshes only every hour.
+Do these steps to recover.
+
+1. Run `just padc-secrets <env>`.
+2. Run `just padd-secrets <env>`.
+3. Run `just padd-use-kubeconfig <env>`.
+4. Refresh the ExternalSecret and reset the HelmRelease with these commands.
+   The wait of `flux` is longer than the time limit of 15 minutes of the HelmRelease.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-<env>.yaml -n integration \
+     annotate externalsecrets.external-secrets.io integration-gravitee "force-sync=$(date +%s)" --overwrite
+   flux --kubeconfig ~/.config/platform/kubeconfig-padd-<env>.yaml \
+     reconcile helmrelease gravitee -n integration --reset --timeout=16m
+   ```
+
+Do not change this key later, because Gravitee cannot decrypt the existing encrypted API properties with a new key.
+Enter each API property that was encrypted before #508 again.
 
 The recipe `padc-oidc` writes the Zitadel client of UC3 to `integration/uc3-client`.
 
