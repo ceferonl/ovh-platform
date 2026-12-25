@@ -231,12 +231,11 @@ spec:
           value: "true"
         - name: gravitee_services_metrics_prometheus_enabled
           value: "true"
+        # A visitor chooses the path and the method, so as a label each new value makes new series.
         - name: gravitee_services_metrics_labels_0
-          value: http_method
-        - name: gravitee_services_metrics_labels_1
           value: http_code
-        - name: gravitee_services_metrics_labels_2
-          value: http_path
+        - name: gravitee_services_metrics_labels_1
+          value: local
       extraVolumes: |
         - name: postgres-ca
           secret:

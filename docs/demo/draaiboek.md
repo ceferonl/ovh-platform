@@ -148,7 +148,7 @@ Een ketenrun duurde daar 60 tot 70 seconden.
 | VB-5 | T−45 min | `<run> uc3 start uc3-sftp-receiver`, `<run> uc3-replay`, `<run> uc3-reset`, `<run> hr-seed reset`, `<run> hr-seed init`, 60 seconden wachten en een ketenrun | De run eindigt in `SUCCESS` |
 | VB-6 | T−15 min | `<run> hr-seed inject-bad`, en daarna 60 seconden wachten en een ketenrun | Q5 toont drie rijen, en Q1 toont één rij met fte 0,6 |
 | VB-7 | T−12 min | `<run> check-lineage`, `<run> check-kafka-access` en `<run> check-uc3` | Alle drie eindigen met exitcode 0 |
-| VB-8 | T−10 min | Volg [De terminal klaarmaken (VB-8)](#de-terminal-klaarmaken-vb-8). | De telling van de aanroep van GW-3 geeft `0`, en Grafana toont na 15 seconden verkeer op beide versies |
+| VB-8 | T−10 min | Volg [De terminal klaarmaken (VB-8)](#de-terminal-klaarmaken-vb-8). | De telling van de aanroep van GW-3 geeft `0`, en Grafana toont na 15 seconden verkeer op de gateway |
 | VB-9 | T−8 min | Controleer de levering van de run van VB-5, en stop de ontvanger met `<run> uc3 stop uc3-sftp-receiver` | `<run> uc3-files` toont een CSV met het run-id van VB-5 in de naam, met een `.done`-bestand ernaast |
 
 De volgorde heeft vier redenen.
@@ -563,7 +563,7 @@ Eindigt de replay met een andere exitcode dan 0, dan toont `uc3-replay` de volle
 |---|---|
 | Tijd | 29:00 tot 30:00 |
 | Scherm of commando | Dagster, de runlijst en de checks, en daarna Grafana met het dashboard `Pad D: API gateway` |
-| Wat de kijker ziet | De run van DP-3, de waarschuwing van quarantaine en de geslaagde check `ods_matches_gold` in de events van die run<br>In Grafana staan de aanroepen per versie, met de 401 van GW-2 en de 429 van GW-4<br>In het laatste uur toont de grafiek van `UC3 deliveries` een piek `failed` na DP-3, en toont de grafiek van `UC3 dead letters` de dead letter van DP-3 tot SB-4 |
+| Wat de kijker ziet | De run van DP-3, de waarschuwing van quarantaine en de geslaagde check `ods_matches_gold` in de events van die run<br>In Grafana staan de aanroepen op de gateway, met de 401 van GW-2 en de 429 van GW-4<br>In het laatste uur toont de grafiek van `UC3 deliveries` een piek `failed` na DP-3, en toont de grafiek van `UC3 dead letters` de dead letter van DP-3 tot SB-4 |
 | Wat de presentator zegt | Hier staat het run-id van de wijziging. In Grafana zien wij dat de aanroepen van zojuist zijn geteld. De grafiek van UC3 toont de mislukte levering van DP-3. |
 | Terugval | Alleen Dagster als Grafana ontbreekt, en anders het stapbeeld |
 
@@ -572,7 +572,7 @@ De sensor evalueert een check pas opnieuw als de vorige uitkomst bijna verloopt,
 De presentator toont ze daarom niet.
 
 Het dashboard toont het laatste uur, dus het verkeer van blok GW staat bij ML-2 nog in beeld.
-Na een herstart van de gateway mist het dashboard de eerste aanroep per pad en statuscode.
+Na een herstart van de gateway mist het dashboard de eerste aanroep per statuscode.
 VB-8 geeft daarom vooraf verkeer met dezelfde statuscodes.
 Dat verkeer staat bij ML-2 ook nog in beeld, dus de presentator wijst de laatste piek aan.
 Een replay telt niet mee in de panels van UC3.
