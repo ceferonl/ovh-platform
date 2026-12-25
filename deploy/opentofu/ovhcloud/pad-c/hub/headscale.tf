@@ -15,7 +15,7 @@ locals {
   extra_records_path = "/etc/headscale/extra-records.json"
 
   # Operator hostnames under ops.<domain> that resolve only on the mesh (spec §5.1, §7).
-  ops_hostnames = ["dagster"]
+  ops_hostnames = ["dagster", "openmetadata"]
 
   # Routes and the ops load balancer IP are addresses, not secrets.
   mesh_routes = { for env, secret in data.ovh_okms_secret.mesh_routes : env => nonsensitive(jsondecode(secret.data)) }

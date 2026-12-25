@@ -224,6 +224,40 @@ fi
 
 The production values template enables PostgreSQL replication (`architecture: replication`) with a read replica. Daily backups via a CronJob are already configured in the base `values.yaml`.
 
+### Resource requests and limits
+
+Every container and init container of the chart has requests and limits for CPU and memory.
+The defaults are in `deploy/kubernetes/srdp-chart/values.yaml`, under keys such as `api.resources`, `zitadel-db.primary.resources` and `waitContainers.resources`.
+
+- Change one value in your values file, for example `api.resources.limits.memory`.
+- `waitContainers.resources` does not reach the wait containers of the subcharts, or those in lists in the values files.
+  Change those in their own keys, such as `zitadel.tools.wait4x.resources` and `dagster.dagsterWebserver.extraPrependedInitContainers`.
+- Repeat the resources when your values file repeats a list, such as `dagster.dagster-user-deployments.deployments`.
+  Helm replaces the whole list.
+- Keep the limits of a code location equal to those of `BASE_RUN_K8S_CONFIG` in `src/srdp/resources/k8s.py`.
+  A run without a `dagster-k8s/config` tag takes the resources of its code location.
+- Change `marquez.javaOpts` together with `marquez.resources.limits.memory`.
+  Keep the Java heap (`-Xmx`) at half of the limit or less.
+
+A namespace with a `ResourceQuota` on CPU and memory needs no `LimitRange` for the pods of the chart.
+The local platform and HR layers with S3 ran on kind under this quota:
+
+```yaml
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: srdp
+  namespace: srdp
+spec:
+  hard:
+    requests.cpu: "4"
+    requests.memory: 12Gi
+    limits.cpu: "40"
+    limits.memory: 32Gi
+```
+
+This quota leaves room for a rollout and three Dagster runs with a memory limit of 1536Mi each.
+
 ## 7) Deploy with Helm (staged rollout)
 
 ### A. Bring up Traefik only (to get the LB IP)
@@ -379,7 +413,7 @@ The recipe does these steps.
 4. It waits until Flux, the secrets and each HelmRelease are ready.
 5. It runs `just padc-oidc <env>`, which creates the OIDC client of oauth2-proxy in Zitadel.
    It also sets the identity provider Microsoft and gives the Entra user `hr-demo` the role `hr-reader`.
-6. It runs `just padc-openmetadata-setup <env>` if the environment has OpenMetadata, which comes with #117.
+6. It runs `just padc-openmetadata-setup <env>` if the environment has OpenMetadata, as [Pad C: OpenMetadata](#pad-c-openmetadata) describes.
 
 The recipe stops when the hub plan has changes.
 Check the plan, run `just padc-hub-apply`, and run `just padc-up <env>` again.
@@ -1249,7 +1283,7 @@ The load balancer has size `SMALL`, no Floating IP and one TCP listener on port 
 The listener allows the `/32` of the mesh router and `integration_range` (`allowed_cidrs`).
 The mesh router brings the operators.
 The nodes of `integration-dev` have their addresses in `integration_range`, and the monitoring agent there writes its metrics to dev.
-Therefore these nodes can connect to every host on the private Traefik, such as `dagster.ops.<domain>`.
+Therefore these nodes can connect to every host on the private Traefik, such as `dagster.ops.<domain>` and `openmetadata.ops.<domain>`.
 Each host keeps its own login or basic auth.
 The NetworkPolicies of the namespace `integration` still block this address for the pods there, so `padd-netcheck` expects a time-out.
 The range is in the code since #378, and the load balancer gets it at the next `just ops-lb-apply dev`.
@@ -1410,7 +1444,7 @@ The chart has these values for monitoring.
 
 | Value | Default | Effect |
 |:---|:---|:---|
-| `monitoring.<part>.resources` | requests, and a memory limit | Sets the resources of `prometheus`, `loki`, `alloy`, `grafana` or `postgresExporter`. |
+| `monitoring.<part>.resources` | requests and limits for CPU and memory | Sets the resources of `prometheus`, `loki`, `alloy`, `grafana` or `postgresExporter`. |
 | `monitoring.prometheus.remoteWriteReceiver` | `false` | Lets Prometheus accept metrics on `/api/v1/write`. |
 | `monitoring.postgresExporter.enabled` | `false` | Runs postgres-exporter for an external Postgres. |
 
@@ -1500,7 +1534,10 @@ Start only after #356 and #105 are closed and all Flux Kustomizations of both cl
    Run `helm show values oci://ghcr.io/ceferonl/charts/srdp-chart --version <pin>` and find `postgresExporter`.
    If it is missing, [make a release](#make-a-release) and raise the pin in each leaf.
 2. Run `kubectl top nodes` and `kubectl describe nodes` on dev.
+   Do this when [OpenMetadata](#pad-c-openmetadata) runs, because its two pods request 3Gi of memory.
    Continue only when one node has 1000Mi of memory free, with at most 3 nodes.
+   The monitoring requests 848Mi on two nodes.
+   That is 704Mi in `srdp`, 96Mi for the agent and 24Mi for `node-exporter` on each node.
 3. Check that `avnadmin` can give the role `pg_monitor` to another role.
    Run `SELECT admin_option FROM pg_auth_members WHERE roleid = 'pg_monitor'::regrole AND member = 'avnadmin'::regrole`.
    If the result is not true, set `monitoring.postgresExporter.enabled` to `false`, because `srdp-setup` fails without this right.
@@ -1572,6 +1609,87 @@ Then check the pods, the logs and the access.
    It must answer HTTP 404.
 6. Connect to Prometheus and Loki from a pod in the namespace `default`.
    Both connections must time out.
+
+## Pad C: OpenMetadata
+
+OpenMetadata is the data catalog for administrators, next to Marquez.
+The files are a Kustomize Component in `deploy/gitops/openmetadata/base/`.
+The Component installs the HelmReleases `openmetadata` and `openmetadata-search` in the namespace `srdp`.
+It adds the database `openmetadata` and the settings of the `hr` code location to the HelmRelease `srdp`.
+The UI is at `openmetadata.ops.<domain>`, which only the [private Traefik](#pad-c-private-traefik-for-operator-routes) serves.
+Only the leaf of dev has the Component.
+
+To turn it on in a leaf, do these steps in `apps/kustomization.yaml` of the leaf.
+
+1. Make sure that the leaf lists the folder `ops`.
+2. Add `../../../../openmetadata/base` under `components`.
+3. Add a patch that sets the real host on each Ingress `openmetadata-ops-.*`.
+   Copy `openmetadata-hosts.yaml` of the dev leaf.
+
+### Install
+
+Run these steps in this order.
+Run steps 1 to 3 from a checkout that holds the change of the leaf.
+
+1. Run `just padc-secrets <env>` before the merge.
+   The pod of the code location reads its password from the Secret that this recipe fills.
+2. Run `just padc-hub-plan` and review the plan.
+   The hub holds the DNS record of `openmetadata.ops.<domain>`.
+3. Run `just padc-hub-apply`.
+4. Merge the change and let Flux install the HelmReleases.
+5. Run `just padc-oidc <env>`, so that Zitadel knows the callback of `openmetadata.ops.<domain>`.
+6. Run `just padc-openmetadata-setup <env>`.
+7. Wait for one successful run of the chain.
+8. Run `just padc-check-openmetadata <env>`.
+   It checks that OpenMetadata holds every `hr` table and the lineage of the platinum table.
+
+Steps 5, 6 and 8 need the kubeconfig of `just padc-use-kubeconfig <env>`.
+They also need the mesh or the break-glass address.
+
+If you merged before step 1, the HelmRelease `srdp` fails, because a Secret is missing.
+To recover, run `just padc-up <env>`.
+It runs `just padc-secrets <env>`, forces a new read of each ExternalSecret and reconciles each HelmRelease with a reset.
+With a mesh router, it stops when the hub plan has changes.
+Then run `just padc-hub-apply` and `just padc-up <env>` again.
+
+The recipe `just padc-openmetadata-setup <env>` does these steps.
+
+1. It stops the OpenMetadata sensor in Dagster.
+2. It waits for the HelmRelease `openmetadata`.
+3. It runs the setup module, which replaces the default admin password and registers the tables and lineage.
+4. It starts the sensor.
+
+The recipe tries the setup module up to 30 times, with 60 seconds between two attempts.
+The sensor stays stopped when the setup does not succeed.
+You can run the recipe again.
+
+After three failed logins, OpenMetadata blocks the admin account for ten minutes.
+The recipe keeps trying, and the block ends by itself.
+Dev pins chart `0.1.0-rc.5`, whose image starts the sensor in the running state.
+That image ignores `OPENMETADATA_SENSOR_AUTOSTART`, so the sensor can cause this block before the setup.
+
+Issue #356 pins a `platform-v*` chart, which renames the code location and therefore the sensor.
+The new sensor starts stopped.
+Run `just padc-openmetadata-setup dev` again after that change.
+
+### Log in
+
+The UI asks for two logins.
+
+1. Join [the mesh](11-operator-mesh.md) and open `https://openmetadata.ops.<domain>`.
+2. Log in with your account of the environment.
+3. Log in to OpenMetadata as `admin@open-metadata.org`.
+   Read the password from the key `admin-password` of `srdp/srdp-openmetadata` in Secret Manager.
+
+### Rebuild the search index
+
+The search index has no backup, because Postgres holds all its data.
+After a loss of the index, start a reindex job from the CronJob of the chart.
+
+```bash
+export KUBECONFIG="$HOME/.config/platform/kubeconfig-padc-<env>.yaml"
+kubectl -n srdp create job --from=cronjob/cron-reindex reindex-<date>
+```
 
 ## Pad C: managed PostgreSQL
 

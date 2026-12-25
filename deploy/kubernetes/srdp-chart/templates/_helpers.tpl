@@ -49,6 +49,8 @@ The image is Compose's postgres image, tests/deploy checks every copy.
         sleep 2
       done
       exit 1
+  resources:
+    {{- toYaml .root.Values.waitContainers.resources | nindent 4 }}
   securityContext:
     runAsNonRoot: true
     runAsUser: 70
@@ -96,13 +98,15 @@ pod's own S3 key, the S3 counterpart of wait-for-ducklake-db. The bucket may
 only appear once the srdp-setup hook Job's Garage step has run. Checking with
 the pod's own key needs no extra rights, and a wrong key shows up as a pod
 stuck in Init instead of a failing query. With local storage it exits at once.
-Usage: {{ include "srdp.waitForDucklakeBucket" "srdp-ducklake-s3-reader" }}
+Usage: {{ include "srdp.waitForDucklakeBucket" (dict "root" . "secret" "srdp-ducklake-s3-reader") }}
 The Dagster code location has the same container in values.yaml, with the
 writer Secret; keep the two in step.
 */}}
 {{- define "srdp.waitForDucklakeBucket" -}}
 - name: wait-for-ducklake-bucket
   image: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+  resources:
+    {{- toYaml .root.Values.waitContainers.resources | nindent 4 }}
   securityContext:
     runAsNonRoot: true
     runAsUser: 100
@@ -111,9 +115,9 @@ writer Secret; keep the two in step.
     capabilities:
       drop: [ALL]
   envFrom:
-    {{- include "srdp.ducklakeEnvFrom" . | nindent 4 }}
+    {{- include "srdp.ducklakeEnvFrom" .root | nindent 4 }}
   env:
-    {{- include "srdp.ducklakeS3Key" . | nindent 4 }}
+    {{- include "srdp.ducklakeS3Key" .secret | nindent 4 }}
   command:
     - sh
     - -c

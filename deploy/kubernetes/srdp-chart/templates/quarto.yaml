@@ -22,6 +22,8 @@ spec:
           image: {{ include "srdp.image" (list . .Values.quarto.image) }}
           imagePullPolicy: {{ .Values.quarto.image.pullPolicy }}
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.quarto.resources | nindent 12 }}
           ports:
             - containerPort: 8080
           volumeMounts:

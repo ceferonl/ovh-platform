@@ -42,6 +42,7 @@ DNS_KEY = {"client-id": "dns-id-x", "client-secret": "dns-secret-x"}
 ENTRA = {"tenant-id": "t1", "client-id": "e1", "client-secret": "s3cr3t", "hr-demo-user": "hr-demo@tenant.test"}
 FILES = {DNS_PATH: DNS_KEY, ENTRA_PATH: ENTRA}
 WRITES = {"create", "update"}
+JWT_PATH = "srdp/srdp-openmetadata-jwt"
 TOFU: dict[str, dict[str, object]] = {
     "srdp/srdp-postgres": {"password": "tofu-pw", "username": "avnadmin", "host": "pg.example.test"},
     "srdp/postgres-ca": {"ca.crt": "tofu-ca"},
@@ -447,3 +448,20 @@ def test_main_writes_dhi_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
         monkeypatch.setenv(name, "x")
     okms_secrets.main(["dev", str(dns_file), *map(str, _entra_files(tmp_path)), str(dhi_file)])
     assert store.data[DHI_PATH] == {"username": "robot", "token": "synthetic-token"}
+
+
+def test_pair_is_kept() -> None:
+    """A stored key pair stays as it is."""
+    pair: dict[str, object] = {"private_key.der": "a", "public_key.der": "b"}
+    store = FakeStore({JWT_PATH: dict(pair)})
+    sync_platform_secrets(store, load_secrets())
+    assert store.data[JWT_PATH] == pair
+
+
+@pytest.mark.parametrize("half", ["private_key.der", "public_key.der"])
+def test_half_pair_writes_nothing(half: str) -> None:
+    """One half of the key pair stops the run before any write and names the path."""
+    store = FakeStore({JWT_PATH: {half: "a"}})
+    with pytest.raises(ValueError, match="srdp-openmetadata-jwt"):
+        sync_platform_secrets(store, load_secrets())
+    assert not store.writes()

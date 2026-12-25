@@ -123,6 +123,25 @@ chart-deps:
 		done; \
 		exit 1
 
+# Fetch the upstream charts of OpenMetadata, for tests/deploy. The versions are those of the HelmReleases.
+openmetadata-charts:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	retry() {
+		for attempt in $(seq 1 {{chart_deps_attempts}}); do
+			"$@" && return 0
+			if [ "$attempt" -lt {{chart_deps_attempts}} ]; then
+				echo "helm pull failed, attempt $attempt of {{chart_deps_attempts}}" >&2
+				sleep $((attempt * {{chart_deps_retry_delay}}))
+			fi
+		done
+		return 1
+	}
+	# helm pull does not make the destination directory.
+	mkdir -p deploy/gitops/openmetadata/charts
+	retry helm pull openmetadata --repo https://helm.open-metadata.org --version 2.1.2 --destination deploy/gitops/openmetadata/charts
+	retry helm pull opensearch --repo https://opensearch-project.github.io/helm-charts --version 3.4.0 --destination deploy/gitops/openmetadata/charts
+
 # Generate the credentials of the kind stack as Secrets, once. Existing values stay.
 local-secrets: kind-up
 	kubectl create namespace {{namespace}} --dry-run=client -o yaml | kubectl apply -f -
@@ -1861,6 +1880,28 @@ padc-oidc env:
 		sleep 5
 	done
 	kubectl -n srdp rollout restart deployment/srdp-oauth2-proxy
+
+# Pad C (#117): replace the default admin password of OpenMetadata, register the tables and lineage, and start its sensor. Retries for 30 minutes. Needs the mesh or the break-glass address.
+padc-openmetadata-setup env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	kubeconfig="$cfg/kubeconfig-padc-$env.yaml"
+	[ -f "$kubeconfig" ] || { echo "$kubeconfig not found, run just padc-use-kubeconfig $env" >&2; exit 1; }
+	export KUBECONFIG="$kubeconfig"
+	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_openmetadata setup
+
+# Pad C (#117): check that OpenMetadata holds every hr table and the lineage of the platinum table. Needs the mesh or the break-glass address.
+padc-check-openmetadata env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	kubeconfig="$cfg/kubeconfig-padc-$env.yaml"
+	[ -f "$kubeconfig" ] || { echo "$kubeconfig not found, run just padc-use-kubeconfig $env" >&2; exit 1; }
+	export KUBECONFIG="$kubeconfig"
+	PYTHONPATH=src uv run --no-project python -m srdp.setup.padc_openmetadata check
 
 # Pad D: fill the integration OKMS domain from the data-platform OKMS domain: the passwords of ods_reader, uc3 and hr_cdc, the secrets of Gravitee, SFTP and SOAP, the dhi.io pull login and the metrics write password. Makes the public SFTP keys and, one time, the SOAP keystores. Needs ssh-keygen and OpenSSL 3.2 or newer.
 padd-secrets env:

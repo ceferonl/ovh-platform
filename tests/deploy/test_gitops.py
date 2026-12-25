@@ -274,7 +274,8 @@ def built_release(env: str) -> dict:
 
 def test_externalsecrets_cover_secrets_toml() -> None:
     """One ExternalSecret exists for each Secret that pad C uses."""
-    declared = {s["secret"] for s in tomllib.loads(SECRETS_TOML.read_text())["secret"]}
+    entries = tomllib.loads(SECRETS_TOML.read_text())["secret"]
+    declared = {s["secret"] for s in entries if not s.get("scope")}
     assert declared >= DEV_MONITORING_SECRETS
     expected = declared - NO_PADC_SECRETS - DEV_MONITORING_SECRETS | EXTRA_PADC_SECRETS | set(KAFKA_SECRETS)
     assert {d["metadata"]["name"] for d in externalsecrets()} == expected
@@ -632,7 +633,7 @@ def test_dev_leaf_api_reads_only_dagster() -> None:
     """The dev leaf points the API at the read-only Dagster webserver and keeps the Traefik post-renderer."""
     patches = [p for r in built_release("dev")["spec"]["postRenderers"] for p in r["kustomize"]["patches"]]
     by_target = {p["target"]["name"]: yaml.safe_load(p["patch"]) for p in patches}
-    assert set(by_target) == {"srdp-traefik", "api"}
+    assert set(by_target) == {"srdp-traefik", "api", "srdp-dagster-user-deployments-(hhs-)?hr"}
     (container,) = by_target["api"]["spec"]["template"]["spec"]["containers"]
     assert container["name"] == "api"
     assert container["env"] == [
