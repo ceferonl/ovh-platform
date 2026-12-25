@@ -36,7 +36,7 @@ from seed.source import (
 from srdp.layers import BRONZE_SCHEMA, GOLD_SCHEMA, QUARANTINE_SCHEMA, SILVER_SCHEMA
 from srdp.oeapi.identifiers import stable_uuid
 from srdp.quarantine import CHECK_NAME
-from stack import Chain, Clock, Runner, cdc_offsets, container_now, read_frame, seed, wait_for_cdc
+from stack import Chain, Clock, Runner, container_now, read_frame, seed, seed_with_cdc
 
 CATALOG = "ducklake"
 LAYER_SCHEMAS = (BRONZE_SCHEMA, SILVER_SCHEMA, GOLD_SCHEMA, PLATINUM_SCHEMA, QUARANTINE_SCHEMA)
@@ -90,12 +90,10 @@ def _materialize(chain: Chain, known_run_ids: set[str]) -> str:
 
 def _seed(stack: DemoStack, command: str) -> None:
     """Run a seed command and, on path D, wait until its changes are in the CDC topics."""
-    if not stack.cdc:
+    if stack.cdc:
+        seed_with_cdc(stack.runner, stack.clock, command)
+    else:
         seed(stack.runner, command)
-        return
-    before = cdc_offsets(stack.runner)
-    seed(stack.runner, command)
-    wait_for_cdc(stack.runner, stack.clock, before)
 
 
 def _placeholders(count: int) -> str:

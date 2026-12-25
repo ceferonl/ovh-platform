@@ -467,7 +467,7 @@ testset domain profile target="compose" ca="":
 	  if [ "$target" = compose ]; then
 	    {{just_executable()}} --justfile {{quote(justfile())}} --set domain "$domain" soap-send valid
 	  else
-	    echo "NOT RUN: SOAP case valid, the soap-stub is a Compose run only" >&2
+	    echo "NOT RUN: SOAP case valid, the recipe of the environment sends it" >&2
 	  fi
 	fi
 
@@ -2502,9 +2502,7 @@ padc_kafka_secrets := "kafka-cdc-reader kafka-publisher kafka-lineage"
 # ki and kd run kubectl in namespace integration of the integration cluster and in namespace srdp of the data cluster.
 # hr_exec <seed command> runs a seed command in the hr Deployment. restart_hr restarts that Deployment and waits for it.
 # reconcile_integration lets Flux apply the HelmRelease integration now. It fails when the upgrade fails.
-# require_ready <deployment> <seconds> <message> waits for a ready pod, or prints the message and stops the recipe.
-# start_job <cronjob> <job> starts a Job from a suspended CronJob and prints the creation time of the API server.
-# wait_job <job> waits until a Job is complete. A failed Job, a kubectl error or the limit PADD_JOB_TIMEOUT (seconds) stops the recipe.
+# The functions of _integration_jobs come with it. Env PADD_JOB_TIMEOUT (seconds) is the limit of wait_job.
 _padd_chain := '''
 [ "$env" = dev ] || { echo "only dev has a Kafka root, got '$env'" >&2; exit 1; }
 padc="$cfg/kubeconfig-padc-$env.yaml"
@@ -2521,14 +2519,25 @@ restart_hr() {
 }
 # After a failed upgrade helm-controller tries no more, so --reset clears its failure count. The HelmRelease has a time limit of 20 minutes, and the wait of flux must be longer.
 reconcile_integration() { flux --kubeconfig "$padd" reconcile helmrelease integration -n integration --reset --timeout=21m; }
+job_timeout="${PADD_JOB_TIMEOUT:-600}"
+ready_hint="Is Kafka on? Run just padd-kafka-up $env"
+''' + _integration_jobs
+
+# Shell lines that start Jobs in namespace integration and send one SOAP message. Pad D and _cluster-soap-send share them.
+# Needs ki, which runs kubectl in that namespace, interval and job_timeout in seconds, and ready_hint, the advice for a Deployment without a ready pod.
+# require_ready <deployment> <seconds> <message> waits for a ready pod, or prints the message and stops the recipe.
+# start_job <cronjob> <job> starts a Job from a suspended CronJob and prints the creation time of the API server.
+# wait_job <job> waits until a Job is complete. A failed Job, a kubectl error or the limit job_timeout stops the recipe.
+# send_soap <seconds> waits for camel-soap, sends one message, and stops the recipe when the topic has no event from the send or later.
+_integration_jobs := '''
 # A Deployment with 0 replicas is Available, so wait for a ready pod.
 require_ready() {
   ki wait --for=jsonpath='{.status.readyReplicas}'=1 "deployment/$1" --timeout="$2s" \
-    || { echo "$1 is not ready, $3. Is Kafka on? Run just padd-kafka-up $env" >&2; exit 1; }
+    || { echo "$1 is not ready, $3. $ready_hint" >&2; exit 1; }
 }
 start_job() { ki create job "--from=cronjob/$1" "$2" -o jsonpath='{.metadata.creationTimestamp}'; }
 wait_job() {
-  local limit="${PADD_JOB_TIMEOUT:-600}" conditions
+  local limit="$job_timeout" conditions
   local deadline=$((SECONDS + limit))
   while :; do
     # Capture first: a failing kubectl must stop the recipe, not end the wait.
@@ -2541,6 +2550,29 @@ wait_job() {
     if [ "$SECONDS" -ge "$deadline" ]; then echo "job $1 is not complete after $limit seconds" >&2; exit 1; fi
     sleep "$interval"
   done
+}
+send_soap() {
+  # The readiness probe of camel-soap checks the port that soap-stub sends to.
+  require_ready camel-soap "$1" "nothing was sent"
+  local epoch created skew_ms start_ms log latest
+  epoch="$(date +%s)"
+  created="$(start_job soap-stub "soap-send-$epoch")"
+  # The producer in camel-soap sets the timestamp with the clock of its node. The start is the time that the API server gave the Job, so the clock of this host plays no part.
+  # The allowance covers a skew of at most 5 seconds between both clocks. kafka-verify waits 15 seconds after the last event, so within that skew the event of an earlier complete run does not count.
+  skew_ms=5000
+  start_ms="$(jq -ern --arg created "$created" --argjson skew "$skew_ms" '($created | fromdateiso8601) * 1000 - $skew')" \
+    || { echo "job soap-send-$epoch has no creation time" >&2; exit 1; }
+  wait_job "soap-send-$epoch"
+  start_job kafka-verify "soap-verify-$epoch" >/dev/null
+  wait_job "soap-verify-$epoch"
+  # kafka-verify exits 0 without a message, so only a timestamp counts.
+  log="$(ki logs "job/soap-verify-$epoch")"
+  latest="$(sed -nE 's/^(CreateTime|LogAppendTime):([0-9]+).*/\2/p' <<<"$log" | sort -n | tail -n 1)"
+  if [ -z "$latest" ] || [ "$latest" -lt "$start_ms" ]; then
+    echo "no new message on srdp.hr.contract.changed: the last timestamp is ${latest:-absent}, the send started at $start_ms (ms, $skew_ms ms allowed for clock skew)" >&2
+    exit 1
+  fi
+  echo "new message on srdp.hr.contract.changed with timestamp $latest ms, the send started at $start_ms ms"
 }
 '''
 
@@ -2762,26 +2794,7 @@ padd-soap-send env:
 	umask 077
 	{{_padc_prelude}}
 	{{_padd_chain}}
-	# The readiness probe of camel-soap checks the port that soap-stub sends to.
-	require_ready camel-soap "${PADD_SOAP_READY_TIMEOUT:-300}" "nothing was sent"
-	epoch="$(date +%s)"
-	created="$(start_job soap-stub "soap-send-$epoch")"
-	# The producer in camel-soap sets the timestamp with the clock of its node. The start is the time that the API server gave the Job, so the clock of this host plays no part.
-	# The allowance covers a skew of at most 5 seconds between both clocks. kafka-verify waits 15 seconds after the last event, so within that skew the event of an earlier complete run does not count.
-	skew_ms=5000
-	start_ms="$(jq -ern --arg created "$created" --argjson skew "$skew_ms" '($created | fromdateiso8601) * 1000 - $skew')" \
-	  || { echo "job soap-send-$epoch has no creation time" >&2; exit 1; }
-	wait_job "soap-send-$epoch"
-	start_job kafka-verify "soap-verify-$epoch" >/dev/null
-	wait_job "soap-verify-$epoch"
-	# kafka-verify exits 0 without a message, so only a timestamp counts.
-	log="$(ki logs "job/soap-verify-$epoch")"
-	latest="$(sed -nE 's/^(CreateTime|LogAppendTime):([0-9]+).*/\2/p' <<<"$log" | sort -n | tail -n 1)"
-	if [ -z "$latest" ] || [ "$latest" -lt "$start_ms" ]; then
-	  echo "no new message on srdp.hr.contract.changed: the last timestamp is ${latest:-absent}, the send started at $start_ms (ms, $skew_ms ms allowed for clock skew)" >&2
-	  exit 1
-	fi
-	echo "new message on srdp.hr.contract.changed with timestamp $latest ms, the send started at $start_ms ms"
+	send_soap "${PADD_SOAP_READY_TIMEOUT:-300}"
 
 # Pad D: deliver the failed UC3 events of dev again, with one Job from the CronJob uc3-replay. Env PADD_JOB_TIMEOUT (seconds) overrides the wait.
 padd-uc3-replay env:
@@ -3736,16 +3749,8 @@ kafka-spike-bg-wait recipe timeout="540":
 # Release notes: https://github.com/strimzi/strimzi-kafka-operator/releases/tag/1.4.0
 kafka_profile_spike_strimzi_version := "1.4.0"
 
-# Kafka profile spike (#394): shared functions, after the prelude and pdir. kubectl and helm reach only the spike cluster.
-_kafka_profile_spike_lib := '''
-ns=kafka-profile
-mkdir -p "$pdir" && chmod 700 "$pdir"
-# Also when the file is missing, so that no other cluster is reached.
-export KUBECONFIG="$pdir/kubeconfig"
-# Hide also the node addresses and the API host of the cluster.
-mask() { redact | sed -E -e 's/\b[0-9]{1,3}(\.[0-9]{1,3}){3}\b/<ip>/g' -e 's/[A-Za-z0-9.-]+\.k8s\.ovh\.net/<host>.k8s.ovh.net/g'; }
-spike_login() { login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"; }
-need_kubeconfig() { [ -s "$KUBECONFIG" ] || { echo "$KUBECONFIG not found, run kafka-profile-spike-up" >&2; exit 1; }; }
+# Shell functions stamp and wait_kafka, for a script that sets ns to the namespace of Kafka.
+_wait_kafka := '''
 stamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # wait_kafka SECONDS: wait until Strimzi has reconciled the last change of the Kafka resource and reports Ready.
 wait_kafka() {
@@ -3756,6 +3761,18 @@ wait_kafka() {
 	done
 	echo "$(stamp) Kafka srdp-kafka Ready"
 }
+'''
+
+# Kafka profile spike (#394): shared functions, after the prelude and pdir. kubectl and helm reach only the spike cluster.
+_kafka_profile_spike_lib := _wait_kafka + '''
+ns=kafka-profile
+mkdir -p "$pdir" && chmod 700 "$pdir"
+# Also when the file is missing, so that no other cluster is reached.
+export KUBECONFIG="$pdir/kubeconfig"
+# Hide also the node addresses and the API host of the cluster.
+mask() { redact | sed -E -e 's/\b[0-9]{1,3}(\.[0-9]{1,3}){3}\b/<ip>/g' -e 's/[A-Za-z0-9.-]+\.k8s\.ovh\.net/<host>.k8s.ovh.net/g'; }
+spike_login() { login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"; }
+need_kubeconfig() { [ -s "$KUBECONFIG" ] || { echo "$KUBECONFIG not found, run kafka-profile-spike-up" >&2; exit 1; }; }
 # record_pvs: add the volume IDs of the PVs of the namespace to pv-volumes.txt.
 record_pvs() {
 	local pvs
@@ -5375,6 +5392,156 @@ release version:
 integration-mvn *args:
 	docker run --rm --entrypoint mvn -v "$PWD/integration:/build:z" -v srdp-integration-m2:/m2 -w /build dhi.io/maven:3-jdk21-dev@sha256:f522690942da16482bf52f2deeacd09004a75add44b6e9e12c6a86a357c5b9a2 -Dmaven.repo.local=/m2 {{args}}
 
+# ─── Integration layer in one cluster ─────────────────────────────────────────
+
+# Install Strimzi, Kafka, Gravitee and the integration chart next to a running lakehouse, on any cloud. A second run is safe.
+# overlay is a folder in deploy/kubernetes/kafka-profile/overlays, accounts the file with the UC3 client, version a platform release.
+# Env INTEGRATION_KAFKA_TIMEOUT (seconds) overrides the wait for Kafka.
+[positional-arguments]
+_cluster-integration-up kubeconfig overlay domain accounts version:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	overlay="deploy/kubernetes/kafka-profile/overlays/$2"
+	domain="$3"
+	accounts="$4"
+	version="$5"
+	for file in "$1" "$accounts" "$overlay/kustomization.yaml"; do
+		[ -f "$file" ] || { echo "$file not found" >&2; exit 1; }
+	done
+	export KUBECONFIG="$1"
+	ns=kafka-profile
+	hr=deployment/{{padc_hr_deployment}}
+	{{_wait_kafka}}
+	seed_hr() { kubectl --namespace {{namespace}} exec "deploy/{{padc_hr_deployment}}" -c dagster-user-deployments -- python -m seed "$1"; }
+	work="$(mktemp -d)"
+	trap 'rm -rf "$work"' EXIT
+	helm upgrade --install strimzi oci://quay.io/strimzi-helm/strimzi-kafka-operator --version {{kafka_profile_spike_strimzi_version}} --namespace "$ns" --create-namespace --wait
+	kubectl apply -k "$overlay"
+	wait_kafka "${INTEGRATION_KAFKA_TIMEOUT:-1800}"
+	kubectl wait kafkauser --all --namespace "$ns" --for=condition=Ready --timeout=300s
+	kubectl apply -k deploy/kubernetes/integration-in-cluster
+	platform_secrets=()
+	for name in {{padc_kafka_secrets}}; do platform_secrets+=("externalsecret/$name"); done
+	# A second run can find new certificates, and an ExternalSecret reads its source only once an hour.
+	kubectl annotate externalsecret --all --namespace integration --overwrite "force-sync=$(date +%s)"
+	kubectl annotate "${platform_secrets[@]}" --namespace {{namespace}} --overwrite "force-sync=$(date +%s)"
+	kubectl wait externalsecret --all --namespace integration --for=condition=Ready --timeout=300s
+	kubectl wait "${platform_secrets[@]}" --namespace {{namespace}} --for=condition=Ready --timeout=300s
+	uv run python scripts/cluster_integration_secrets.py "$accounts"
+	mkdir "$work/gravitee"
+	chart_ref="$(uv run python scripts/gravitee_manifest.py "$work/gravitee")"
+	read -r gravitee_repo gravitee_chart gravitee_version <<< "$chart_ref"
+	helm template gravitee "$gravitee_chart" --repo "$gravitee_repo" --version "$gravitee_version" --namespace integration -f "$work/gravitee/values.yaml" > "$work/gravitee/gravitee.yaml"
+	kubectl apply -k "$work/gravitee"
+	for name in gravitee-apim-api gravitee-apim-gateway; do
+		kubectl rollout status "deployment/$name" --namespace integration --timeout=600s
+	done
+	seed_hr cdc-publication
+	# Package a copy of the chart like platform-release.yml does, because only the release version has published images.
+	cp -RL deploy/kubernetes/integration-chart "$work/integration-chart"
+	uv run --no-project python scripts/platform_release.py pin-chart "$work/integration-chart/values.yaml" "$version"
+	helm package "$work/integration-chart" --version "$version" --destination "$work"
+	# The pod of kafka-connect is ready only when the connector runs, and a wait for it holds back the hook gravitee-setup. So there is no wait here.
+	helm upgrade --install integration "$work/integration-chart-$version.tgz" --namespace integration --timeout 20m \
+		-f deploy/kubernetes/integration-in-cluster/values.yaml \
+		--set-string "global.domain=$domain" \
+		--set-string "graviteeSetup.upstream=https://api.$domain"
+	# A running client keeps its old Secrets.
+	kubectl rollout restart deployment/kafka-connect deployment/uc3 deployment/camel-soap --namespace integration
+	waited=0
+	until health="$(kubectl exec deploy/kafka-connect --namespace integration -- bash /usr/local/lib/kafka-connect/health.sh 2>&1)"; do
+		[ "$waited" -lt 600 ] || { echo "the connector does not run after 600 s: ${health##*$'\n'}" >&2; exit 1; }
+		sleep 10; waited=$((waited + 10))
+	done
+	# The health check can reach the old pod while it stops, so the rollout counts too.
+	for name in kafka-connect uc3 camel-soap; do
+		kubectl rollout status "deployment/$name" --namespace integration --timeout=300s
+	done
+	seed_hr cdc-reset
+	# hr reads the Kafka Secrets only at its start.
+	kubectl rollout restart "$hr" --namespace {{namespace}}
+	kubectl rollout status "$hr" --namespace {{namespace}} --timeout=600s
+
+# Remove the integration layer from a cluster and wait until its volumes are gone. The lakehouse stays, and a second run is safe.
+# It exits 1 when the cluster does not answer or when something is left.
+# Env INTEGRATION_VOLUME_TIMEOUT (seconds) overrides the wait for the volumes.
+[positional-arguments]
+_cluster-integration-down kubeconfig:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	[ -f "$1" ] || { echo "$1 not found" >&2; exit 1; }
+	export KUBECONFIG="$1"
+	ns=kafka-profile
+	failed=0
+	# --ignore-not-found does not cover an unknown type, so skip each type without a CRD.
+	crds="$(kubectl get crd -o name --request-timeout=60s)" || { echo "cannot read the CRDs of the cluster, nothing was removed" >&2; exit 1; }
+	# known TYPE...: print the types that the cluster has, with commas.
+	known() {
+		local type
+		for type; do if grep -qx "customresourcedefinition.apiextensions.k8s.io/$type" <<< "$crds"; then echo "$type"; fi; done | paste -sd, -
+	}
+	# remove NAMESPACE TYPE NAME...: delete objects, and remember a failure.
+	remove() {
+		local namespace="$1"
+		shift
+		kubectl delete "$@" --namespace "$namespace" --ignore-not-found --timeout=120s || failed=1
+	}
+	remove_namespace() { kubectl delete namespace "$1" --ignore-not-found --timeout=300s || failed=1; }
+	# remove_kafka TYPE...: delete every resource of the types. After a timeout, remove the finalizers of the rest.
+	remove_kafka() {
+		local types resource left
+		types="$(known "$@")"
+		[ -n "$types" ] || return 0
+		kubectl delete "$types" --all --namespace "$ns" --ignore-not-found --timeout=300s && return 0
+		echo "delete of $types failed or timed out, remove the finalizers of the rest" >&2
+		left="$(kubectl get "$types" --namespace "$ns" -o name --request-timeout=60s)" || { failed=1; return 0; }
+		for resource in $left; do
+			# The resource can go in the meantime. The delete of the namespace fails when one stays.
+			kubectl patch "$resource" --namespace "$ns" --type=merge -p '{"metadata":{"finalizers":null}}' --request-timeout=60s || true
+		done
+	}
+	volumes="$(kubectl get pv -o json --request-timeout=60s | jq -r '.items[] | select(.spec.claimRef.namespace | IN("integration", "kafka-profile")) | "persistentvolume/" + .metadata.name')" \
+		|| { echo "cannot read the volumes of the cluster, nothing was removed" >&2; exit 1; }
+	remove_namespace integration
+	if [ -n "$(known externalsecrets.external-secrets.io)" ]; then remove {{namespace}} externalsecrets.external-secrets.io {{padc_kafka_secrets}}; fi
+	if [ -n "$(known secretstores.external-secrets.io)" ]; then remove {{namespace}} secretstores.external-secrets.io kafka-clients; fi
+	remove {{namespace}} secret {{padc_kafka_secrets}}
+	remove {{namespace}} rolebinding integration-platform
+	remove {{namespace}} role integration-platform
+	remove {{namespace}} serviceaccount kafka-clients
+	# The operator removes the finalizers of the topics and stops the brokers, so it goes last.
+	remove_kafka kafkatopics.kafka.strimzi.io kafkausers.kafka.strimzi.io
+	remove_kafka kafkas.kafka.strimzi.io kafkanodepools.kafka.strimzi.io
+	helm uninstall strimzi --namespace "$ns" --ignore-not-found --wait --timeout 300s || failed=1
+	remove_namespace "$ns"
+	limit="${INTEGRATION_VOLUME_TIMEOUT:-600}"
+	deadline=$((SECONDS + limit))
+	while [ -n "$volumes" ]; do
+		# A failed read does not count as an empty list.
+		if present="$(kubectl get pv -o name --request-timeout=60s)"; then volumes="$(grep -Fx "$volumes" <<< "$present" || true)"; fi
+		[ -n "$volumes" ] || break
+		if [ "$SECONDS" -ge "$deadline" ]; then printf 'volumes left, or not readable, after %s s:\n%s\n' "$limit" "$volumes" >&2; exit 1; fi
+		sleep 10
+	done
+	if [ "$failed" -ne 0 ]; then echo "a part of the integration layer may be left in the cluster, see the errors above" >&2; fi
+	exit "$failed"
+
+# Send one signed SOAP message in a cluster with the integration layer, and check that srdp.hr.contract.changed has an event from the send or later.
+# Env INTEGRATION_JOB_TIMEOUT (seconds) overrides the wait for each Job.
+[positional-arguments]
+_cluster-soap-send kubeconfig:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	[ -f "$1" ] || { echo "$1 not found" >&2; exit 1; }
+	export KUBECONFIG="$1"
+	interval=5
+	job_timeout="${INTEGRATION_JOB_TIMEOUT:-600}"
+	ready_hint="Read its log with kubectl -n integration logs deployment/camel-soap"
+	ki() { kubectl -n integration "$@"; }
+	{{_integration_jobs}}
+	send_soap 300
+
 # ─── Azure testrun ────────────────────────────────────────────────────────────
 
 # Print the helm args for the domain paths of the Azure testrun, one shell-quoted line for eval or shlex.split.
@@ -5424,7 +5591,7 @@ azure_layers := "values.yaml values-prod.example.yaml values-platform.yaml value
 # Chart version of External Secrets Operator, the same pin as deploy/gitops/platform/base/helmrelease.yaml.
 azure_eso_version := "2.15.0"
 # Platform release that publishes the project images of the Azure testrun, see platform-release.yml.
-azure_platform_version := "0.1.0-rc.7"
+azure_platform_version := "0.1.0-rc.9"
 # Runs a recipe of this Justfile from an Azure recipe.
 _azure_just := quote(just_executable()) + " --justfile " + quote(justfile())
 
@@ -5436,6 +5603,7 @@ cfg="$HOME/.config/platform"
 settings="$cfg/azure.secrets"
 dns_settings="$cfg/azure-dns.secrets"
 kubeconfig_file="$cfg/kubeconfig-azure.yaml"
+integration_marker="$cfg/azure-integration.on"
 # require <file> <name>... exits 2 when the file is missing or leaves a name empty. Only the file counts, not the environment.
 require() {
 	local file="$1" missing
@@ -5450,6 +5618,7 @@ require "$dns_settings" OVH_ENDPOINT OVH_CLIENT_ID OVH_CLIENT_SECRET
 
 # Run tofu in deploy/opentofu/azure with the settings and OVH credentials from ~/.config/platform, and the state in azure-lakehouse.tfstate.
 # The init output goes to stderr, so that stdout carries only the output of the tofu command.
+# The file azure-integration.on turns on the resources of the integration layer, so a later azure-up keeps them.
 [positional-arguments]
 _azure-tofu *args:
 	#!/usr/bin/env bash
@@ -5457,6 +5626,8 @@ _azure-tofu *args:
 	set -a
 	. "$settings"
 	. "$dns_settings"
+	TF_VAR_integration_enabled=false
+	if [ -f "$integration_marker" ]; then TF_VAR_integration_enabled=true; fi
 	set +a
 	tofu -chdir=deploy/opentofu/azure init -input=false -backend-config="path=$cfg/azure-lakehouse.tfstate" >&2
 	tofu -chdir=deploy/opentofu/azure "$@"
@@ -5533,6 +5704,40 @@ azure-up: chart-deps
 	uv run --no-project python src/srdp/setup/local_secrets.py oidc-kind {{namespace}} "$domain" "$cfg"
 	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-demo-accounts "$cfg/azure"
 
+# Add the integration layer to a running Azure testrun: the node pool, logical WAL and role hr_cdc, then Kafka, Gravitee and the integration chart. A second run is safe
+azure-integration-up:
+	#!/usr/bin/env bash
+	{{_azure_prelude}}
+	if [ ! -s "$kubeconfig_file" ]; then echo "kubeconfig not found or empty, run 'just azure-up' first" >&2; exit 1; fi
+	export KUBECONFIG="$kubeconfig_file"
+	tofu_azure() { {{_azure_just}} _azure-tofu "$@"; }
+	# The kubeconfig stays after azure-down, so the state decides. Without this check the apply builds a new stack before its budget.
+	# Without outputs in the state, -raw exits 0 with a warning on stdout, and -json exits 1.
+	domain="$(tofu_azure output -json domain | jq -er .)" || { echo "no domain in the state, run 'just azure-up' first" >&2; exit 1; }
+	# Every check that can fail before the paid apply comes first.
+	accounts="$cfg/azure/zitadel-service-accounts-kind.secrets"
+	uv run python scripts/cluster_integration_secrets.py --check "$accounts" || { echo "nothing was changed: fix the error above and run the recipe again" >&2; exit 1; }
+	touch "$integration_marker"
+	trap '[ "$?" = 0 ] || echo "azure-integration-up stopped. The Kafka node pool may be on and costs money: fix the error and run the recipe again, or run just azure-down" >&2' EXIT
+	tofu_azure apply -auto-approve -input=false
+	kubectl apply -f deploy/kubernetes/azure/externalsecrets.yaml
+	kubectl annotate -f deploy/kubernetes/azure/externalsecrets.yaml --overwrite "force-sync=$(date +%s)"
+	# wait_key SECRET KEY: an ExternalSecret is Ready since azure-up, so only the key in the Secret shows the new content.
+	wait_key() {
+		local waited=0
+		until kubectl get secret "$1" --namespace {{namespace}} -o json 2>/dev/null | jq -e --arg key "$2" '.data[$key] // "" | . != ""' >/dev/null; do
+			[ "$waited" -lt 300 ] || { echo "Secret $1 has no key $2 after 300 s" >&2; return 1; }
+			sleep 5; waited=$((waited + 5))
+		done
+	}
+	wait_key srdp-hr-source cdc-password
+	wait_key srdp-gravitee properties-encryption-secret
+	kubectl delete job hr-cdc-role --namespace {{namespace}} --ignore-not-found --timeout=120s
+	kubectl apply -f deploy/kubernetes/azure/hr-cdc-role-job.yaml
+	kubectl wait --for=condition=Complete job/hr-cdc-role --namespace {{namespace}} --timeout=300s \
+		|| { echo "job hr-cdc-role is not complete, read its log with kubectl -n {{namespace}} logs job/hr-cdc-role" >&2; exit 1; }
+	{{_azure_just}} _cluster-integration-up "$kubeconfig_file" azure "$domain" "$accounts" "{{azure_platform_version}}"
+
 # Tear down the Azure testrun, also after a failed azure-up, and fail when a resource is left.
 # A soft-deleted Key Vault is the expected end state: it is not in the resource group and stays until its purge date.
 azure-down:
@@ -5540,10 +5745,28 @@ azure-down:
 	{{_azure_prelude}}
 	. "$settings"
 	tofu_azure() { {{_azure_just}} _azure-tofu "$@"; }
-	node_group="$(tofu_azure output -raw node_resource_group 2>/dev/null)" || node_group=""
-	vault_name="$(tofu_azure output -raw key_vault_name 2>/dev/null)" || vault_name=""
+	# A second run finds no outputs, and only -json fails then.
+	node_group="$(tofu_azure output -json node_resource_group 2>/dev/null | jq -er .)" || node_group=""
+	vault_name="$(tofu_azure output -json key_vault_name 2>/dev/null | jq -er .)" || vault_name=""
+	if [ -s "$kubeconfig_file" ]; then
+		{{_azure_just}} _cluster-integration-down "$kubeconfig_file" || echo "integration layer cleanup incomplete, tofu destroy goes on" >&2
+	fi
 	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-uninstall || echo "Helm uninstall skipped (cluster may already be down)"
+	# A delete of wal_level lowers it and restarts PostgreSQL, which refuses to start with the slot hr_cdc of Debezium. The delete of the server removes both.
+	wal_level="azurerm_postgresql_flexible_server_configuration.wal_level[0]"
+	state_file="$cfg/azure-lakehouse.tfstate"
+	state_warning="cannot take wal_level out of the state, tofu destroy goes on and can hang on the restart of PostgreSQL"
+	# Without a state file, state list fails and there is nothing to remove.
+	if resources="$(tofu_azure state list 2>/dev/null)"; then
+		if grep -qxF "$wal_level" <<< "$resources"; then
+			# The default place of the backup is in the repository, and a state holds passwords.
+			tofu_azure state rm "-backup=$state_file.backup" "$wal_level" || echo "$state_warning" >&2
+		fi
+	elif [ -f "$state_file" ]; then
+		echo "$state_warning" >&2
+	fi
 	tofu_azure destroy -auto-approve -input=false
+	rm -f "$integration_marker"
 	leftovers="$(az resource list --resource-group "$TF_VAR_resource_group_name" --subscription "$ARM_SUBSCRIPTION_ID" --query '[].id' -o tsv)"
 	state="$(tofu_azure state list)"
 	failed=0
@@ -5566,14 +5789,51 @@ azure-down:
 	if [ -n "$vault_name" ]; then echo "Key Vault $vault_name stays soft-deleted until its purge date, purge it to reuse the name" >&2; fi
 	exit "$failed"
 
-# Run the lakehouse test set against the Azure testrun, see docs/demo/testset-cloudrun.md. It wipes the demo data.
-azure-testset:
+# Run the test set against the Azure testrun with profile lakehouse or integratie, see docs/demo/testset-cloudrun.md. It wipes the demo data.
+# The gateway has no public host, so profile integratie reaches it through a port-forward that ends with the recipe. After the set it sends one SOAP message.
+azure-testset profile="lakehouse":
 	#!/usr/bin/env bash
 	{{_azure_prelude}}
-	if [ ! -f "$kubeconfig_file" ]; then echo "kubeconfig not found, run 'just azure-up' first" >&2; exit 1; fi
+	profile={{quote(profile)}}
+	case "$profile" in
+	  lakehouse|integratie) ;;
+	  *) echo "unknown profile '$profile', use lakehouse or integratie" >&2; exit 2 ;;
+	esac
+	if [ ! -s "$kubeconfig_file" ]; then echo "kubeconfig not found or empty, run 'just azure-up' first" >&2; exit 1; fi
 	export KUBECONFIG="$kubeconfig_file"
-	domain="$({{_azure_just}} _azure-tofu output -raw domain)"
+	# Without outputs in the state, -raw exits 0 with a warning on stdout, and -json exits 1.
+	domain="$({{_azure_just}} _azure-tofu output -json domain | jq -er .)" || { echo "no domain in the state, run 'just azure-up' first" >&2; exit 1; }
 	project_id="$(kubectl --namespace {{namespace}} get configmap srdp-oeapi -o jsonpath='{.data.project-id}')"
 	export SRDP_PROJECT_ID="$project_id"
 	export DEMO_CLIENTS_FILE="$cfg/azure/zitadel-service-accounts-kind.secrets"
-	{{_azure_just}} testset "$domain" lakehouse kubernetes
+	if [ "$profile" = lakehouse ]; then
+		{{_azure_just}} testset "$domain" lakehouse kubernetes
+		exit
+	fi
+	forward_log="$(mktemp)"
+	forward=""
+	stop_forward() {
+		if [ -n "$forward" ]; then kill "$forward" 2>/dev/null || true; wait "$forward" 2>/dev/null || true; fi
+		rm -f "$forward_log"
+	}
+	trap stop_forward EXIT
+	# forward_failed MESSAGE: print the message and the output of the forward.
+	forward_failed() { echo "the forward to gravitee-apim-gateway $1:" >&2; cat "$forward_log" >&2; }
+	kubectl port-forward --namespace integration svc/gravitee-apim-gateway 18082:82 > "$forward_log" 2>&1 &
+	forward=$!
+	export SRDP_TESTSET_GATEWAY_URL=http://127.0.0.1:18082
+	waited=0
+	# Another process can hold the port, so an answer counts only after kubectl reports that it listens. Any HTTP status is an answer.
+	until grep -q '^Forwarding from 127.0.0.1:18082 ' "$forward_log" && curl -s -o /dev/null --max-time 5 "$SRDP_TESTSET_GATEWAY_URL"; do
+		kill -0 "$forward" 2>/dev/null || { forward_failed "ended before the test set"; exit 1; }
+		[ "$waited" -lt 60 ] || { forward_failed "does not answer"; exit 1; }
+		sleep 2; waited=$((waited + 2))
+	done
+	code=0
+	{{_azure_just}} testset "$domain" integratie kubernetes || code=$?
+	if ! kill -0 "$forward" 2>/dev/null; then
+		forward_failed "ended during the test set"
+		[ "$code" -ne 0 ] || code=1
+	fi
+	[ "$code" -eq 0 ] || exit "$code"
+	{{_azure_just}} _cluster-soap-send "$kubeconfig_file"

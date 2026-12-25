@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - user-verify.yaml
+patches:
+  - path: patch-kafka.yaml
+  # The integration chart runs Kafka Connect.
+  # Two workers in the group hr-cdc-connect would collide.
+  - patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: srdp-kafka-connect
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: srdp-kafka-connect-worker

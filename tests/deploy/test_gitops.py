@@ -1360,17 +1360,23 @@ def chart_secret_keys(docs: list[dict]) -> set[tuple[str, str]]:
     return keys
 
 
-def test_secret_keys_match_the_charts(tmp_path: Path) -> None:
-    """The ExternalSecrets make exactly the keys that the integration chart and Gravitee read."""
-    read = chart_secret_keys(render_integration(tmp_path))
+def gravitee_secret_keys() -> set[tuple[str, str]]:
+    """Return each (Secret, key) that the HelmRelease gravitee reads as a variable or as a file."""
+    keys = set()
     values = gravitee_values()
     for part in ("api", "gateway"):
-        read |= set(secret_refs(values[part]["env"]).values())
-        read |= {
+        keys |= set(secret_refs(values[part]["env"]).values())
+        keys |= {
             (v["secret"]["secretName"], i["key"])
             for v in yaml.safe_load(values[part]["extraVolumes"])
             for i in v["secret"]["items"]
         }
+    return keys
+
+
+def test_secret_keys_match_the_charts(tmp_path: Path) -> None:
+    """The ExternalSecrets make exactly the keys that the integration chart and Gravitee read."""
+    read = chart_secret_keys(render_integration(tmp_path)) | gravitee_secret_keys()
     made = {
         (d["spec"]["target"]["name"], i["secretKey"])
         for d in integration_docs()

@@ -19,12 +19,25 @@ class TargetSettings(BaseSettings):
     Attributes:
         target: Stack that the checks run against.
         namespace: Kubernetes namespace of the SRDP release.
+        gateway_url: Base URL of a gateway without a public host, such as a local port-forward.
     """
 
     model_config = SettingsConfigDict(env_prefix="SRDP_TESTSET_")
 
     target: Literal["compose", "kubernetes"] = "compose"
     namespace: str = "srdp"
+    gateway_url: str | None = None
+
+    def gateway_base(self, domain: str) -> str:
+        """Return the base URL of the gateway.
+
+        Args:
+            domain: Domain of the stack.
+
+        Returns:
+            `gateway_url` when it is set, otherwise the public host of the domain.
+        """
+        return self.gateway_url or f"https://gateway.{domain}"
 
 
 def kubectl_argv(docker_argv: Sequence[str], namespace: str) -> list[str]:
