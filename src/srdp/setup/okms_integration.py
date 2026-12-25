@@ -46,7 +46,7 @@ COPIES: tuple[Copy, ...] = (
     Copy(source="srdp/srdp-hr-cdc", keys=("password",), target="integration/srdp-hr-cdc", optional=True),
     Copy(
         source="srdp/srdp-gravitee",
-        keys=("db-password", "admin-password", "jwt-secret", "node-password"),
+        keys=("db-password", "admin-password", "jwt-secret", "node-password", "properties-encryption-secret"),
         target="integration/srdp-gravitee",
     ),
     Copy(source=SFTP_PATH, keys=SFTP_KEYS, target="integration/srdp-uc3-sftp"),

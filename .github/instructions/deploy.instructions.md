@@ -73,6 +73,9 @@ Iceberg (`lake.format: iceberg`) adds these Secrets:
 Never give an app `srdp-lakekeeper-writer` or `srdp-iceberg-s3-writer`, because an app must only read the lake.
 In kind, `just local-secrets` generates them once, from the list in `deploy/secrets.toml`.
 Elsewhere, the operator creates them by hand or from its own secret manager.
+Path C uses one Secret per service, `srdp-ducklake-s3-<service>`.
+Never give a service the bucket owner key.
+The stacks on other clouds also load `values-padc.yaml`, but they keep one writer key and one reader key.
 The Zitadel master key in `srdp-zitadel` must be exactly 32 characters.
 With an external Postgres, set `zitadel-db.enabled: false` and use `values-external-postgres.example.yaml`.
 

@@ -8,6 +8,7 @@ resources:
   - ../../../../monitoring/base
   - externalsecrets.yaml
   - networkpolicies.yaml
+  - metrics-services.yaml
 configMapGenerator:
   - name: monitoring-agent-config
     namespace: monitoring
