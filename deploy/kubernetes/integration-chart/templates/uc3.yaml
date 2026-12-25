@@ -1,0 +1,21 @@
+{{- if .Values.uc3.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: uc3
+  labels:
+    app: uc3
+spec:
+  replicas: {{ .Values.uc3.replicas }}
+  # The container has no probe, so a pod counts as available only after it has run for this time.
+  minReadySeconds: 30
+  selector:
+    matchLabels:
+      app: uc3
+  template:
+    metadata:
+      labels:
+        app: uc3
+    spec:
+      {{- include "integration.uc3Pod" (dict "root" . "name" "uc3" "routes" (list "common" "deliver" "gold-event") "env" (dict)) | nindent 6 }}
+{{- end }}

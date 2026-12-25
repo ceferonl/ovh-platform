@@ -19,6 +19,16 @@ BASH = shutil.which("bash")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "platform_release.py"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "platform-release.yml"
+INTEGRATION_CHART = "deploy/kubernetes/integration-chart"
+CHARTS = ("srdp-chart", "integration-chart")
+INTEGRATION_IMAGE_CONTEXTS = {
+    "kafka-connect": "deploy/docker/kafka-connect",
+    "uc3": "integration",
+    "camel": "integration",
+    "soap-stub": "integration",
+    "uc3-sftp-receiver": "deploy/docker/uc3-sftp-receiver",
+    "gravitee-setup": ".",
+}
 
 
 @pytest.fixture(scope="module")
@@ -106,20 +116,46 @@ def test_workflow_runs_only_on_release_tags() -> None:
 
 
 def test_workflow_builds_the_project_images() -> None:
-    """The build matrix holds the four project images and their Dockerfiles exist."""
+    """The build matrix holds the ten project images and their Dockerfiles exist."""
     matrix = workflow()["jobs"]["build"]["strategy"]["matrix"]["include"]
     assert {(m["name"], m["dockerfile"]) for m in matrix} == {
         ("hr", "projects/hr/Dockerfile"),
-        ("srdp-oeapi-api", "projects/hr/api/Dockerfile"),
+        ("srdp-oeapi-api", "projects/oeapi/Dockerfile"),
         ("srdp-hr-dashboard", "projects/hr/report/Dockerfile"),
         ("srdp-platform-setup", "deploy/docker/srdp-setup.Dockerfile"),
+        ("kafka-connect", "deploy/docker/kafka-connect/Dockerfile"),
+        ("uc3", "integration/uc3/Dockerfile"),
+        ("camel", "integration/camel/Dockerfile"),
+        ("soap-stub", "integration/soap-stub/Dockerfile"),
+        ("uc3-sftp-receiver", "deploy/docker/uc3-sftp-receiver/Dockerfile"),
+        ("gravitee-setup", "deploy/docker/gravitee-setup.Dockerfile"),
     }
     assert all((REPO_ROOT / m["dockerfile"]).is_file() for m in matrix)
+    contexts = {m["name"]: m["context"] for m in matrix}
+    assert {name: contexts[name] for name in INTEGRATION_IMAGE_CONTEXTS} == INTEGRATION_IMAGE_CONTEXTS
 
 
 def test_release_publishes_the_hr_report() -> None:
     """PROJECT_IMAGES names srdp-hr-dashboard, so tag and verify handle it."""
     assert "srdp-hr-dashboard" in workflow()["env"]["PROJECT_IMAGES"].split()
+
+
+def test_release_publishes_integration_chart(platform_release: ModuleType, tmp_path: Path) -> None:
+    """The chart job pins the integration values before packaging, and the matrix builds every image of the chart."""
+    steps = workflow()["jobs"]["chart"]["steps"]
+    pin = next(
+        i for i, s in enumerate(steps) if f'pin-chart {INTEGRATION_CHART}/values.yaml "$VERSION"' in s.get("run", "")
+    )
+    package = next(i for i, s in enumerate(steps) if "helm package" in s.get("run", ""))
+    assert pin < package
+    values = tmp_path / "values.yaml"
+    values.write_text((REPO_ROOT / INTEGRATION_CHART / "values.yaml").read_text())
+    assert platform_release.pin_chart_tags(values, "0.1.0") == 1
+    assert yaml.safe_load(values.read_text())["global"]["tag"] == "0.1.0"
+    templates = "".join(p.read_text() for p in (REPO_ROOT / INTEGRATION_CHART / "templates").iterdir())
+    images = set(re.findall(r'include "integration\.image" \(list \S+ "([^"{}]+)"\)', templates))
+    assert images == set(INTEGRATION_IMAGE_CONTEXTS)
+    assert images <= set(matrix_images())
 
 
 def test_workflow_signs_images_and_chart() -> None:
@@ -157,11 +193,12 @@ def test_workflow_never_moves_a_version() -> None:
 
 
 def test_chart_runs_repo_code_before_login() -> None:
-    """In the chart job, just chart-deps and helm package run before the ghcr login."""
+    """In the chart job, just chart-deps, the three pin steps and helm package run before the ghcr login."""
     steps = workflow()["jobs"]["chart"]["steps"]
     login = next(i for i, s in enumerate(steps) if "docker/login-action" in s.get("uses", ""))
-    repo_code = [i for i, s in enumerate(steps) if "just " in s.get("run", "") or "helm package" in s.get("run", "")]
-    assert len(repo_code) == 2
+    markers = ("just ", "platform_release.py", "helm package")
+    repo_code = [i for i, s in enumerate(steps) if any(marker in s.get("run", "") for marker in markers)]
+    assert len(repo_code) == 5
     assert max(repo_code) < login
 
 
@@ -246,7 +283,16 @@ FAKE_REGCTL = """#!/usr/bin/env bash
 echo "$*" >> "$COPY_LOG"
 """
 FAKE_COSIGN = """#!/usr/bin/env bash
-exit 0
+echo "$*" >> "$COSIGN_LOG"
+"""
+# The fake helm logs each call. `helm push` prints a digest that ends in the length of the chart name.
+FAKE_HELM = """#!/usr/bin/env bash
+echo "$*" >> "$HELM_LOG"
+if [ "$1" = push ]; then
+  name="${2##*/}"
+  name="${name%-*-*}"
+  printf 'Digest: sha256:%064d\\n' "${#name}" >&2
+fi
 """
 FAKE_REGISTRY = "ghcr.io/example"
 FAKE_VERSION = "0.1.0-rc.1"
@@ -262,26 +308,18 @@ def fake_digest(image: str) -> str:
     return "sha256:" + hashlib.sha256(f"manifest-{image}\n".encode()).hexdigest()
 
 
-def run_step(
-    tmp_path: Path, job: str, step_name: str, modes: list[str]
-) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    """Run a step with fake registry tools, one mode per matrix image; return the result and the copies."""
+def run_script(tmp_path: Path, job: str, step_name: str) -> subprocess.CompletedProcess[str]:
+    """Run a step with fake registry tools, which read their mode per image or chart from tmp_path/modes."""
     step = next(s for s in workflow()["jobs"][job]["steps"] if s.get("name") == step_name)
     shell_flags = "-eo pipefail" if step.get("shell") == "bash" else "-e"
-    bin_dir, modes_dir, digests = tmp_path / "bin", tmp_path / "modes", tmp_path / "digests"
-    for directory in (bin_dir, modes_dir, digests):
-        directory.mkdir()
-    for tool, fake in (("skopeo", FAKE_SKOPEO), ("regctl", FAKE_REGCTL), ("cosign", FAKE_COSIGN)):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fakes = (("skopeo", FAKE_SKOPEO), ("regctl", FAKE_REGCTL), ("cosign", FAKE_COSIGN), ("helm", FAKE_HELM))
+    for tool, fake in fakes:
         (bin_dir / tool).write_text(fake)
         (bin_dir / tool).chmod(0o755)
-    for image, mode in zip(matrix_images(), modes, strict=True):
-        if mode != "missing":
-            (digests / image).write_text(fake_digest(image) + "\n")
-        (modes_dir / image).write_text(mode)
-    (modes_dir / "srdp-chart").write_text("same")
     script = tmp_path / "step.sh"
     script.write_text(step["run"])
-    copy_log = tmp_path / "copies.log"
     env = {
         **{key: str(value) for key, value in workflow().get("env", {}).items()},
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
@@ -289,12 +327,16 @@ def run_step(
         "REGISTRY": FAKE_REGISTRY,
         "GITHUB_REPOSITORY": "example/srdp",
         "GITHUB_REF": "refs/tags/platform-v" + FAKE_VERSION,
-        "FAKE_MODES": str(modes_dir),
-        "COPY_LOG": str(copy_log),
+        "ACTOR": "example",
+        "GITHUB_TOKEN": "synthetic",
+        "FAKE_MODES": str(tmp_path / "modes"),
+        "COPY_LOG": str(tmp_path / "copies.log"),
+        "COSIGN_LOG": str(tmp_path / "cosign.log"),
+        "HELM_LOG": str(tmp_path / "helm.log"),
     }
     assert set(step.get("env", {})) <= set(env)
     # Fixed argv, no shell: the script is the workflow step under test.
-    result = subprocess.run(  # noqa: S603
+    return subprocess.run(  # noqa: S603
         [str(BASH), *shell_flags.split(), str(script)],
         cwd=tmp_path,
         env=env,
@@ -302,8 +344,40 @@ def run_step(
         text=True,
         check=False,
     )
+
+
+def write_chart_modes(tmp_path: Path, modes: dict[str, str]) -> None:
+    """Write the fake registry mode of each chart, `same` unless modes names another."""
+    (tmp_path / "modes").mkdir(exist_ok=True)
+    for chart in CHARTS:
+        (tmp_path / "modes" / chart).write_text(modes.get(chart, "same"))
+
+
+def run_step(
+    tmp_path: Path, job: str, step_name: str, modes: list[str]
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run a step with one fake registry mode per matrix image; return the result and the copies."""
+    write_chart_modes(tmp_path, {})
+    digests = tmp_path / "digests"
+    digests.mkdir()
+    for image, mode in zip(matrix_images(), modes, strict=True):
+        if mode != "missing":
+            (digests / image).write_text(fake_digest(image) + "\n")
+        (tmp_path / "modes" / image).write_text(mode)
+    result = run_script(tmp_path, job, step_name)
+    copy_log = tmp_path / "copies.log"
     copies = copy_log.read_text().splitlines() if copy_log.exists() else []
     return result, copies
+
+
+IMAGE_COUNT = len(matrix_images())
+
+
+def one_off(rest: str, mode: str, at: int) -> list[str]:
+    """Return the mode `rest` for every image, except `mode` for the image at index `at`."""
+    modes = [rest] * IMAGE_COUNT
+    modes[at] = mode
+    return modes
 
 
 needs_bash = pytest.mark.skipif(BASH is None, reason="bash is not installed")
@@ -313,10 +387,10 @@ needs_bash = pytest.mark.skipif(BASH is None, reason="bash is not installed")
 @pytest.mark.parametrize(
     "modes",
     [
-        ["error", "error", "error", "error"],
-        ["free", "error", "free", "free"],
-        ["error", "free", "free", "free"],
-        ["free", "free", "free", "error"],
+        ["error"] * IMAGE_COUNT,
+        one_off("free", "error", 1),
+        one_off("free", "error", 0),
+        one_off("free", "error", -1),
     ],
 )
 def test_tag_stops_on_registry_error(tmp_path: Path, modes: list[str]) -> None:
@@ -330,10 +404,10 @@ def test_tag_stops_on_registry_error(tmp_path: Path, modes: list[str]) -> None:
 @pytest.mark.parametrize(
     "modes",
     [
-        ["other", "other", "other", "other"],
-        ["free", "other", "free", "free"],
-        ["other", "free", "free", "free"],
-        ["free", "free", "free", "other"],
+        ["other"] * IMAGE_COUNT,
+        one_off("free", "other", 1),
+        one_off("free", "other", 0),
+        one_off("free", "other", -1),
     ],
 )
 def test_tag_refuses_to_move_a_tag(tmp_path: Path, modes: list[str]) -> None:
@@ -348,10 +422,10 @@ def test_tag_refuses_to_move_a_tag(tmp_path: Path, modes: list[str]) -> None:
 @pytest.mark.parametrize(
     "modes",
     [
-        ["free", "free", "free", "free"],
-        ["free-name", "free-name", "free-name", "free-name"],
-        ["same", "free", "free", "free"],
-        ["free", "free", "free", "same"],
+        ["free"] * IMAGE_COUNT,
+        ["free-name"] * IMAGE_COUNT,
+        one_off("free", "same", 0),
+        one_off("free", "same", -1),
     ],
 )
 def test_tag_copies_each_free_image(tmp_path: Path, modes: list[str]) -> None:
@@ -368,7 +442,7 @@ def test_tag_copies_each_free_image(tmp_path: Path, modes: list[str]) -> None:
 @needs_bash
 def test_tag_skips_a_tag_at_its_digest(tmp_path: Path) -> None:
     """A re-run where every tag holds the recorded digest copies nothing and succeeds."""
-    result, copies = run_step(tmp_path, "tag", "Tag", ["same", "same", "same", "same"])
+    result, copies = run_step(tmp_path, "tag", "Tag", ["same"] * IMAGE_COUNT)
     assert result.returncode == 0, result.stderr
     assert copies == []
 
@@ -381,7 +455,7 @@ def test_project_images_match_build_matrix() -> None:
 @needs_bash
 @pytest.mark.parametrize(
     "modes",
-    [["missing", "free", "free", "free"], ["free", "missing", "free", "free"], ["free", "free", "free", "missing"]],
+    [one_off("free", "missing", 0), one_off("free", "missing", 1), one_off("free", "missing", -1)],
 )
 def test_tag_fails_on_missing_digest(tmp_path: Path, modes: list[str]) -> None:
     """A missing digest file of an expected image fails the tag step before any copy."""
@@ -392,22 +466,72 @@ def test_tag_fails_on_missing_digest(tmp_path: Path, modes: list[str]) -> None:
 
 
 VERIFY_STEP = "Pull and verify every image and the chart without a login"
+REFUSE_STEP = "Refuse an existing chart version"
+PUSH_STEP = "Push and sign"
 
 
 @needs_bash
 def test_verify_passes_with_every_digest(tmp_path: Path) -> None:
     """Verify passes when every expected digest file is present and every pull works."""
-    result, _ = run_step(tmp_path, "verify", VERIFY_STEP, ["same", "same", "same", "same"])
+    result, _ = run_step(tmp_path, "verify", VERIFY_STEP, ["same"] * IMAGE_COUNT)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
 @needs_bash
 @pytest.mark.parametrize(
     "modes",
-    [["missing", "same", "same", "same"], ["same", "missing", "same", "same"], ["same", "same", "same", "missing"]],
+    [one_off("same", "missing", 0), one_off("same", "missing", 1), one_off("same", "missing", -1)],
 )
 def test_verify_fails_on_missing_digest(tmp_path: Path, modes: list[str]) -> None:
     """A missing digest file of an expected image fails the verify step."""
     result, _ = run_step(tmp_path, "verify", VERIFY_STEP, modes)
     assert result.returncode != 0
     assert "is missing" in result.stdout + result.stderr
+
+
+@needs_bash
+@pytest.mark.parametrize("chart", CHARTS)
+def test_chart_refuses_either_version(tmp_path: Path, chart: str) -> None:
+    """An existing version of either chart fails the one check that runs before the first push."""
+    write_chart_modes(tmp_path, {"srdp-chart": "free", "integration-chart": "free", chart: "other"})
+    result = run_script(tmp_path, "chart", REFUSE_STEP)
+    assert result.returncode != 0
+    assert f"charts/{chart}:{FAKE_VERSION} already exists" in result.stdout
+    names = [s.get("name") for s in workflow()["jobs"]["chart"]["steps"]]
+    assert names.index(REFUSE_STEP) < names.index(PUSH_STEP)
+
+
+@needs_bash
+def test_package_step_packages_both_charts(tmp_path: Path) -> None:
+    """The Package step packages each chart with the release version into the directory that the push step reads."""
+    result = run_script(tmp_path, "chart", "Package")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "helm.log").read_text().splitlines() == [
+        "package deploy/kubernetes/srdp-chart --version 0.1.0-rc.1 --destination dist",
+        "package deploy/kubernetes/integration-chart --version 0.1.0-rc.1 --destination dist",
+    ]
+
+
+@needs_bash
+def test_chart_push_signs_both_charts(tmp_path: Path) -> None:
+    """The push step signs each chart by the digest of its own push."""
+    result = run_script(tmp_path, "chart", PUSH_STEP)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "cosign.log").read_text().splitlines() == [
+        f"sign --yes {FAKE_REGISTRY}/charts/{chart}@sha256:{len(chart):064d}" for chart in CHARTS
+    ]
+
+
+@needs_bash
+@pytest.mark.parametrize("chart", CHARTS)
+def test_verify_checks_both_charts(tmp_path: Path, chart: str) -> None:
+    """A chart that does not pull without a login fails the verify step."""
+    (tmp_path / "digests").mkdir()
+    for image in matrix_images():
+        (tmp_path / "digests" / image).write_text(fake_digest(image) + "\n")
+    write_chart_modes(tmp_path, {chart: "error"})
+    for image in matrix_images():
+        (tmp_path / "modes" / image).write_text("same")
+    result = run_script(tmp_path, "verify", VERIFY_STEP)
+    assert result.returncode != 0
+    assert f"charts/{chart}:{FAKE_VERSION} cannot be pulled" in result.stdout

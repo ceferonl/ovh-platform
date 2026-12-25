@@ -25,6 +25,39 @@ icon: lucide/life-buoy
   - Local (standalone): service `db-postgresql`, PVC `data-db-postgresql-0`
   - Production (replication): service `db-postgresql-primary`, PVC `data-db-postgresql-primary-0`
 
+### A pod restarts with `OOMKilled`
+
+- Cause: A container used more memory than its limit.
+- Find the container with `kubectl -n srdp describe pod <name>`.
+- Fix: Raise `<component>.resources.limits.memory` in your values file, for example `api.resources.limits.memory`.
+  Then deploy again.
+- A code location is a list entry, so follow the list rule in [Resource requests and limits](06-deployment.md#resource-requests-and-limits).
+- DuckDB takes 80 % of the memory limit of its container, so a heavy query in the DuckDB UI or marimo can need a higher limit.
+- A Dagster run pod takes its limit from the `dagster-k8s/config` tag of its job.
+  Without that tag, it takes the limit of its code location.
+- Marquez has a fixed Java heap in `marquez.javaOpts`.
+  Raise it together with `marquez.resources.limits.memory`.
+  Keep it at half of the limit or less.
+  A full heap stops the process (`ExitOnOutOfMemoryError`), so the pod then restarts without `OOMKilled`.
+- The integration layer runs in the namespace `integration`.
+  Find the container that restarts with `kubectl -n integration describe pod <name>`.
+- The Java heap of the integration layer is in `<component>.javaOpts`, for example `uc3.javaOpts`.
+  Raise it together with `<component>.resources.limits.memory`.
+  Follow [Resource requests and limits of the integration layer](06-deployment.md#resource-requests-and-limits-of-the-integration-layer).
+- A full Java heap in the integration layer can leave the pod `Running`.
+  Search the logs of the pod for `OutOfMemoryError`.
+
+### A pod is missing and the events show `exceeded quota`
+
+- Cause: The `ResourceQuota` of the namespace has no room for the pod.
+- Check the refusal with `kubectl -n srdp get events` (reason `FailedCreate`).
+- Check what the namespace uses with `kubectl -n srdp describe resourcequota`.
+- Fix: Raise the quota, or lower the requests or limits in your values file.
+- The integration layer runs in the namespace `integration`.
+  Use `-n integration` in these commands for its pods.
+- An event with `failed quota` and `must specify limits.cpu` means that a container has no resources.
+  Add `resources` to that container, for example in a list that your values file repeats.
+
 ### LoadBalancer stays in `Pending`
 
 - Traefik needs a LoadBalancer-capable environment. Check the quotas of your OVHcloud Public Cloud project and that the service type is `LoadBalancer` (see `values-prod.yaml`).
@@ -54,7 +87,19 @@ icon: lucide/life-buoy
 
 ### Zitadel login-client missing
 
-- If the Postgres DB already contains Zitadel data, the `login-client` PAT will not be recreated. Use a fresh database (or drop the existing schema) before re-running the chart.
+- Cause: The setup Job of Zitadel makes `login-client` only on an empty database.
+  If the database already holds Zitadel data, the Job does not make the Secret again.
+  The pod of the login page then waits with `secret "login-client" not found`.
+- Fix after a restore: Apply the saved Secret `login-client`.
+  Apply `iam-admin-pat` and `iam-admin` from the same backup too.
+  If the install uses the platform layer (`values-platform.yaml`), also run `just prod-demo-accounts <folder>`.
+  Use the folder of the saved service accounts.
+  This creates the ConfigMap `srdp-oeapi`, and without it the API of that layer does not start.
+  An install without this layer does not need this command.
+  [Backup and recovery](06-deployment.md#backup-and-recovery) lists all Secrets to save.
+- Fix in an environment without data: Use an empty database.
+  Then run the chart again.
+  Do not do this in an environment with data, because it deletes all users and apps in Zitadel.
 
 ### Dagster or Zitadel fails with `password authentication failed`
 

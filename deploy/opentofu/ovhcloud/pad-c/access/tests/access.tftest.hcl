@@ -115,10 +115,26 @@ run "eso_user_has_no_group_role" {
 run "apply_writes_only_secrets" {
   assert {
     condition = (
-      !anytrue([for action in ovh_iam_policy.apply_secrets.allow : strcontains(action, "delete") || strcontains(action, "*")])
+      [for action in ovh_iam_policy.apply_secrets.allow : action if strcontains(action, "delete")] == ["okms:apiovh:secret/delete"]
+      && length(ovh_iam_policy.apply_secrets.allow) == 12
+      && !anytrue([for action in ovh_iam_policy.apply_secrets.allow : strcontains(action, "*")])
       && ovh_iam_policy.apply_secrets.resources == toset(["urn:v1:eu:resource:okms:okms-0000"])
     )
-    error_message = "The apply secrets policy must hold no delete and no wildcard action and cover only the OKMS domain."
+    error_message = "The apply secrets policy must hold no wildcard action, only the secret delete action of the OVHcloud API, and cover only the OKMS domain."
+  }
+}
+
+run "only_dev_deletes_secrets" {
+  variables {
+    env = "stage"
+  }
+
+  assert {
+    condition = (
+      !anytrue([for action in ovh_iam_policy.apply_secrets.allow : strcontains(action, "delete")])
+      && length(ovh_iam_policy.apply_secrets.allow) == 11
+    )
+    error_message = "Only dev has a Kafka root, so in another environment the apply account must not delete a secret, and keeps its other actions."
   }
 }
 
@@ -176,6 +192,7 @@ run "state_policy_locks_only_tflock" {
         Resource = [
           "arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-c/dev.tfstate",
           "arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-d/dev.tfstate",
+          "arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-d/dev-kafka.tfstate",
         ]
       },
       {
@@ -191,6 +208,7 @@ run "state_policy_locks_only_tflock" {
         Resource = [
           "arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-c/dev.tfstate.tflock",
           "arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-d/dev.tfstate.tflock",
+          "arn:aws:s3:::srdp-hhs-tfstate-0a1b2c3d/pad-d/dev-kafka.tfstate.tflock",
         ]
       },
     ]
@@ -234,6 +252,27 @@ run "demo_policies_for_dev" {
         "publicCloudProject:apiovh:kube/nodepool/delete",
         "publicCloudProject:apiovh:kube/ipRestrictions/get",
         "publicCloudProject:apiovh:kube/ipRestrictions/edit",
+        "publicCloudProject:apiovh:database/kafka/create",
+        "publicCloudProject:apiovh:database/kafka/get",
+        "publicCloudProject:apiovh:database/kafka/node/get",
+        "publicCloudProject:apiovh:database/kafka/advancedConfiguration/get",
+        "publicCloudProject:apiovh:database/kafka/advancedConfiguration/edit",
+        "publicCloudProject:apiovh:database/kafka/edit",
+        "publicCloudProject:apiovh:database/kafka/delete",
+        "publicCloudProject:apiovh:database/availability/get",
+        "publicCloudProject:apiovh:database/kafka/user/create",
+        "publicCloudProject:apiovh:database/kafka/user/get",
+        "publicCloudProject:apiovh:database/kafka/user/credentials/reset",
+        "publicCloudProject:apiovh:database/kafka/user/delete",
+        "publicCloudProject:apiovh:database/kafka/topic/create",
+        "publicCloudProject:apiovh:database/kafka/topic/get",
+        "publicCloudProject:apiovh:database/kafka/topic/update",
+        "publicCloudProject:apiovh:database/kafka/topic/delete",
+        "publicCloudProject:apiovh:database/kafka/topicAcl/create",
+        "publicCloudProject:apiovh:database/kafka/topicAcl/get",
+        "publicCloudProject:apiovh:database/kafka/topicAcl/delete",
+        "publicCloudProject:apiovh:database/kafka/user/access/get",
+        "publicCloudProject:apiovh:database/kafka/certificates/get",
       ])
       && ovh_iam_policy.apply_integration[0].permissions_groups == null
     )
@@ -253,9 +292,13 @@ run "demo_policies_for_dev" {
       ovh_iam_policy.plan_integration[0].resources == toset(["urn:v1:eu:resource:publicCloudProject:demo-project"])
       && ovh_iam_policy.plan_integration[0].identities == toset([ovh_me_api_oauth2_client.plan.identity])
       && ovh_iam_policy.plan_integration[0].permissions_groups == toset(["urn:v1:eu:permissionsGroup:ovh:globalReadOnly"])
-      && ovh_iam_policy.plan_integration[0].allow == toset(["publicCloudProject:apiovh:kube/kubeconfig/create"])
+      && ovh_iam_policy.plan_integration[0].allow == toset([
+        "publicCloudProject:apiovh:kube/kubeconfig/create",
+        "publicCloudProject:apiovh:database/kafka/user/access/get",
+        "publicCloudProject:apiovh:database/kafka/certificates/get",
+      ])
     )
-    error_message = "The plan account may only read srdp-hhs-demo and fetch the kubeconfig of the integration cluster."
+    error_message = "The plan account may only read srdp-hhs-demo and fetch the kubeconfig and read the Kafka user access and certificates of the integration cluster."
   }
 
   assert {

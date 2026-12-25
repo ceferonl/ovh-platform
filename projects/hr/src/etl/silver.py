@@ -1,26 +1,27 @@
 # SPDX-License-Identifier: MPL-2.0
 """Rule evaluation, latest-version split and Dagster assets of the silver layer."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import NamedTuple
 
 import dagster as dg
 import polars as pl
 
-from etl.lineage import passthrough_lineage
-from etl.rules import (
+from hr_model.rules import (
     COST_CENTRE_CODE_TYPE,
     EMPLOYEE_ROLE,
     IDENTIFIER_TYPE,
     ORGANISATION_CODE_TYPE,
     ORGANISATION_ID_NAMESPACE,
     PERSON_ID_NAMESPACE,
-    stable_uuid,
 )
+from srdp.layers import BRONZE_SCHEMA, DELETED_AT_COLUMN, DUCKLAKE_IO_MANAGER_KEY, SILVER_SCHEMA, first_failed_rule
+from srdp.lineage.columns import passthrough_lineage
+from srdp.oeapi.identifiers import stable_uuid
+from srdp.quarantine import REJECTED_COUNT_KEY, SUPERSEDED_COLUMN
 
 RULE_COLUMN = "rejection_rule"
-SUPERSEDED_COLUMN = "superseded"
 LOAD_COLUMNS = ["_dlt_load_id", "_dlt_id"]
 VERSION_ORDER = ["mutatiedatum", *LOAD_COLUMNS]
 VALID_VERSION_ORDER = ["modified_at", *LOAD_COLUMNS]
@@ -32,11 +33,6 @@ FTE_DTYPE = pl.Decimal(5, 4)
 DEPARTMENT_TYPE = "department"
 FIXED_TERM_TYPE = "temporary_fixed"
 CONTRACT_TYPES = {"V": "permanent", "vast": "permanent", "T": FIXED_TERM_TYPE, "tijdelijk": FIXED_TERM_TYPE}
-SILVER_SCHEMA = "silver"
-BRONZE_SCHEMA = "bronze"
-DUCKLAKE_IO_MANAGER_KEY = "io_manager"
-DELETED_AT_COLUMN = "deleted_at"
-REJECTED_COUNT_KEY = "rejected"
 SUPERSEDED_COUNT_KEY = "superseded"
 ROW_INDEX = "_row"
 PERSON_LINEAGE: dict[str, pl.Expr] = {
@@ -60,33 +56,6 @@ class SilverSplit(NamedTuple):
 
     valid: pl.DataFrame
     rejected: pl.DataFrame
-
-
-def first_failed_rule(rules: Mapping[str, pl.Expr]) -> pl.Expr:
-    """Build an expression with the name of the first violated rule.
-
-    Args:
-        rules: Rule name to violation expression, in priority order.
-
-    Returns:
-        Expression that gives the first rule name whose expression is true, else null.
-        A null result of a rule counts as not violated.
-    """
-    return pl.coalesce([pl.when(expr.fill_null(value=False)).then(pl.lit(name)) for name, expr in rules.items()])
-
-
-def latest_versions(frame: pl.DataFrame, key: str, order_by: Sequence[str]) -> pl.DataFrame:
-    """Keep the row with the highest `order_by` values per key.
-
-    Args:
-        frame: Rows with several versions per key.
-        key: Column that identifies the entity.
-        order_by: Columns that order the versions, oldest first.
-
-    Returns:
-        One row per key.
-    """
-    return frame.sort(list(order_by)).unique(subset=key, keep="last", maintain_order=True)
 
 
 def add_validity(versions: pl.DataFrame, key: str) -> pl.DataFrame:

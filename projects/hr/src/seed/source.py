@@ -23,6 +23,11 @@ CDC_DEMO_MUTATED_AT = datetime(2000, 1, 1, tzinfo=UTC)
 CDC_STEP_EMPLOYEE_ID = "100050"
 CDC_STEP_CONTRACT_ID = "100050-1"
 CDC_STEP_SURNAME = "Verbeek"
+# Two surnames other than CDC_STEP_SURNAME, so cdc-update still works after a toggle.
+CDC_TOGGLE_SURNAMES = ("Hofstra", "Postma")
+# The replication role and its publication have the same name.
+CDC_ROLE = "hr_cdc"
+CDC_PUBLICATION = "hr_cdc"
 
 _DDL = (
     """CREATE TABLE IF NOT EXISTS organisation_unit (
@@ -214,6 +219,27 @@ def cdc_update(conn: connection) -> None:
     logger.info("Set surname %s on employee %s.", CDC_STEP_SURNAME, CDC_STEP_EMPLOYEE_ID)
 
 
+def cdc_toggle(conn: connection) -> None:
+    """Give employee ``CDC_STEP_EMPLOYEE_ID`` the other surname of ``CDC_TOGGLE_SURNAMES`` and keep its ``mutatiedatum``.
+
+    Raises:
+        SourceStateError: If the employee is missing.
+    """
+    first, second = CDC_TOGGLE_SURNAMES
+    with conn, conn.cursor() as cur:
+        _require_table(cur, "employee")
+        cur.execute(
+            "UPDATE employee SET achternaam = CASE WHEN achternaam = %s THEN %s ELSE %s END"
+            " WHERE employee_id = %s RETURNING achternaam",
+            (first, second, first, CDC_STEP_EMPLOYEE_ID),
+        )
+        row = cur.fetchone()
+        if row is None:
+            msg = f"employee {CDC_STEP_EMPLOYEE_ID} does not exist"
+            raise SourceStateError(msg)
+    logger.info("Set surname %s on employee %s.", row[0], CDC_STEP_EMPLOYEE_ID)
+
+
 def cdc_delete(conn: connection) -> None:
     """Delete employee ``CDC_STEP_EMPLOYEE_ID`` and leave its contract.
 
@@ -233,6 +259,36 @@ def cdc_delete(conn: connection) -> None:
             raise SourceStateError(msg)
         cur.execute("DELETE FROM employee WHERE employee_id = %s", (CDC_STEP_EMPLOYEE_ID,))
     logger.info("Deleted employee %s and kept contract %s.", CDC_STEP_EMPLOYEE_ID, CDC_STEP_CONTRACT_ID)
+
+
+def ensure_cdc_publication(conn: connection) -> None:
+    """Give role ``CDC_ROLE`` read access to the source and publish the three source tables.
+
+    Run it as the owner of the database and the tables.
+
+    Raises:
+        SourceStateError: If the role or a source table does not exist.
+    """
+    role = sql.Identifier(CDC_ROLE)
+    publication = sql.Identifier(CDC_PUBLICATION)
+    tables = sql.SQL(", ").join(map(sql.Identifier, TABLES))
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (CDC_ROLE,))
+        if cur.fetchone() is None:
+            msg = f"role {CDC_ROLE} does not exist, run just padc-apply dev"
+            raise SourceStateError(msg)
+        for table in TABLES:
+            _require_table(cur, table)
+        database = sql.Identifier(conn.info.dbname)
+        cur.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(database, role))
+        cur.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(role))
+        cur.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(tables, role))
+        cur.execute("SELECT 1 FROM pg_publication WHERE pubname = %s", (CDC_PUBLICATION,))
+        statement = (
+            "CREATE PUBLICATION {} FOR TABLE {}" if cur.fetchone() is None else "ALTER PUBLICATION {} SET TABLE {}"
+        )
+        cur.execute(sql.SQL(statement).format(publication, tables))
+    logger.info("Published %s in publication %s.", ", ".join(TABLES), CDC_PUBLICATION)
 
 
 def _create_tables(cur: cursor) -> None:

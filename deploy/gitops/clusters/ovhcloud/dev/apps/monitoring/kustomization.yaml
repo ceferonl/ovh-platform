@@ -1,0 +1,21 @@
+# The monitoring of dev: the chart component monitoring, the agent of this cluster, and the
+# private route on which the integration cluster writes its metrics.
+# It needs a chart with the monitoring parts and the private Traefik of ops.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - ../../../../../monitoring/base
+  - externalsecrets.yaml
+  - write-route.yaml
+  - networkpolicies.yaml
+configMapGenerator:
+  - name: monitoring-agent-config
+    namespace: monitoring
+    files:
+      - prometheus.yml
+patches:
+  - path: srdp-values.yaml
+  - path: traefik-private-middleware.yaml
+    target:
+      kind: HelmRelease
+      name: srdp-traefik-private

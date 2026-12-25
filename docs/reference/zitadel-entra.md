@@ -48,6 +48,11 @@ Log daarna opnieuw in, want het token krijgt de rol pas bij een nieuwe login.
 
 Getest op 2026-12-22 op de Beelink, met rootless Podman en Zitadel `v4.11.1`.
 
+Een testrun op Azure heeft geen Secret Manager van OVHcloud nodig.
+`just azure-up` leest `entra.secrets` uit `~/.config/platform/` en zet de IdP `Microsoft`.
+Het recept geeft de rol `hr-reader` niet aan de Entra-gebruiker.
+De secrets van de service accounts komen op Azure in `~/.config/platform/azure/`.
+
 ## Inloggen in de console
 
 1. Open `https://auth.srdp.localhost/ui/console`.
@@ -180,6 +185,14 @@ Voeg per omgeving twee eigen redirect-URI's toe.
 
 - `https://auth.<env>.hhs.<padc_zone>/idps/callback` (Login V2)
 - `https://auth.<env>.hhs.<padc_zone>/ui/login/login/externalidp/callback` (Login V1)
+
+Een testrun op Azure gebruikt dezelfde app-registratie.
+Voeg de twee redirect-URI's voor `auth.<domein>` toe.
+De stappen staan in [Inloggen via Entra ID aanzetten](../research/2026-12-24-testrun-azure-lakehouse.md#inloggen-via-entra-id-aanzetten).
+
+Het recept `just local-oidc` op kind zet geen Entra-IdP.
+Login V2 stuurt de browser op `srdp.localhost` terug naar `http`.
+De https-fix van #56 zit alleen in Compose.
 
 De demo gebruikt de groups-claim nog niet.
 Een automatische omzetting van groepen naar rollen heeft hem nodig.

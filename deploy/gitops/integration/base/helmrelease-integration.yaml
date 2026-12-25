@@ -1,0 +1,32 @@
+# The integration layer as a HelmRelease of the HelmChart integration-chart. A cluster leaf patches spec.values.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: integration
+  namespace: integration
+spec:
+  releaseName: integration
+  interval: 30m
+  # The hook gravitee-setup has three attempts, and each waits up to 5 minutes for the management API.
+  # The recipes padd-kafka-up and padd-kafka-down wait 1 minute longer than this limit.
+  timeout: 20m
+  chartRef:
+    kind: HelmChart
+    name: integration-chart
+  dependsOn:
+    - name: gravitee
+  # The pod of kafka-connect is ready only when the Debezium connector runs.
+  # With a wait, a broken connector holds back the hook gravitee-setup, so Flux must not wait for ready pods.
+  install:
+    disableWait: true
+    remediation:
+      retries: 3
+  upgrade:
+    disableWait: true
+  # The ConfigMap is not in git: `just padd-kafka-up` makes it and `just padd-kafka-down` deletes it.
+  # Inline values win over valuesFrom, so no replica count of a Kafka workload may stand in spec.values.
+  valuesFrom:
+    - kind: ConfigMap
+      name: integration-kafka-replicas
+      valuesKey: values.yaml
+      optional: true

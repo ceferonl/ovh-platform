@@ -13,6 +13,7 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "gravitee_setup.py"
 JWKS_URL = "https://auth.srdp.localhost/oauth/v2/keys"
 GATEWAY_URL = "https://gateway.srdp.localhost/oeapi"
+UPSTREAM = "http://api:8000"
 
 
 def _load() -> ModuleType:
@@ -186,7 +187,7 @@ def test_retry_gives_up_after_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_endpoint_names_are_unique() -> None:
     """Gravitee refuses an endpoint with the name of its group."""
-    (group,) = gs.api_definition(gs.V1)["endpointGroups"]
+    (group,) = gs.api_definition(gs.V1, UPSTREAM)["endpointGroups"]
     (endpoint,) = group["endpoints"]
     assert group["name"] != endpoint["name"]
     assert endpoint["configuration"]["target"] == "http://api:8000"
@@ -194,7 +195,7 @@ def test_endpoint_names_are_unique() -> None:
 
 def test_v1_keeps_the_old_route() -> None:
     """Version 1 proxies /oeapi to the router with the old JWT and filter steps."""
-    api = gs.api_definition(gs.V1)
+    api = gs.api_definition(gs.V1, UPSTREAM)
     plan = gs.jwt_plan(JWKS_URL, gs.V1.retirement)
     assert api["listeners"] == V1_LISTENERS
     assert api["endpointGroups"] == V1_ENDPOINT_GROUPS
@@ -204,10 +205,11 @@ def test_v1_keeps_the_old_route() -> None:
 
 def test_versions_have_own_paths() -> None:
     """Each version listens on its own context path, both on the one router."""
-    paths = [gs.api_definition(v)["listeners"][0]["paths"] for v in gs.VERSIONS]
+    paths = [gs.api_definition(v, UPSTREAM)["listeners"][0]["paths"] for v in gs.VERSIONS]
     assert paths == [[{"path": "/oeapi"}], [{"path": "/v2/oeapi"}]]
     targets = {
-        gs.api_definition(v)["endpointGroups"][0]["endpoints"][0]["configuration"]["target"] for v in gs.VERSIONS
+        gs.api_definition(v, UPSTREAM)["endpointGroups"][0]["endpoints"][0]["configuration"]["target"]
+        for v in gs.VERSIONS
     }
     assert targets == {"http://api:8000"}
 
@@ -363,12 +365,18 @@ def test_every_consumer_is_subscribed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gs, "Gravitee", lambda *_args: fake)
     monkeypatch.setattr(gs, "retry", lambda action, _what: action())
     monkeypatch.setattr(gs, "fetch_spec", lambda _url: ROUTER_SPEC)
-    monkeypatch.setattr(gs, "ensure_api", lambda _client, version: f"api-{version.name}")
+    monkeypatch.setattr(gs, "ensure_api", lambda _client, version, _upstream: f"api-{version.name}")
     monkeypatch.setattr(gs, "ensure_plan", lambda _client, api_id, _plan: f"plan-{api_id}")
     monkeypatch.setattr(gs, "ensure_page", lambda *_args: None)
     monkeypatch.setattr(gs, "ensure_published", lambda *_args: None)
     monkeypatch.setattr(gs, "configure_portal", lambda *_args: None)
-    settings = gs.Settings(management_url="http://m", admin_password="x", spec_url="http://s", domain="srdp.localhost")  # noqa: S106
+    settings = gs.Settings(
+        management_url="http://m",
+        admin_password="x",  # noqa: S106
+        spec_url="http://s",
+        domain="srdp.localhost",
+        upstream=UPSTREAM,
+    )
 
     gs.run(settings)
 
@@ -395,3 +403,55 @@ def test_no_renamed_application_deletes_nothing() -> None:
     gs.remove_renamed_applications(fake, gs.CONSUMER_CLIENT_IDS)
     assert set(fake.apps) == {"demo-client", "uc3-camel"}
     assert not [method for method, _ in fake.calls if method == "DELETE"]
+
+
+def _settings_from_env(monkeypatch: pytest.MonkeyPatch, **env: str) -> "gs.Settings":
+    """Return the settings that main reads from an environment with only these upstream variables."""
+    for name in ("GRAVITEE_UPSTREAM", "OEAPI_SPEC_URL"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {"GRAVITEE_ADMIN_PASSWORD": "synthetic", "SRDP_DOMAIN": "srdp.localhost", **env}.items():
+        monkeypatch.setenv(name, value)
+    seen: list[gs.Settings] = []
+    monkeypatch.setattr(gs, "run", seen.append)
+    assert gs.main() == 0
+    return seen[0]
+
+
+def test_upstream_defaults_to_compose_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without GRAVITEE_UPSTREAM the target and the document come from the Compose API."""
+    settings = _settings_from_env(monkeypatch)
+    assert settings.upstream == "http://api:8000"
+    assert settings.spec_url == "http://api:8000/openapi.json"
+
+
+def test_upstream_from_env_sets_target_and_spec(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GRAVITEE_UPSTREAM sets the endpoint of a new API and the default document URL."""
+    settings = _settings_from_env(monkeypatch, GRAVITEE_UPSTREAM="https://api.dev.example")
+    assert settings.spec_url == "https://api.dev.example/openapi.json"
+    created: list[dict] = []
+
+    class Recorder:
+        def call(self, method: str, _path: str, body: dict | None = None) -> dict:
+            if method == "GET":
+                return {"data": []}
+            assert body is not None
+            created.append(body)
+            return {"id": "api-1"}
+
+    gs.ensure_api(Recorder(), gs.V1, settings.upstream)
+    (endpoint,) = created[0]["endpointGroups"][0]["endpoints"]
+    assert endpoint["configuration"]["target"] == "https://api.dev.example"
+
+
+def test_spec_url_overrides_upstream(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OEAPI_SPEC_URL wins over the URL that follows from GRAVITEE_UPSTREAM."""
+    settings = _settings_from_env(monkeypatch, GRAVITEE_UPSTREAM="https://api.dev.example", OEAPI_SPEC_URL="file:///x")
+    assert settings.spec_url == "file:///x"
+    assert settings.upstream == "https://api.dev.example"
+
+
+def test_fetch_spec_reads_file_url(tmp_path: Path) -> None:
+    """A file URL, such as the document baked into the image, returns the document."""
+    document = tmp_path / "openapi.json"
+    document.write_text(json.dumps(ROUTER_SPEC))
+    assert gs.fetch_spec(document.as_uri()) == ROUTER_SPEC

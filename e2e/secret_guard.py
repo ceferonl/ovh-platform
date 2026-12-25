@@ -1,6 +1,7 @@
 """Checks that no secret reaches the screen, a URL, a log, video metadata or the presentation."""
 
 import html
+import ipaddress
 import re
 import secrets
 from collections.abc import Mapping, Sequence
@@ -12,6 +13,8 @@ from pydantic import BaseModel, Field
 
 MIN_KNOWN_LENGTH = 8
 ALLOWED_HOST_PREFIXES = ("dagster", "duckdb", "marquez")
+# Grafana has no host of its own. It serves under this path of the base domain.
+GRAFANA_SEGMENT = "grafana"
 ALLOWED_MEDIA_TAGS = frozenset({"encoder", "duration"})
 SECRET_KEY_PATTERN = re.compile(r"PASSWORD|SECRET|TOKEN|MASTERKEY|_KEY$|PAT$")
 QUERY_PARAMETERS = ("code", "state", "token", "access_token", "id_token")
@@ -21,6 +24,21 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
 )
 QUERY_PATTERN = re.compile(r"[?&#](" + "|".join(QUERY_PARAMETERS) + r")=", re.IGNORECASE)
+PRIVATE_WORD_REACH = 40
+UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+OCTET = r"(?:25[0-5]|2[0-4]\d|1?\d?\d)"
+PRIVATE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("email", re.compile(r"[\w.%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")),
+    ("ipv4", re.compile(rf"(?<!\d)(?<!\d\.){OCTET}(?:\.{OCTET}){{3}}(?!\.?\d)")),
+    ("amount", re.compile(r"(?:€|\bEUR)\s*-?\s*\d|\d\s*(?:€|EUR\b|(?i:euros?)\b)")),
+    ("amount", re.compile(r"\$\s*-?\s*\d+[.,]\d")),
+    ("account id", re.compile(r"(?i)\b[a-z]{2}\d+-ovh\b")),
+    ("account id", re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])")),
+    ("account id", re.compile(rf"(?i:tenant|okms|project)[\s\S]{{0,{PRIVATE_WORD_REACH}}}?(?i:{UUID})")),
+)
+IPV6_CANDIDATE = re.compile(r"(?<![0-9A-Za-z_])[0-9A-Fa-f:]{2,}(?![0-9A-Za-z_])")
+IPV6_GROUPS = 8
+IPV6_SHORT_GROUPS = 3
 MAX_DECODE_ROUNDS = 5
 INLINE_COMMENT = re.compile(r"\s+#.*$")
 QUOTED_VALUE = re.compile(r"(['\"])(.*?)\1")
@@ -46,6 +64,17 @@ class Finding(NamedTuple):
 
 class SecretLeakError(AssertionError):
     """A secret showed up where it must not."""
+
+
+def raise_findings(findings: Sequence[Finding]) -> None:
+    """Stop when there is a finding.
+
+    Raises:
+        SecretLeakError: There is at least one finding. The message names keys and places only.
+    """
+    if findings:
+        msg = "secret found: " + "; ".join(str(finding) for finding in findings)
+        raise SecretLeakError(msg)
 
 
 class NavigationError(AssertionError):
@@ -251,11 +280,12 @@ def check_navigation(url: str, domain: str) -> None:
     segments = [unquote(segment) for segment in parts.path.split("/") if segment]
     where = f"{parts.hostname or '?'}/{segments[0] if segments else ''}"
     allowed_hosts = {f"{prefix}.{domain}" for prefix in ALLOWED_HOST_PREFIXES}
+    on_grafana = parts.hostname == domain and segments[:1] == [GRAFANA_SEGMENT]
     query_keys = {key.lower() for key, _ in _url_pairs(parts)}
     reason = None
     if parts.username is not None or parts.password is not None:
         reason = "userinfo in URL"
-    elif parts.scheme != "https" or parts.hostname not in allowed_hosts:
+    elif parts.scheme != "https" or not (parts.hostname in allowed_hosts or on_grafana):
         reason = "host not allowed"
     elif segments and segments[0].lower() == "oauth2":
         reason = "oauth2 path"
@@ -286,6 +316,38 @@ def check_media_metadata(report: MediaReport, guard: SecretGuard) -> list[Findin
             if tag.lower() not in ALLOWED_MEDIA_TAGS:
                 findings.append(Finding(f"tag {tag}", place))
             findings.extend(guard.scan(value, f"{place} tag {tag}"))
+    return _dedupe(findings)
+
+
+def _is_ipv6(candidate: str) -> bool:
+    """Return True for an address of eight groups, or of at least three groups around `::`."""
+    if candidate.endswith(":") and not candidate.endswith("::"):
+        candidate = candidate[:-1]
+    if candidate.startswith(":") and not candidate.startswith("::"):
+        candidate = candidate[1:]
+    groups = [group for group in candidate.split(":") if group]
+    if len(groups) < (IPV6_SHORT_GROUPS if "::" in candidate else IPV6_GROUPS):
+        return False
+    try:
+        ipaddress.IPv6Address(candidate)
+    except ValueError:
+        return False
+    return True
+
+
+def private_findings(text: str, place: str) -> list[Finding]:
+    """Scan text for personal and account data.
+
+    Args:
+        text: The text to scan.
+        place: Where the text came from, used in a finding.
+
+    Returns:
+        One finding per kind that matches: `email`, `ipv4`, `ipv6`, `amount` or `account id`.
+    """
+    findings = [Finding(name, place) for name, pattern in PRIVATE_PATTERNS if pattern.search(text)]
+    if any(_is_ipv6(candidate) for candidate in IPV6_CANDIDATE.findall(text)):
+        findings.append(Finding("ipv6", place))
     return _dedupe(findings)
 
 

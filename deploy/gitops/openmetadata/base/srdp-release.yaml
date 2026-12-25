@@ -1,0 +1,43 @@
+# The database, the role password and the settings of the hr code location for OpenMetadata.
+# Helm replaces a list, so both lists repeat every row of values-padc.yaml.
+# Both lists must fit the chart version that the leaf pins: a row that the pinned chart does not know stops srdp-setup.
+- op: add
+  path: /spec/values/setup
+  value:
+    databases:
+      - {name: zitadel, role: zitadel}
+      - {name: dagster, role: dagster}
+      - {name: marquez, role: marquez}
+      - {name: ducklake, role: ducklake_writer, reader_role: ducklake_reader}
+      - {name: ods, role: ods_writer, reader_role: ods_reader}
+      - {name: uc3, role: uc3, ducklake_catalog: false}
+      - {name: gravitee, role: gravitee, ducklake_catalog: false}
+      - {name: openmetadata, role: openmetadata, ducklake_catalog: false}
+    extraPasswords:
+      - {role: uc3, secret: srdp-uc3, key: db-password}
+      - {role: gravitee, secret: srdp-gravitee, key: db-password}
+      - {role: openmetadata, secret: srdp-openmetadata, key: db-password}
+# Until #356 pins a platform-v* chart: chart 0.1.0-rc.5 names the code location hhs-hr, the renamed chart hr.
+# A release with OPENMETADATA_SENSOR_AUTOSTART starts the sensor stopped. The image of rc.5 ignores it.
+# `just padc-openmetadata-setup` stops the sensor before it replaces the default password.
+- op: add
+  path: /spec/postRenderers/0/kustomize/patches/-
+  value:
+    target:
+      kind: Deployment
+      name: srdp-dagster-user-deployments-(hhs-)?hr
+    patch: |
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: OPENMETADATA_ENABLED, value: "true"}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: OPENMETADATA_URL, value: "http://openmetadata:8585"}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: OPENMETADATA_SENSOR_AUTOSTART, value: "false"}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: OPENMETADATA_ADMIN_PASSWORD
+          valueFrom: {secretKeyRef: {name: srdp-openmetadata, key: admin-password}}

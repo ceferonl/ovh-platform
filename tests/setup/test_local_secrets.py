@@ -3,6 +3,7 @@
 import base64
 import itertools
 import json
+import logging
 import re
 import shutil
 import stat
@@ -12,9 +13,18 @@ from pathlib import Path
 import pytest
 
 from srdp.setup import local_secrets
-from srdp.setup.local_secrets import LocalSecret, fill_env, load_secrets, secret_manifest, write_env
+from srdp.setup.local_secrets import (
+    LocalSecret,
+    fill_env,
+    load_secrets,
+    make_values,
+    secret_manifest,
+    without_scope,
+    write_env,
+)
 
-SECRETS = load_secrets()
+SECRETS = without_scope(load_secrets())
+JWT_SPECS = tuple(s for s in load_secrets() if s.secret == "srdp-openmetadata-jwt")  # noqa: S105  # a Secret name, not a password
 
 DOCKER = Path(__file__).resolve().parents[2] / "deploy" / "docker"
 EXAMPLE = DOCKER / ".env.example"
@@ -769,6 +779,116 @@ def test_entra_idp_rerun_writes_nothing() -> None:
     assert zitadel.writes == []
 
 
+class _KindOidc:
+    """Fake cluster side of ensure_kind_oidc, with the OIDC client already stored."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.zitadel = FakeDemoZitadel()
+        self.admin_calls: list[tuple[str, str]] = []
+        self.rolled: list[tuple[str, ...]] = []
+        stored = {"client-id": "c1", "client-secret": "s1", "pat": "pat1\n"}
+        monkeypatch.setattr(local_secrets, "_read_secret", lambda _ns, _name: {"data": {}})
+        monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_a: self.zitadel.management)
+        monkeypatch.setattr(local_secrets, "gated_hosts", lambda _ns: HOSTS)
+        monkeypatch.setattr(local_secrets, "secret_value", lambda _ns, _name, key: stored.get(key))
+        monkeypatch.setattr(local_secrets, "provision_oidc", lambda *_a: None)
+        monkeypatch.setattr(local_secrets, "roll_oauth2_proxy", lambda *a: self.rolled.append(a))
+        monkeypatch.setattr(local_secrets, "zitadel_admin_api", self._admin_api)
+
+    def _admin_api(self, domain: str, token: str) -> local_secrets.ZitadelApi:
+        self.admin_calls.append((domain, token))
+        return self.zitadel.admin
+
+
+def test_kind_oidc_sets_entra_idp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With entra.secrets in the folder, oidc-kind adds Microsoft once, also when the client already exists."""
+    kind = _KindOidc(monkeypatch)
+    (tmp_path / "entra.secrets").write_text(ENTRA)
+
+    local_secrets.main(["oidc-kind", "srdp", "example.test", str(tmp_path)])
+
+    assert kind.rolled == [("srdp", "c1", "s1")]
+    assert kind.admin_calls == [("example.test", "pat1")]
+    assert kind.zitadel.idp_body["name"] == "Microsoft"
+    assert kind.zitadel.idp_body["clientSecret"] == "es1"
+    assert kind.zitadel.login_idps == ["idp1"]
+
+    kind.zitadel.writes.clear()
+    local_secrets.main(["oidc-kind", "srdp", "example.test", str(tmp_path)])
+    assert kind.zitadel.writes == []
+
+
+def test_kind_oidc_reports_missing_entra_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Without entra.secrets, oidc-kind succeeds and says that Zitadel gets no Entra IdP."""
+    kind = _KindOidc(monkeypatch)
+    caplog.set_level(logging.INFO)
+
+    local_secrets.main(["oidc-kind", "srdp", "example.test", str(tmp_path)])
+
+    assert f"No entra.secrets in {tmp_path}, so Zitadel gets no Entra IdP." in caplog.messages
+    assert kind.admin_calls == []
+    assert kind.rolled == [("srdp", "c1", "s1")]
+
+
+def test_kind_oidc_without_folder_skips_entra(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a secrets folder, oidc-kind never calls the admin API."""
+    kind = _KindOidc(monkeypatch)
+
+    local_secrets.main(["oidc-kind", "srdp", "example.test"])
+
+    assert kind.admin_calls == []
+    assert kind.rolled == [("srdp", "c1", "s1")]
+
+
+def test_kind_oidc_expands_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A folder that starts with ~ is read from the home folder."""
+    kind = _KindOidc(monkeypatch)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "entra.secrets").write_text(ENTRA)
+
+    local_secrets.main(["oidc-kind", "srdp", "example.test", "~"])
+
+    assert kind.zitadel.login_idps == ["idp1"]
+
+
+@pytest.mark.parametrize("key", ["ENTRA_TENANT_ID", "ENTRA_CLIENT_ID_ZITADEL", "ENTRA_CLIENT_SECRET_ZITADEL"])
+@pytest.mark.parametrize("replacement", ["", "{key}=\n"])
+def test_entra_idp_names_a_missing_key(key: str, replacement: str) -> None:
+    """A missing or empty key stops before any call to Zitadel, and the error holds no value."""
+    changed = replacement.format(key=key)
+    lines = [changed if line.startswith(f"{key}=") else line for line in ENTRA.splitlines(keepends=True)]
+    calls: list[tuple[str, str]] = []
+
+    def admin(method: str, path: str, _body: dict | None = None) -> dict:
+        calls.append((method, path))
+        return {}
+
+    with pytest.raises(RuntimeError, match=key) as error:
+        local_secrets.ensure_entra_idp(admin, "".join(lines))
+
+    assert "es1" not in str(error.value)
+    assert calls == []
+
+
+def test_compose_sets_entra_idp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Compose step still adds Microsoft, with the token from admin.pat."""
+    kind = _KindOidc(monkeypatch)
+    env = tmp_path / "deploy" / "docker" / ".env"
+    env.parent.mkdir(parents=True)
+    env.write_text("A=1\n")
+    pat = tmp_path / "deploy" / "zitadel-admin" / "admin.pat"
+    pat.parent.mkdir()
+    pat.write_text("pat2\n")
+    (tmp_path / "entra.secrets").write_text(ENTRA)
+
+    local_secrets.ensure_compose_demo_accounts(env, "example.test", tmp_path)
+
+    assert kind.admin_calls == [("example.test", "pat2")]
+    assert kind.zitadel.login_idps == ["idp1"]
+
+
 def test_compose_demo_accounts_saves_project_and_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The project ID replaces the placeholder in .env, and the secrets file is private."""
     zitadel = FakeDemoZitadel()
@@ -972,6 +1092,20 @@ def test_demo_project_grants_entra_user(tmp_path: Path, monkeypatch: pytest.Monk
     kind.zitadel.writes.clear()
     local_secrets.ensure_demo_project(kind.zitadel.management, "srdp", accounts, "hr-demo@tenant.test")
     assert kind.zitadel.writes == []
+
+
+@pytest.mark.parametrize("stored_project", [None, "p1"])
+def test_demo_project_returns_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored_project: str | None
+) -> None:
+    """The caller gets the project ID and the saved accounts, also when the ConfigMap is up to date."""
+    kind = _KindDemoAccounts(monkeypatch, stored_project)
+    accounts = tmp_path / "accounts"
+
+    setup = local_secrets.ensure_demo_project(kind.zitadel.management, "srdp", accounts, None)
+
+    assert setup == local_secrets.DemoSetup(project_id="p1", accounts=accounts.read_text())
+    assert "CLIENT_SECRET_UC3=" in setup.accounts
 
 
 OM_ROUTES = (
@@ -1201,3 +1335,99 @@ def test_gated_hosts_raises_on_selector_error(monkeypatch: pytest.MonkeyPatch) -
 
     with pytest.raises(RuntimeError, match="boom"):
         local_secrets.gated_hosts("srdp")
+
+
+def test_padc_rows_stay_out_of_local_stacks() -> None:
+    """Compose and kind get no Secret with scope padc."""
+    scoped = {s.secret for s in load_secrets() if s.scope == "padc"}
+    assert scoped == {"srdp-openmetadata", "srdp-openmetadata-jwt", "srdp-monitoring-write"}
+    assert not scoped & {s.secret for s in without_scope(load_secrets())}
+
+
+@pytest.mark.parametrize(
+    ("argv", "step"),
+    [(["compose", "env", "example"], "write_env"), (["kind", "srdp"], "ensure_kind_secrets")],
+)
+def test_main_filters_scope(monkeypatch: pytest.MonkeyPatch, argv: list[str], step: str) -> None:
+    """The compose and kind steps get no spec with a scope."""
+    passed: list[tuple[LocalSecret, ...]] = []
+    monkeypatch.setattr(local_secrets, step, lambda *args: passed.append(args[-1]))
+
+    local_secrets.main(argv)
+
+    (specs,) = passed
+    assert specs
+    assert not [s for s in specs if s.scope]
+
+
+def test_unknown_scope_is_refused(tmp_path: Path) -> None:
+    """A typo in a scope stops the run before anything is generated."""
+    path = tmp_path / "secrets.toml"
+    path.write_text('[[secret]]\nsecret = "s"\nkey = "k"\nformat = "hex:8"\nscope = "padx"\n')
+    with pytest.raises(ValueError, match="scope 'padx'"):
+        load_secrets(path)
+
+
+def test_rsa_pair_is_pkcs8_and_spki() -> None:
+    """The private key is PKCS#8 and the public key is the SPKI of the same key."""
+    values = {k: base64.b64decode(v) for k, v in make_values(JWT_SPECS).items()}
+    private, public = values["private_key.der"], values["public_key.der"]
+    # PKCS#8 has the algorithm identifier after version 0. PKCS#1 has the modulus there.
+    assert private[4:7] == b"\x02\x01\x00"
+    assert private[7:22] == bytes.fromhex("300d06092a864886f70d0101010500")
+    assert public[4:19] == bytes.fromhex("300d06092a864886f70d0101010500")
+    openssl = shutil.which("openssl")
+    assert openssl
+    derived = subprocess.run(  # noqa: S603
+        [openssl, "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
+        input=private,
+        capture_output=True,
+        check=True,
+    )
+    assert derived.stdout == public
+
+
+@pytest.mark.parametrize("half", [0, 1])
+def test_half_pair_is_not_made(half: int) -> None:
+    """One key of the pair alone is refused, with its Secret and key in the message."""
+    spec = JWT_SPECS[half]
+    with pytest.raises(ValueError, match=rf"srdp-openmetadata-jwt.*{re.escape(spec.key)}"):
+        make_values((spec,))
+
+
+def test_rsa_key_has_no_single_generator() -> None:
+    """make() of one half points at make_values."""
+    with pytest.raises(ValueError, match="make_values"):
+        JWT_SPECS[0].make()
+
+
+@pytest.mark.parametrize("failing", ["genpkey", "pkcs8", "pkey"])
+def test_openssl_error_hides_key(monkeypatch: pytest.MonkeyPatch, failing: str) -> None:
+    """A failing openssl step raises without its input or output."""
+
+    def run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        code = 1 if args[1] == failing else 0
+        return subprocess.CompletedProcess(args, code, b"KEYMATERIAL", b"KEYMATERIAL")
+
+    monkeypatch.setattr(local_secrets.subprocess, "run", run)
+
+    with pytest.raises(RuntimeError, match=f"openssl {failing}") as raised:
+        make_values(JWT_SPECS)
+
+    assert "KEYMATERIAL" not in str(raised.value)
+    assert raised.value.__context__ is None
+
+
+def test_fernet_key_is_32_bytes() -> None:
+    """The fernet-key of srdp-openmetadata decodes to 32 bytes."""
+    (spec,) = [s for s in load_secrets() if s.key == "fernet-key"]
+    assert len(base64.urlsafe_b64decode(spec.make())) == 32
+
+
+def test_openmetadata_password_has_each_class() -> None:
+    """The admin password of pad C has 24 characters with each class that OpenMetadata wants."""
+    (spec,) = [s for s in load_secrets() if (s.secret, s.key) == ("srdp-openmetadata", "admin-password")]
+    password = spec.make()
+    assert len(password) == 24
+    for pattern in ("[A-Z]", "[a-z]", "[0-9]", "[!@#]"):
+        assert re.search(pattern, password), pattern

@@ -9,9 +9,9 @@ from types import MappingProxyType
 import polars as pl
 from pydantic import BaseModel, ConfigDict
 
-from etl.cdc import OP_COLUMN
 from seed.generate import MUTATION_CONTRACT_ID
 from seed.source import MUTATION_FTE_AFTER, MUTATION_FTE_BEFORE
+from srdp.cdc import OP_COLUMN
 from stack import CheckExecution
 
 RECORDING_LIMIT_SECONDS = 180
@@ -183,6 +183,9 @@ FROM ducklake.silver.hr_employment WHERE employment_id = '100042-1'
 AND modified_at >= {_SINCE_CREATE_TS} ORDER BY modified_at;""",
         "Q4": _Q1,
         "Q5": "SELECT contract_id, rejection_rule FROM ducklake.quarantine.hr_employment ORDER BY contract_id;",
+        "Q7": """\
+SELECT _cdc_op, contract_id, fte, _kafka_offset
+FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _kafka_offset DESC LIMIT 2;""",
     }
 )
 
@@ -235,7 +238,15 @@ def format_date_nl(day: date) -> str:
     return f"{day.day} {MONTHS_NL[day.month - 1]} {day.year}"
 
 
-def _page(body: str) -> str:
+def local_page(body: str) -> str:
+    """Wrap a body in the shared style of the local pages.
+
+    Args:
+        body: HTML inside the card. The caller escapes its texts.
+
+    Returns:
+        A complete HTML document.
+    """
     return f"""<!doctype html>
 <html lang="nl">
 <head>
@@ -278,7 +289,7 @@ def title_page(meta: RecordingMeta) -> str:
         A complete HTML document.
     """
     esc = html.escape
-    return _page(
+    return local_page(
         "<h1>Eén wijziging door de HR-keten</h1>\n"
         "<p>Synthetische data</p>\n"
         f"<p>{esc(format_date_nl(meta.recorded_on))}</p>\n"
@@ -293,7 +304,7 @@ def closing_page() -> str:
     Returns:
         A complete HTML document.
     """
-    return _page("<h1>Eén bronwijziging, van bron tot API</h1>")
+    return local_page("<h1>Eén bronwijziging, van bron tot API</h1>")
 
 
 def terminal_page(command: str, output: str) -> str:
@@ -307,7 +318,7 @@ def terminal_page(command: str, output: str) -> str:
         A complete HTML document. Both texts are escaped.
     """
     esc = html.escape
-    return _page(f'<pre class="prompt">$ {esc(command)}</pre>\n<pre>{esc(output)}</pre>')
+    return local_page(f'<pre class="prompt">$ {esc(command)}</pre>\n<pre>{esc(output)}</pre>')
 
 
 def _same_number(value: object, expected: Decimal) -> bool:

@@ -1,0 +1,83 @@
+# Prometheus in agent mode. It scrapes the cluster and pushes the samples to the
+# remote_write address in the prometheus.yml of the leaf.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: monitoring-agent
+  namespace: monitoring
+  labels:
+    app: monitoring-agent
+spec:
+  replicas: 1
+  # Two agents would push the same series, so the old pod stops before the new one starts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: monitoring-agent
+  template:
+    metadata:
+      labels:
+        app: monitoring-agent
+    spec:
+      serviceAccountName: monitoring-agent
+      # The token for service discovery and the kubelet, limited by the ClusterRole.
+      automountServiceAccountToken: true
+      imagePullSecrets:
+        - name: dhi-pull
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: prometheus
+          image: dhi.io/prometheus:3.17.0@sha256:5b4beb4b7d371c60b08712cc6ec2a548620212421ff49e89fc1ba9cbef1af6be
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # The image entrypoint is prometheus, so args holds only the flags.
+          args:
+            - --agent
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.agent.path=/var/prometheus
+          env:
+            - name: GOMEMLIMIT
+              value: 160MiB
+          resources:
+            requests:
+              cpu: 25m
+              memory: 96Mi
+            limits:
+              memory: 192Mi
+          ports:
+            - name: http
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            - name: wal
+              mountPath: /var/prometheus
+      volumes:
+        - name: config
+          projected:
+            sources:
+              # The leaf generates this ConfigMap.
+              - configMap:
+                  name: monitoring-agent-config
+                  items:
+                    - key: prometheus.yml
+                      path: prometheus.yml
+              - configMap:
+                  name: monitoring-agent-scrape
+                  items:
+                    - key: cluster.yml
+                      path: scrape.d/cluster.yml
+        - name: wal
+          emptyDir: {}

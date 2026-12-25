@@ -259,16 +259,36 @@ def test_beelink_runs_monitoring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert sum(image.startswith("dhi.io/grafana:") for image in images) == 1
 
 
-def test_beelink_alloy_uses_podman_socket() -> None:
-    """The Beelink override mounts the Podman socket for Alloy and runs it as container root."""
-    services = mapping_value(yaml.compose(BEELINK_FILE.read_text()), "services")
-    alloy = mapping_value(services, "alloy")
-    mounts = [item.value for item in mapping_value(alloy, "volumes").value]
-    assert (
-        "${XDG_RUNTIME_DIR:?set XDG_RUNTIME_DIR, use just beelink-up}/podman/podman.sock:/var/run/docker.sock:ro"
-        in mounts
-    )
-    assert mapping_value(alloy, "user").value == "0:0"
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_proxy_uses_podman_socket(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On the Beelink only the socket proxy mounts the Podman socket, and Alloy runs as its image user."""
+    for name in PLATFORM_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    services = render_project(tmp_path, PLATFORM_REQUIRED_ENV, files=tuple(beelink_files()))["services"]
+    holders = {
+        name
+        for name, service in services.items()
+        if any(mount.get("source", "").endswith("podman.sock") for mount in service.get("volumes", []))
+    }
+    assert holders == {"socket-proxy"}
+    assert services["socket-proxy"]["user"] == "65532:0"
+    assert "user" not in services["alloy"]
+    assert "label=disable" not in services["alloy"]["security_opt"]
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_beelink_socket_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With every overlay and every profile, only the proxy and Alloy join the internal socket network."""
+    for name in PLATFORM_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    project = render_project(tmp_path, PLATFORM_REQUIRED_ENV, "*", files=tuple(beelink_files()))
+    services = project["services"]
+    assert project["networks"]["socket"].get("internal") is True
+    assert {name for name, service in services.items() if "socket" in (service.get("networks") or {})} == {
+        "socket-proxy",
+        "alloy",
+    }
+    assert set(services["socket-proxy"]["networks"]) == {"socket"}
 
 
 @pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
@@ -282,7 +302,7 @@ def test_host_paths_are_not_relabelled(tmp_path: Path, monkeypatch: pytest.Monke
         for name, service in services.items()
     }
     host_mounts = {name: mounts for name, mounts in host_mounts.items() if mounts}
-    assert {"alloy", "node-exporter"} <= set(host_mounts)
+    assert {"socket-proxy", "node-exporter"} <= set(host_mounts)
     relabelled = [m for mounts in host_mounts.values() for m in mounts if m.get("bind", {}).get("selinux") == "z"]
     assert not relabelled, relabelled
     assert all("label=disable" in services[name].get("security_opt", []) for name in host_mounts), host_mounts

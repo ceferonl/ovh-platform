@@ -190,9 +190,9 @@ Haal het slot daarom weg voordat je een commit zonder `wal_level=logical` uitrol
 ## Monitoring van het platform
 
 `docker-compose.beelink.yml` zet het profiel `monitoring` aan met `profiles: !reset []`.
-Het profiel bevat `srdp-prometheus`, `srdp-loki`, `srdp-alloy`, `srdp-grafana`, `srdp-node-exporter` en `srdp-postgres-exporter`.
+Het profiel bevat `srdp-prometheus`, `srdp-loki`, `srdp-alloy`, `srdp-grafana`, `srdp-node-exporter`, `srdp-postgres-exporter` en `srdp-socket-proxy`.
 Geen van deze containers publiceert een poort.
-De geheugenlimieten zijn 384m voor Prometheus, 256m voor Loki, 128m voor Alloy, 384m voor Grafana en 64m voor node-exporter en postgres-exporter.
+De geheugenlimieten zijn 384m voor Prometheus, 256m voor Loki, 128m voor Alloy, 384m voor Grafana en 64m voor node-exporter, postgres-exporter en socket-proxy.
 Prometheus bewaart de metrics 7 dagen, met een bovengrens van 2GB.
 Loki bewaart de logs 168 uur.
 Grafana draait op `https://<domein>/grafana/` achter de SRDP-login.
@@ -228,22 +228,142 @@ Alloy leest de logs met `loki.source.docker`, gefilterd op `com.docker.compose.p
 Het leest ook gestopte containers, zoals de init-containers.
 Alloy vervangt `code`, `state` en de waarde van `password=` door `<redacted>` voordat een regel naar Loki gaat.
 `docker logs` toont de regel nog volledig.
-Daarvoor koppelt de Beelink-override de rootless Podman-socket aan Alloy en draait Alloy met `user: "0:0"`.
-Node-exporter en Alloy hebben `label=disable`, en de host-paden hebben geen `z`.
-De socket geeft Alloy volledige toegang tot de container-API, en `:ro` beperkt die API niet.
-Issue #392 plant een socket-proxy voor Alloy.
+Alloy heeft geen containersocket en leest de logs via `tcp://socket-proxy:2375`.
+De Beelink-override koppelt de rootless Podman-socket alleen aan `socket-proxy`.
+De proxy draait met `user: "65532:0"`, en groep 0 is de groep van de eigenaar van de socket.
+Node-exporter en `socket-proxy` hebben `label=disable`.
+De Podman-socket en de host-root `/` van node-exporter zijn zonder `z` gekoppeld.
 
-In de basis-Compose draait Alloy als gebruiker 473 van het image.
-Bij rootful Docker of Docker Desktop kan die gebruiker de socket niet lezen.
-Zet dan `user` of `group_add` voor `alloy` in een eigen override, anders toont een laptop geen logs.
+De proxy laat alleen `GET` door op deze paden:
 
-1. Controleer dat de zes containers draaien.
+- `/_ping`
+- `/networks`
+- `/containers/json`
+- `/containers/{id}/json`
+- `/containers/{id}/logs`
+
+Voor elk pad mag een versie staan, zoals `/v1.44`.
+`{id}` is de volledige container-ID van 64 tekens, dus een verzoek met een containernaam krijgt 403.
+Elk ander verzoek krijgt 403, zie `config/haproxy/socket-proxy.cfg`.
+De proxy logt alleen weigeringen en ongeldige verzoeken.
+Een geweigerd verzoek op `/_ping` zonder versie logt de proxy nooit, ook niet bij `HEAD`.
+
+De proxy vraagt geen login, en de `inspect`-gegevens van een container tonen zijn omgevingsvariabelen met secrets.
+Sinds #459 zit de proxy daarom alleen op het interne netwerk `srdp-socket`, en Alloy is de enige andere container daarop.
+Alloy zit ook op `srdp-monitoring` om Loki te bereiken.
+De andere containers op `srdp-monitoring` bereiken de proxy niet.
+Starten, stoppen, verwijderen en volumes koppelen kan niet meer via de proxy.
+
+In de basis-Compose draait `socket-proxy` ook als `65532:0`.
+Bij rootful Docker met een `docker`-groep heeft die gebruiker geen toegang tot de socket.
+Zet dan in een eigen override `user` van `socket-proxy` op `65532:<gid van die groep>`.
+Rootful Docker en Docker Desktop zijn niet getest.
+
+Kan de proxy de socket niet openen, dan geeft een toegestaan pad een 503.
+De proxy logt die 503 niet en de container blijft `Up`.
+`docker logs srdp-alloy` toont de fout.
+
+1. Controleer dat de zeven containers draaien.
 
    ```bash
-   podman ps --filter name=srdp-prometheus --filter name=srdp-loki --filter name=srdp-alloy --filter name=srdp-grafana --filter name=srdp-node-exporter --filter name=srdp-postgres-exporter --format '{{.Names}} {{.Status}}'
+   podman ps --filter name=srdp-prometheus --filter name=srdp-loki --filter name=srdp-alloy --filter name=srdp-grafana --filter name=srdp-node-exporter --filter name=srdp-postgres-exporter --filter name=srdp-socket-proxy --format '{{.Names}} {{.Status}}'
    ```
 
 2. Open `https://<domein>/grafana/` in de browser en controleer dat `srdp-platform` en `srdp-logs` data tonen.
+
+### Meting van de socket-proxy
+
+De meting is van 2026-12-24, op de Beelink met Podman 5.8.4.
+De stack ging van commit `7abfee0` naar commit `15db1d1`.
+Een eerdere uitrol op dezelfde dag ging van `293a6e8`, zonder socket-proxy, naar `7abfee0`.
+Beide uitrollen waren een upgrade van een draaiende stack.
+`srdp-alloy` draaide als gebruiker 473, met `config.alloy` als enige mount.
+`srdp-socket-proxy` draaide als `65532:0`, read-only, zonder gepubliceerde poort en alleen op `srdp-monitoring`.
+Beide containers hadden 0 herstarts en geen OOM.
+Het geheugen komt uit `docker stats --no-stream`, bijna twee minuten na de start.
+
+| Container | Gebruik | Limiet |
+|---|---|---|
+| `srdp-socket-proxy` | 21,6 MiB | 64 MiB |
+| `srdp-alloy` | 66,0 MiB | 128 MiB |
+
+Een curl-container op `srdp-monitoring` stuurde de volgende verzoeken.
+
+| Antwoord | Verzoeken |
+|---|---|
+| 200 | `GET /_ping`, `GET /networks`, `GET /containers/json`, `GET /v1.44/containers/json`, `GET /_ping` met `Upgrade: tcp` |
+| 403 | `POST /containers/create`, `DELETE /containers/<naam>`, `GET /secrets`, `GET /volumes`, `GET /version`, `HEAD /_ping`, `GET /libpod/containers/json`, `GET //volumes`, `GET /containers/json/../../volumes`, `GET /containers/%2e%2e/json`, `GET /containers/srdp-alloy/json` (naam in plaats van ID) |
+
+Bij de Loki-meting draaiden 34 containers met het projectlabel `srdp`.
+Het label-endpoint over 7 dagen gaf 45 namen, en geen van de 34 ontbrak.
+`count_over_time` over 105 seconden, sinds de start van Alloy, gaf regels van 28 van de 34 containers.
+De andere 6 schreven hun laatste regel binnen een seconde vóór of na de start van Alloy, en daarna niets.
+Het gaat om deze containers:
+
+- `srdp-gravitee-db`
+- `srdp-gravitee-portal`
+- `srdp-hub`
+- `srdp-postgres`
+- `srdp-prometheus`
+- `srdp-uc3-sftp-receiver`
+
+`count_over_time` over 139 seconden, sinds het begin van de uitrol, gaf regels van alle 34.
+
+De proxy logde 11 regels: 10 weigeringen en 1 keer `<BADREQ>` met status 400.
+De geweigerde `HEAD /_ping` staat volgens de configuratie niet in dat log.
+Alloy gaf een minuut na de start één waarschuwing, `could not transfer logs`.
+
+### Meting van het eigen netwerk
+
+De meting is van 2026-12-25, op de Beelink met Podman 5.8.4.
+De stack ging van commit `6c9bdef` naar commit `9e6e3504`.
+De uitrol eindigde om 02:08:38 UTC met exitcode 0.
+De oude stack had geen `srdp-socket-proxy`, niet in Compose en niet als container.
+De overgang van een bestaande proxy is daarom niet gemeten.
+De meting van 2026-12-24 hierboven beschrijft het oude netwerk, waarop een curl-container op `srdp-monitoring` nog antwoord kreeg.
+
+`srdp-socket` is een intern netwerk met alleen `srdp-alloy` en `srdp-socket-proxy` als leden.
+`srdp-socket-proxy` zit alleen op `srdp-socket`.
+`srdp-alloy` zit op `srdp-monitoring` en `srdp-socket`.
+Beide containers hadden 0 herstarts en geen OOM.
+
+Voor de isolatiemeting deelde een curl-container de netwerk-namespace van de genoemde container.
+Elk verzoek was `GET /_ping` op poort 2375 van de proxy, op naam en op IP-adres.
+
+| Container | Op naam | Op IP-adres |
+|---|---|---|
+| `srdp-prometheus` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-loki` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-grafana` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-node-exporter` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-postgres-exporter` | HTTP 000, exitcode 6 | HTTP 000, exitcode 28 |
+| `srdp-alloy` (controle) | HTTP 200, exitcode 0 | HTTP 200, exitcode 0 |
+
+Exitcode 6 betekent dat de naam niet oplost, en exitcode 28 betekent een time-out.
+
+De nulmeting is van 2026-12-25, rond 01:05 UTC, op de stack met commit `15db1d1`.
+Dezelfde verzoeken gaven toen op naam HTTP 200 en exitcode 0 voor alle vijf containers en voor `srdp-alloy`.
+
+De Loki-meting begon om 02:09:42 UTC, met 34 draaiende containers met het projectlabel `srdp`.
+De kolom "Met logregels" is per container geteld met `docker logs --since <start>`.
+De kolom "In Loki" is per container geteld met `count_over_time`.
+
+| Venster | Met logregels | In Loki | Met logregels, niet in Loki |
+|---|---|---|---|
+| Sinds de start van elke container | 34 | 34 | 0 |
+| Sinds de start van `srdp-alloy`, of sinds de start van de container als die later was | 29 | 29 | 0 |
+
+In het tweede venster hadden deze 5 containers geen logregels:
+
+- `srdp-gravitee-db`
+- `srdp-gravitee-portal`
+- `srdp-hub`
+- `srdp-postgres`
+- `srdp-uc3-sftp-receiver`
+
+Een eerdere meting begon om 02:09:00 UTC, 22 seconden na de uitrol.
+Toen stonden in Loki 15 van de 34 containers uit het eerste venster en 10 van de 29 uit het tweede.
+Wacht daarom na een uitrol minstens 60 seconden met deze meting.
 
 ## Pad D: monitoring van de API-gateway
 

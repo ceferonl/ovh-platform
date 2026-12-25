@@ -1,0 +1,20 @@
+# The integration chart from the OCI registry, with the cosign signature checked.
+# The HelmRelease uses it through chartRef, because only a HelmChart can hold matchOIDCIdentity.
+# A cluster leaf patches spec.version.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmChart
+metadata:
+  name: integration-chart
+  namespace: integration
+spec:
+  chart: integration-chart
+  version: "0.1.0-rc.8" # pin; the leaf overrides it
+  interval: 30m
+  sourceRef:
+    kind: HelmRepository
+    name: platform
+  verify:
+    provider: cosign
+    matchOIDCIdentity:
+      - issuer: "^https://token\\.actions\\.githubusercontent\\.com$"
+        subject: "^https://github\\.com/ceferonl/polder/\\.github/workflows/platform-release\\.yml@refs/tags/platform-v.*$"

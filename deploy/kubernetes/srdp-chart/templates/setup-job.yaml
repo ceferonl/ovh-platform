@@ -26,6 +26,8 @@ spec:
         # A new database copies template1, so this runs before setup creates the databases.
         - name: template-sql
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.waitContainers.resources | nindent 12 }}
           image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
           command:
             - sh
@@ -60,6 +62,8 @@ spec:
       containers:
         - name: srdp-setup
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.setup.resources | nindent 12 }}
           image: {{ include "srdp.image" (list . .Values.setup.image) }}
           imagePullPolicy: {{ .Values.setup.image.pullPolicy }}
           envFrom:
@@ -124,8 +128,8 @@ spec:
                 secretKeyRef:
                   name: srdp-ods-pg-reader
                   key: password
-            # Read only when setup-configmap.yaml sets `monitoring_role`. The chart has no
-            # postgres-exporter, so the Secret is optional.
+            # Read only when setup-configmap.yaml sets `monitoring_role`, for
+            # monitoring.postgresExporter, so the Secret is optional.
             - name: SETUP_PASSWORDS__MONITORING
               valueFrom:
                 secretKeyRef:
