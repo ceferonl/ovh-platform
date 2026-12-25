@@ -196,7 +196,7 @@ def test_mesh_router_checks_inputs() -> None:
     """A default route, no routes and a public interface fail."""
     result = run_module_tests("mesh-router")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b12 passed\b", result.stdout)
+    assert re.search(r"\b13 passed\b", result.stdout)
 
 
 def test_mesh_router_new_user_data_replaces() -> None:
