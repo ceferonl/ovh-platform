@@ -16,9 +16,10 @@ import pytest
 import yaml
 from tests.deploy.test_compose_monitoring import ALLOY_CONFIG, redact_expressions
 
+from srdp.resources.k8s import BASE_RUN_K8S_CONFIG
 from srdp.setup.bootstrap import DATABASE_WAIT_SECONDS, DatabaseTarget
 from srdp.setup.garage import GARAGE_WAIT_SECONDS
-from srdp.setup.local_secrets import compose_gated_hosts, load_secrets
+from srdp.setup.local_secrets import compose_gated_hosts, load_secrets, without_scope
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHART_DIR = REPO_ROOT / "deploy" / "kubernetes" / "srdp-chart"
@@ -39,6 +40,7 @@ PADC_SCALARS = (
     "global.domain=dev.hhs.example.test",
 )
 CHART_VALUES_NAME = "srdp-chart-values"
+WORKLOAD_KINDS = frozenset({"Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "ReplicaSet"})
 
 pytestmark = pytest.mark.skipif(shutil.which("helm") is None, reason="needs helm")
 
@@ -83,11 +85,21 @@ def find(manifests: list[Manifest], kind: str, name: str) -> Manifest:
     return matches[0]
 
 
+def workload_pod_specs(manifests: list[Manifest], kinds: frozenset[str] = WORKLOAD_KINDS) -> list[tuple[str, Manifest]]:
+    """Return (name, pod spec) for every workload of these kinds."""
+    return [
+        (
+            m["metadata"]["name"],
+            (m["spec"]["jobTemplate"]["spec"] if m["kind"] == "CronJob" else m["spec"])["template"]["spec"],
+        )
+        for m in manifests
+        if m["kind"] in kinds
+    ]
+
+
 def pod_specs(manifests: list[Manifest]) -> list[tuple[str, Manifest]]:
     """Return (name, pod spec) for every Deployment and Job."""
-    return [
-        (m["metadata"]["name"], m["spec"]["template"]["spec"]) for m in manifests if m["kind"] in {"Deployment", "Job"}
-    ]
+    return workload_pod_specs(manifests, frozenset({"Deployment", "Job"}))
 
 
 def containers(spec: Manifest) -> list[Manifest]:
@@ -168,7 +180,7 @@ def test_ducklake_readers_and_writers_share_one_data_volume(local: list[Manifest
     assert env["DUCKLAKE_DATA_PATH"] in mount_paths
 
 
-GENERATED = {(s.secret, s.key) for s in load_secrets()}
+GENERATED = {(s.secret, s.key) for s in without_scope(load_secrets())}
 
 
 @pytest.mark.parametrize(
@@ -762,6 +774,7 @@ def test_every_copy_of_the_bucket_wait_runs_the_same_script(local: list[Manifest
         assert copy["command"] == helper["command"], values_file
         assert copy["image"] == helper["image"], values_file
         assert copy["securityContext"] == helper["securityContext"], values_file
+        assert copy["resources"] == helper["resources"], values_file
 
 
 def render_error(*values_files: str, set_values: tuple[str, ...] = ()) -> str:
@@ -1072,11 +1085,6 @@ def test_vhost_url_style_from_the_chart_reaches_the_bucket_wait(tmp_path: Path) 
 # A digest, or a full major.minor.patch tag. Never `latest`.
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 EXACT_TAG = re.compile(r"v?\d+\.\d+\.\d+")
-# Images that cannot be pinned from this repo, with the reason.
-UNPINNABLE = {
-    # Hardcoded in the zitadel subchart's login and setup templates.
-    "wait4x/wait4x:3.6",
-}
 PLATFORM_REGISTRY = "ghcr.io/srdp-hub"
 DOCKER_HUB_PREFIXES = ("registry-1.docker.io/", "docker.io/", "library/")
 
@@ -1218,7 +1226,7 @@ def test_every_chart_image_is_pinned(case: str) -> None:
     images = set(manifest_images(render(*values_files, set_values=set_values)))
     # Our own images are tagged with the release (or dev locally), which the next tests check.
     own = {i for i in images if i.startswith((f"{DEFAULT_REGISTRY}/", f"{PLATFORM_REGISTRY}/", f"{PROJECT_REGISTRY}/"))}
-    unpinned = {i for i in images if not is_pinned(i)} - own - UNPINNABLE
+    unpinned = {i for i in images if not is_pinned(i)} - own
     assert not unpinned, unpinned
 
 
@@ -2905,3 +2913,202 @@ def test_azure_apps_get_no_writer_secret(azure: list[Manifest]) -> None:
         and {name for name, _ in _secret_reads(m)} & AZURE_WRITER_SECRETS
     }
     assert readers == AZURE_WRITERS
+
+
+RESOURCE_KEYS = [(kind, unit) for kind in ("requests", "limits") for unit in ("cpu", "memory")]
+RESOURCE_RENDERS = {
+    **RENDERS,
+    "quarto": (("values.yaml",), ("quarto.enabled=true",)),
+    "platform-hr": (SCHEMA_LAYERS["platform-hr"], ()),
+    "platform-hr-cdc": (SCHEMA_LAYERS["platform-hr"], ("hrSource.cdcPublication=true",)),
+    "local-platform-hr": (SCHEMA_LAYERS["local-platform-hr"], ()),
+    "ovhcloud-hr": (
+        (
+            "values.yaml",
+            "values-prod.example.yaml",
+            "values-platform.yaml",
+            "values-hr.yaml",
+            "values-ovhcloud-hr.yaml",
+        ),
+        (),
+    ),
+    "padc": (PADC_FILES, PADC_SCALARS),
+    "azure": (AZURE_FILES, PADC_SCALARS),
+}
+
+
+def missing_resources(container: Manifest) -> list[str]:
+    """Return the requests and limits that a container does not set, such as limits.cpu."""
+    resources = container.get("resources") or {}
+    return [f"{kind}.{unit}" for kind, unit in RESOURCE_KEYS if not (resources.get(kind) or {}).get(unit)]
+
+
+@pytest.mark.parametrize("case", RESOURCE_RENDERS)
+def test_every_container_has_resources(case: str) -> None:
+    """Every container and init container sets CPU and memory requests and limits."""
+    values_files, set_values = RESOURCE_RENDERS[case]
+    specs = workload_pod_specs(render(*values_files, set_values=set_values))
+    missing = {
+        f"{name}/{c['name']}": gaps for name, spec in specs for c in containers(spec) if (gaps := missing_resources(c))
+    }
+    assert missing == {}
+
+
+def is_wait(container: Manifest) -> bool:
+    """Tell whether an init container retries until another service answers."""
+    name = container["name"]
+    return name.startswith(("wait-for-", "init-user-deployment-")) or name in {"check-db-ready", "template-sql"}
+
+
+@pytest.mark.parametrize("case", RESOURCE_RENDERS)
+def test_every_wait_has_the_same_resources(case: str) -> None:
+    """Every wait container, also of a subchart or a values layer, has waitContainers.resources."""
+    values_files, set_values = RESOURCE_RENDERS[case]
+    specs = workload_pod_specs(render(*values_files, set_values=set_values))
+    expected = yaml.safe_load((CHART_DIR / "values.yaml").read_text())["waitContainers"]["resources"]
+    waits = {
+        f"{name}/{c['name']}": c.get("resources")
+        for name, spec in specs
+        for c in spec.get("initContainers", [])
+        if is_wait(c)
+    }
+    assert waits
+    assert {name: resources for name, resources in waits.items() if resources != expected} == {}
+
+
+def test_missing_resources_names_the_gap() -> None:
+    """A container without a CPU limit is reported, so the check above is not empty."""
+    resources = {"requests": {"cpu": "10m", "memory": "32Mi"}, "limits": {"memory": "64Mi"}}
+    assert missing_resources({"resources": resources}) == ["limits.cpu"]
+    assert missing_resources({}) == ["requests.cpu", "requests.memory", "limits.cpu", "limits.memory"]
+
+
+OVERRIDE_TARGETS = {
+    "api": ("api.resources", "Deployment", "api", "api"),
+    "replica": ("zitadel-db.readReplicas.resources", "StatefulSet", "db-postgresql-read", "postgresql"),
+    "backup": (
+        "zitadel-db.backup.cronjob.resources",
+        "CronJob",
+        "db-postgresql-primary-pgdumpall",
+        "db-postgresql-primary-pgdumpall",
+    ),
+}
+
+
+@pytest.mark.parametrize("target", OVERRIDE_TARGETS)
+def test_one_limit_can_be_overridden(target: str) -> None:
+    """An environment changes one memory limit and keeps the other three values."""
+    key, kind, workload, container = OVERRIDE_TARGETS[target]
+
+    def resources(*set_values: str) -> Manifest:
+        manifests = render("values.yaml", set_values=("zitadel-db.architecture=replication", *set_values))
+        [(_, spec)] = workload_pod_specs([find(manifests, kind, workload)])
+        [match] = [c for c in spec["containers"] if c["name"] == container]
+        return match["resources"]
+
+    default = resources()
+    expected = {**default, "limits": {**default["limits"], "memory": "2Gi"}}
+    assert resources(f"{key}.limits.memory=2Gi") == expected
+
+
+def run_contexts(manifests: list[Manifest]) -> list[tuple[str, Manifest]]:
+    """Return (name, k8s container context) for every Dagster code location."""
+    return [
+        (name, json.loads(entry["value"])["k8s"])
+        for name, spec in workload_pod_specs(manifests)
+        for container in containers(spec)
+        for entry in container.get("env", [])
+        if entry["name"] == "DAGSTER_CLI_API_GRPC_CONTAINER_CONTEXT"
+    ]
+
+
+@pytest.mark.parametrize("case", RESOURCE_RENDERS)
+def test_untagged_runs_get_the_base_run_limits(case: str) -> None:
+    """A run without a dagster-k8s/config tag takes the resources of its code location."""
+    values_files, set_values = RESOURCE_RENDERS[case]
+    contexts = run_contexts(render(*values_files, set_values=set_values))
+    assert contexts
+    for name, k8s in contexts:
+        assert k8s["resources"]["limits"] == BASE_RUN_K8S_CONFIG["container_config"]["resources"]["limits"], name
+
+
+@pytest.mark.parametrize("case", RESOURCE_RENDERS)
+def test_run_pod_init_containers_have_resources(case: str) -> None:
+    """A quota rejects a run pod when one of its init containers has no resources."""
+    values_files, set_values = RESOURCE_RENDERS[case]
+    for name, k8s in run_contexts(render(*values_files, set_values=set_values)):
+        inits = k8s["run_k8s_config"]["pod_spec_config"]["init_containers"]
+        assert [c["name"] for c in inits if missing_resources(c)] == [], name
+
+
+def marquez_container(manifests: list[Manifest]) -> Manifest:
+    """Return the marquez container of the marquez Deployment."""
+    [container] = find(manifests, "Deployment", "marquez")["spec"]["template"]["spec"]["containers"]
+    return container
+
+
+def env_value(container: Manifest, name: str) -> str | None:
+    """Return the literal value of an env variable of a container."""
+    return {entry["name"]: entry.get("value") for entry in container.get("env", [])}.get(name)
+
+
+def heap_mib(java_opts: str) -> int:
+    """Return the -Xmx of a JAVA_OPTS string in MiB, given in m or g."""
+    [(amount, unit)] = re.findall(r"-Xmx(\d+)([mg])\b", java_opts)
+    return int(amount) * (1024 if unit == "g" else 1)
+
+
+def test_marquez_gets_its_java_opts() -> None:
+    """JAVA_OPTS of marquez is marquez.javaOpts, also when an environment overrides it."""
+    default = yaml.safe_load((CHART_DIR / "values.yaml").read_text())["marquez"]["javaOpts"]
+    rendered = marquez_container(render("values.yaml"))
+    overridden = marquez_container(render("values.yaml", set_values=("marquez.javaOpts=-Xmx256m",)))
+    assert env_value(rendered, "JAVA_OPTS") == default
+    assert env_value(overridden, "JAVA_OPTS") == "-Xmx256m"
+
+
+@pytest.mark.parametrize("case", RESOURCE_RENDERS)
+def test_marquez_heap_is_half_of_limit(case: str) -> None:
+    """The Java heap of Marquez is at most half of its memory limit."""
+    values_files, set_values = RESOURCE_RENDERS[case]
+    container = marquez_container(render(*values_files, set_values=set_values))
+    heap = heap_mib(env_value(container, "JAVA_OPTS") or "")
+    assert heap * 2 <= memory_mib(container["resources"]["limits"]["memory"])
+
+
+def cpu_millis(quantity: str) -> int:
+    """Return a CPU quantity in millicores, given as millicores (250m) or whole cores (1)."""
+    if quantity.endswith("m"):
+        return int(quantity.removesuffix("m"))
+    return int(quantity) * 1000
+
+
+def memory_mib(quantity: str) -> int:
+    """Return a memory quantity in MiB, given in Mi or Gi.
+
+    Raises:
+        ValueError: The quantity has another unit.
+    """
+    if quantity.endswith("Mi"):
+        return int(quantity.removesuffix("Mi"))
+    if quantity.endswith("Gi"):
+        return int(quantity.removesuffix("Gi")) * 1024
+    message = f"memory quantity without Mi or Gi: {quantity}"
+    raise ValueError(message)
+
+
+# Twice these requests (a rollout) plus three runs of 250m and 512Mi fit on the two b3-8 nodes of dev (4 vCPU, 16 GB).
+DEV_CPU_MILLIS = 1500
+DEV_MEMORY_MIB = 5000
+
+
+def test_padc_requests_fit_dev(padc: list[Manifest]) -> None:
+    """The requests of the Deployments on dev leave room on its nodes for a rollout and three runs."""
+    main = [
+        c["resources"]["requests"]
+        for m in padc
+        if m["kind"] == "Deployment"
+        for c in m["spec"]["template"]["spec"]["containers"]
+    ]
+    assert sum(cpu_millis(r["cpu"]) for r in main) <= DEV_CPU_MILLIS
+    assert sum(memory_mib(r["memory"]) for r in main) <= DEV_MEMORY_MIB

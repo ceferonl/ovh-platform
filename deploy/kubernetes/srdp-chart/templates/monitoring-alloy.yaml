@@ -126,8 +126,7 @@ spec:
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
           args: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy", "--disable-reporting"]
           resources:
-            limits:
-              memory: 128Mi
+            {{- toYaml .Values.monitoring.alloy.resources | nindent 12 }}
           volumeMounts:
             - name: config
               mountPath: /etc/alloy

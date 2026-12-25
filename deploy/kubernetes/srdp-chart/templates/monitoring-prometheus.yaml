@@ -82,8 +82,7 @@ spec:
             - name: GOMEMLIMIT
               value: 320MiB
           resources:
-            limits:
-              memory: 384Mi
+            {{- toYaml .Values.monitoring.prometheus.resources | nindent 12 }}
           ports:
             - name: http
               containerPort: 9090

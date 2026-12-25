@@ -38,12 +38,12 @@ def write_helm_stub(stub_dir: Path, failures: int) -> Path:
     return calls
 
 
-def run_chart_deps(stub_dir: Path) -> subprocess.CompletedProcess[str]:
-    """Run the chart-deps recipe without a retry delay, with the stubs first on PATH."""
+def run_recipe(recipe: str, stub_dir: Path) -> subprocess.CompletedProcess[str]:
+    """Run a fetch recipe without a retry delay, with the stubs first on PATH."""
     assert JUST is not None
     env = {**os.environ, "PATH": f"{stub_dir}{os.pathsep}{os.environ['PATH']}"}
     return subprocess.run(  # noqa: S603
-        [JUST, "--justfile", str(JUSTFILE), "chart_deps_retry_delay=0", "chart-deps"],
+        [JUST, "--justfile", str(JUSTFILE), "chart_deps_retry_delay=0", recipe],
         capture_output=True,
         text=True,
         check=False,
@@ -55,7 +55,7 @@ def run_chart_deps(stub_dir: Path) -> subprocess.CompletedProcess[str]:
 def test_chart_deps_retries_failed_build(tmp_path: Path) -> None:
     """A dependency build that fails twice succeeds on the third attempt."""
     calls = write_helm_stub(tmp_path, failures=ATTEMPTS - 1)
-    result = run_chart_deps(tmp_path)
+    result = run_recipe("chart-deps", tmp_path)
     assert result.returncode == 0, result.stderr
     assert len(calls.read_text().splitlines()) == ATTEMPTS
 
@@ -64,29 +64,57 @@ def test_chart_deps_retries_failed_build(tmp_path: Path) -> None:
 def test_chart_deps_fails_after_last_attempt(tmp_path: Path) -> None:
     """A dependency build that keeps failing stops after the last attempt, with a non-zero exit."""
     calls = write_helm_stub(tmp_path, failures=ATTEMPTS)
-    result = run_chart_deps(tmp_path)
+    result = run_recipe("chart-deps", tmp_path)
     assert result.returncode != 0
     assert len(calls.read_text().splitlines()) == ATTEMPTS
+
+
+@requires_just
+def test_openmetadata_charts_retries_failed_pull(tmp_path: Path) -> None:
+    """A chart pull that fails twice succeeds on the third attempt, and the second chart is pulled too."""
+    calls = tmp_path / "calls.txt"
+    helm = tmp_path / "helm"
+    helm.write_text(f'#!/bin/sh\necho "$2" >> "{calls}"\n[ "$(wc -l < "{calls}")" -gt {ATTEMPTS - 1} ]\n')
+    helm.chmod(helm.stat().st_mode | stat.S_IXUSR)
+    result = run_recipe("openmetadata-charts", tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text().splitlines() == ["openmetadata", "openmetadata", "openmetadata", "opensearch"]
+
+
+@requires_just
+def test_openmetadata_charts_stops_after_last_attempt(tmp_path: Path) -> None:
+    """A pull that keeps failing stops after the last attempt, with a non-zero exit."""
+    calls = tmp_path / "calls.txt"
+    helm = tmp_path / "helm"
+    helm.write_text(f'#!/bin/sh\necho "$2" >> "{calls}"\nexit 1\n')
+    helm.chmod(helm.stat().st_mode | stat.S_IXUSR)
+    result = run_recipe("openmetadata-charts", tmp_path)
+    assert result.returncode != 0
+    assert calls.read_text().splitlines() == ["openmetadata"] * ATTEMPTS
 
 
 def _pytest_steps() -> list[dict]:
     return yaml.safe_load(CI_WORKFLOW.read_text())["jobs"]["pytest"]["steps"]
 
 
-def test_ci_caches_subcharts_on_chart_lock() -> None:
-    """The test job restores charts/ from a cache with a key on the hash of Chart.lock."""
-    cache_steps = [step for step in _pytest_steps() if step.get("uses", "").startswith("actions/cache@")]
-    assert len(cache_steps) == 1
-    cache = cache_steps[0]["with"]
-    assert cache["path"] == CHARTS_PATH
-    assert f"hashFiles('{CHART_LOCK}')" in cache["key"]
-
-
-def test_ci_fetches_subcharts_on_cache_miss() -> None:
-    """The test job runs just chart-deps after the cache step, only when the cache missed."""
+@pytest.mark.parametrize(
+    ("path", "hashed", "recipe"),
+    [
+        (CHARTS_PATH, CHART_LOCK, "just chart-deps"),
+        (
+            "deploy/gitops/openmetadata/charts",
+            "deploy/gitops/openmetadata/base/helmrelease*.yaml",
+            "just openmetadata-charts",
+        ),
+    ],
+)
+def test_ci_fetches_charts_on_cache_miss(path: str, hashed: str, recipe: str) -> None:
+    """The test job restores the charts from a cache on the hash of their pins, and fetches them only on a miss."""
     steps = _pytest_steps()
-    cache_index = next(i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/cache@"))
-    deps_index = next(i for i, step in enumerate(steps) if step.get("run") == "just chart-deps")
-    cache_id = steps[cache_index]["id"]
-    assert cache_index < deps_index
-    assert steps[deps_index]["if"] == f"steps.{cache_id}.outputs.cache-hit != 'true'"
+    [cache_index] = [i for i, step in enumerate(steps) if step.get("with", {}).get("path") == path]
+    cache = steps[cache_index]
+    assert cache["uses"].startswith("actions/cache@")
+    assert f"hashFiles('{hashed}')" in cache["with"]["key"]
+    [fetch_index] = [i for i, step in enumerate(steps) if step.get("run") == recipe]
+    assert cache_index < fetch_index
+    assert steps[fetch_index]["if"] == f"steps.{cache['id']}.outputs.cache-hit != 'true'"

@@ -134,6 +134,8 @@ spec:
         imagePullPolicy: IfNotPresent
         name: create-certs
         {{- include "srdp.containerSecurityContext" . | nindent 8 }}
+        resources:
+          {{- toYaml .Values.certsJob.resources | nindent 10 }}
         volumeMounts:
           - mountPath: /secret
             name: secret
@@ -142,6 +144,8 @@ spec:
         name: apply-certs
         imagePullPolicy: IfNotPresent
         {{- include "srdp.containerSecurityContext" . | nindent 8 }}
+        resources:
+          {{- toYaml .Values.certsJob.resources | nindent 10 }}
         command:
           - /bin/ash
           - -c

@@ -56,6 +56,7 @@ class OpenMetadataSettings(BaseSettings):
     enabled: bool = False
     url: str | None = None
     admin_password: Secret[str] | None = None
+    sensor_autostart: bool = True
 
     @field_validator("url", "admin_password", mode="before")
     @classmethod
@@ -304,13 +305,14 @@ def make_openmetadata_sensor(settings: OpenMetadataSettings) -> dg.SensorDefinit
         settings: The OpenMetadata settings.
 
     Returns:
-        A run-status sensor on SUCCESS that is running by default.
+        A run-status sensor on SUCCESS that is running by default, or stopped when ``sensor_autostart`` is false.
     """
+    default_status = dg.DefaultSensorStatus.RUNNING if settings.sensor_autostart else dg.DefaultSensorStatus.STOPPED
 
     @dg.run_status_sensor(
         name=OPENMETADATA_SENSOR_NAME,
         run_status=dg.DagsterRunStatus.SUCCESS,
-        default_status=dg.DefaultSensorStatus.RUNNING,
+        default_status=default_status,
     )
     def hr_openmetadata_sensor(context: dg.RunStatusSensorContext) -> None:
         namespace = lineage_namespace(LakeSettings().format)

@@ -1,0 +1,85 @@
+# Only the private Traefik serves these routes.
+# The hosts are placeholders. The apps folder of each leaf sets the real hosts.
+# /api has no error page, so the UI sees the 401 of OpenMetadata itself.
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: openmetadata-ops-auth-ingress
+  namespace: srdp
+  labels:
+    srdp-oauth2-callback: "true"
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls.certresolver: le-dns
+    traefik.ingress.kubernetes.io/router.tls.domains.0.main: "*.ops.example.invalid"
+spec:
+  ingressClassName: srdp-traefik-private
+  tls:
+    - hosts:
+        - openmetadata.ops.example.invalid
+  rules:
+    - host: openmetadata.ops.example.invalid
+      http:
+        paths:
+          - path: /oauth2
+            pathType: Prefix
+            backend:
+              service:
+                name: srdp-oauth2-proxy
+                port:
+                  number: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: openmetadata-ops-api-ingress
+  namespace: srdp
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: srdp-oauth-auth@kubernetescrd
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls.certresolver: le-dns
+    traefik.ingress.kubernetes.io/router.tls.domains.0.main: "*.ops.example.invalid"
+spec:
+  ingressClassName: srdp-traefik-private
+  tls:
+    - hosts:
+        - openmetadata.ops.example.invalid
+  rules:
+    - host: openmetadata.ops.example.invalid
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: openmetadata
+                port:
+                  number: 8585
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: openmetadata-ops-ingress
+  namespace: srdp
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: srdp-oauth-errors@kubernetescrd,srdp-oauth-auth@kubernetescrd
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls.certresolver: le-dns
+    traefik.ingress.kubernetes.io/router.tls.domains.0.main: "*.ops.example.invalid"
+spec:
+  ingressClassName: srdp-traefik-private
+  tls:
+    - hosts:
+        - openmetadata.ops.example.invalid
+  rules:
+    - host: openmetadata.ops.example.invalid
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: openmetadata
+                port:
+                  number: 8585
