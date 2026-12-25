@@ -12,7 +12,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 
-REQUIRED_ROLE = "hr-reader"
 BEARER_SCHEME = "bearer"
 HTTP_UNAUTHORIZED = 401
 HTTP_FORBIDDEN = 403
@@ -79,10 +78,11 @@ def jwks_client(settings: OeapiAuthSettings) -> jwt.PyJWKClient:
 class TokenValidator:
     """Check signature, issuer, audience, expiry and role of a bearer token."""
 
-    def __init__(self, settings: OeapiAuthSettings, keys: SigningKeySource) -> None:
-        """Store the settings and the signing key source."""
+    def __init__(self, settings: OeapiAuthSettings, keys: SigningKeySource, required_role: str) -> None:
+        """Store the settings, the signing key source and the role that a token must have."""
         self._settings = settings
         self._keys = keys
+        self._required_role = required_role
 
     def roles(self, token: str) -> frozenset[str]:
         """Decode a token and return the role keys of its Zitadel role claim.
@@ -112,7 +112,7 @@ class TokenValidator:
         return frozenset(role_claim)
 
     def authorize(self, authorization: str | None) -> None:
-        """Allow the request only for a valid token with the `hr-reader` role.
+        """Allow the request only for a valid token with the required role.
 
         Args:
             authorization: Value of the `Authorization` header, if any.
@@ -132,5 +132,5 @@ class TokenValidator:
             raise OeapiProblemError(HTTP_UNAVAILABLE, "Service Unavailable") from err
         except (jwt.PyJWKClientError, jwt.InvalidTokenError) as err:
             raise OeapiProblemError(HTTP_UNAUTHORIZED, "Unauthorized", {"WWW-Authenticate": "Bearer"}) from err
-        if REQUIRED_ROLE not in roles:
+        if self._required_role not in roles:
             raise OeapiProblemError(HTTP_FORBIDDEN, "Forbidden")

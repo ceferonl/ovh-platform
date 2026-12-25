@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import polars as pl
 
-from etl.rules import is_active
+from hr_model.rules import is_active
 
 REFERENCE = date(2027, 1, 4)
 
