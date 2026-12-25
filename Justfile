@@ -2224,6 +2224,28 @@ padc-s3-key-check env old_key_file="":
 	export PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key" PADC_LAKE_SERVICES="$services" PADC_LAKE_SERVICE_SECRETS="$service_secrets"
 	PYTHONPATH=src exec uv run --no-project --with 'boto3==1.44.21' python -m srdp.setup.padc_s3_keys "${command[@]}"
 
+# TODO(#388): temporary, goes in the next PR.
+# Pad C: copy every object of the old lake bucket of dev to the new one and verify each copy (plan account for the outputs). It reads with the reader key and writes with the owner key.
+padc-lake-switch-copy env:
+	#!/usr/bin/env bash
+	env={{quote(env)}}
+	umask 077
+	{{_padc_prelude}}
+	[ "$env" = dev ] || { echo "only dev has an old lake bucket, not $env" >&2; exit 1; }
+	s3_host=$(just _padc-tofu "$env" PLAN output -raw s3_host)
+	region=$(just _padc-tofu "$env" PLAN output -raw s3_region)
+	old_bucket=$(just _padc-tofu "$env" PLAN output -raw ducklake_bucket)
+	old_key_id=$(just _padc-tofu "$env" PLAN output -raw ducklake_reader_access_key_id)
+	old_secret_key=$(just _padc-tofu "$env" PLAN output -raw ducklake_reader_secret_access_key)
+	bucket=$(just _padc-tofu "$env" PLAN output -raw lake_bucket)
+	key_id=$(just _padc-tofu "$env" PLAN output -raw lake_owner_access_key_id)
+	secret_key=$(just _padc-tofu "$env" PLAN output -raw lake_owner_secret_access_key)
+	export PADC_OLD_LAKE_BUCKET="$old_bucket" PADC_OLD_LAKE_ENDPOINT="https://$s3_host" PADC_OLD_LAKE_REGION="$region"
+	export PADC_OLD_LAKE_ACCESS_KEY_ID="$old_key_id" PADC_OLD_LAKE_SECRET_ACCESS_KEY="$old_secret_key"
+	export PADC_LAKE_BUCKET="$bucket" PADC_LAKE_ENDPOINT="https://$s3_host" PADC_LAKE_REGION="$region"
+	export PADC_LAKE_ACCESS_KEY_ID="$key_id" PADC_LAKE_SECRET_ACCESS_KEY="$secret_key"
+	PYTHONPATH=src exec uv run --no-project --with 'boto3==1.44.21' python -m srdp.setup.padc_lake_switch
+
 # Pad C (#388): replace the S3 user of one service after its key leaked, with the apply account. The leaked key goes to ~/.config/platform/s3-old-key-<env>-<service>.json. From the apply until the restart the service has no valid key. It runs padc-secrets before the apply too, so a missing file or login stops it before it changes the S3 user. After a stop, run the recipe again. Needs the mesh or the break-glass address. Env PADC_SYNC_TIMEOUT (seconds) overrides the wait for the Secret.
 padc-s3-key-replace env service:
 	#!/usr/bin/env bash
