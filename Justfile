@@ -512,6 +512,26 @@ demo-record-platform env="dev":
 	uv run "${extras[@]}" playwright install chromium
 	exec scripts/padc-mesh-session.sh "$env" uv run --no-sync "${extras[@]}" python e2e/record_platform.py
 
+# Film one stage of a change on dev as video 3: before, plan, apply, merge or after, and then finish.
+# Give the number of the pull request as second argument, except for before and finish. Give retake as third argument to film a stage again, so a retake of before is `just demo-record-change before "" retake`.
+# The recorder only reads, so open, apply and merge the pull request yourself, as docs/demo/videos.md describes.
+demo-record-change stage pr="" retake="":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	stage={{quote(stage)}}
+	pr={{quote(pr)}}
+	retake={{quote(retake)}}
+	case "$stage" in
+	  before|finish) numbers='^([1-9][0-9]*)?$' ;;
+	  *) numbers='^[1-9][0-9]*$' ;;
+	esac
+	[[ "$pr" =~ $numbers ]] || { echo "'$pr' is no number of a pull request, use: just demo-record-change <stage> <pr> [retake]" >&2; exit 2; }
+	unset SSL_CERT_FILE
+	export SRDP_PR="$pr" PYTHONPATH=projects/hr/src:e2e
+	extras=(--group recording --extra api --extra ducklake --extra platform --extra openlineage)
+	uv run "${extras[@]}" playwright install chromium
+	exec uv run --no-sync "${extras[@]}" python e2e/record_change.py "$stage" ${retake:+"$retake"}
+
 # Film one stage of a fresh installation on OVHcloud as video 4: empty, cluster, platform, login, chain or answers, and then finish.
 # Give retake as second argument to film a stage again. The recorder only reads, so run each prod recipe yourself before its stage.
 demo-record-install stage retake="":
