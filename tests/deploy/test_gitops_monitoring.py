@@ -29,6 +29,11 @@ DEV_APPS = GITOPS / "clusters/ovhcloud/dev/apps"
 DEV_COMPONENT = DEV_APPS / "monitoring"
 INTEGRATION_LEAF = GITOPS / "clusters/ovhcloud/integration-dev"
 INTEGRATION_MONITORING = INTEGRATION_LEAF / "monitoring"
+COMPOSE_SCRAPE = GITOPS.parents[1] / "config/prometheus/scrape.d/integration.yml"
+METRICS_TARGETS = {
+    "gravitee-gateway": ("gravitee-gateway-metrics", 18082),
+    "uc3-camel": ("uc3-metrics", 9876),
+}
 
 
 def write_kustomization(folder: Path, content: Manifest) -> None:
@@ -459,11 +464,14 @@ def test_integration_agent_mounts_password() -> None:
     assert set(config_sources(spec)) == {"prometheus.yml", "scrape.d/cluster.yml"}
     [config] = [v for v in spec["volumes"] if v["name"] == "config"]
     secrets = [s["secret"] for s in config["projected"]["sources"] if "secret" in s]
-    assert secrets == [{"name": "monitoring-write", "items": [{"key": "password", "path": "write/password"}]}]
+    assert secrets == [
+        {"name": "monitoring-write", "items": [{"key": "password", "path": "write/password"}]},
+        {"name": "gravitee-node", "items": [{"key": "node-password", "path": "gravitee/node-password"}]},
+    ]
 
 
 def test_integration_monitoring_secrets(tmp_path: Path) -> None:
-    """Both credentials come from the integration domain, and no document is a Secret."""
+    """Every credential comes from the integration domain, and no document is a Secret."""
     docs = built_documents(INTEGRATION_MONITORING)
     expected = {
         "dhi-pull": {
@@ -471,6 +479,7 @@ def test_integration_monitoring_secrets(tmp_path: Path) -> None:
             ("token", "integration/dhi-pull", "token"),
         },
         "monitoring-write": {("password", "integration/monitoring-write", "password")},
+        "gravitee-node": {("node-password", "integration/srdp-gravitee", "node-password")},
     }
     assert {d["metadata"]["name"] for d in docs if d["kind"] == "ExternalSecret"} == set(expected)
     for name, pairs in expected.items():
@@ -480,6 +489,38 @@ def test_integration_monitoring_secrets(tmp_path: Path) -> None:
         assert {(i["secretKey"], i["remoteRef"]["key"], i["remoteRef"]["property"]) for i in spec["data"]} == pairs
     assert not [d for d in docs if d["kind"] == "Secret"]
     assert_dhi_login(external_secret(docs, "monitoring", "dhi-pull")["target"]["template"], tmp_path)
+
+
+def test_integration_scrape_jobs_match_compose() -> None:
+    """Both jobs have the name, path and user of Compose, and find their pods through DNS."""
+    compose = {j["job_name"]: j for j in yaml.safe_load(COMPOSE_SCRAPE.read_text())["scrape_configs"]}
+    config = agent_config(built_documents(INTEGRATION_MONITORING))
+    jobs = {j["job_name"]: j for j in config["scrape_configs"]}
+    assert set(jobs) == set(compose) == set(METRICS_TARGETS)
+    for name, (service, port) in METRICS_TARGETS.items():
+        assert jobs[name]["metrics_path"] == compose[name]["metrics_path"]
+        user = compose[name].get("basic_auth", {}).get("username")
+        assert jobs[name].get("basic_auth", {}).get("username") == user
+        assert "static_configs" not in jobs[name]
+        assert jobs[name]["scrape_interval"] == "30s"
+        host = f"{service}.integration.svc.cluster.local"
+        assert jobs[name]["dns_sd_configs"] == [{"names": [host], "type": "A", "port": port}]
+    assert jobs["gravitee-gateway"]["basic_auth"]["password_file"] == "/etc/prometheus/gravitee/node-password"  # noqa: S105
+
+
+def test_integration_metrics_services() -> None:
+    """Both Services are headless in integration, and each picks its own pods on the port of its job."""
+    docs = built_documents(INTEGRATION_MONITORING)
+    gateway = {
+        "app.kubernetes.io/name": "apim",
+        "app.kubernetes.io/instance": "gravitee",
+        "app.kubernetes.io/component": "gateway",
+    }
+    selectors = {"gravitee-gateway-metrics": gateway, "uc3-metrics": {"app": "uc3"}}
+    for service, port in METRICS_TARGETS.values():
+        found = find(docs, "Service", service)
+        assert found["metadata"]["namespace"] == "integration"
+        assert found["spec"] == {"clusterIP": "None", "selector": selectors[service], "ports": [{"port": port}]}
 
 
 def test_integration_monitoring_one_variable() -> None:
@@ -508,7 +549,7 @@ def test_integration_agent_egress() -> None:
     def ports(number: int, *protocols: str) -> list[Manifest]:
         return [{"ports": [{"port": str(number), "protocol": p} for p in protocols]}]
 
-    # The ports of the API server behind its Service and of the pods in integration are not fixed here.
+    # The port of the API server behind its Service is not fixed here.
     assert integration_egress() == [
         {"toEndpoints": [{"matchLabels": {namespace: "kube-system"}}], "toPorts": ports(53, "UDP", "TCP")},
         {"toEntities": ["kube-apiserver"]},
@@ -517,7 +558,10 @@ def test_integration_agent_egress() -> None:
             "toEndpoints": [{"matchLabels": {namespace: "monitoring", "app": "node-exporter"}}],
             "toPorts": ports(9100, "TCP"),
         },
-        {"toEndpoints": [{"matchLabels": {namespace: "integration"}}]},
+        {
+            "toEndpoints": [{"matchLabels": {namespace: "integration"}}],
+            "toPorts": [{"ports": [{"port": str(p), "protocol": "TCP"} for p in (18082, 9876)]}],
+        },
         {"toCIDR": ["${OPS_LB_IP}/32"], "toPorts": ports(443, "TCP")},
     ]
 

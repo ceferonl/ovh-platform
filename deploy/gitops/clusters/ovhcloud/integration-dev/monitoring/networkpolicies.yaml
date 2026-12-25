@@ -49,10 +49,16 @@ spec:
         - ports:
             - port: "9100"
               protocol: TCP
-    # The workloads of the integration cluster, each with its own metrics port.
+    # The workloads of the integration cluster, on the metrics ports of the gateway and UC3.
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: integration
+      toPorts:
+        - ports:
+            - port: "18082"
+              protocol: TCP
+            - port: "9876"
+              protocol: TCP
     # The ops load balancer, for remote write.
     - toCIDR:
         - ${OPS_LB_IP}/32
