@@ -217,6 +217,40 @@ fi
 
 The production values template enables PostgreSQL replication (`architecture: replication`) with a read replica. Daily backups via a CronJob are already configured in the base `values.yaml`.
 
+### Resource requests and limits
+
+Every container and init container of the chart has requests and limits for CPU and memory.
+The defaults are in `deploy/kubernetes/srdp-chart/values.yaml`, under keys such as `api.resources`, `zitadel-db.primary.resources` and `waitContainers.resources`.
+
+- Change one value in your values file, for example `api.resources.limits.memory`.
+- `waitContainers.resources` does not reach the wait containers of the subcharts, or those in lists in the values files.
+  Change those in their own keys, such as `zitadel.tools.wait4x.resources` and `dagster.dagsterWebserver.extraPrependedInitContainers`.
+- Repeat the resources when your values file repeats a list, such as `dagster.dagster-user-deployments.deployments`.
+  Helm replaces the whole list.
+- Keep the limits of a code location equal to those of `BASE_RUN_K8S_CONFIG` in `src/srdp/resources/k8s.py`.
+  A run without a `dagster-k8s/config` tag takes the resources of its code location.
+- Change `marquez.javaOpts` together with `marquez.resources.limits.memory`.
+  Keep the Java heap (`-Xmx`) at half of the limit or less.
+
+A namespace with a `ResourceQuota` on CPU and memory needs no `LimitRange` for the pods of the chart.
+The local platform and HR layers with S3 ran on kind under this quota:
+
+```yaml
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: srdp
+  namespace: srdp
+spec:
+  hard:
+    requests.cpu: "4"
+    requests.memory: 12Gi
+    limits.cpu: "40"
+    limits.memory: 32Gi
+```
+
+This quota leaves room for a rollout and three Dagster runs with a memory limit of 1536Mi each.
+
 ## 7) Deploy with Helm (staged rollout)
 
 ### A. Bring up Traefik only (to get the LB IP)
