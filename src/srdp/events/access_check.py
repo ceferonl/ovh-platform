@@ -34,6 +34,12 @@ GROUP_DENIED = {KafkaError.GROUP_AUTHORIZATION_FAILED}
 SIGN_IN_DENIED = {KafkaError._AUTHENTICATION}  # noqa: SLF001
 CERT_DENIED = {KafkaError._SSL, KafkaError._TRANSPORT, KafkaError._AUTHENTICATION}  # noqa: SLF001
 NO_CERTIFICATE_ALERT = "alert certificate required"
+CERT_REFUSED_ALERTS = (
+    "alert certificate unknown",
+    "alert unknown ca",
+    "alert bad certificate",
+    "alert decrypt error",
+)
 FORGED_BACKDATE = timedelta(minutes=5)
 FORGED_LIFETIME = timedelta(days=1)
 
@@ -182,13 +188,14 @@ def forged_client_certificate(own_certificate: bytes) -> tuple[str, str]:
 def check_foreign_certificate_is_denied(settings: GoldEventSettings) -> str | None:
     """Check that a certificate that the Kafka CA did not sign is refused.
 
-    The own certificate signs in first, so that an unreachable broker does not count as a refusal.
+    The own certificate signs in first, then the forged one.
 
     Args:
         settings: The mTLS settings of ``subscriber``.
 
     Returns:
-        ``None`` on a TLS or authentication failure of the forged certificate, else a line about what happened.
+        ``None`` on a TLS or authentication failure with a certificate alert of the broker,
+        else a line about what happened.
 
     Raises:
         ValueError: The settings have no certificate location.
@@ -198,7 +205,8 @@ def check_foreign_certificate_is_denied(settings: GoldEventSettings) -> str | No
         raise ValueError(msg)
     config = kafka_client_config(settings, CHECK_CLIENT_ID)
     try:
-        AdminClient({**config}, logger=logger).list_topics(timeout=TIMEOUT_SECONDS)
+        # The stub types the config values as a union, and `dict` is invariant.
+        AdminClient(config, logger=logger).list_topics(timeout=TIMEOUT_SECONDS)  # ty: ignore[invalid-argument-type]
     except KafkaException as err:
         return f"the login with the own certificate failed; error codes seen: {[err.args[0].code()]}"
 
@@ -226,6 +234,9 @@ def check_foreign_certificate_is_denied(settings: GoldEventSettings) -> str | No
     codes = [error.code() for error in errors]
     if any(NO_CERTIFICATE_ALERT in error.str() for error in errors):
         return f"the client did not send the certificate; error codes seen: {codes}"
+    texts = [error.str() for error in errors]
+    if not any(alert in text.lower() for text in texts for alert in CERT_REFUSED_ALERTS):
+        return f"the broker did not refuse the certificate; error codes seen: {codes}; texts: {texts}"
     return _verdict(codes, CERT_DENIED, "no TLS failure")
 
 

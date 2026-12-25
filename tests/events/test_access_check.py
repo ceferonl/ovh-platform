@@ -261,6 +261,22 @@ def test_foreign_certificate_needs_a_working_login(tmp_path, monkeypatch):
     assert len(configs) == 1
 
 
+def test_bare_transport_error_is_no_denial(tmp_path, monkeypatch):
+    """A transport error without a TLS alert after a working own login gives a line."""
+    fake_admin(monkeypatch, forged="Disconnected")
+    line = check_foreign_certificate_is_denied(ssl_settings(tmp_path))
+    assert line is not None
+    assert "did not refuse the certificate" in line
+    assert "Disconnected" in line
+
+
+@pytest.mark.parametrize("alert", ["unknown ca", "bad certificate", "decrypt error", "Certificate Unknown"])
+def test_certificate_alerts_are_a_denial(tmp_path, monkeypatch, alert):
+    """Each certificate alert of the broker gives None, in any letter case."""
+    fake_admin(monkeypatch, forged=f"SSL handshake failed: tlsv1 alert {alert}")
+    assert check_foreign_certificate_is_denied(ssl_settings(tmp_path)) is None
+
+
 def test_missing_certificate_is_no_denial(tmp_path, monkeypatch):
     """A broker that got no client certificate does not count as a refusal."""
     fake_admin(monkeypatch, forged="SSL handshake failed: tlsv13 alert certificate required")
