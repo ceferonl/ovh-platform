@@ -120,6 +120,11 @@ It listens on NodePort 30445 of each node and accepts only a client certificate 
 It routes to the gateway, the portal and the path `/portal/`, and reads these routes from a file.
 Only the leaf `integration-dev` uses it.
 
+The other side is the component `clusters/ovhcloud/dev/apps/integration-gateway` in the leaf `dev`.
+It adds two ExternalSecrets with the node addresses and the client certificate.
+It also patches HelmRelease `srdp`, so the public Traefik forwards both public hosts to the edge.
+[The runbook](../../docs/06-deployment.md#public-entry-of-the-gateway-on-dev) describes how to operate this entry.
+
 ### Kafka is off by default
 
 The managed Kafka of dev costs money, so it runs only when someone turns it on.

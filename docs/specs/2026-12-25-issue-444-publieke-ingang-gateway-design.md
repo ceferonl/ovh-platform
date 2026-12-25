@@ -23,15 +23,17 @@ De andere besluiten werken die route uit.
 | # | Besluit | Reden |
 |---|---|---|
 | G1 | Route 2: de publieke Traefik van dev stuurt door naar het integratiecluster | Er is geen tweede load balancer nodig. Route 1 is een eigen load balancer in het project van demo, en die wacht op #278 en op support van OVHcloud |
-| G2 | Een Traefik op het integratiecluster ontvangt het verkeer. Gravitee krijgt zelf geen NodePort | `/portal` en `/management` delen de Service `gravitee-apim-api` op poort 83. `gravitee-setup` roept `/management` op die Service aan (`deploy/gitops/clusters/ovhcloud/integration-dev/apps/integration-values.yaml:22`, `scripts/gravitee_setup.py:319-320`). Een NodePort op die Service zet `/management` op het netwerk |
+| G2 | Een Traefik op het integratiecluster ontvangt het verkeer. Gravitee krijgt zelf geen NodePort | `/portal` en `/management` delen de Service `gravitee-apim-api` op poort 83. `gravitee-setup` roept `/management` op die Service aan (`deploy/gitops/clusters/ovhcloud/integration-dev/apps/integration-values.yaml:22`, `scripts/gravitee_setup.py:319-320`). De gedeelde Service staat in de render van chart `apim` 4.14.17 met de standaardwaarden. Een NodePort op die Service zet `/management` op het netwerk |
 | G3 | mTLS tussen de clusters, met een eigen CA uit OpenTofu | De NetworkPolicy werkt per adresbereik, en node-adressen wisselen. Het clientcertificaat beperkt de toegang tot de publieke Traefik |
-| G4 | De NetworkPolicy van de edge laat `DATA_SUBNET_CIDR` zonder `INTEGRATION_SUBNET_CIDR` toe, alleen op poort 8443 | Het integratiebereik is het bovenste kwart van het gedeelde subnet (`deploy/opentofu/ovhcloud/lakehouse/envs/dev/main.tf:9`), dus deze regel is smaller dan het hele subnet. De Postgres en de publieke load balancer van dev staan ook in dit subnet (`:84` en `:113` in hetzelfde bestand). G3 vangt dat op |
+| G4 | De NetworkPolicy van de edge laat `DATA_SUBNET_CIDR` zonder `INTEGRATION_SUBNET_CIDR` toe, alleen op poort 8443. De Service van de edge heeft `externalTrafficPolicy: Local` | Het integratiebereik is het bovenste kwart van het gedeelde subnet (`deploy/opentofu/ovhcloud/lakehouse/envs/dev/main.tf:9`), dus deze regel is smaller dan het hele subnet. De Postgres en de publieke load balancer van dev staan ook in dit subnet (`:84` en `:113` in hetzelfde bestand). G3 vangt dat op. `Local` houdt het bronadres van de aanroeper, en de NetworkPolicy heeft dat adres nodig |
 | G5 | De edge haalt `Authorization` en `Cookie` weg op de portalhost, en `Cookie` op de gatewayhost | Internet mag niet op het wachtwoord van `admin` kunnen raden (`deploy/gitops/integration/base/helmrelease-gravitee.yaml:67-75`). Gravitee mag ook de SSO-cookie van `.dev.hhs.demo-platform.eu` niet krijgen (`deploy/gitops/clusters/ovhcloud/dev/apps/srdp-values.yaml:42`) |
 | G6 | De publieke Traefik begrenst per client-IP. De gateway krijgt 120 aanroepen per minuut met burst 60, en de portal 20 per seconde met burst 100 | Deze limiet geldt ook zonder token. Hij komt boven op de 60 per minuut per abonnement (`scripts/gravitee_setup.py:33`, `:215-222`). Traefik ziet het client-IP door de PROXY-header van de load balancer (`deploy/gitops/srdp/base/helmrelease.yaml:102-110`) |
 | G7 | De node-adressen gaan van OpenTofu via Secret Manager naar een EndpointSlice op het datacluster | `module.public_lb` leest de node-adressen op dezelfde manier en heeft dezelfde grens (`deploy/opentofu/ovhcloud/lakehouse/envs/dev/main.tf:65-86`). Na een nodewissel op het integratiecluster is `just padd-apply dev` nodig |
 
 Door G5 kan niemand van buiten inloggen op de portal.
 De catalogus blijft leesbaar, omdat beide API's de zichtbaarheid `PUBLIC` hebben (`scripts/gravitee_setup.py:261-267`).
+Op 25 december 2026 gaf de edge op dev de catalogus zonder login, met `OEAPI` en `OEAPI v2`.
+Die meting liep via een proefpod op het datacluster en niet via de publieke Traefik.
 
 Het verkeer van de edge naar Gravitee blijft binnen het integratiecluster en gebruikt HTTP.
 
@@ -65,6 +67,12 @@ De proef toont alleen dat de nodes over TCP bereikbaar zijn.
 NodePort 30445 bestaat nog niet en is dus niet getest.
 Ook het bronadres dat de node ziet is niet gemeten, en de NetworkPolicy van G4 hangt daarvan af.
 De uitrol op dev controleert beide.
+
+Later op 25 december 2026 riep een proefpod op het datacluster de edge op NodePort 30445 aan.
+Het verkeer kwam aan, dus de regel van G4 laat de nodes van het datacluster door.
+Volgens de node-adressen liggen die in het databereik en buiten het integratiebereik.
+Het bronadres zelf is niet gelogd.
+Deze meting liep via de proefpod en niet via de publieke Traefik.
 
 ## Kosten per maand
 

@@ -16,6 +16,11 @@ Het ontwerp en de proef staan in `docs/specs/2026-12-22-issue-97-api-gateway-des
 
 Het commando `just --evaluate domain` toont het domein.
 
+Op dev staan de gateway en de portal op `https://gateway.dev.hhs.demo-platform.eu` en `https://portal.dev.hhs.demo-platform.eu`.
+De router staat daar op `https://api.dev.hhs.demo-platform.eu`.
+Inloggen op de portal kan daar niet van buiten.
+De sectie [Public entry of the gateway on dev](../06-deployment.md#public-entry-of-the-gateway-on-dev) beschrijft de ingang en het beheer ervan.
+
 ## Starten
 
 1. Start op de Beelink de stack met `just beelink-up`.

@@ -979,6 +979,140 @@ The quota includes room for Gravitee.
 We computed that room from the requests and limits of chart `apim` 4.14.17.
 No test ran the Gravitee pods under this quota.
 
+### Public entry of the gateway on dev
+
+Only dev has a public entry for the gateway and the developer portal.
+The [design](https://github.com/ceferonl/polder/blob/main/docs/specs/2026-12-25-issue-444-publieke-ingang-gateway-design.md) gives the reasons.
+
+A call passes these steps.
+
+1. DNS points `gateway.dev.hhs.demo-platform.eu` and `portal.dev.hhs.demo-platform.eu` to the public load balancer of dev.
+2. The public Traefik of the data cluster ends TLS with a certificate of Let's Encrypt.
+3. The public Traefik limits the calls of each client address.
+4. It calls NodePort 30445 of the integration nodes with mutual TLS (mTLS).
+5. The edge proxy `gateway-edge` sends the call to Gravitee over HTTP, inside the integration cluster.
+
+| Host | Open |
+|:---|:---|
+| `gateway.dev.hhs.demo-platform.eu` | The gateway of Gravitee |
+| `portal.dev.hhs.demo-platform.eu` | The developer portal and its API under `/portal/` |
+
+The edge has no route for `/management`, `/_node` or the console.
+The edge removes `Cookie` on both hosts, and `Authorization` on the portal host.
+Thus you cannot sign in to the portal from the internet.
+Nobody on the internet can then guess the password of `admin`.
+The catalogue stays readable without a login, because both APIs are public.
+
+| Host | Average per client address | Burst |
+|:---|:---|:---|
+| Gateway | 120 calls per minute | 60 |
+| Portal | 20 calls per second | 100 |
+
+Above a limit, the public Traefik answers 429.
+
+The parts come from three places.
+
+- `just padd-apply dev` makes the certificates and writes the node addresses to Secret Manager.
+  It writes `integration/gateway-entry` for the data cluster and `integration/gateway-edge` for the integration cluster.
+- Flux installs the edge from `deploy/gitops/integration/gateway-edge`.
+- Flux adds the routes to HelmRelease `srdp` with the component `deploy/gitops/clusters/ovhcloud/dev/apps/integration-gateway`.
+
+The commands below use the kubeconfigs of both clusters.
+Run `just padc-use-kubeconfig dev` and `just padd-use-kubeconfig dev` first.
+
+#### After a change of an integration node
+
+The autoscaler or an upgrade can give the integration cluster other node addresses.
+
+1. Run `just padd-apply dev`.
+2. Wait at most one hour, until External Secrets reads the new addresses.
+   To skip the wait, run this command.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     annotate externalsecrets.external-secrets.io integration-gateway-entry "force-sync=$(date +%s)" --overwrite
+   ```
+
+3. Check the addresses in the EndpointSlice.
+   A label on the Secret starts an upgrade of HelmRelease `srdp`.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     get endpointslices.discovery.k8s.io integration-gateway -o jsonpath='{.endpoints[*].addresses[*]}'
+   ```
+
+4. If the addresses are old, start the upgrade with this command.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     annotate helmreleases.helm.toolkit.fluxcd.io srdp "reconcile.fluxcd.io/requestedAt=$(date +%s)" --overwrite
+   ```
+
+#### Renew the certificates
+
+The server and client certificates are valid for one year.
+`just padd-apply dev` renews them only in the last 30 days.
+Nothing renews them automatically.
+
+1. Run `just padd-apply dev` in the last 30 days.
+2. Refresh the two ExternalSecrets.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n gateway-edge \
+     annotate externalsecrets.external-secrets.io gateway-edge-tls "force-sync=$(date +%s)" --overwrite
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     annotate externalsecrets.external-secrets.io integration-gateway-client "force-sync=$(date +%s)" --overwrite
+   ```
+
+3. Check that `status.refreshTime` of both ExternalSecrets is new.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n gateway-edge \
+     get externalsecrets.external-secrets.io gateway-edge-tls -o jsonpath='{.status.refreshTime}'
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+     get externalsecrets.external-secrets.io integration-gateway-client -o jsonpath='{.status.refreshTime}'
+   ```
+
+4. Restart the edge, because Traefik reads the certificate files when it starts.
+
+   ```bash
+   kubectl --kubeconfig ~/.config/platform/kubeconfig-padd-dev.yaml -n gateway-edge \
+     rollout restart daemonset/gateway-edge-traefik
+   ```
+
+#### Troubleshoot the public entry
+
+First check that `https://api.dev.hhs.demo-platform.eu/persons` answers 401 without a token.
+A different result points to a fault in the public Traefik or the load balancer.
+
+| Symptom | Cause | Action |
+|:---|:---|:---|
+| The hosts do not resolve, or the EndpointSlice is missing | HelmRelease `srdp` did not upgrade | Check `.spec.suspend`, as described below |
+| 404 on both hosts | Traefik knows no node address and drops the routes | [Update the node addresses](#after-a-change-of-an-integration-node) |
+| 502 or 504 on both hosts | A node address is old, or the client certificate expired | Update the node addresses, then [renew the certificates](#renew-the-certificates) |
+| 500 on both hosts | The public Traefik rejects the certificate of the edge | [Renew the certificates](#renew-the-certificates) |
+| `TRAEFIK DEFAULT CERT` on a host | Traefik asked Let's Encrypt before the DNS name existed | Restart the public Traefik one time |
+
+A suspended HelmRelease still shows `Ready=True`, but it gets no changes.
+Check `.spec.suspend` when the entry does not appear.
+
+```bash
+kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+  get helmreleases.helm.toolkit.fluxcd.io srdp -o jsonpath='{.spec.suspend}'
+```
+
+If the output is `true`, find out who suspended the release before you resume it.
+
+Restart the public Traefik with this command.
+
+```bash
+kubectl --kubeconfig ~/.config/platform/kubeconfig-padc-dev.yaml -n srdp \
+  rollout restart deploy/srdp-traefik
+```
+
+If the certificate stays wrong, read the ACME error in the log of Traefik.
+Do not restart again, because Let's Encrypt limits failed requests for each host name.
+
 ### Kafka on dev
 
 Only dev has a managed Kafka.
