@@ -5,6 +5,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -33,6 +34,8 @@ from tests.deploy.test_justfile_azure import (
 
 __all__ = ["stubs"]
 
+pytestmark = pytest.mark.skipif(JUST is None, reason="just is not installed")
+
 ROLE_JOB = REPO_ROOT / "deploy" / "kubernetes" / "azure" / "hr-cdc-role-job.yaml"
 PADC_VALUES = REPO_ROOT / "deploy" / "kubernetes" / "srdp-chart" / "values-padc.yaml"
 INTEGRATION_CHART = REPO_ROOT / "deploy" / "kubernetes" / "integration-chart"
@@ -58,6 +61,15 @@ SOAP_VERIFY = "kubectl -n integration create job --from=cronjob/kafka-verify soa
 # The stub gives every Job the creation time 2026-12-24T20:00:00Z.
 JOB_CREATED_MS = 1798142400000
 FORWARD_WAIT_SECONDS = 60
+CLIENT_SECRET = "uc3-secret-example"  # noqa: S105  # synthetic value
+ACCOUNTS = f"CLIENT_ID_UC3=uc3-example\nCLIENT_SECRET_UC3={CLIENT_SECRET}\n"
+SECRETS_CHECK = "secrets-check"
+COST_WARNING = "node pool may be on and costs money"
+WAL_LEVEL = "azurerm_postgresql_flexible_server_configuration.wal_level[0]"
+SERVER = "azurerm_postgresql_flexible_server.main"
+STATE_RM = "tofu -chdir=deploy/opentofu/azure state rm"
+DESTROY = "destroy -auto-approve"
+STATE_WARNING = "cannot take wal_level out of the state"
 
 # Answers the calls of the integration layer, and leaves every other call to the stub of the lakehouse.
 KUBECTL = r"""
@@ -84,7 +96,12 @@ case "$*" in
   *"get secret srdp-gravitee"*) own "$@"; secret_key srdp-gravitee properties-encryption-secret ;;
   *"get pv"*"-o json"*) own "$@"
     if [ -f "$STUB_DIR/pvs.json" ]; then cat "$STUB_DIR/pvs.json"; else echo '{"items":[]}'; fi ;;
-  *"get pv"*"-o name"*) own "$@"; if [ -f "$STUB_DIR/pvs-left" ]; then cat "$STUB_DIR/pvs-left"; fi ;;
+  *"get pv"*"-o name"*) own "$@"
+    # Each failed read takes one real second, and STUB_PV_FAILURES reads fail.
+    n=$(($(cat "$STUB_DIR/pv-reads" 2>/dev/null || echo 0) + 1)); echo "$n" > "$STUB_DIR/pv-reads"
+    if [ "$n" -le "${STUB_PV_FAILURES:-0}" ]; then PATH=/usr/bin:/bin sleep 1; echo "no route to the cluster" >&2; exit 1; fi
+    if [ -f "$STUB_DIR/pvs-left" ]; then cat "$STUB_DIR/pvs-left"; fi ;;
+  "delete secret "*) own "$@"; if [ -n "$STUB_DELETE_FAILS" ]; then echo "example refusal" >&2; exit 1; fi ;;
   *"delete kafka"*) own "$@"; if [ -n "$STUB_KAFKA_STUCK" ]; then echo "timed out" >&2; exit 1; fi ;;
   *"get kafkatopics.kafka.strimzi.io"*"-o name"*) own "$@"; echo kafkatopic.kafka.strimzi.io/stuck-topic ;;
   port-forward*) own "$@"
@@ -113,6 +130,10 @@ exec "$(dirname "$0")/helm-lakehouse" "$@"
 """
 UV = r"""
 case "$*" in
+  *"cluster_integration_secrets.py --check"*) echo "secrets-check $5" >> "$STUB_LOG"
+    # The real script runs, and a PATH with only the stubs has no ssh-keygen.
+    if [ -n "$STUB_NO_SSH_KEYGEN" ]; then PATH="$(dirname "$0")"; fi
+    shift 2; exec "$STUB_PYTHON" "$@" ;;
   *cluster_integration_secrets.py*) echo "uv $* KUBECONFIG=${KUBECONFIG-unset}" >> "$STUB_LOG"; exit 0 ;;
   *test_cloudrun.py*)
     echo "testset SRDP_TESTSET_GATEWAY_URL=${SRDP_TESTSET_GATEWAY_URL-unset}" >> "$STUB_LOG"
@@ -125,8 +146,25 @@ esac
 exec "$(dirname "$0")/uv-lakehouse" "$@"
 """
 TOFU = r"""
-case "$*" in *destroy*) if [ -n "$STUB_DESTROY_FAILS" ]; then echo "tofu $*" >> "$STUB_LOG"; exit 1; fi ;; esac
+case "$*" in
+  *" apply "*) if [ -n "$STUB_APPLY_EXIT" ]; then echo "tofu $*" >> "$STUB_LOG"; exit "$STUB_APPLY_EXIT"; fi ;;
+  *" state list") if [ -n "$STUB_STATE_UNREADABLE" ]; then
+      n=$(($(cat "$STUB_DIR/state-lists" 2>/dev/null || echo 0) + 1)); echo "$n" > "$STUB_DIR/state-lists"
+      if [ "$n" = 1 ]; then echo "tofu $*" >> "$STUB_LOG"; echo "No state file was found" >&2; exit 1; fi
+    fi ;;
+  *" state rm "*) echo "tofu $*" >> "$STUB_LOG"
+    if [ -n "$STUB_STATE_RM_FAILS" ]; then echo "Error acquiring the state lock" >&2; exit 1; fi
+    for address; do :; done
+    grep -vxF "$address" "$STUB_STATE" > "$STUB_STATE.new"; mv "$STUB_STATE.new" "$STUB_STATE"; exit 0 ;;
+  *destroy*) if [ -n "$STUB_DESTROY_FAILS" ]; then echo "tofu $*" >> "$STUB_LOG"; exit 1; fi; rm -f "$STUB_STATE" ;;
+esac
 exec "$(dirname "$0")/tofu-lakehouse" "$@"
+"""
+# Answers the version, and makes an empty file for each output. The keystores of the check go nowhere.
+OPENSSL = r"""
+if [ "$1" = version ]; then echo "${STUB_OPENSSL_VERSION:-OpenSSL 3.2.0 23 Nov 2023}"; exit 0; fi
+previous=""
+for arg; do case "$previous" in -out|-keyout) : > "$arg" ;; esac; previous="$arg"; done
 """
 
 
@@ -137,15 +175,17 @@ def cluster(stubs: Stubs, tmp_path: Path) -> Stubs:
     for name, body in (("kubectl", KUBECTL), ("helm", HELM), ("uv", UV), ("tofu", TOFU)):
         (stub_dir / name).rename(stub_dir / f"{name}-lakehouse")
         write_stub(stub_dir / name, body)
+    write_stub(stub_dir / "openssl", OPENSSL)
     kubeconfig_path(stubs).write_text(OUTPUTS["kubeconfig"])
     accounts = accounts_path(stubs)
     accounts.parent.mkdir()
-    accounts.write_text("CLIENT_ID_UC3=uc3-example\n")
+    accounts.write_text(ACCOUNTS)
     env = {
         **stubs.env,
         "STUB_DIR": str(tmp_path),
         "STUB_KUBECONFIGS": str(tmp_path / "kubeconfigs"),
         "KUBECONFIG": STALE_KUBECONFIG,
+        "STUB_PYTHON": sys.executable,
     }
     return stubs._replace(env=env)
 
@@ -187,6 +227,11 @@ def write_pvs(cluster: Stubs, left: list[str]) -> None:
     (folder / "pvs-left").write_text("".join(f"persistentvolume/{name}\n" for name in left))
 
 
+def write_state(cluster: Stubs, *addresses: str) -> None:
+    """Put resources in the state."""
+    Path(cluster.env["STUB_STATE"]).write_text("".join(f"{address}\n" for address in addresses))
+
+
 def role_job() -> dict:
     """Return the manifest of the role Job."""
     return yaml.safe_load(ROLE_JOB.read_text())
@@ -200,6 +245,90 @@ def test_integration_up_needs_the_lakehouse(cluster: Stubs) -> None:
     assert "run 'just azure-up' first" in result.stderr
     assert read_log(cluster.log) == []
     assert not marker_path(cluster).exists()
+
+
+@pytest.mark.parametrize("recipe", [UP, "azure-testset"])
+def test_empty_kubeconfig_is_no_cluster(cluster: Stubs, recipe: str) -> None:
+    """A failed azure-up can leave an empty kubeconfig, and then the recipe names azure-up before any call."""
+    kubeconfig_path(cluster).write_text("")
+    result = run_recipe(cluster.env, recipe)
+    assert result.returncode == 1
+    assert "run 'just azure-up' first" in result.stderr
+    assert read_log(cluster.log) == []
+
+
+def test_azure_down_skips_an_empty_kubeconfig(cluster: Stubs) -> None:
+    """With an empty kubeconfig azure-down does not try the integration layer, and tofu destroy runs."""
+    kubeconfig_path(cluster).write_text("")
+    result = run_recipe(cluster.env, "azure-down")
+    assert result.returncode == 0, result.stderr
+    assert CLEANUP_WARNING not in result.stderr
+    lines = read_log(cluster.log)
+    assert not any("get crd" in line for line in lines)
+    assert any(DESTROY in line for line in lines)
+
+
+def stopped_before_apply(cluster: Stubs, **env: str) -> str:
+    """Run the recipe, check that it stops without a change, and return its error output."""
+    result = run_recipe(with_env(cluster, **env).env, UP)
+    assert result.returncode == 1
+    lines = read_log(cluster.log)
+    assert any(line.startswith(SECRETS_CHECK) for line in lines)
+    assert not any(" apply " in line for line in lines)
+    assert not marker_path(cluster).exists()
+    assert "nothing was changed" in result.stderr
+    assert COST_WARNING not in result.stderr
+    assert CLIENT_SECRET not in result.stdout + result.stderr
+    return result.stderr
+
+
+def test_integration_up_needs_the_accounts_file(cluster: Stubs) -> None:
+    """Without the accounts file the recipe stops before tofu apply and names the file."""
+    accounts_path(cluster).unlink()
+    assert str(accounts_path(cluster)) in stopped_before_apply(cluster)
+
+
+@pytest.mark.parametrize("name", ["CLIENT_ID_UC3", "CLIENT_SECRET_UC3"])
+def test_integration_up_needs_the_uc3_client(cluster: Stubs, name: str) -> None:
+    """Without a key of the UC3 client the recipe stops before tofu apply and names only the key."""
+    kept = [line for line in ACCOUNTS.splitlines() if not line.startswith(f"{name}=")]
+    accounts_path(cluster).write_text("\n".join(kept))
+    assert name in stopped_before_apply(cluster)
+
+
+def test_integration_up_needs_ssh_keygen(cluster: Stubs) -> None:
+    """Without ssh-keygen the recipe stops before tofu apply."""
+    assert "ssh-keygen not found" in stopped_before_apply(cluster, STUB_NO_SSH_KEYGEN="1")
+
+
+def test_integration_up_needs_a_new_openssl(cluster: Stubs) -> None:
+    """With OpenSSL 3.0 the recipe stops before tofu apply and names the version it needs."""
+    error = stopped_before_apply(cluster, STUB_OPENSSL_VERSION="OpenSSL 3.0.13 30 Jan 2024")
+    assert "need OpenSSL 3.2 or newer" in error
+
+
+def test_failed_apply_warns_about_costs(cluster: Stubs) -> None:
+    """A failed apply keeps its exit code, and the last line names the costs and both ways out."""
+    result = run_recipe(with_env(cluster, STUB_APPLY_EXIT="7").env, UP)
+    assert result.returncode == 7
+    assert COST_WARNING in result.stderr
+    assert "run the recipe again" in result.stderr
+    assert "just azure-down" in result.stderr
+    assert marker_path(cluster).exists()
+
+
+def test_late_failure_warns_about_costs(cluster: Stubs) -> None:
+    """A failure in the shared recipe, long after the apply, gives the same warning."""
+    result = run_recipe(with_env(cluster, INTEGRATION_KAFKA_TIMEOUT="0", STUB_KAFKA_NOT_READY="1").env, UP)
+    assert result.returncode == 1
+    assert COST_WARNING in result.stderr
+
+
+def test_good_run_gives_no_cost_warning(cluster: Stubs) -> None:
+    """After a complete run there is nothing to warn about."""
+    result = run_recipe(cluster.env, UP)
+    assert result.returncode == 0, result.stderr
+    assert COST_WARNING not in result.stdout + result.stderr
 
 
 def test_integration_up_needs_a_stack(cluster: Stubs) -> None:
@@ -241,6 +370,7 @@ def test_integration_up_runs_in_order(cluster: Stubs) -> None:
     """The steps run from tofu to the restart of hr, each after the step that it needs."""
     lines = run_ok(cluster, UP)
     steps = [
+        SECRETS_CHECK,
         "tofu -chdir=deploy/opentofu/azure apply",
         EXTERNALSECRETS_APPLY,
         "kubectl delete job hr-cdc-role",
@@ -445,13 +575,39 @@ def test_down_waits_for_its_volumes(cluster: Stubs) -> None:
 def test_down_fails_on_left_volume(cluster: Stubs) -> None:
     """A volume of the integration layer that stays gives code 1 and its name, after a bounded wait."""
     write_pvs(cluster, left=["pv-kafka-profile", "pv-srdp"])
-    result = run_down(cluster)
+    result = run_down(with_env(cluster, INTEGRATION_VOLUME_TIMEOUT="0"))
     assert result.returncode == 1
     assert "pv-kafka-profile" in result.stderr
     assert "pv-srdp" not in result.stderr
     assert "pv-integration" not in result.stderr
-    waits = [int(line.split()[1]) for line in read_log(cluster.log) if line.startswith("sleep ")]
-    assert sum(waits) == 600
+
+
+def test_down_counts_slow_reads(cluster: Stubs) -> None:
+    """The time of failing reads counts for the limit, so they cannot hold tofu destroy. The volumes count as left."""
+    write_pvs(cluster, left=[])
+    result = run_down(with_env(cluster, INTEGRATION_VOLUME_TIMEOUT="2", STUB_PV_FAILURES="20"))
+    assert result.returncode == 1
+    assert "pv-kafka-profile" in result.stderr
+    reads = [line for line in read_log(cluster.log) if "get pv -o name" in line]
+    assert 1 < len(reads) <= 4
+
+
+def test_down_survives_one_failed_read(cluster: Stubs) -> None:
+    """A failed read of the volumes is no empty list, and the next good read ends the wait."""
+    write_pvs(cluster, left=[])
+    result = run_down(with_env(cluster, STUB_PV_FAILURES="1"))
+    assert result.returncode == 0, result.stderr
+    assert len([line for line in read_log(cluster.log) if "get pv -o name" in line]) == 2
+
+
+def test_down_goes_on_after_a_failed_delete(cluster: Stubs) -> None:
+    """A delete that fails does not stop the cleanup, and the recipe reports it with code 1."""
+    result = run_down(with_env(cluster, STUB_DELETE_FAILS="1"))
+    assert result.returncode == 1
+    assert "a part of the integration layer may be left" in result.stderr
+    lines = read_log(cluster.log)
+    failed = first_index(lines, "kubectl delete secret ")
+    assert failed < first_index(lines, "helm uninstall strimzi") < first_index(lines, "delete namespace kafka-profile")
 
 
 def test_integration_up_waits_for_new_keys(cluster: Stubs) -> None:
@@ -496,6 +652,50 @@ def test_azure_down_clears_the_marker(cluster: Stubs) -> None:
     assert marker_path(cluster).exists()
     run_ok(cluster, "azure-down")
     assert not marker_path(cluster).exists()
+
+
+def test_azure_down_forgets_wal_level(cluster: Stubs) -> None:
+    """Only wal_level leaves the state, before the destroy, and the backup of the state stays outside the repository."""
+    write_state(cluster, SERVER, WAL_LEVEL)
+    result = run_recipe(cluster.env, "azure-down")
+    assert result.returncode == 0, result.stderr
+    assert STATE_WARNING not in result.stderr
+    lines = read_log(cluster.log)
+    removals = [line for line in lines if line.startswith(STATE_RM)]
+    assert removals == [f"{STATE_RM} -backup={config_dir(cluster)}/azure-lakehouse.tfstate.backup {WAL_LEVEL}"]
+    assert first_index(lines, STATE_RM) < first_index(lines, DESTROY)
+
+
+@pytest.mark.parametrize("addresses", [(SERVER,), ()], ids=["lakehouse", "second-run"])
+def test_azure_down_without_wal_level_is_silent(cluster: Stubs, addresses: tuple[str, ...]) -> None:
+    """Without wal_level in the state, azure-down removes nothing from it and prints no warning."""
+    write_state(cluster, *addresses)
+    result = run_recipe(cluster.env, "azure-down")
+    assert result.returncode == 0, result.stderr
+    assert STATE_WARNING not in result.stderr
+    lines = read_log(cluster.log)
+    assert not any(line.startswith(STATE_RM) for line in lines)
+    assert any(DESTROY in line for line in lines)
+
+
+def test_azure_down_without_state_file_is_silent(cluster: Stubs) -> None:
+    """Before the first apply there is no state file and tofu state list fails, which is no problem."""
+    result = run_recipe(with_env(cluster, STUB_STATE_UNREADABLE="1").env, "azure-down")
+    assert result.returncode == 0, result.stderr
+    assert "No state file was found" not in result.stderr
+    assert STATE_WARNING not in result.stderr
+    assert any(DESTROY in line for line in read_log(cluster.log))
+
+
+@pytest.mark.parametrize("failure", ["STUB_STATE_RM_FAILS", "STUB_STATE_UNREADABLE"])
+def test_azure_down_survives_a_state_error(cluster: Stubs, failure: str) -> None:
+    """When wal_level cannot leave the state, azure-down warns and tofu destroy still runs."""
+    write_state(cluster, SERVER, WAL_LEVEL)
+    (config_dir(cluster) / "azure-lakehouse.tfstate").write_text("{}")
+    result = run_recipe(with_env(cluster, **{failure: "1"}).env, "azure-down")
+    assert result.returncode == 0, result.stderr
+    assert STATE_WARNING in result.stderr
+    assert any(DESTROY in line for line in read_log(cluster.log))
 
 
 def run_testset(cluster: Stubs, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
@@ -680,6 +880,3 @@ def test_role_job_script_makes_the_role(postgres_cluster: Postgres) -> None:
         "exec", "-e", f"PGHOST={hostname}", "-e", "PGDATABASE=hr", *login, postgres_cluster.name, "psql", "-tAc", query
     )
     assert shown.stdout.decode().strip() == "t|t", shown.stderr.decode()
-
-
-pytestmark = pytest.mark.skipif(JUST is None, reason="just is not installed")

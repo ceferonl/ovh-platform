@@ -11,6 +11,7 @@ from types import ModuleType
 
 import pytest
 from tests.deploy.test_integration_in_cluster import SCRIPT_SECRETS, integration_secret_keys, needs_helm
+from tests.setup.test_integration_keys import needs_openssl
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "cluster_integration_secrets.py"
 ACCOUNTS = "CLIENT_ID_UC3=uc3-id\nCLIENT_SECRET_UC3=uc3-example\n"
@@ -151,6 +152,7 @@ def test_missing_uc3_client_is_named(script: ModuleType, name: str) -> None:
     assert "uc3-example" not in str(err.value)
 
 
+@needs_openssl
 def test_second_run_keeps_the_soap_keystores(script: ModuleType) -> None:
     """The keystores are raw PKCS12 bytes and are made once."""
     first = script.soap_data({})
@@ -182,6 +184,7 @@ def test_manifest_holds_base64(script: ModuleType) -> None:
 
 
 @needs_helm
+@needs_openssl
 def test_keys_match_what_the_chart_reads(script: ModuleType) -> None:
     """The script makes exactly the keys that the integration chart reads from its two Secrets."""
     made = {("integration-uc3", key) for key in script.uc3_data({}, ACCOUNTS, "project-example")}
@@ -189,6 +192,7 @@ def test_keys_match_what_the_chart_reads(script: ModuleType) -> None:
     assert made == {(secret, key) for secret, key in integration_secret_keys() if secret in SCRIPT_SECRETS}
 
 
+@needs_openssl
 def test_main_sends_secrets_over_stdin(
     script: ModuleType,
     kubectl_stub: KubectlStub,
@@ -227,6 +231,7 @@ def test_main_sends_secrets_over_stdin(
             assert encoded not in seen
 
 
+@needs_openssl
 def test_main_keeps_the_live_secrets(script: ModuleType, kubectl_stub: KubectlStub, accounts_file: Path) -> None:
     """A second run applies the same manifests as the first."""
     script.main([str(accounts_file)])
@@ -256,18 +261,35 @@ def test_missing_project_id_is_named(script: ModuleType, kubectl_stub: KubectlSt
     assert not kubectl_stub.applied()
 
 
+@needs_openssl
 def test_apply_error_holds_no_value(script: ModuleType, kubectl_stub: KubectlStub, accounts_file: Path) -> None:
     """An error of kubectl that quotes the manifest comes out without its values."""
-    kubectl_stub.fail("apply", "error: example rejection of <stdin>\n")
+    kubectl_stub.fail("apply", "error: example rejection of <stdin> with uc3-example\n")
     with pytest.raises(RuntimeError, match="example rejection") as err:
         script.main([str(accounts_file)])
     (call,) = kubectl_stub.applied()
     data = json.loads(call["stdin"])["data"]
     for encoded in data.values():
         assert encoded not in str(err.value)
+    assert "uc3-example" not in str(err.value)
 
 
-@pytest.mark.parametrize("argv", [[], ["one", "two"]])
+@needs_openssl
+def test_check_reaches_no_cluster(script: ModuleType, kubectl_stub: KubectlStub, accounts_file: Path) -> None:
+    """The check passes with a complete accounts file and the tools, and never calls kubectl."""
+    script.main(["--check", str(accounts_file)])
+    assert not (kubectl_stub.folder / "calls.jsonl").exists()
+
+
+def test_check_names_a_missing_key(script: ModuleType, accounts_file: Path) -> None:
+    """The check stops with one line that names the key and holds no value."""
+    accounts_file.write_text("CLIENT_SECRET_UC3=uc3-example\n")
+    with pytest.raises(SystemExit) as err:
+        script.main(["--check", str(accounts_file)])
+    assert err.value.code == "the accounts file has no value for CLIENT_ID_UC3"
+
+
+@pytest.mark.parametrize("argv", [[], ["one", "two"], ["--check"], ["--check", "one", "two"]])
 def test_main_wants_one_accounts_file(script: ModuleType, argv: list[str]) -> None:
     """Another number of arguments gives the usage line."""
     with pytest.raises(SystemExit, match="accounts_file"):

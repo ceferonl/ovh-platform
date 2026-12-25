@@ -5443,6 +5443,7 @@ _cluster-integration-up kubeconfig overlay domain accounts version:
 
 # Remove the integration layer from a cluster and wait until its volumes are gone. The lakehouse stays, and a second run is safe.
 # It exits 1 when the cluster does not answer or when something is left.
+# Env INTEGRATION_VOLUME_TIMEOUT (seconds) overrides the wait for the volumes.
 [positional-arguments]
 _cluster-integration-down kubeconfig:
 	#!/usr/bin/env bash
@@ -5492,13 +5493,14 @@ _cluster-integration-down kubeconfig:
 	remove_kafka kafkas.kafka.strimzi.io kafkanodepools.kafka.strimzi.io
 	helm uninstall strimzi --namespace "$ns" --ignore-not-found --wait --timeout 300s || failed=1
 	remove_namespace "$ns"
-	waited=0
+	limit="${INTEGRATION_VOLUME_TIMEOUT:-600}"
+	deadline=$((SECONDS + limit))
 	while [ -n "$volumes" ]; do
 		# A failed read does not count as an empty list.
 		if present="$(kubectl get pv -o name --request-timeout=60s)"; then volumes="$(grep -Fx "$volumes" <<< "$present" || true)"; fi
 		[ -n "$volumes" ] || break
-		if [ "$waited" -ge 600 ]; then printf 'volumes left after 600 s:\n%s\n' "$volumes" >&2; exit 1; fi
-		sleep 10; waited=$((waited + 10))
+		if [ "$SECONDS" -ge "$deadline" ]; then printf 'volumes left, or not readable, after %s s:\n%s\n' "$limit" "$volumes" >&2; exit 1; fi
+		sleep 10
 	done
 	if [ "$failed" -ne 0 ]; then echo "a part of the integration layer may be left in the cluster, see the errors above" >&2; fi
 	exit "$failed"
@@ -5684,13 +5686,17 @@ azure-up: chart-deps
 azure-integration-up:
 	#!/usr/bin/env bash
 	{{_azure_prelude}}
-	if [ ! -f "$kubeconfig_file" ]; then echo "kubeconfig not found, run 'just azure-up' first" >&2; exit 1; fi
+	if [ ! -s "$kubeconfig_file" ]; then echo "kubeconfig not found or empty, run 'just azure-up' first" >&2; exit 1; fi
 	export KUBECONFIG="$kubeconfig_file"
 	tofu_azure() { {{_azure_just}} _azure-tofu "$@"; }
 	# The kubeconfig stays after azure-down, so the state decides. Without this check the apply builds a new stack before its budget.
 	# Without outputs in the state, -raw exits 0 with a warning on stdout, and -json exits 1.
 	domain="$(tofu_azure output -json domain | jq -er .)" || { echo "no domain in the state, run 'just azure-up' first" >&2; exit 1; }
+	# Every check that can fail before the paid apply comes first.
+	accounts="$cfg/azure/zitadel-service-accounts-kind.secrets"
+	uv run python scripts/cluster_integration_secrets.py --check "$accounts" || { echo "nothing was changed: fix the error above and run the recipe again" >&2; exit 1; }
 	touch "$integration_marker"
+	trap '[ "$?" = 0 ] || echo "azure-integration-up stopped. The Kafka node pool may be on and costs money: fix the error and run the recipe again, or run just azure-down" >&2' EXIT
 	tofu_azure apply -auto-approve -input=false
 	kubectl apply -f deploy/kubernetes/azure/externalsecrets.yaml
 	kubectl annotate -f deploy/kubernetes/azure/externalsecrets.yaml --overwrite "force-sync=$(date +%s)"
@@ -5708,7 +5714,7 @@ azure-integration-up:
 	kubectl apply -f deploy/kubernetes/azure/hr-cdc-role-job.yaml
 	kubectl wait --for=condition=Complete job/hr-cdc-role --namespace {{namespace}} --timeout=300s \
 		|| { echo "job hr-cdc-role is not complete, read its log with kubectl -n {{namespace}} logs job/hr-cdc-role" >&2; exit 1; }
-	{{_azure_just}} _cluster-integration-up "$kubeconfig_file" azure "$domain" "$cfg/azure/zitadel-service-accounts-kind.secrets" "{{azure_platform_version}}"
+	{{_azure_just}} _cluster-integration-up "$kubeconfig_file" azure "$domain" "$accounts" "{{azure_platform_version}}"
 
 # Tear down the Azure testrun, also after a failed azure-up, and fail when a resource is left.
 # A soft-deleted Key Vault is the expected end state: it is not in the resource group and stays until its purge date.
@@ -5720,10 +5726,23 @@ azure-down:
 	# A second run finds no outputs, and only -json fails then.
 	node_group="$(tofu_azure output -json node_resource_group 2>/dev/null | jq -er .)" || node_group=""
 	vault_name="$(tofu_azure output -json key_vault_name 2>/dev/null | jq -er .)" || vault_name=""
-	if [ -f "$kubeconfig_file" ]; then
+	if [ -s "$kubeconfig_file" ]; then
 		{{_azure_just}} _cluster-integration-down "$kubeconfig_file" || echo "integration layer cleanup incomplete, tofu destroy goes on" >&2
 	fi
 	{{_azure_just}} --set kubeconfig "$kubeconfig_file" prod-uninstall || echo "Helm uninstall skipped (cluster may already be down)"
+	# A delete of wal_level lowers it and restarts PostgreSQL, which refuses to start with the slot hr_cdc of Debezium. The delete of the server removes both.
+	wal_level="azurerm_postgresql_flexible_server_configuration.wal_level[0]"
+	state_file="$cfg/azure-lakehouse.tfstate"
+	state_warning="cannot take wal_level out of the state, tofu destroy goes on and can hang on the restart of PostgreSQL"
+	# Without a state file, state list fails and there is nothing to remove.
+	if resources="$(tofu_azure state list 2>/dev/null)"; then
+		if grep -qxF "$wal_level" <<< "$resources"; then
+			# The default place of the backup is in the repository, and a state holds passwords.
+			tofu_azure state rm "-backup=$state_file.backup" "$wal_level" || echo "$state_warning" >&2
+		fi
+	elif [ -f "$state_file" ]; then
+		echo "$state_warning" >&2
+	fi
 	tofu_azure destroy -auto-approve -input=false
 	rm -f "$integration_marker"
 	leftovers="$(az resource list --resource-group "$TF_VAR_resource_group_name" --subscription "$ARM_SUBSCRIPTION_ID" --query '[].id' -o tsv)"
@@ -5758,7 +5777,7 @@ azure-testset profile="lakehouse":
 	  lakehouse|integratie) ;;
 	  *) echo "unknown profile '$profile', use lakehouse or integratie" >&2; exit 2 ;;
 	esac
-	if [ ! -f "$kubeconfig_file" ]; then echo "kubeconfig not found, run 'just azure-up' first" >&2; exit 1; fi
+	if [ ! -s "$kubeconfig_file" ]; then echo "kubeconfig not found or empty, run 'just azure-up' first" >&2; exit 1; fi
 	export KUBECONFIG="$kubeconfig_file"
 	# Without outputs in the state, -raw exits 0 with a warning on stdout, and -json exits 1.
 	domain="$({{_azure_just}} _azure-tofu output -json domain | jq -er .)" || { echo "no domain in the state, run 'just azure-up' first" >&2; exit 1; }

@@ -5,6 +5,7 @@
 ``KUBECONFIG``. SFTP keys, SOAP passwords and SOAP keystores that a Secret already holds are kept.
 The UC3 client and the project ID follow the accounts file and the cluster.
 A value reaches ``kubectl`` only on stdin.
+With ``--check`` before the accounts file, the script only checks that file, ``ssh-keygen`` and ``openssl``.
 """
 
 import base64
@@ -167,17 +168,39 @@ def _apply(name: str, data: Mapping[str, bytes]) -> None:
         raise RuntimeError(msg)
 
 
+def check(accounts_file: Path) -> None:
+    """Make the data of both Secrets without a cluster, and drop it.
+
+    Args:
+        accounts_file: The accounts file with the UC3 client.
+
+    Raises:
+        SystemExit: If the file or a key in it is missing, or if a tool is missing or too old. No value is in the message.
+    """
+    try:
+        uc3_data({}, accounts_file.read_text(), project_id="")
+        soap_data({})
+    except (OSError, ValueError, RuntimeError) as err:
+        raise SystemExit(str(err)) from err
+
+
 def main(argv: list[str]) -> None:
     """Make both Secrets, after every value is read or made.
 
     Args:
-        argv: The path of the accounts file with the UC3 client.
+        argv: The path of the accounts file with the UC3 client, after ``--check`` for only the check.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    if len(argv) != 1:
-        msg = "usage: cluster_integration_secrets.py <accounts_file>"
+    check_only = argv[:1] == ["--check"]
+    paths = argv[1:] if check_only else argv
+    if len(paths) != 1:
+        msg = "usage: cluster_integration_secrets.py [--check] <accounts_file>"
         raise SystemExit(msg)
-    accounts = Path(argv[0]).expanduser().read_text()
+    accounts_file = Path(paths[0]).expanduser()
+    if check_only:
+        check(accounts_file)
+        return
+    accounts = accounts_file.read_text()
     secrets = {
         UC3_SECRET: uc3_data(_live_data(UC3_SECRET), accounts, _project_id()),
         SOAP_SECRET: soap_data(_live_data(SOAP_SECRET)),
