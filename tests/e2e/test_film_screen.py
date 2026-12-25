@@ -15,6 +15,7 @@ from subtitles import SubtitleError
 
 SECRET = "sec" + "ret-" + "x" * 12
 TEXTS = ("Stap een.",)
+UUID = "12345678-1234-1234-1234-123456789abc"
 Shown = str | Exception
 
 
@@ -107,6 +108,24 @@ def test_field_value_stops_film(clock: FakeClock, tmp_path: Path) -> None:
         _film(page, tmp_path)
 
     assert list(tmp_path.iterdir()) == []
+
+
+def test_labelled_uuid_field_stops_film(clock: FakeClock, tmp_path: Path) -> None:
+    """A UUID in a field stops the film when the page text holds its label."""
+    page = _page(clock, ["Project ID"], field=UUID)
+
+    with pytest.raises(SecretLeakError, match="account id in 01 field") as caught:
+        _film(page, tmp_path)
+
+    assert UUID not in str(caught.value)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_run_id_field_is_filmed(clock: FakeClock, tmp_path: Path) -> None:
+    """A UUID in a field stays allowed on a page without an account word."""
+    page = _page(clock, ["Run ID"], field=UUID)
+
+    assert _film(page, tmp_path).path.is_file()
 
 
 def test_during_runs_and_is_scanned(clock: FakeClock, tmp_path: Path) -> None:
