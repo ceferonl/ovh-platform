@@ -1466,7 +1466,11 @@ def phase_calls(split_secrets: None, monkeypatch: pytest.MonkeyPatch) -> list[tu
     monkeypatch.setattr(entry.psycopg2, "connect", lambda _dsn: SimpleNamespace(close=lambda: None))
     for name in ("load_source", "apply_changes"):
         monkeypatch.setattr(
-            entry, name, lambda _conn, rows, name=name: calls.append((name, rows.absences["startdatum"].min().year))
+            entry,
+            name,
+            lambda _conn, rows, name=name: calls.append(
+                (name, rows.employees.height, rows.absences["startdatum"].min().year)
+            ),
         )
     return calls
 
@@ -1490,12 +1494,14 @@ def test_phase_does_its_work(phase_calls: list[tuple], argv: list[str], code: in
     assert phase_calls == [call]
 
 
-@pytest.mark.parametrize(("phase", "function"), [("source", "load_source"), ("change", "apply_changes")])
-def test_source_has_the_shifted_dates(phase_calls: list[tuple], phase: str, function: str) -> None:
+@pytest.mark.parametrize(
+    ("phase", "function", "employees"), [("source", "load_source", 201), ("change", "apply_changes", 1)]
+)
+def test_source_has_the_shifted_dates(phase_calls: list[tuple], phase: str, function: str, employees: int) -> None:
     """The absences start 5200 weeks later, so that their dates occur nowhere else."""
     assert entry.main([phase]) == 0
-    ((called, first_year),) = phase_calls
-    assert called == function
+    ((called, rows, first_year),) = phase_calls
+    assert (called, rows) == (function, employees)
     assert first_year > 2100
 
 
@@ -1646,7 +1652,7 @@ printf '%s\\n' "$*" >> "$CALLS"
 case "$*" in
   *init-klant) echo OPENBAO_SPIKE_KLANT_TOKEN=klant-geheim ;;
   *init-kluis) echo OPENBAO_SPIKE_PIPELINE_TOKEN=kluis-geheim ;;
-  *) echo "output of ${*: -1}" ;;
+  *) echo "output of ${*: -1}"; echo "error of ${*: -1}" >&2 ;;
 esac
 case "$*" in *"$FAILS") exit 1 ;; esac
 """
@@ -1709,8 +1715,10 @@ def test_split_recipe_runs_in_order(tmp_path: Path) -> None:
     ends = [call.split()[-1] for call in run.calls]
     assert ends.index("rotate") < ends.index("klantkluis", ends.index("rotate")) < ends.index("scan-logs")
     assert {path.name for path in run.logs.iterdir()} == {"setup.log", "split.log", "analist.log", "openbao.log"}
-    assert (run.logs / "analist.log").read_text() == "output of analist\n"
-    assert "output of rotate" in (run.logs / "split.log").read_text()
+    for name, phase in {"analist": "analist", "split": "rotate"}.items():
+        text = (run.logs / f"{name}.log").read_text()
+        assert f"output of {phase}\n" in text
+        assert f"error of {phase}\n" in text
 
 
 def test_split_recipe_hides_its_secrets(tmp_path: Path) -> None:
