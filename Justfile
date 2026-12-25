@@ -1890,7 +1890,7 @@ _ovhcloud-tofu stack env account *args:
 _padc-tofu env account *args:
 	@just _ovhcloud-tofu lakehouse {{quote(env)}} {{quote(account)}} {{args}}
 
-# Owner recipe of padc-apply, padd-apply, padd-kafka-up and ops-lb-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes protected storage (#261).
+# Owner recipe of padc-apply, padd-apply, padd-kafka-up and ops-lb-apply. Apply a saved plan with the apply account, and stop when it creates an object from the state again or deletes or replaces a protected object (#261, #483).
 _ovhcloud-guarded-apply stack env *plan_args:
 	#!/usr/bin/env bash
 	stack={{quote(stack)}}
@@ -2393,7 +2393,7 @@ padd-kafka-up env *flags:
 	    {kafkaConnect: {replicas: 1}, uc3: {replicas: 1}, camelSoap: {replicas: 1}}
 	EOF
 	reconcile_integration
-	# A rerun can replace Kafka or a user while the ConfigMap stays the same, and a running client keeps its old certificate.
+	# A rerun can replace a user while the ConfigMap stays the same, and a running client keeps its old certificate.
 	ki rollout restart deployment/kafka-connect deployment/uc3 deployment/camel-soap
 	# Ready of the HelmRelease says nothing about pods (disableWait), so ask the connector itself.
 	connect_limit="${PADD_KAFKA_CONNECT_TIMEOUT:-600}"

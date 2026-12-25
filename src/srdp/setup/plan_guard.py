@@ -2,6 +2,7 @@
 
 The plan guard reads the address list of the state and the JSON of the plan.
 It reports a create of an address that is already in the state, and a delete under a protected prefix.
+It also reports a delete or replace of a resource type in PROTECTED_TYPES.
 Run through just _ovhcloud-guarded-apply, just padc-hub-apply, just padc-access, just prod-bootstrap and padc-tofu.
 With the argument --destroy the guard accepts only a plan that destroys, and stops a plan that creates, changes or deletes a Secret Manager secret.
 The module uses only the standard library and runs under Python 3.11.
@@ -25,6 +26,17 @@ STATE_BUCKET = "ovh_cloud_storage_object_bucket.state"
 SECRET_TYPE = "ovh_okms_secret"  # noqa: S105  # resource type, no credential
 USAGE = "usage: plan_guard <state_file> <plan_file> <retry> <protected_prefix|--destroy>"
 DESTROY_ACTIONS = (["delete"], ["forget"], ["no-op"])
+PROTECTED_TYPES = frozenset(
+    {
+        "ovh_cloud_loadbalancer",
+        "ovh_cloud_network_private_vrack",
+        "ovh_cloud_network_private_vrack_subnet",
+        "ovh_cloud_project_database",
+        "ovh_cloud_project_database_database",
+        "ovh_cloud_project_kube",
+        "ovh_cloud_storage_object_bucket",
+    }
+)
 
 
 class ChangeBody(TypedDict):
@@ -50,6 +62,7 @@ class Finding:
     address: str
     actions: tuple[str, ...]
     tainted: bool
+    protected: bool = False
 
     def describe(self) -> str:
         """Return the address with its actions, and the word tainted when it applies."""
@@ -104,7 +117,9 @@ def find_destroy_violations(changes: list[ResourceChange]) -> list[Violation]:
 def find_false_recreates(
     existing: frozenset[str], changes: list[ResourceChange], protected_prefix: str
 ) -> list[Finding]:
-    """Return the changes that create a known address or delete protected storage.
+    """Return the changes that create a known address, delete protected storage or delete a protected type.
+
+    A replace counts as a delete.
 
     Args:
         existing: The addresses in the state.
@@ -119,9 +134,14 @@ def find_false_recreates(
         address, actions = resource["address"], resource["change"]["actions"]
         creates_known = actions == ["create"] and address in existing
         deletes_protected = bool(protected_prefix) and address.startswith(protected_prefix) and "delete" in actions
-        if creates_known or deletes_protected:
+        protected = (
+            "delete" in actions
+            and resource.get("type") in PROTECTED_TYPES
+            and resource.get("mode", "managed") == "managed"
+        )
+        if creates_known or deletes_protected or protected:
             tainted = resource.get("action_reason") == TAINTED_REASON
-            findings.append(Finding(address, tuple(actions), tainted))
+            findings.append(Finding(address, tuple(actions), tainted, protected))
     return findings
 
 
@@ -150,31 +170,42 @@ def parse_plan(text: str) -> list[ResourceChange]:
 
 def format_stop(findings: list[Finding], retry: str) -> str:
     """Return the message that explains why the recipe does not apply the plan."""
-    head = "the plan creates objects that are already in the state, or deletes protected storage, so the recipe does not apply it:"
+    head = (
+        "the plan creates objects that are already in the state, deletes protected storage,"
+        " or deletes or replaces a protected object, so the recipe does not apply it:"
+    )
+    advice: list[str] = []
     state_bucket = [f for f in findings if f.address == STATE_BUCKET and "delete" in f.actions]
     if any(f.tainted for f in state_bucket):
-        advice = (
+        advice.append(
             "The OpenTofu state bucket is tainted, and a new run does not help."
             ' See the steps for a failed first bootstrap under "Pad C: accounts per environment"'
             " in docs/06-deployment.md. That section also names the differences for path B (just prod-bootstrap)."
         )
     elif state_bucket:
-        advice = (
+        advice.append(
             "A delete of the OpenTofu state bucket loses the state of the stacks, and a new run gives the same plan."
             " Compare the bucket name in deploy/opentofu/ovhcloud/bootstrap/main.tf with the bucket in the state."
         )
     elif any(f.tainted for f in findings):
-        advice = (
+        advice.append(
             "A tainted object was only half made, and a new run does not help."
             ' See "Recover tainted DuckLake storage" in docs/06-deployment.md.'
         )
-    else:
-        advice = (
+    elif any(not f.protected for f in findings):
+        advice.append(
             "The OVHcloud API can answer 404 for an object that exists (#261)."
             f" Run {retry} again."
             ' If an object is really gone, see "Recover a falsely deleted object" in docs/06-deployment.md.'
         )
-    return "\n".join([head, *(f.describe() for f in findings), advice])
+    if any(f.protected and f.address != STATE_BUCKET for f in findings):
+        advice.append(
+            "A rename can show a false replacement."
+            ' Do the steps of "Pad C: rename a cloud resource" in docs/06-deployment.md, one address at a time.'
+            " No recipe removes a single protected object. A destroy recipe removes the whole stack and its data,"
+            ' see "Pad C: public load balancer" in docs/06-deployment.md.'
+        )
+    return "\n".join([head, *(f.describe() for f in findings), *advice])
 
 
 def format_destroy_stop(violations: list[Violation]) -> str:
