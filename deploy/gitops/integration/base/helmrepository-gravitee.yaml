@@ -1,0 +1,9 @@
+# The public chart repository of Gravitee.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: graviteeio
+  namespace: integration
+spec:
+  url: https://helm.gravitee.io
+  interval: 24h

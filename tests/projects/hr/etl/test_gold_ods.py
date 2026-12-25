@@ -10,20 +10,17 @@ import psycopg2
 import pytest
 from pydantic import SecretStr
 
-from etl.gold import GOLD_SCHEMA, current_rows
 from etl.gold_ods import (
     ODS_ASSET_KEY,
-    ODS_CHECK_NAME,
     ODS_DROPPED_COLUMNS,
-    ODS_IO_MANAGER_KEY,
     ODS_TABLES,
-    OdsIOManager,
     make_gold_ods_asset,
-    ods_check,
     ods_lineage_metadata,
 )
-from etl.ods import OdsSettings, read_table
+from srdp.layers import GOLD_SCHEMA, current_rows
 from srdp.lineage.openlineage_bridge import dataset_identity
+from srdp.ods.assets import ODS_CHECK_NAME, ODS_IO_MANAGER_KEY, OdsIOManager, ods_check
+from srdp.ods.tables import OdsSettings, read_table
 
 if TYPE_CHECKING:
     from tests.conftest import Postgres
@@ -50,7 +47,7 @@ def _gold(gold_tables) -> dict[str, pl.DataFrame]:
 
 def test_ods_check_passes_when_equal(gold_tables) -> None:
     """With the current Gold rows as ODS the check passes."""
-    result = ods_check(_gold(gold_tables), _current(gold_tables))
+    result = ods_check(_gold(gold_tables), _current(gold_tables), ODS_TABLES)
 
     assert result.passed
     assert result.check_name == ODS_CHECK_NAME
@@ -63,7 +60,7 @@ def test_ods_check_fails_on_missing_row(gold_tables) -> None:
     gold_count = ods["employee"].height
     ods["employee"] = ods["employee"].slice(1)
 
-    result = ods_check(_gold(gold_tables), ods)
+    result = ods_check(_gold(gold_tables), ods, ODS_TABLES)
 
     assert not result.passed
     assert result.severity == dg.AssetCheckSeverity.ERROR
@@ -79,7 +76,7 @@ def test_ods_check_fails_on_changed_value(gold_tables) -> None:
         pl.when(pl.int_range(pl.len()) == 0).then(pl.lit("Changed")).otherwise(pl.col("name")).alias("name")
     )
 
-    result = ods_check(_gold(gold_tables), ods)
+    result = ods_check(_gold(gold_tables), ods, ODS_TABLES)
 
     assert not result.passed
     assert result.metadata["mismatched"].value == "organisation"
@@ -170,7 +167,7 @@ def test_gold_ods_check_fails_when_row_deleted(ods_settings: OdsSettings, gold_t
     finally:
         conn.close()
 
-    result = ods_check(gold, ods)
+    result = ods_check(gold, ods, ODS_TABLES)
 
     assert not result.passed
     assert result.metadata["mismatched"].value == "employee"
@@ -179,7 +176,7 @@ def test_gold_ods_check_fails_when_row_deleted(ods_settings: OdsSettings, gold_t
 def test_gold_ods_names_its_ods_table(minimal_env) -> None:
     """gold_ods carries the Postgres namespace and the employee table of /persons."""
     node = importlib.reload(importlib.import_module("etl.definitions")).defs.resolve_asset_graph().get(ODS_ASSET_KEY)
-    assert dataset_identity(node) == ("postgres://postgres:5432", "ods.public.hr_employee")
+    assert dataset_identity(node, namespace="ducklake") == ("postgres://postgres:5432", "ods.public.hr_employee")
 
 
 def test_ods_name_ends_with_persons_table() -> None:

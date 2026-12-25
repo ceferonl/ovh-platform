@@ -484,7 +484,7 @@ run "atlantis_rejects_bot_approver" {
   command = plan
 
   variables {
-    atlantis_destroy_approvers = ["srdp-hhs-agent[bot]"]
+    atlantis_destroy_approvers = ["platform-deploy-agent[bot]"]
   }
 
   expect_failures = [var.atlantis_destroy_approvers]
@@ -511,7 +511,7 @@ run "atlantis_padc_run_destroy_approvers" {
     error_message = "padc-run must check the DESTROY marker in DIR."
   }
   assert {
-    condition     = !strcontains(local.atlantis_padc_run, "srdp-hhs-agent")
+    condition     = !strcontains(local.atlantis_padc_run, "platform-deploy-agent")
     error_message = "The agent App must not be a destroy approver."
   }
 }
@@ -532,8 +532,8 @@ run "atlantis_own_app_per_server" {
 
   assert {
     condition = alltrue([
-      local.atlantis_app_key_files["nonprod"] == "tests/fixtures/secrets/github-app-srdp-hhs-atlantis-nonprod.pem",
-      local.atlantis_app_key_files["prod"] == "tests/fixtures/secrets/github-app-srdp-hhs-atlantis-prod.pem",
+      local.atlantis_app_key_files["nonprod"] == "tests/fixtures/secrets/github-app-platform-atlantis-nonprod.pem",
+      local.atlantis_app_key_files["prod"] == "tests/fixtures/secrets/github-app-platform-atlantis-prod.pem",
     ])
     error_message = "Each server must read the pem of its own App only."
   }
@@ -706,7 +706,7 @@ run "atlantis_authz_allowlist" {
   }
 
   assert {
-    condition     = alltrue([for u in var.atlantis_command_users : !startswith(u, "srdp-hhs-atlantis")])
+    condition     = alltrue([for u in var.atlantis_command_users : !startswith(u, "platform-atlantis")])
     error_message = "No command user may be the bot of an Atlantis App."
   }
 
@@ -737,7 +737,7 @@ run "atlantis_authz_allowlist" {
   }
 
   assert {
-    condition     = alltrue([for u in var.atlantis_plan_users : !startswith(u, "srdp-hhs-atlantis")])
+    condition     = alltrue([for u in var.atlantis_plan_users : !startswith(u, "platform-atlantis")])
     error_message = "No plan user may be the bot of an Atlantis App."
   }
 

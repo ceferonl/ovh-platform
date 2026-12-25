@@ -11,6 +11,7 @@ Import these in any project's definitions.py and apply them as job tags:
 # A full srdp_etl_job run (multiprocess executor, dbt, DuckDB) peaks at about
 # 1Gi in kind, so 512Mi got it OOMKilled. The limit leaves headroom above that,
 # and the fast lane keeps the same limit, so a full job there doesn't OOM either.
+# The chart gives each code location the same limits, because an untagged run takes those.
 BASE_RUN_K8S_CONFIG = {
     "container_config": {
         "resources": {

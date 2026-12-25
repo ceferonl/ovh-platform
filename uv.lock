@@ -2719,6 +2719,9 @@ dbt = [
     { name = "dagster-dbt" },
     { name = "dbt-duckdb" },
 ]
+dlt = [
+    { name = "dlt", extra = ["ducklake"] },
+]
 ducklake = [
     { name = "duckdb" },
     { name = "psycopg2-binary" },
@@ -2732,6 +2735,7 @@ infra = [
     { name = "dagster-webserver" },
 ]
 openlineage = [
+    { name = "attrs" },
     { name = "openlineage-python" },
 ]
 platform = [
@@ -2744,6 +2748,7 @@ platform = [
 dev = [
     { name = "jsonschema" },
     { name = "openapi-core" },
+    { name = "playwright" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -2778,6 +2783,7 @@ streamlit = [
 test = [
     { name = "jsonschema" },
     { name = "openapi-core" },
+    { name = "playwright" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-xdist" },
@@ -2786,6 +2792,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
+    { name = "attrs", marker = "extra == 'openlineage'", specifier = ">=24.1.0" },
     { name = "azure-identity", marker = "extra == 'azure'", specifier = ">=1.25.0" },
     { name = "azure-storage-blob", marker = "extra == 'azure'", specifier = ">=12.28.0" },
     { name = "confluent-kafka", marker = "extra == 'platform'", specifier = ">=2.16.2" },
@@ -2797,6 +2804,7 @@ requires-dist = [
     { name = "dagster-postgres", marker = "extra == 'infra'", specifier = ">=0.28.17" },
     { name = "dagster-webserver", marker = "extra == 'infra'", specifier = ">=1.12.17" },
     { name = "dbt-duckdb", marker = "extra == 'dbt'", specifier = ">=1.11.0" },
+    { name = "dlt", extras = ["ducklake"], marker = "extra == 'dlt'" },
     { name = "dlt", extras = ["ducklake"], marker = "extra == 'platform'" },
     { name = "duckdb", marker = "extra == 'ducklake'", specifier = ">=2.0.0" },
     { name = "faker", marker = "extra == 'platform'", specifier = ">=40.83.0" },
@@ -2811,12 +2819,13 @@ requires-dist = [
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'api'", specifier = ">=2.15.0" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'api'", specifier = ">=0.32.0" },
 ]
-provides-extras = ["infra", "dagster-postgres", "ducklake", "openlineage", "api", "azure", "dbt", "platform"]
+provides-extras = ["infra", "dagster-postgres", "ducklake", "dlt", "openlineage", "api", "azure", "dbt", "platform"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "openapi-core", specifier = ">=0.23.1" },
+    { name = "playwright", specifier = ">=1.59" },
     { name = "pre-commit", specifier = ">=4.0.0" },
     { name = "pytest", specifier = ">=9.0.0" },
     { name = "pytest-cov", specifier = ">=6.0.0" },
@@ -2841,6 +2850,7 @@ streamlit = [{ name = "streamlit", specifier = ">=1.50.0" }]
 test = [
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "openapi-core", specifier = ">=0.23.1" },
+    { name = "playwright", specifier = ">=1.59" },
     { name = "pytest", specifier = ">=9.0.0" },
     { name = "pytest-cov", specifier = ">=6.0.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },

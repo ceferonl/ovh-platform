@@ -1,6 +1,7 @@
 """Tests for the generated credentials of the local stacks."""
 
 import base64
+import itertools
 import json
 import re
 import shutil
@@ -11,9 +12,18 @@ from pathlib import Path
 import pytest
 
 from srdp.setup import local_secrets
-from srdp.setup.local_secrets import LocalSecret, fill_env, load_secrets, secret_manifest, write_env
+from srdp.setup.local_secrets import (
+    LocalSecret,
+    fill_env,
+    load_secrets,
+    make_values,
+    secret_manifest,
+    without_scope,
+    write_env,
+)
 
-SECRETS = load_secrets()
+SECRETS = without_scope(load_secrets())
+JWT_SPECS = tuple(s for s in load_secrets() if s.secret == "srdp-openmetadata-jwt")  # noqa: S105  # a Secret name, not a password
 
 DOCKER = Path(__file__).resolve().parents[2] / "deploy" / "docker"
 EXAMPLE = DOCKER / ".env.example"
@@ -501,9 +511,12 @@ class FakeDemoZitadel:
                 name = query.get("userNameQuery", {}).get("userName") or query["emailQuery"]["emailAddress"]
                 return {"result": [{"id": uid} for uid, user in self.users.items() if name in user.values()]}
             case "POST", ["users", "machine"]:
-                uid = f"u{len(self.users) + 1}"
+                uid = next(f"u{n}" for n in itertools.count(1) if f"u{n}" not in self.users)
                 self.users[uid] = {"userName": body["userName"], "accessTokenType": body["accessTokenType"]}
                 return {"userId": uid}
+            case "DELETE", ["users", uid]:
+                del self.users[uid]
+                self.grants.pop(uid, None)
             case "PUT", ["users", uid, "secret"]:
                 self.secrets += 1
                 return {"clientId": self.users[uid]["userName"], "clientSecret": f"secret{self.secrets}"}
@@ -560,15 +573,15 @@ def test_demo_accounts_get_jwts_and_one_role() -> None:
     setup = local_secrets.provision_demo_accounts(zitadel.management, "", None)
 
     assert {u["userName"]: u["accessTokenType"] for u in zitadel.users.values()} == {
-        "hhs-demo-client": "ACCESS_TOKEN_TYPE_JWT",
-        "hhs-demo-norole": "ACCESS_TOKEN_TYPE_JWT",
-        "hhs-uc3-camel": "ACCESS_TOKEN_TYPE_JWT",
+        "demo-client": "ACCESS_TOKEN_TYPE_JWT",
+        "demo-norole": "ACCESS_TOKEN_TYPE_JWT",
+        "uc3-camel": "ACCESS_TOKEN_TYPE_JWT",
     }
     assert zitadel.grants == {"u1": ["hr-reader"], "u3": ["hr-reader"]}
     assert setup.accounts == (
-        "CLIENT_ID_WITH_ROLE=hhs-demo-client\nCLIENT_SECRET_WITH_ROLE=secret1\n"
-        "CLIENT_ID_NO_ROLE=hhs-demo-norole\nCLIENT_SECRET_NO_ROLE=secret2\n"
-        "CLIENT_ID_UC3=hhs-uc3-camel\nCLIENT_SECRET_UC3=secret3\n"
+        "CLIENT_ID_WITH_ROLE=demo-client\nCLIENT_SECRET_WITH_ROLE=secret1\n"
+        "CLIENT_ID_NO_ROLE=demo-norole\nCLIENT_SECRET_NO_ROLE=secret2\n"
+        "CLIENT_ID_UC3=uc3-camel\nCLIENT_SECRET_UC3=secret3\n"
     )
 
 
@@ -599,11 +612,123 @@ def test_demo_missing_secret_is_regenerated() -> None:
 def test_demo_new_account_replaces_stored_secret() -> None:
     """A Zitadel without the accounts, such as after a new database, replaces the stored secrets."""
     zitadel = FakeDemoZitadel()
-    stored = "CLIENT_ID_WITH_ROLE=hhs-demo-client\nCLIENT_SECRET_WITH_ROLE=old\n"
+    stored = "CLIENT_ID_WITH_ROLE=demo-client\nCLIENT_SECRET_WITH_ROLE=old\n"
 
     setup = local_secrets.provision_demo_accounts(zitadel.management, stored, None)
 
     assert local_secrets.env_value(setup.accounts, "CLIENT_SECRET_WITH_ROLE") == "secret1"
+
+
+OLD_ACCOUNTS = (
+    "CLIENT_ID_WITH_ROLE=old-demo-client\nCLIENT_SECRET_WITH_ROLE=s-old1\n"
+    "CLIENT_ID_NO_ROLE=old-demo-norole\nCLIENT_SECRET_NO_ROLE=s-old2\n"
+    "CLIENT_ID_UC3=old-uc3-camel\nCLIENT_SECRET_UC3=s-old3\n"
+)
+
+
+def _zitadel_with_old_accounts() -> FakeDemoZitadel:
+    """Return a Zitadel that holds the three accounts under their old names."""
+    zitadel = FakeDemoZitadel()
+    for number, name in enumerate(("old-demo-client", "old-demo-norole", "old-uc3-camel"), start=1):
+        zitadel.users[f"o{number}"] = {"userName": name, "accessTokenType": "ACCESS_TOKEN_TYPE_JWT"}
+    return zitadel
+
+
+def test_renamed_accounts_replace_old_ones() -> None:
+    """An upgrade leaves only the new accounts, with new secrets under the same keys."""
+    zitadel = _zitadel_with_old_accounts()
+
+    setup = local_secrets.provision_demo_accounts(zitadel.management, OLD_ACCOUNTS, None)
+
+    assert {u["userName"] for u in zitadel.users.values()} == {"demo-client", "demo-norole", "uc3-camel"}
+    assert local_secrets.env_value(setup.accounts, "CLIENT_ID_UC3") == "uc3-camel"
+    assert "old" not in setup.accounts
+
+
+def test_rerun_after_rename_writes_nothing() -> None:
+    """The run after an upgrade changes nothing."""
+    zitadel = _zitadel_with_old_accounts()
+    first = local_secrets.provision_demo_accounts(zitadel.management, OLD_ACCOUNTS, None)
+    zitadel.writes.clear()
+
+    second = local_secrets.provision_demo_accounts(zitadel.management, first.accounts, None)
+
+    assert zitadel.writes == []
+    assert second.accounts == first.accounts
+
+
+def test_aborted_rename_gets_a_new_secret() -> None:
+    """A new account next to a file with the old client gets its own secret."""
+    zitadel = FakeDemoZitadel()
+    local_secrets.provision_demo_accounts(zitadel.management, "", None)
+
+    setup = local_secrets.provision_demo_accounts(zitadel.management, OLD_ACCOUNTS, None)
+
+    assert local_secrets.env_value(setup.accounts, "CLIENT_ID_WITH_ROLE") == "demo-client"
+    assert local_secrets.env_value(setup.accounts, "CLIENT_SECRET_WITH_ROLE") == "secret4"
+
+
+def test_foreign_account_is_never_removed() -> None:
+    """A stored client ID without the name of the account stays in Zitadel."""
+    zitadel = FakeDemoZitadel()
+    zitadel.users["a1"] = {"userName": "zitadel-admin", "accessTokenType": "x"}
+    stored = "CLIENT_ID_WITH_ROLE=zitadel-admin\nCLIENT_SECRET_WITH_ROLE=s\n"
+
+    local_secrets.provision_demo_accounts(zitadel.management, stored, None)
+
+    assert "a1" in zitadel.users
+
+
+def test_missing_old_account_is_no_error() -> None:
+    """A new Zitadel database with an old file gives the new accounts and no DELETE."""
+    zitadel = FakeDemoZitadel()
+
+    local_secrets.provision_demo_accounts(zitadel.management, OLD_ACCOUNTS, None)
+
+    assert not [w for w in zitadel.writes if w[0] == "DELETE"]
+
+
+def test_compose_upgrade_renames_uc3_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Compose upgrade puts the new UC3 client and its secret in .env."""
+    zitadel = _zitadel_with_old_accounts()
+    env = tmp_path / "docker" / ".env"
+    env.parent.mkdir()
+    env.write_text("UC3_CLIENT_ID=old-uc3-camel\nUC3_CLIENT_SECRET=s-old3\n")
+    secrets_dir = tmp_path / "config"
+    secrets_dir.mkdir()
+    accounts = secrets_dir / local_secrets.DEMO_ACCOUNTS_FILE
+    accounts.write_text(OLD_ACCOUNTS)
+    monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_args: zitadel.management)
+
+    local_secrets.ensure_compose_demo_accounts(env, "example.test", secrets_dir)
+
+    stored = local_secrets.env_value(accounts.read_text(), "CLIENT_SECRET_UC3")
+    assert stored == "secret3"
+    assert local_secrets.env_value(env.read_text(), "UC3_CLIENT_ID") == "uc3-camel"
+    assert local_secrets.env_value(env.read_text(), "UC3_CLIENT_SECRET") == stored
+
+
+def test_failed_delete_keeps_accounts_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refused DELETE of an old account leaves the accounts file for the next run."""
+    zitadel = _zitadel_with_old_accounts()
+
+    def refuse_delete(method: str, path: str, body: dict | None) -> dict:
+        if method == "DELETE":
+            msg = "DELETE refused"
+            raise RuntimeError(msg)
+        return zitadel.management(method, path, body)
+
+    env = tmp_path / "docker" / ".env"
+    env.parent.mkdir()
+    env.write_text("")
+    accounts = tmp_path / local_secrets.DEMO_ACCOUNTS_FILE
+    accounts.write_text(OLD_ACCOUNTS)
+    monkeypatch.setattr(local_secrets, "zitadel_admin", lambda *_args: refuse_delete)
+
+    with pytest.raises(RuntimeError, match="DELETE refused"):
+        local_secrets.ensure_compose_demo_accounts(env, "example.test", tmp_path)
+
+    assert accounts.read_text() == OLD_ACCOUNTS
 
 
 def test_demo_entra_user_gets_role_once_known() -> None:
@@ -621,7 +746,7 @@ def test_demo_entra_user_gets_role_once_known() -> None:
 def test_demo_grant_without_role_gets_it() -> None:
     """An account with a grant on the project but without hr-reader gets the role added."""
     zitadel = FakeDemoZitadel()
-    zitadel.users["u1"] = {"userName": "hhs-demo-client", "accessTokenType": "ACCESS_TOKEN_TYPE_JWT"}
+    zitadel.users["u1"] = {"userName": "demo-client", "accessTokenType": "ACCESS_TOKEN_TYPE_JWT"}
     zitadel.grants["u1"] = ["other"]
 
     local_secrets.provision_demo_accounts(zitadel.management, "", None)
@@ -668,7 +793,7 @@ def test_compose_demo_accounts_saves_project_and_secrets(tmp_path: Path, monkeyp
     assert local_secrets.env_value(env.read_text(), "SRDP_PROJECT_ID") == "p1"
     accounts = secrets_dir / "zitadel-service-accounts.secrets"
     assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
-    assert local_secrets.env_value(accounts.read_text(), "CLIENT_ID_NO_ROLE") == "hhs-demo-norole"
+    assert local_secrets.env_value(accounts.read_text(), "CLIENT_ID_NO_ROLE") == "demo-norole"
 
 
 def test_compose_env_gets_uc3_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -685,27 +810,27 @@ def test_compose_env_gets_uc3_client(tmp_path: Path, monkeypatch: pytest.MonkeyP
     first = env.read_text()
     local_secrets.ensure_compose_demo_accounts(env, "example.test", secrets_dir)
 
-    assert local_secrets.env_value(first, "UC3_CLIENT_ID") == "hhs-uc3-camel"
+    assert local_secrets.env_value(first, "UC3_CLIENT_ID") == "uc3-camel"
     assert local_secrets.env_value(first, "UC3_CLIENT_SECRET") == "secret3"
     assert env.read_text() == first
 
 
 def test_uc3_env_needs_both_values() -> None:
     """uc3_env raises RuntimeError that names the missing key and not the other value."""
-    accounts = "CLIENT_ID_UC3=hhs-uc3-camel\n"
+    accounts = "CLIENT_ID_UC3=uc3-camel\n"
 
     with pytest.raises(RuntimeError, match="CLIENT_SECRET_UC3") as err:
         local_secrets.uc3_env(accounts)
 
-    assert "hhs-uc3-camel" not in str(err.value)
+    assert "uc3-camel" not in str(err.value)
 
 
 def test_uc3_env_maps_accounts() -> None:
     """uc3_env maps the stored UC3 account to UC3_CLIENT_ID and UC3_CLIENT_SECRET."""
-    accounts = "CLIENT_ID_UC3=hhs-uc3-camel\nCLIENT_SECRET_UC3=secret3\n"
+    accounts = "CLIENT_ID_UC3=uc3-camel\nCLIENT_SECRET_UC3=secret3\n"
 
     assert local_secrets.uc3_env(accounts) == {
-        "UC3_CLIENT_ID": "hhs-uc3-camel",
+        "UC3_CLIENT_ID": "uc3-camel",
         "UC3_CLIENT_SECRET": "secret3",
     }
 
@@ -742,8 +867,8 @@ def test_ssh_format_needs_keygen(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_uc3_account_has_role() -> None:
-    """DEMO_ACCOUNTS holds hhs-uc3-camel with suffix UC3 and the role."""
-    assert ("hhs-uc3-camel", "UC3", True) in local_secrets.DEMO_ACCOUNTS
+    """DEMO_ACCOUNTS holds uc3-camel with suffix UC3 and the role."""
+    assert ("uc3-camel", "UC3", True) in local_secrets.DEMO_ACCOUNTS
 
 
 def test_hr_source_password_is_generated() -> None:
@@ -778,7 +903,7 @@ def test_kind_demo_accounts_saves_project_and_accounts(tmp_path: Path, monkeypat
 
     accounts = tmp_path / local_secrets.KIND_DEMO_ACCOUNTS_FILE
     assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
-    assert local_secrets.env_value(accounts.read_text(), "CLIENT_ID_WITH_ROLE") == "hhs-demo-client"
+    assert local_secrets.env_value(accounts.read_text(), "CLIENT_ID_WITH_ROLE") == "demo-client"
     assert len(kind.applied) == 1
     assert kind.applied[0]["kind"] == "ConfigMap"
     assert kind.applied[0]["metadata"]["name"] == "srdp-oeapi"
@@ -818,10 +943,24 @@ def test_kind_demo_accounts_restarts_api_on_new_project(tmp_path: Path, monkeypa
     assert not any(c[:1] == ("rollout",) for c in same.calls)
 
 
+def test_kind_upgrade_removes_old_accounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A kind upgrade leaves only the new accounts and keeps the accounts file private."""
+    kind = _KindDemoAccounts(monkeypatch, "p1")
+    kind.zitadel = _zitadel_with_old_accounts()
+    accounts = tmp_path / local_secrets.KIND_DEMO_ACCOUNTS_FILE
+    accounts.write_text(OLD_ACCOUNTS)
+
+    local_secrets.ensure_kind_demo_accounts("srdp", "example.test", tmp_path)
+
+    assert {u["userName"] for u in kind.zitadel.users.values()} == {"demo-client", "demo-norole", "uc3-camel"}
+    assert "old-" not in accounts.read_text()
+    assert stat.S_IMODE(accounts.stat().st_mode) == 0o600
+
+
 def test_demo_project_keeps_only_id_in_configmap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The shared step writes accounts to the given file and only the project ID to the ConfigMap."""
     kind = _KindDemoAccounts(monkeypatch, None)
-    accounts = tmp_path / "hhs-padc-dev-accounts"
+    accounts = tmp_path / "padc-dev-accounts"
 
     local_secrets.ensure_demo_project(kind.zitadel.management, "srdp", accounts, None)
 
@@ -834,7 +973,7 @@ def test_demo_project_grants_entra_user(tmp_path: Path, monkeypatch: pytest.Monk
     """A known Entra user gets hr-reader through the shared step, and a rerun writes nothing."""
     kind = _KindDemoAccounts(monkeypatch, None)
     kind.zitadel.users["e1"] = {"userName": "hr-demo@tenant.test"}
-    accounts = tmp_path / "hhs-padc-dev-accounts"
+    accounts = tmp_path / "padc-dev-accounts"
 
     local_secrets.ensure_demo_project(kind.zitadel.management, "srdp", accounts, "hr-demo@tenant.test")
     assert kind.zitadel.grants["e1"] == ["hr-reader"]
@@ -842,6 +981,20 @@ def test_demo_project_grants_entra_user(tmp_path: Path, monkeypatch: pytest.Monk
     kind.zitadel.writes.clear()
     local_secrets.ensure_demo_project(kind.zitadel.management, "srdp", accounts, "hr-demo@tenant.test")
     assert kind.zitadel.writes == []
+
+
+@pytest.mark.parametrize("stored_project", [None, "p1"])
+def test_demo_project_returns_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored_project: str | None
+) -> None:
+    """The caller gets the project ID and the saved accounts, also when the ConfigMap is up to date."""
+    kind = _KindDemoAccounts(monkeypatch, stored_project)
+    accounts = tmp_path / "accounts"
+
+    setup = local_secrets.ensure_demo_project(kind.zitadel.management, "srdp", accounts, None)
+
+    assert setup == local_secrets.DemoSetup(project_id="p1", accounts=accounts.read_text())
+    assert "CLIENT_SECRET_UC3=" in setup.accounts
 
 
 OM_ROUTES = (
@@ -1071,3 +1224,99 @@ def test_gated_hosts_raises_on_selector_error(monkeypatch: pytest.MonkeyPatch) -
 
     with pytest.raises(RuntimeError, match="boom"):
         local_secrets.gated_hosts("srdp")
+
+
+def test_padc_rows_stay_out_of_local_stacks() -> None:
+    """Compose and kind get no Secret with scope padc."""
+    scoped = {s.secret for s in load_secrets() if s.scope == "padc"}
+    assert scoped == {"srdp-openmetadata", "srdp-openmetadata-jwt"}
+    assert not scoped & {s.secret for s in without_scope(load_secrets())}
+
+
+@pytest.mark.parametrize(
+    ("argv", "step"),
+    [(["compose", "env", "example"], "write_env"), (["kind", "srdp"], "ensure_kind_secrets")],
+)
+def test_main_filters_scope(monkeypatch: pytest.MonkeyPatch, argv: list[str], step: str) -> None:
+    """The compose and kind steps get no spec with a scope."""
+    passed: list[tuple[LocalSecret, ...]] = []
+    monkeypatch.setattr(local_secrets, step, lambda *args: passed.append(args[-1]))
+
+    local_secrets.main(argv)
+
+    (specs,) = passed
+    assert specs
+    assert not [s for s in specs if s.scope]
+
+
+def test_unknown_scope_is_refused(tmp_path: Path) -> None:
+    """A typo in a scope stops the run before anything is generated."""
+    path = tmp_path / "secrets.toml"
+    path.write_text('[[secret]]\nsecret = "s"\nkey = "k"\nformat = "hex:8"\nscope = "padx"\n')
+    with pytest.raises(ValueError, match="scope 'padx'"):
+        load_secrets(path)
+
+
+def test_rsa_pair_is_pkcs8_and_spki() -> None:
+    """The private key is PKCS#8 and the public key is the SPKI of the same key."""
+    values = {k: base64.b64decode(v) for k, v in make_values(JWT_SPECS).items()}
+    private, public = values["private_key.der"], values["public_key.der"]
+    # PKCS#8 has the algorithm identifier after version 0. PKCS#1 has the modulus there.
+    assert private[4:7] == b"\x02\x01\x00"
+    assert private[7:22] == bytes.fromhex("300d06092a864886f70d0101010500")
+    assert public[4:19] == bytes.fromhex("300d06092a864886f70d0101010500")
+    openssl = shutil.which("openssl")
+    assert openssl
+    derived = subprocess.run(  # noqa: S603
+        [openssl, "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
+        input=private,
+        capture_output=True,
+        check=True,
+    )
+    assert derived.stdout == public
+
+
+@pytest.mark.parametrize("half", [0, 1])
+def test_half_pair_is_not_made(half: int) -> None:
+    """One key of the pair alone is refused, with its Secret and key in the message."""
+    spec = JWT_SPECS[half]
+    with pytest.raises(ValueError, match=rf"srdp-openmetadata-jwt.*{re.escape(spec.key)}"):
+        make_values((spec,))
+
+
+def test_rsa_key_has_no_single_generator() -> None:
+    """make() of one half points at make_values."""
+    with pytest.raises(ValueError, match="make_values"):
+        JWT_SPECS[0].make()
+
+
+@pytest.mark.parametrize("failing", ["genpkey", "pkcs8", "pkey"])
+def test_openssl_error_hides_key(monkeypatch: pytest.MonkeyPatch, failing: str) -> None:
+    """A failing openssl step raises without its input or output."""
+
+    def run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        code = 1 if args[1] == failing else 0
+        return subprocess.CompletedProcess(args, code, b"KEYMATERIAL", b"KEYMATERIAL")
+
+    monkeypatch.setattr(local_secrets.subprocess, "run", run)
+
+    with pytest.raises(RuntimeError, match=f"openssl {failing}") as raised:
+        make_values(JWT_SPECS)
+
+    assert "KEYMATERIAL" not in str(raised.value)
+    assert raised.value.__context__ is None
+
+
+def test_fernet_key_is_32_bytes() -> None:
+    """The fernet-key of srdp-openmetadata decodes to 32 bytes."""
+    (spec,) = [s for s in load_secrets() if s.key == "fernet-key"]
+    assert len(base64.urlsafe_b64decode(spec.make())) == 32
+
+
+def test_openmetadata_password_has_each_class() -> None:
+    """The admin password of pad C has 24 characters with each class that OpenMetadata wants."""
+    (spec,) = [s for s in load_secrets() if (s.secret, s.key) == ("srdp-openmetadata", "admin-password")]
+    password = spec.make()
+    assert len(password) == 24
+    for pattern in ("[A-Z]", "[a-z]", "[0-9]", "[!@#]"):
+        assert re.search(pattern, password), pattern

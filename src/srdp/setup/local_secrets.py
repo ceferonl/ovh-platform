@@ -24,13 +24,15 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 _ALNUM = string.ascii_letters + string.digits
+SCOPES = frozenset({"", "padc"})
+RSA_PAIR = ("rsa-private-der", "rsa-public-der")
 
 
 def _alnum(length: int) -> str:
@@ -62,13 +64,51 @@ def _ssh_ed25519() -> str:
         return base64.b64encode(key.read_bytes()).decode()
 
 
+def _fernet_key() -> str:
+    """Return a new Fernet key, 32 random bytes in URL-safe base64."""
+    return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+
+
+def _openssl(*args: str, stdin: bytes | None = None) -> bytes:
+    """Run one openssl command with data on stdin and stdout only.
+
+    Raises:
+        RuntimeError: When openssl is missing or fails. The message holds no input or output.
+    """
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        msg = "openssl not found, install OpenSSL for the rsa-private-der and rsa-public-der formats"
+        raise RuntimeError(msg)
+    result = subprocess.run([openssl, *args], input=stdin, capture_output=True, check=False)  # noqa: S603
+    if result.returncode != 0:
+        msg = f"openssl {args[0]} failed with exit code {result.returncode}"
+        raise RuntimeError(msg)
+    return result.stdout
+
+
+def _rsa_pair() -> tuple[str, str]:
+    """Return a new RSA 2048 key as base64 of the PKCS#8 private DER and of the SPKI public DER."""
+    pem = _openssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048")
+    private = _openssl("pkcs8", "-topk8", "-nocrypt", "-outform", "DER", stdin=pem)
+    public = _openssl("pkey", "-inform", "DER", "-pubout", "-outform", "DER", stdin=private)
+    return base64.b64encode(private).decode(), base64.b64encode(public).decode()
+
+
 def _generator(fmt: str, env: str) -> Callable[[], str]:
     """Return the generator for a ``format`` from ``deploy/secrets.toml``."""
     kind, _, size = fmt.partition(":")
     if kind in {"alnum", "hex"} and size.isdigit() and int(size) > 0:
         n = int(size)
         return (lambda: _alnum(n)) if kind == "alnum" else (lambda: secrets.token_hex(n))
+
+    def pair_only() -> str:
+        msg = f"Format '{fmt}' of {env} is one half of a key pair, use make_values"
+        raise ValueError(msg)
+
     fixed = {
+        **dict.fromkeys(RSA_PAIR, pair_only),
+        "fernet-key": _fernet_key,
+        "openmetadata-password": _openmetadata_password,
         "garage-key-id": lambda: "GK" + secrets.token_hex(12),
         "zitadel-password": _zitadel_password,
         "placeholder": lambda: f"CHANGE_ME_{env}",
@@ -87,6 +127,7 @@ class LocalSecret:
     secret: str
     key: str
     format: str
+    scope: str = ""
 
     @property
     def env(self) -> str:
@@ -96,6 +137,37 @@ class LocalSecret:
     def make(self) -> str:
         """Generate a new value in this credential's format."""
         return _generator(self.format, self.env)()
+
+
+def without_scope(specs: tuple[LocalSecret, ...]) -> tuple[LocalSecret, ...]:
+    """Drop every credential with a scope, which leaves those of the local stacks."""
+    return tuple(s for s in specs if not s.scope)
+
+
+def make_values(specs: Sequence[LocalSecret]) -> dict[str, str]:
+    """Generate the new values of one Secret, with one RSA key pair for both halves.
+
+    Args:
+        specs: The credentials of one Secret that need a value.
+
+    Returns:
+        The new value per key.
+
+    Raises:
+        ValueError: When ``specs`` has only one half of the RSA key pair.
+        RuntimeError: When openssl is missing or fails.
+    """
+    halves = {s.format: s for s in specs if s.format in RSA_PAIR}
+    if len(halves) == 1:
+        (half,) = halves.values()
+        msg = f"Secret {half.secret} has one half of its RSA key pair, so key {half.key} cannot be made alone"
+        raise ValueError(msg)
+    values = {s.key: s.make() for s in specs if s.format not in RSA_PAIR}
+    if halves:
+        private, public = _rsa_pair()
+        values[halves["rsa-private-der"].key] = private
+        values[halves["rsa-public-der"].key] = public
+    return values
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -114,13 +186,16 @@ def load_secrets(path: Path = SECRETS_FILE) -> tuple[LocalSecret, ...]:
         The credentials in file order.
 
     Raises:
-        ValueError: If an entry has an unknown format, or two entries share a Secret key or a variable.
+        ValueError: If an entry has an unknown format or scope, or two entries share a Secret key or a variable.
     """
     with path.open("rb") as f:
         entries = tomllib.load(f).get("secret", [])
-    specs = tuple(LocalSecret(e["secret"], e["key"], e["format"]) for e in entries)
+    specs = tuple(LocalSecret(e["secret"], e["key"], e["format"], e.get("scope", "")) for e in entries)
     for spec in specs:
         _generator(spec.format, spec.env)
+        if spec.scope not in SCOPES:
+            msg = f"Unknown scope '{spec.scope}' for {spec.env}"
+            raise ValueError(msg)
     if len({(s.secret, s.key) for s in specs}) != len(specs) or len({s.env for s in specs}) != len(specs):
         msg = f"{path} lists a Secret key or a variable twice"
         raise ValueError(msg)
@@ -572,9 +647,9 @@ def ensure_compose_oidc(env_path: Path, domain: str) -> None:
 HR_READER_ROLE = "hr-reader"
 # The service accounts of the platform, with the key suffix in the secrets file and whether they get HR_READER_ROLE.
 DEMO_ACCOUNTS = (
-    ("hhs-demo-client", "WITH_ROLE", True),
-    ("hhs-demo-norole", "NO_ROLE", False),
-    ("hhs-uc3-camel", "UC3", True),
+    ("demo-client", "WITH_ROLE", True),
+    ("demo-norole", "NO_ROLE", False),
+    ("uc3-camel", "UC3", True),
 )
 DEMO_ACCOUNTS_FILE = "zitadel-service-accounts.secrets"
 KIND_DEMO_ACCOUNTS_FILE = "zitadel-service-accounts-kind.secrets"
@@ -667,10 +742,24 @@ def _ensure_account(api: ZitadelApi, name: str, stored_secret: str | None) -> tu
     return user_id, api("PUT", f"users/{user_id}/secret", {})
 
 
+def has_old_prefix(old: str | None, name: str) -> bool:
+    """Return whether ``old`` is ``name`` behind a prefix that ends in a hyphen."""
+    return old is not None and old.endswith(f"-{name}")
+
+
+def _remove_account(api: ZitadelApi, name: str) -> None:
+    """Delete the user with this user name, when there is one."""
+    user_id = _find_user(api, {"userNameQuery": {"userName": name, "method": _EQUALS}})
+    if user_id is not None:
+        api("DELETE", f"users/{user_id}", None)
+        logger.info("Removed Zitadel service account %s.", name)
+
+
 def provision_demo_accounts(api: ZitadelApi, stored_accounts: str, entra_user: str | None) -> DemoSetup:
     """Set the roles, the service accounts and their grants of the platform in Zitadel.
 
     Every step changes only what is missing, so a second run writes nothing.
+    An account whose stored client ID is its name behind a prefix is deleted after the new account is set.
 
     Args:
         api: A caller for the Zitadel management API with an admin token.
@@ -692,12 +781,16 @@ def provision_demo_accounts(api: ZitadelApi, stored_accounts: str, entra_user: s
     _ensure_roles_in_token(api, project_id)
     accounts = stored_accounts
     for name, suffix, with_role in DEMO_ACCOUNTS:
-        user_id, client = _ensure_account(api, name, env_value(stored_accounts, f"CLIENT_SECRET_{suffix}"))
+        stored_id = env_value(stored_accounts, f"CLIENT_ID_{suffix}")
+        stored_secret = env_value(stored_accounts, f"CLIENT_SECRET_{suffix}") if stored_id == name else None
+        user_id, client = _ensure_account(api, name, stored_secret)
         if client is not None:
             new = {f"CLIENT_ID_{suffix}": client["clientId"], f"CLIENT_SECRET_{suffix}": client["clientSecret"]}
             accounts = set_env(accounts, new)
         if with_role:
             _ensure_grant(api, user_id, project_id)
+        if stored_id and has_old_prefix(stored_id, name):
+            _remove_account(api, stored_id)
     if entra_user:
         user_id = _find_user(api, {"emailQuery": {"emailAddress": entra_user, "method": _EQUALS}})
         if user_id is None:
@@ -855,7 +948,7 @@ def openmetadata_env(text: str, stored: str, mode: str) -> dict[str, str]:
     generators = {
         "OPENMETADATA_DB_PASSWORD": lambda: _alnum(32),
         "OPENMETADATA_ADMIN_PASSWORD": _openmetadata_password,
-        "OPENMETADATA_FERNET_KEY": lambda: base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
+        "OPENMETADATA_FERNET_KEY": _fernet_key,
     }
     values = {
         name: env_value(text, name) or env_value(stored, name) or generators[name]() for name in _OPENMETADATA_SECRETS
@@ -927,7 +1020,7 @@ def _configmap_value(namespace: str, name: str, key: str) -> str | None:
     return (json.loads(result.stdout).get("data") or {}).get(key)
 
 
-def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, entra_user: str | None) -> None:
+def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, entra_user: str | None) -> DemoSetup:
     """Set the Zitadel settings of the platform, save the service accounts and the project ID.
 
     The project ID goes in ConfigMap ``srdp-oeapi``, without a secret. The API restarts when that ID changes.
@@ -937,6 +1030,9 @@ def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, en
         namespace: The namespace of the release.
         accounts_path: The private file for the service accounts, made with its folder when missing.
         entra_user: The email of the Entra test user, which gets hr-reader once it has signed in, or None.
+
+    Returns:
+        The project ID and the text of the accounts file.
 
     Raises:
         RuntimeError: When ``kubectl`` fails to restart the API.
@@ -949,7 +1045,7 @@ def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, en
         logger.info("Saved the service accounts in %s.", accounts_path)
     current = _configmap_value(namespace, OEAPI_CONFIGMAP, "project-id")
     if current == setup.project_id:
-        return
+        return setup
     _apply(
         {
             "apiVersion": "v1",
@@ -963,6 +1059,7 @@ def ensure_demo_project(api: ZitadelApi, namespace: str, accounts_path: Path, en
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip())
     logger.info("The API restarts with the new project ID.")
+    return setup
 
 
 def ensure_kind_demo_accounts(namespace: str, domain: str, secrets_dir: Path) -> None:
@@ -1033,9 +1130,9 @@ def main(argv: list[str]) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     match argv:
         case ["compose", env_path, example_path]:
-            write_env(Path(env_path), Path(example_path), load_secrets())
+            write_env(Path(env_path), Path(example_path), without_scope(load_secrets()))
         case ["kind", namespace]:
-            ensure_kind_secrets(namespace, load_secrets())
+            ensure_kind_secrets(namespace, without_scope(load_secrets()))
         case ["oidc-compose", env_path, domain]:
             ensure_compose_oidc(Path(env_path), domain)
         case ["oidc-kind", namespace, domain]:

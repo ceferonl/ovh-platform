@@ -75,11 +75,12 @@ from secret_guard import (
     load_known_secrets,
     probe_page,
     probe_value,
+    raise_findings,
 )
 
-from etl.orchestration import CHAIN_JOB_NAME
-from etl.quarantine import CHECK_NAME
-from oeapi import ENV_FILE_PATH, DemoSettings, demo_http_client, fetch_token, load_accounts
+from oeapi import ENV_FILE_PATH, ROLE_ACCOUNT, DemoSettings, demo_http_client, fetch_token, load_accounts
+from srdp.orchestration.chain import CHAIN_JOB_NAME
+from srdp.quarantine import CHECK_NAME
 from stack import (
     Chain,
     Clock,
@@ -130,14 +131,29 @@ LOGIN_NAME_FIELD = "input[name=loginName]"
 PASSWORD_FIELD = "input[name=password]"  # noqa: S105  # a CSS selector, not a password
 RUN_SUCCESS_TEXT = "Success"
 SCREEN_HOSTS = ("dagster", "duckdb", "marquez")
-TOKEN_NAME = "token:hhs-demo-client"  # noqa: S105  # name of a guard entry, not a secret
+TOKEN_NAME = f"token:{ROLE_ACCOUNT}"
 NOISY_LOGGERS = ("httpx", "httpcore")
 
-# Reads what the screen shows: the visible text and the values of input fields.
-SCAN_SCRIPT = """() => ({
-  text: document.body ? document.body.innerText : "",
-  inputs: Array.from(document.querySelectorAll("input, textarea"), (field) => field.value),
-})"""
+# Reads what the screen shows: the visible text and the value or placeholder of each field, also in open shadow roots.
+SCAN_SCRIPT = """() => {
+  const texts = [document.body ? document.body.innerText : ""];
+  const inputs = [];
+  const shown = (node) => node.nodeType === Node.TEXT_NODE ? node.textContent : node.innerText ?? node.textContent;
+  const visit = (root) => {
+    for (const field of root.querySelectorAll("input, textarea")) inputs.push(field.value || field.placeholder);
+    for (const element of root.querySelectorAll("*")) {
+      const shadow = element.shadowRoot;
+      if (!shadow) continue;
+      for (const node of shadow.childNodes) {
+        if ([Node.ELEMENT_NODE, Node.TEXT_NODE].includes(node.nodeType) && !["STYLE", "SCRIPT"].includes(node.nodeName))
+          texts.push(shown(node));
+      }
+      visit(shadow);
+    }
+  };
+  visit(document);
+  return { text: texts.join("\\n"), inputs };
+}"""
 TEXT_SCRIPT = "() => document.body ? document.body.innerText : ''"
 # A result grid of the DuckDB UI that was there before a run gets a mark, so that only a new grid counts.
 MARK_STALE_GRIDS = "() => document.querySelectorAll('[role=grid]').forEach((grid) => grid.dataset.stale = '1')"
@@ -158,7 +174,7 @@ class RecordSettings(BaseSettings):
     Attributes:
         record_environment: Name of the environment on the title page.
         output_root: Folder that holds one folder per recording.
-        viewer_file: File with the login of `hhs-demo-viewer`.
+        viewer_file: File with the login of `demo-viewer`.
         ca_file: CA certificate of the stack, from `SSL_CERT_FILE`.
     """
 
@@ -237,15 +253,30 @@ class Screens:
         return f"{self.host('gateway')}{GATEWAY_PATH}"
 
 
-def raise_findings(findings: Sequence[Finding]) -> None:
-    """Stop when there is a finding.
+def scan_frame(frame: Frame, find: Callable[[str, str], list[Finding]], place: str) -> bool:
+    """Scan the visible text and the field values of one frame.
+
+    Args:
+        frame: The frame to read.
+        find: Returns the findings of a text at a place.
+        place: Where the scan happens, used in a finding.
+
+    Returns:
+        False when the frame navigated, so its text was not read.
 
     Raises:
-        SecretLeakError: There is at least one finding. The message names keys and places only.
+        SecretLeakError: There is a finding.
     """
-    if findings:
-        msg = "secret found: " + "; ".join(str(finding) for finding in findings)
-        raise SecretLeakError(msg)
+    try:
+        raw = frame.evaluate(SCAN_SCRIPT)
+    except PlaywrightError:
+        return False
+    shown = ScreenText.model_validate(raw)
+    findings = find(shown.text, f"{place} text")
+    for value in shown.inputs:
+        findings.extend(find(value, f"{place} field"))
+    raise_findings(findings)
+    return True
 
 
 class Watch:
@@ -296,16 +327,7 @@ class Watch:
         complete = True
         for frame in self._page.frames:
             self.check_url(frame.url, f"{place} url")
-            try:
-                raw = frame.evaluate(SCAN_SCRIPT)
-            except PlaywrightError:
-                complete = False
-                continue
-            shown = ScreenText.model_validate(raw)
-            findings = self._guard.scan(shown.text, f"{place} text")
-            for value in shown.inputs:
-                findings.extend(self._guard.scan(value, f"{place} field"))
-            raise_findings(findings)
+            complete = scan_frame(frame, self._guard.scan, place) and complete
         return complete
 
     def hold(self, seconds: float, place: str) -> int:

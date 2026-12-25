@@ -12,8 +12,8 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from etl.freshness import FRESHNESS_SENSOR_NAME
-from etl.orchestration import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
+from srdp.orchestration.chain import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
+from srdp.orchestration.freshness import FRESHNESS_SENSOR_NAME
 from stack import (
     ACTIVE_RUNS,
     ASSET_NODE,
@@ -465,14 +465,21 @@ def test_read_frame_parses_ipc_stream() -> None:
     assert json.loads(seen[0] or b"") == {"sql": "select ?", "params": ["x", 1]}
 
 
-NOISY_DUCKLAKE = """
+NOISY_LAKE = """
 import os
 import duckdb
 
-def setup_ducklake():
-    print("python noise")
-    os.write(1, b"native noise")
-    return duckdb.connect()
+class LakeSettings:
+    pass
+
+class Catalog:
+    def connect(self):
+        print("python noise")
+        os.write(1, b"native noise")
+        return duckdb.connect()
+
+def get_lake_catalog(settings):
+    return Catalog()
 """
 
 
@@ -482,7 +489,7 @@ def test_read_script_keeps_stdout_for_arrow(tmp_path: Path) -> None:
     package.mkdir(parents=True)
     (tmp_path / "srdp" / "__init__.py").write_text("")
     (package / "__init__.py").write_text("")
-    (package / "ducklake.py").write_text(NOISY_DUCKLAKE)
+    (package / "lake.py").write_text(NOISY_LAKE)
     env = {**os.environ, "PYTHONPATH": str(tmp_path)}
 
     def runner(argv: Sequence[str], stdin: bytes | None) -> bytes:
@@ -600,12 +607,7 @@ import json
 from pathlib import Path
 
 BROKER_TIMEOUT_SECONDS = 1.0
-TABLES = ("a", "b")
 LOG = Path(__file__).with_name("log.json")
-
-
-class CdcSettings:
-    pass
 
 
 class Metadata:
@@ -624,24 +626,37 @@ class Consumer:
         LOG.write_text(json.dumps("closed"))
 
 
-def kafka_consumer(settings):
+def kafka_consumer(settings, group_id):
+    assert (settings, group_id) == ("hr settings", "hr group")
     return Consumer()
+"""
+
+FAKE_HR_CDC = """
+class Source:
+    consumer_group = "hr group"
+    keys = {"a": "a_id", "b": "b_id"}
+
+    def topic_name(self, table):
+        return "t." + table
 
 
-def topic_name(table):
-    return "t." + table
+HR_CDC = Source()
+
+
+def cdc_settings():
+    return "hr settings"
 """
 
 
 def test_cdc_script_sums_high_watermarks(tmp_path: Path) -> None:
     """The script prints the sum of the high watermarks of every partition and closes."""
-    package = tmp_path / "etl"
-    package.mkdir()
-    (package / "__init__.py").write_text("")
-    (package / "cdc.py").write_text(FAKE_CDC)
+    for name, source in (("etl", FAKE_HR_CDC), ("srdp", FAKE_CDC)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "__init__.py").write_text("")
+        (tmp_path / name / "cdc.py").write_text(source)
     env = {**os.environ, "PYTHONPATH": str(tmp_path)}
     done = subprocess.run(  # noqa: S603
         [sys.executable, "-c", CDC_OFFSETS_SCRIPT], capture_output=True, env=env, timeout=60, check=True
     )
     assert int(done.stdout) == (3 + 4) + (5 + 6)
-    assert json.loads((package / "log.json").read_text()) == "closed"
+    assert json.loads((tmp_path / "srdp" / "log.json").read_text()) == "closed"

@@ -15,10 +15,10 @@ import psycopg2
 import psycopg2.extensions
 from psycopg2 import sql
 
-# ty does not search projects/, where these two packages live.
-from etl.ods import OdsSettings, connect  # ty: ignore[import-not-found]
+# ty does not search projects/, where this package lives.
 from seed.settings import SourceSettings  # ty: ignore[import-not-found]
-from srdp.io.ducklake import setup_ducklake
+from srdp.io.lake import LakeSettings, get_lake_catalog
+from srdp.ods.tables import OdsSettings, connect
 
 logger = logging.getLogger("probe_stand")
 
@@ -128,7 +128,7 @@ def read_postgres(conn: psycopg2.extensions.connection, prefix: str) -> dict[str
 def main() -> None:
     """Read all tables and write them to stdout. An unreadable table ends the script before it writes."""
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s")
-    with closing(setup_ducklake()) as lake:
+    with closing(get_lake_catalog(LakeSettings()).connect()) as lake:
         tables = read_lake(lake)
     with closing(connect(OdsSettings())) as ods:
         tables |= read_postgres(ods, "ods")

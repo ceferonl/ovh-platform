@@ -23,11 +23,11 @@ import api.ods as ods_module
 from api.auth import TokenValidator
 from api.ods import POOL_SIZE, OdsReader, open_pool
 from api.oeapi import build_router, reference_date
-from etl.ods import OdsSettings
 from etl.rules import ORGANISATION_ID_NAMESPACE, PERSON_ID_NAMESPACE, stable_uuid
 from seed.generate import REFERENCE_DATE
 from srdp.api import main
 from srdp.api.main import create_app
+from srdp.ods.tables import OdsSettings
 
 COLLECTION_SCHEMA = "/get/responses/200/content/application~1vnd.oeapi+json/schema"
 LATEST_CHANGE = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
@@ -93,7 +93,7 @@ def core_catalog(monkeypatch) -> Iterator[duckdb.DuckDBPyConnection]:
     """An empty in-memory `ducklake` catalog for the core routes of the app."""
     conn = duckdb.connect()
     conn.execute("ATTACH ':memory:' AS ducklake")
-    monkeypatch.setattr(main, "setup_ducklake", lambda: conn)
+    monkeypatch.setattr(main, "open_lake", lambda: conn)
     monkeypatch.setattr(main, "_conn", None)
     yield conn
     conn.close()

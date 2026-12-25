@@ -7,6 +7,7 @@ Draai `just demo-record` nooit rechtstreeks op de Beelink, want dat omzeilt de l
 Draai het altijd met `just beelink-run demo-record`.
 De presentatie in `demo/presentatie/` gebruikt de opname als terugval en als slide 17.
 [Het draaiboek](draaiboek.md) verwijst naar deze pagina bij TL-1, TL-2 en regel 4 van de terugval.
+[Demovideo's](videos.md) beschrijft de video's met ondertitels en AI-label.
 
 ## Voorwaarden
 
@@ -24,7 +25,7 @@ Het script stopt als `DEBUG` of `PWDEBUG` een waarde heeft.
 
 ## Eenmalig na elke verse stack
 
-Een verse stack heeft de kijkgebruiker `hhs-demo-viewer` niet.
+Een verse stack heeft de kijkgebruiker `demo-viewer` niet.
 Neem eerst de lease met `just beelink-up`, zoals bij Opnemen.
 Maak de gebruiker dan aan met dit commando.
 
@@ -35,9 +36,11 @@ just beelink-run demo-record-viewer
 Het recept maakt de gebruiker zonder rol en zonder beheerrechten.
 Het schrijft login en wachtwoord naar `~/.config/platform/demo-viewer.secrets` met mode 600.
 De keys heten `VIEWER_LOGIN_NAME` en `VIEWER_PASSWORD`.
-Een bestaande gebruiker blijft bestaan.
+Een bestaande gebruiker `demo-viewer` blijft bestaan.
+Noemt het bestand nog een oude naam met een voorvoegsel, dan vervangt het recept die kijkgebruiker en schrijft het bestand opnieuw.
 Het recept schrijft het bestand opnieuw als het ontbreekt, als een key leeg is of als de mode niet 600 is.
 Het zet dan ook een nieuw wachtwoord.
+Wijst het recept het bestand zo af, dan blijft een oude kijkgebruiker in Zitadel staan en verwijder je die in de console onder *Users*.
 
 Zet zo een nieuw wachtwoord voor de kijkgebruiker.
 

@@ -1,0 +1,57 @@
+{{- if .Values.camelSoap.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: camel-soap
+  labels:
+    app: camel-soap
+spec:
+  replicas: {{ .Values.camelSoap.replicas }}
+  selector:
+    matchLabels:
+      app: camel-soap
+  template:
+    metadata:
+      labels:
+        app: camel-soap
+    spec:
+      {{- include "integration.podSecurity" . | nindent 6 }}
+      containers:
+        - name: camel-soap
+          image: {{ include "integration.image" (list . "camel") }}
+          {{- include "integration.containerSecurityContext" . | nindent 10 }}
+          ports:
+            - containerPort: 8080
+          # soap-stub sends once and does not retry, so the Service must not route to a pod that still starts.
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 5
+          env:
+            {{- include "integration.kafkaCamelEnv" "kafka-camel-soap" | nindent 12 }}
+            {{- include "integration.secretEnv" (list "SOAP_TRUSTSTORE_PASSWORD" "integration-soap" "truststore-password") | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- include "integration.kafkaVolumeMount" . | nindent 12 }}
+            - name: soap-trust
+              mountPath: /etc/soap/trust
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- include "integration.kafkaVolume" "kafka-camel-soap" | nindent 8 }}
+        {{- include "integration.secretVolume" (list "soap-trust" "integration-soap" "truststore.p12") | nindent 8 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: camel-soap
+spec:
+  selector:
+    app: camel-soap
+  ports:
+    - protocol: TCP
+      port: 8080
+      targetPort: 8080
+{{- end }}

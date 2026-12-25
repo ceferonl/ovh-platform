@@ -34,7 +34,11 @@ x-lake-env: &lake-env
 # The root filesystem and the user are those of the hr pod in the chart.
 x-hr: &hr
   <<: *hardened
-  image: ghcr.io/ceferonl/hr:0.1.0-rc.7@sha256:8c0f3b05b409ae322ee8333e45dee0b20d316410fdbd7097f8a9de3b296444e1
+  # Built from the checkout, because the probes import the modules of the same commit.
+  image: srdp-restore-rehearsal-hr:dev
+  build:
+    context: ../..
+    dockerfile: projects/hr/Dockerfile
   profiles: [run]
   read_only: true
   tmpfs:

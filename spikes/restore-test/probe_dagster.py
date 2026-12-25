@@ -13,8 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, TypeAdapter
 
-# ty does not search projects/, where this package lives.
-from etl.orchestration_check import REPOSITORY_NAME, post_graphql  # ty: ignore[import-not-found]
+from srdp.orchestration.check import REPOSITORY_NAME, post_graphql
 
 logger = logging.getLogger("probe_dagster")
 

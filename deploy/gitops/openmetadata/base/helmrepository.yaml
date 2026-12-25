@@ -1,0 +1,19 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: openmetadata
+  namespace: srdp
+spec:
+  type: default
+  url: https://helm.open-metadata.org
+  interval: 30m
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: opensearch
+  namespace: srdp
+spec:
+  type: default
+  url: https://opensearch-project.github.io/helm-charts
+  interval: 30m

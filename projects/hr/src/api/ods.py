@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 import polars as pl
 from psycopg2.pool import ThreadedConnectionPool
 
-from etl.ods import CONNECT_TIMEOUT_SECONDS, OdsSettings
+from srdp.ods.tables import CONNECT_TIMEOUT_SECONDS, OdsSettings
 
 POOL_SIZE = 10
 POOL_WAIT_SECONDS = 30

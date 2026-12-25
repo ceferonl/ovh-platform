@@ -50,6 +50,18 @@ DUMP_COMMAND = (
     ' --quote-all-identifiers --no-password --file="${PGDUMP_DIR}/rehearsal.pgdump"'
 )
 CHAIN = ("dagster", "job", "execute", "-m", "etl.definitions", "-j", "hr_chain_job")
+# The ATTACH of the platform without its override, like a DuckLake client that knows only the new bucket.
+ATTACH_WITHOUT_OVERRIDE = """
+import duckdb
+from srdp.io.ducklake import ducklake_catalog_from_env
+
+OVERRIDE = ", OVERRIDE_DATA_PATH TRUE"
+statements = [item.get_secret_value() for item in ducklake_catalog_from_env().dlt_credentials().attach_statements]
+assert sum(OVERRIDE in statement for statement in statements) == 1
+with duckdb.connect() as conn:
+    for statement in statements:
+        conn.execute(statement.replace(OVERRIDE, ""))
+"""
 LIVE_FILE = """
 SELECT s.path || t.path || f.path
 FROM ducklake_data_file f JOIN ducklake_table t USING (table_id) JOIN ducklake_schema s USING (schema_id)
@@ -134,7 +146,7 @@ def read_stand(target: dict[str, str]) -> rt_stand.Stand:
 
 @pytest.fixture(scope="module")
 def stack() -> Iterator[None]:
-    """Start both PostgreSQL servers and the storage with new passwords, and remove them afterwards."""
+    """Build the hr image, start both PostgreSQL servers and the storage with new passwords, and remove them later."""
     if os.environ.get("SRDP_SPIKE_RESTORE") != "1":
         pytest.skip("set SRDP_SPIKE_RESTORE=1 to run the rehearsal with containers")
     if DOCKER is None:
@@ -143,6 +155,7 @@ def stack() -> Iterator[None]:
         for name in SECRET_NAMES:
             patch.setenv(name, secrets.token_hex(16))
         compose("down", "-v", "--remove-orphans")
+        compose("build", "hr")
         try:
             compose("up", "-d", "--wait", "db-old", "db-new", "s3")
             yield
@@ -189,8 +202,8 @@ def dumped(loaded: subprocess.CompletedProcess[str]) -> dict[str, rt_stand.Table
 
 @pytest.fixture(scope="module")
 def refused(dumped: dict[str, rt_stand.TableStand]) -> subprocess.CompletedProcess[str]:
-    """Run the chain on the restored catalog while it still names the old bucket."""
-    return run_hr(*CHAIN, target=NEW)
+    """Attach the restored catalog without the override while it still names the old bucket."""
+    return run_hr("python", "-c", ATTACH_WITHOUT_OVERRIDE, target=NEW)
 
 
 @pytest.fixture(scope="module")
@@ -235,10 +248,17 @@ def test_psql_reads_t1_from_the_dump(t1: rt_stand.Stand, dumped: dict[str, rt_st
     assert {name.split(".")[0] for name, table in dumped.items() if table.rows} == {"hr", "ods"}
 
 
-def test_dlt_refuses_old_data_path(refused: subprocess.CompletedProcess[str]) -> None:
-    """The chain fails while the catalog names the old bucket."""
+def test_attach_refuses_old_data_path(refused: subprocess.CompletedProcess[str]) -> None:
+    """A client without the override of the platform fails while the catalog names the old bucket."""
     assert refused.returncode != 0
-    assert "does not match existing data path in the catalog" in refused.stdout + refused.stderr
+    assert "does not match existing data path in the catalog" in refused.stderr
+
+
+@pytest.mark.usefixtures("restored")
+def test_attach_accepts_new_data_path() -> None:
+    """The same client attaches after the update of data_path."""
+    result = run_hr("python", "-c", ATTACH_WITHOUT_OVERRIDE, target=NEW)
+    assert result.returncode == 0, result.stderr[-3000:]
 
 
 def test_restored_stand_equals_t1(t1: rt_stand.Stand, restored: rt_stand.Stand) -> None:

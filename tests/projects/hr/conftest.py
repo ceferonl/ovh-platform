@@ -11,7 +11,6 @@ from etl.gold import build_contracts, build_employees, build_organisations
 from etl.silver import clean_employments, clean_organisations, clean_persons
 from seed import source
 from seed.generate import REFERENCE_DATE, SourceTables, generate
-from srdp.io.ducklake import DuckLakeSettings, initialize_catalog
 
 
 def _as_bronze(frame: pl.DataFrame) -> pl.DataFrame:
@@ -80,15 +79,8 @@ def source_dsn(postgres):
 
 
 @pytest.fixture
-def ducklake_settings(monkeypatch, postgres, tmp_path):
-    """DuckLake settings for an initialised fresh catalog, with local data files."""
-    database = f"ducklake_{uuid.uuid4().hex[:8]}"
-    postgres.createdb(database)
-    monkeypatch.setenv("DUCKLAKE_PG_HOST", "127.0.0.1")
-    monkeypatch.setenv("DUCKLAKE_PG_PORT", str(postgres.port))
-    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
-    monkeypatch.setenv("DUCKLAKE_PG_DB", database)
-    monkeypatch.setenv("DUCKLAKE_DATA_PATH", str(tmp_path / "lake"))
+def ducklake_settings(ducklake_settings, monkeypatch, postgres):
+    """The DuckLake settings, plus the environment of a fresh ODS database."""
     ods_database = f"ods_{uuid.uuid4().hex[:8]}"
     postgres.createdb(ods_database)
     monkeypatch.setenv("ODS_PG_HOST", "127.0.0.1")
@@ -96,9 +88,7 @@ def ducklake_settings(monkeypatch, postgres, tmp_path):
     monkeypatch.setenv("ODS_PG_DB", ods_database)
     monkeypatch.setenv("ODS_PG_USER", "postgres")
     monkeypatch.setenv("ODS_PG_PASSWORD", "pw")
-    settings = DuckLakeSettings()
-    initialize_catalog(settings)
-    return settings
+    return ducklake_settings
 
 
 @pytest.fixture(autouse=True)
@@ -108,11 +98,8 @@ def marquez_url(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def gold_events_env(monkeypatch):
-    """Point the gold event sensor at an unreachable broker, so every load of the code location works."""
-    monkeypatch.setenv("GOLD_EVENTS_BOOTSTRAP_SERVERS", "127.0.0.1:1")
-    monkeypatch.setenv("GOLD_EVENTS_USERNAME", "publisher")
-    monkeypatch.setenv("GOLD_EVENTS_PASSWORD", "synthetic")
+def code_location_gold_events(gold_events_env):
+    """Give every HR test the gold event settings, so every load of the code location works."""
 
 
 @pytest.fixture(autouse=True)
