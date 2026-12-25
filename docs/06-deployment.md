@@ -1156,7 +1156,15 @@ The autoscaler or an upgrade can give the integration cluster other node address
 The server and client certificates are valid for one year.
 `just padd-apply dev` renews them only in the last 30 days.
 Nothing renews them automatically.
-[Issue #535](https://github.com/ceferonl/polder/issues/535) tracks an alert before the certificates expire.
+The [alerts of dev](#alerts) watch the expiry dates ([#535](https://github.com/ceferonl/polder/issues/535)).
+
+When the alert `GatewayCertificateExpiresSoon` fires, do the steps below.
+The alert gives the certificate in its label `cn`.
+The server certificate has the name `gateway-edge.internal`, and the client certificate has the name `srdp-traefik`.
+
+When the alert `GatewayCertificateMetricMissing` fires, Prometheus has no expiry date of that certificate.
+Check `up{job="gateway-edge"}` for the server certificate.
+Check `up{job="traefik"}` for the client certificate.
 
 1. Run `just padd-apply dev` in the last 30 days.
 2. Refresh the two ExternalSecrets.
@@ -2136,6 +2144,7 @@ The chart has these values for monitoring.
 |:---|:---|:---|
 | `monitoring.<part>.resources` | requests and limits for CPU and memory | Sets the resources of `prometheus`, `loki`, `alloy`, `grafana` or `postgresExporter`. |
 | `monitoring.prometheus.remoteWriteReceiver` | `false` | Lets Prometheus accept metrics on `/api/v1/write`. |
+| `monitoring.prometheus.alertGroups` | `[]` | Gives Prometheus rule groups with [alerts](#alerts). |
 | `monitoring.postgresExporter.enabled` | `false` | Runs postgres-exporter for an external Postgres. |
 
 The chart refuses `monitoring.postgresExporter.enabled` together with `zitadel-db.enabled`.
@@ -2167,6 +2176,7 @@ Grafana and the agents keep no data after a restart of the pod.
 | `node` | each agent | `node-exporter` on each node, port 9100 |
 | `kubelet` | each agent | the kubelet of each node, port 10250 |
 | `cadvisor` | each agent | the kubelet of each node, path `/metrics/cadvisor` |
+| `gateway-edge` | agent of `integration-dev` | `gateway-edge-metrics.gateway-edge.svc.cluster.local:9100` |
 | `gravitee-gateway` | agent of `integration-dev` | `gravitee-gateway-metrics.integration.svc.cluster.local:18082`, path `/_node/metrics/prometheus`, basic auth user `admin` |
 | `uc3-camel` | agent of `integration-dev` | `uc3-metrics.integration.svc.cluster.local:9876`, path `/observe/metrics` |
 
@@ -2203,10 +2213,31 @@ A `CiliumNetworkPolicy` gives the agent its egress to these targets:
 - the API server
 - the kubelet of each node and `node-exporter`
 - ports 18082 and 9876 in the namespace `integration`
+- port 9100 in the namespace `gateway-edge`
 - the ops load balancer
 
 The variable `OPS_LB_IP` holds the address of the load balancer.
 Without a value, the API server rejects the policy and the Deployment.
+
+### Alerts
+
+The component of dev sets two alerts in `monitoring.prometheus.alertGroups`.
+They watch the certificates of the [public entry of the gateway](#public-entry-of-the-gateway-on-dev).
+
+| Alert | Fires when |
+|:---|:---|
+| `GatewayCertificateExpiresSoon` | The server or client certificate expires within 30 days, for 15 minutes. |
+| `GatewayCertificateMetricMissing` | Prometheus has no expiry date of one of these certificates, for one hour. |
+
+Nobody gets an e-mail or a message, because no Alertmanager runs.
+The panel `Firing alerts` of the platform dashboard on `/grafana` shows the alerts.
+[Renew the certificates](#renew-the-certificates) gives the steps for each alert.
+
+The rules and the panel need a chart that knows `monitoring.prometheus.alertGroups`.
+Chart `0.1.0-rc.12` ignores this value.
+Make a [release](#make-a-release) and raise the pin of dev.
+The server certificate also needs the agent of `integration-dev`.
+Without this agent, `GatewayCertificateMetricMissing` fires for `gateway-edge.internal`.
 
 ### Secrets
 
@@ -2299,6 +2330,7 @@ Each series in a result must have the value 1.
 | `up{job="node"}` | one for each node of both clusters |
 | `up{job="kubelet"}` | one for each node of both clusters |
 | `up{job="cadvisor"}` | one for each node of both clusters |
+| `up{job="gateway-edge"}` | one for each edge pod |
 | `up{job="gravitee-gateway"}` | one |
 | `up{job="uc3-camel"}` | one while [Kafka](#kafka-on-dev) is on, none while UC3 has 0 replicas |
 
