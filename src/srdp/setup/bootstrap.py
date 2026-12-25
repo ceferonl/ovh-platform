@@ -95,8 +95,10 @@ class SetupSettings(BaseSettings):
     databases: list[DatabaseTarget]
     # False for a managed Postgres. Setup then only checks the databases.
     manage_databases: bool = True
-    # The optional role of the monitoring profile's postgres-exporter. It gets pg_monitor and no database.
+    # The optional role of the monitoring profile's postgres-exporter. It gets no database.
     monitoring_role: Identifier | None = None
+    # False grants the monitoring role no pg_monitor, for an admin that cannot grant it.
+    monitoring_pg_monitor: bool = True
     # Keyed by role name, e.g. SETUP_PASSWORDS__MARQUEZ -> passwords["marquez"].
     passwords: dict[str, SecretStr] = Field(default_factory=dict)
     # The optional Garage step, [setup.garage] plus SETUP_GARAGE__* secrets.
@@ -245,16 +247,22 @@ def ensure_target(cur: psycopg2.extensions.cursor, target: DatabaseTarget, setti
 
 
 def ensure_monitoring_role(cur: psycopg2.extensions.cursor, settings: SetupSettings) -> None:
-    """Idempotently create the monitoring role with login and make it a member of ``pg_monitor``.
+    """Idempotently create the monitoring role with login.
+
+    With ``monitoring_pg_monitor`` on, the role also becomes a member of ``pg_monitor``.
+    With it off, an existing membership stays.
 
     Args:
-        cur: An autocommit cursor connected as the Postgres superuser.
+        cur: An autocommit cursor connected as the Postgres admin.
         settings: Validated settings with ``monitoring_role`` set and its password.
     """
     role = settings.monitoring_role
     if role is None:
         return
     _ensure_role(cur, role, settings)
+    if not settings.monitoring_pg_monitor:
+        logger.info("Role '%s' gets no pg_monitor, monitoring_pg_monitor is off.", role)
+        return
     cur.execute(sql.SQL("GRANT pg_monitor TO {}").format(sql.Identifier(role)))
     logger.info("Role '%s' is a member of pg_monitor.", role)
 
