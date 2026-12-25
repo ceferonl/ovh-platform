@@ -39,6 +39,8 @@ spec:
                     --formatter-property print.timestamp=true --formatter-property print.value=false \
                     --timeout-ms 15000
               env:
+                - name: KAFKA_HEAP_OPTS
+                  value: {{ .Values.kafkaVerify.javaOpts | quote }}
                 - name: KAFKA_LOG4J_OPTS
                   value: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
                 {{- include "integration.kafkaFileEnv" "kafka-verify" | nindent 16 }}

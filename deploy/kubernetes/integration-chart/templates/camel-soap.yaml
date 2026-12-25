@@ -30,6 +30,8 @@ spec:
               port: 8080
             periodSeconds: 5
           env:
+            - name: JDK_JAVA_OPTIONS
+              value: {{ .Values.camelSoap.javaOpts | quote }}
             {{- include "integration.kafkaCamelEnv" "kafka-camel-soap" | nindent 12 }}
             {{- include "integration.secretEnv" (list "SOAP_TRUSTSTORE_PASSWORD" "integration-soap" "truststore-password") | nindent 12 }}
           volumeMounts:

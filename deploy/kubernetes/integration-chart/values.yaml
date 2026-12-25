@@ -1,3 +1,4 @@
+# javaOpts holds the Java heap. Keep -Xmx at half of resources.limits.memory or less.
 global:
   registry: ghcr.io/ceferonl
   tag: "dev" # platform-release-tag
@@ -10,6 +11,7 @@ kafkaConnect:
   enabled: true
   replicas: 0
   replicationFactor: 3
+  javaOpts: "-Xmx256m -Xms256m"
   resources:
     requests:
       cpu: 100m
@@ -23,6 +25,7 @@ uc3:
   replicas: 0
   oeapiBaseUrl: ""
   caFile: ""
+  javaOpts: "-Xmx192m"
   # uc3-replay uses these resources too.
   resources:
     requests:
@@ -34,6 +37,7 @@ uc3:
 camelSoap:
   enabled: true
   replicas: 0
+  javaOpts: "-Xmx256m"
   resources:
     requests:
       cpu: 50m
@@ -46,6 +50,7 @@ camelSoap:
 uc3Replay: {enabled: false}
 soapStub:
   enabled: false
+  javaOpts: "-Xmx128m"
   resources:
     requests:
       cpu: 50m
@@ -55,6 +60,7 @@ soapStub:
       memory: 384Mi
 kafkaVerify:
   enabled: true
+  javaOpts: "-Xmx128m"
   resources:
     requests:
       cpu: 50m

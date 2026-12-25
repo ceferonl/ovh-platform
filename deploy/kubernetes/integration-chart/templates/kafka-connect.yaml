@@ -27,7 +27,7 @@ spec:
             {{- toYaml .Values.kafkaConnect.resources | nindent 12 }}
           env:
             - name: KAFKA_HEAP_OPTS
-              value: -Xmx256m -Xms256m
+              value: {{ .Values.kafkaConnect.javaOpts | quote }}
             - name: KAFKA_LOG4J_OPTS
               value: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
             - name: KAFKA_GC_LOG_OPTS

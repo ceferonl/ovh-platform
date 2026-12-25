@@ -114,6 +114,8 @@ containers:
     resources:
       {{- toYaml $values.uc3.resources | nindent 6 }}
     env:
+      - name: JDK_JAVA_OPTIONS
+        value: {{ $values.uc3.javaOpts | quote }}
       - name: CAMEL_MAIN_ROUTESINCLUDEPATTERN
         value: {{ join "," $routes | quote }}
       {{- range $name, $value := .env }}

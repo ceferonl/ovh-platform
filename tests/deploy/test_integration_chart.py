@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 import yaml
-from tests.deploy.test_chart import REPO_ROOT, containers, find, missing_resources, render
+from tests.deploy.test_chart import REPO_ROOT, containers, find, heap_mib, memory_mib, missing_resources, render
 from tests.deploy.test_pinning import ComposeLoader
 
 INTEGRATION_CHART = REPO_ROOT / "deploy" / "kubernetes" / "integration-chart"
@@ -55,9 +55,20 @@ VALUES_KEYS = {
     "uc3-sftp-receiver": "uc3SftpReceiver",
     "gravitee-setup": "graviteeSetup",
 }
-# Read by the start scripts of Kafka, by Camel Main, or only by Kubernetes in $(PGHOST) and $(PGPORT).
+# The variable that carries the heap of each Java workload.
+HEAP_VARIABLES = {
+    "kafka-connect": "KAFKA_HEAP_OPTS",
+    "kafka-verify": "KAFKA_HEAP_OPTS",
+    "uc3": "JDK_JAVA_OPTIONS",
+    "uc3-replay": "JDK_JAVA_OPTIONS",
+    "camel-soap": "JDK_JAVA_OPTIONS",
+    "soap-stub": "JDK_JAVA_OPTIONS",
+}
+NO_JAVA = {"uc3-sftp-receiver", "gravitee-setup"}
+# Read by the start scripts of Kafka, by the JVM, by Camel Main, or only by Kubernetes in $(PGHOST) and $(PGPORT).
 ENV_OF_THE_PLATFORM = {
     "KAFKA_HEAP_OPTS",
+    "JDK_JAVA_OPTIONS",
     "KAFKA_LOG4J_OPTS",
     "KAFKA_GC_LOG_OPTS",
     "CAMEL_MAIN_ROUTESINCLUDEPATTERN",
@@ -196,6 +207,39 @@ def test_resources_come_from_their_own_key(full: list[Manifest]) -> None:
         for name, key in VALUES_KEYS.items()
     }
     assert {name: container(changed, name)["resources"] for name in VALUES_KEYS} == expected
+
+
+def test_every_workload_is_java_or_not(full: list[Manifest]) -> None:
+    """A new workload must be sorted here, so a Java workload cannot miss the heap test."""
+    assert set(workloads(full)) == set(HEAP_VARIABLES) | NO_JAVA
+
+
+@pytest.mark.parametrize("workload", HEAP_VARIABLES)
+def test_heap_is_at_most_half_of_the_limit(full: list[Manifest], workload: str) -> None:
+    """The JVM does not see the container limit on every kernel, so the chart fixes the heap."""
+    heap = heap_mib(env_of(full, workload)[HEAP_VARIABLES[workload]])
+    assert heap * 2 <= memory_mib(container(full, workload)["resources"]["limits"]["memory"])
+
+
+def test_java_opts_come_from_their_own_key() -> None:
+    """An environment sets the heap of each Java workload through the javaOpts of its component."""
+    keys = sorted({VALUES_KEYS[name] for name in HEAP_VARIABLES})
+    heaps = {key: f"-Xmx{101 + index}m" for index, key in enumerate(keys)}
+    overrides = (f"{key}.javaOpts={opts}" for key, opts in heaps.items())
+    changed = render(chart=INTEGRATION_CHART, set_values=(*REQUIRED_VALUES, *SWITCHES, *overrides))
+    rendered = {name: env_of(changed, name)[variable] for name, variable in HEAP_VARIABLES.items()}
+    assert rendered == {name: heaps[VALUES_KEYS[name]] for name in HEAP_VARIABLES}
+
+
+@pytest.mark.parametrize(("image", "heap"), [("uc3", 192), ("camel", 256), ("soap-stub", None)])
+def test_image_leaves_the_heap_to_the_environment(image: str, heap: int | None) -> None:
+    """An -Xmx on the command line wins from JDK_JAVA_OPTIONS, so the image sets only a default."""
+    text = (REPO_ROOT / "integration" / image / "Dockerfile").read_text()
+    entrypoint = re.search(r"^ENTRYPOINT .*$", text, re.MULTILINE)
+    assert entrypoint
+    assert "-Xmx" not in entrypoint[0]
+    default = re.search(r"^ENV JDK_JAVA_OPTIONS=(\S+)$", text, re.MULTILINE)
+    assert (heap_mib(default[1]) if default else None) == heap
 
 
 def test_chart_renders_no_secret(full: list[Manifest]) -> None:
