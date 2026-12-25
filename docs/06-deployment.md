@@ -2108,7 +2108,7 @@ Without them, the provider gives a 404 `Service not found`.
 
 The code turns on monitoring on dev ([#378](https://github.com/ceferonl/polder/issues/378)).
 The dev leaf lists the component, and the Flux Kustomization `monitoring` applies the folder of `integration-dev`.
-Dev pins chart `0.1.0-rc.12`, which has the monitoring.
+Dev pins chart `0.1.0-rc.13`, which has the monitoring.
 The integration layer of [#105](https://github.com/ceferonl/polder/issues/105) is verified on `integration-dev`.
 Only offline tests cover this section.
 
@@ -2167,7 +2167,8 @@ The role cannot connect to a database of the platform.
 `srdp-setup` does not remove a membership that already exists.
 This setup is measured with PostgreSQL 18.7 in a container and not yet on dev.
 
-Dev keeps the exporter off until a chart release has the value `pgMonitor`.
+Chart `0.1.0-rc.13`, which dev pins, has the value `pgMonitor`.
+Dev keeps the exporter off until it sets this value to `false`.
 Dev therefore has no `postgres` target, and the panel "Postgres connections" is empty there ([#564](https://github.com/ceferonl/polder/issues/564)).
 
 ### Storage and retention
@@ -2265,7 +2266,7 @@ Start only when all Flux Kustomizations of both clusters are `Ready`.
    The monitoring requests 816Mi on two nodes.
    That is 672Mi in `srdp`, 96Mi for the agent and 24Mi for `node-exporter` on each node.
 3. Keep `monitoring.postgresExporter.enabled` on `false`.
-   Dev does not yet pin a chart release with [the value `pgMonitor`](#postgres-metrics-on-ovhcloud).
+   Dev does not yet set [the value `pgMonitor`](#postgres-metrics-on-ovhcloud) to `false`.
 4. Expect no certificate check on the kubelet.
    The kubelet of MKS has a self-signed certificate on port 10250, which the CA of the ServiceAccount does not verify.
    The jobs `kubelet` and `cadvisor` therefore set `insecure_skip_verify`.
@@ -2429,7 +2430,7 @@ You can run the recipe again.
 
 After three failed logins, OpenMetadata blocks the admin account for ten minutes.
 The recipe keeps trying, and the block ends by itself.
-Dev pins chart `0.1.0-rc.12`, whose image reads `OPENMETADATA_SENSOR_AUTOSTART` and starts the sensor stopped.
+Dev pins chart `0.1.0-rc.13`, whose image reads `OPENMETADATA_SENSOR_AUTOSTART` and starts the sensor stopped.
 The image of chart `0.1.0-rc.7` ignores that setting, so its sensor can cause this block before the setup.
 
 The upgrade from chart `0.1.0-rc.5` renames the code location and therefore the sensor.
