@@ -12,6 +12,8 @@ from targets import KUBERNETES_WORKLOADS
 SECRET_NAME = "kafka-subscriber"  # noqa: S105
 SECRET_MOUNT = "/etc/kafka/subscriber"  # noqa: S105
 CODE_CONTAINER = "dagster-user-deployments"
+CONFIG_MAP_NAME = "kafka-access-check"
+SKIP_PREFIX = "SKIP "
 NAME_PREFIX = "kafka-access-check-"
 DEADLINE_SECONDS = 180
 TTL_SECONDS = 600
@@ -88,13 +90,19 @@ def access_check_job(deployment: Mapping[str, object]) -> dict[str, object]:
         "name": "GOLD_EVENTS_BOOTSTRAP_SERVERS",
         "valueFrom": {"secretKeyRef": {"name": SECRET_NAME, "key": "bootstrap"}},
     }
+    skip_group_check = {
+        "name": "GOLD_EVENTS_SKIP_FOREIGN_GROUP_CHECK",
+        "valueFrom": {
+            "configMapKeyRef": {"name": CONFIG_MAP_NAME, "key": "skip-foreign-group-check", "optional": True}
+        },
+    }
     paths = [{"name": name, "value": f"{SECRET_MOUNT}/{file}"} for name, file in CERT_FILES.items()]
     container = {
         "name": "access-check",
         "image": code.image,
         "imagePullPolicy": code.imagePullPolicy,
         "command": list(CHECK_COMMAND),
-        "env": [bootstrap, {"name": "GOLD_EVENTS_SECURITY_PROTOCOL", "value": "SSL"}, *paths],
+        "env": [bootstrap, {"name": "GOLD_EVENTS_SECURITY_PROTOCOL", "value": "SSL"}, *paths, skip_group_check],
         "securityContext": {
             "allowPrivilegeEscalation": False,
             "readOnlyRootFilesystem": True,
@@ -130,6 +138,18 @@ def access_check_job(deployment: Mapping[str, object]) -> dict[str, object]:
             "template": {"spec": pod_spec},
         },
     }
+
+
+def skipped_checks(log: str) -> list[str]:
+    """Return the lines of the Job log that report a skipped check.
+
+    Args:
+        log: The log of the access check Job.
+
+    Returns:
+        The lines that start with `SKIP `.
+    """
+    return [line for line in log.splitlines() if line.startswith(SKIP_PREFIX)]
 
 
 def _log_or_reason(kubectl: Runner, namespace: str, job: str) -> str:
