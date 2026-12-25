@@ -153,7 +153,7 @@ De test `tests/projects/hr/etl/test_ingest.py::test_second_run_appends_nothing` 
 Pad A ziet geen DELETE, en ook geen UPDATE die `mutatiedatum` gelijk laat.
 Pad A en pad D draaien nooit tegelijk, omdat `HR_CDC_BOOTSTRAP_SERVERS` in `_build_definitions` van `projects/hr/src/etl/definitions.py` er één kiest.
 In pad D bestaan de Bronze-assets van pad A daarom niet (`tests/projects/hr/etl/test_definitions.py::test_pad_d_holds_its_own_route`).
-De keten draait elke tien minuten met `hr_chain_schedule` in `src/srdp/orchestration/chain.py`.
+De keten draait elke tien minuten met `chain_schedule` in `src/srdp/orchestration/chain.py`.
 De demobron is Postgres, en `docs/reference/hr-model.md` beschrijft HR2Day als SaaS met een REST-API en een event-API, zonder toegang tot het databaselog.
 De Debezium-stroom van de demo is daarom geen bewijs voor een koppeling met HR2Day.
 
@@ -216,7 +216,7 @@ flowchart LR
   subgraph lh_lakehouse["Lakehouse"]
     lh_gold["Gold"]
     lh_gold_ods["asset gold_ods"]
-    lh_sensor["sensor hr_gold_event_sensor"]
+    lh_sensor["sensor gold_event_sensor"]
   end
   ods_ods[("ODS")]
   api_oeapi["OEAPI-router"]
@@ -379,7 +379,7 @@ Status: gebouwd
 
 Via het lakehouse is de standaard.
 De afnemer krijgt dan gecontroleerde data met historie, en de koppeling verschijnt in de lineage van Dagster en Marquez.
-De keten draait elke tien minuten met `hr_chain_schedule` in `src/srdp/orchestration/chain.py`, dus een wijziging kan ruim tien minuten onderweg zijn.
+De keten draait elke tien minuten met `chain_schedule` in `src/srdp/orchestration/chain.py`, dus een wijziging kan ruim tien minuten onderweg zijn.
 Direct past alleen als aan de drie voorwaarden boven de [beslistabel](#beslistabel) is voldaan.
 
 Een directe koppeling loopt ook via de ontsluitingslaag en de servicebus.

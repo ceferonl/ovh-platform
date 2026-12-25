@@ -2,19 +2,25 @@
 """Rehearsal of the recovery test (#383): the cluster dump and the DuckLake data path, with containers.
 
 Runs only with SRDP_SPIKE_RESTORE=1, because it starts two PostgreSQL servers, S3 storage and the hr image.
+With SRDP_SPIKE_FILM_DIR the video of the rehearsal stays in that folder.
 """
 
 import json
 import os
 import secrets
 import shutil
+import signal
+import socket
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
+import httpx
 import pytest
 
 SPIKE = Path(__file__).resolve().parents[2] / "spikes" / "restore-test"
@@ -22,7 +28,9 @@ sys.path.insert(0, str(SPIKE))
 
 import rt_compare  # noqa: E402
 import rt_dump  # noqa: E402
+import rt_film  # noqa: E402
 import rt_stand  # noqa: E402
+from tests.spikes import restore_film_site  # noqa: E402
 
 COMPOSE_FILE = SPIKE / "compose.yml"
 PROBE_FILE = SPIKE / "probe_stand.py"
@@ -50,7 +58,7 @@ DUMP_COMMAND = (
     'PGPASSWORD="${PGPASSWORD:-$(< "$PGPASSWORD_FILE")}" pg_dumpall --clean --if-exists --load-via-partition-root'
     ' --quote-all-identifiers --no-password --file="${PGDUMP_DIR}/rehearsal.pgdump"'
 )
-CHAIN = ("dagster", "job", "execute", "-m", "etl.definitions", "-j", "hr_chain_job")
+CHAIN = ("dagster", "job", "execute", "-m", "etl.definitions", "-j", "chain_job")
 # The ATTACH of the platform without its override, like a DuckLake client that knows only the new bucket.
 ATTACH_WITHOUT_OVERRIDE = """
 import os
@@ -77,6 +85,42 @@ SELECT count(*), count(*) FILTER (WHERE NOT path_is_relative)
 FROM (SELECT path_is_relative FROM ducklake_data_file
       UNION ALL SELECT path_is_relative FROM ducklake_delete_file) files;
 """
+DAGSTER_WEBSERVER = shutil.which("dagster-webserver")
+DAGSTER_TIMEOUT_S = 60
+# Without dagster-daemon, a run of the default QueuedRunCoordinator stays QUEUED.
+DAGSTER_YAML = """
+run_coordinator:
+  module: dagster._core.run_coordinator
+  class: DefaultRunCoordinator
+telemetry:
+  enabled: false
+"""
+DAGSTER_DEFS = """
+import dagster as dg
+
+
+@dg.op
+def nothing():
+    pass
+
+
+@dg.job
+def hr_chain_job():
+    nothing()
+
+
+defs = dg.Definitions(jobs=[hr_chain_job])
+"""
+LAUNCH_RUN = """
+mutation($params: ExecutionParams!) {
+  launchRun(executionParams: $params) {
+    __typename
+    ... on LaunchRunSuccess { run { runId } }
+    ... on PythonError { message }
+  }
+}
+"""
+RUN_STATUS = "query($id: ID!) { runOrError(runId: $id) { ... on Run { status } } }"
 
 pytestmark = pytest.mark.xdist_group("restore-rehearsal")
 
@@ -150,6 +194,41 @@ def read_stand(target: dict[str, str]) -> rt_stand.Stand:
     (line,) = result.stdout.splitlines()
     services = {name: frozenset({"not-in-the-rehearsal"}) for name in rt_stand.REQUIRED_SERVICES}
     return rt_stand.Stand.model_validate({"taken_at": datetime.now(UTC), "services": services, **json.loads(line)})
+
+
+def dagster_query(url: str, text: str, variables: dict[str, object]) -> dict[str, dict[str, object]]:
+    """Ask the GraphQL API of the local Dagster and return its data; fail the test on an error."""
+    answer = httpx.post(f"{url}/graphql", json={"query": text, "variables": variables}).raise_for_status().json()
+    assert "errors" not in answer, answer["errors"]
+    return answer["data"]
+
+
+def launch_run(url: str) -> None:
+    """Run the chain job of the local Dagster and wait until it succeeds."""
+    selector = {"repositoryLocationName": "defs.py", "repositoryName": "__repository__", "jobName": "hr_chain_job"}
+    launched = dagster_query(url, LAUNCH_RUN, {"params": {"selector": selector, "runConfigData": {}}})["launchRun"]
+    assert launched["__typename"] == "LaunchRunSuccess", launched
+    run = launched["run"]
+    assert isinstance(run, dict)
+    status = ""
+    deadline = time.monotonic() + DAGSTER_TIMEOUT_S
+    while time.monotonic() < deadline:
+        status = dagster_query(url, RUN_STATUS, {"id": run["runId"]})["runOrError"]["status"]
+        if status in {"SUCCESS", "FAILURE", "CANCELED"}:
+            break
+        time.sleep(0.5)
+    assert status == "SUCCESS"
+
+
+def wait_for_dagster(url: str, process: subprocess.Popen[bytes], log: Path) -> None:
+    """Wait until the web server answers; fail the test when it stops or takes too long."""
+    deadline = time.monotonic() + DAGSTER_TIMEOUT_S
+    while time.monotonic() < deadline and process.poll() is None:
+        with suppress(httpx.TransportError):
+            if httpx.get(f"{url}/server_info").is_success:
+                return
+        time.sleep(0.5)
+    pytest.fail(f"dagster-webserver does not answer: {log.read_text()[-3000:]}")
 
 
 @pytest.fixture(scope="module")
@@ -238,6 +317,36 @@ def rerun(restored: rt_stand.Stand) -> ObjectCounts:
     return ObjectCounts(*counts)
 
 
+@pytest.fixture(scope="module")
+def dagster_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """Start a web server of Dagster on loopback with one empty job, and stop it later."""
+    if DAGSTER_WEBSERVER is None:
+        pytest.skip("needs dagster-webserver, from the extra infra")
+    home = tmp_path_factory.mktemp("dagster")
+    (home / "dagster.yaml").write_text(DAGSTER_YAML)
+    (home / "defs.py").write_text(DAGSTER_DEFS)
+    log = home / "webserver.log"
+    with socket.socket() as found:
+        found.bind(("127.0.0.1", 0))
+        port = found.getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    with (
+        log.open("wb") as output,
+        subprocess.Popen(  # noqa: S603
+            [DAGSTER_WEBSERVER, "-f", "defs.py", "-h", "127.0.0.1", "-p", str(port)],
+            cwd=home, env={**os.environ, "DAGSTER_HOME": str(home)}, stdout=output, stderr=output,
+            start_new_session=True,
+        ) as process,
+    ):  # fmt: skip
+        try:
+            wait_for_dagster(url, process, log)
+            yield url
+        finally:
+            # The process group also holds the code server. It is gone when the web server failed to start.
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+
+
 def test_stand_covers_every_layer(t1: rt_stand.Stand) -> None:
     """The probe finds a filled table for each prefix that the recovery test requires."""
     rt_stand.require_layers(t1)
@@ -302,3 +411,31 @@ def test_no_absolute_paths() -> None:
     files, absolute = map(int, line.split("|"))
     assert files > 0
     assert absolute == 0
+
+
+def test_rehearsal_is_filmed(
+    t1: rt_stand.Stand,
+    restored: rt_stand.Stand,
+    dagster_url: str,
+    tmp_path: Path,
+) -> None:
+    """The stands of the rehearsal and a real Dagster give a finished video."""
+    site = restore_film_site.Site(datetime.now(UTC), dagster_url)
+    settings = rt_film.FilmSettings(
+        domain=site.domain,
+        state_dir=tmp_path / "state",
+        project_id="project-1",
+        output_root=Path(os.environ.get("SRDP_SPIKE_FILM_DIR", tmp_path / "opname")),
+    )
+    with site.http, restore_film_site.film_browser(tmp_path) as browser:
+        outside = rt_film.Outside(browser, lambda: site.open_context(browser), site.http)
+        launch_run(dagster_url)
+        restore_film_site.write_state(settings.state_dir, t1)
+        rt_film.film_before(settings, outside)
+        restore_film_site.write_state(settings.state_dir, t1, restored)
+        launch_run(dagster_url)
+        video = rt_film.film_after(settings, outside)
+
+    assert video.is_file()
+    assert video.with_suffix(".srt").is_file()
+    assert "| nee |" not in (video.parent / "ondertitels.md").read_text(encoding="utf-8")

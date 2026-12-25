@@ -203,7 +203,7 @@ def test_newest_run_is_recent_success(status: str, minutes: int) -> None:
         assert newest_run(page, "https://dagster.example.test") == RUN_ID
         assert page.request.post.call_args.args == ("https://dagster.example.test/graphql",)
     else:
-        with pytest.raises(PlatformCheckError, match="hr_chain_job"):
+        with pytest.raises(PlatformCheckError, match="chain_job"):
             newest_run(page, "https://dagster.example.test")
 
 

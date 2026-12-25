@@ -9,7 +9,7 @@ import secrets
 import shlex
 import shutil
 import string
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Literal
@@ -483,16 +483,27 @@ def _install_platform(ctx: Context) -> None:
     save_volumes(ctx)
 
 
-def _run_login(ctx: Context, *command: str, pat: str = "") -> None:
-    """Run a command in the environment of the recording, with the settings of `rt_login.py`."""
-    env = {
+def run_recorder(ctx: Context, *command: str, env: Mapping[str, str]) -> str:
+    """Run a command in the environment of the recording, with the domain and the state directory of the run.
+
+    Args:
+        ctx: The context.
+        command: The program and its arguments.
+        env: More environment variables for the command.
+
+    Returns:
+        The stderr of the command.
+
+    Raises:
+        ShellError: The command fails.
+    """
+    settings = {
         "PYTHONPATH": f"{ctx.repo_root / 'projects/hr/src'}:{ctx.repo_root / 'e2e'}",
         "RESTORE_TEST_DOMAIN": domain(ctx.store.load().run_id),
         "RESTORE_TEST_STATE_DIR": str(ctx.state_dir),
-        "RESTORE_TEST_ADMIN_PAT": pat,
     }
     uv = ("uv", "run", "--project", str(ctx.repo_root), *LOGIN_EXTRAS, "--extra", "openlineage")
-    ctx.shell.run(Call(argv=(*uv, *command), env=env))
+    return ctx.shell.run_split(Call(argv=(*uv, *command), env=settings | dict(env)))[1]
 
 
 def ensure_viewer(ctx: Context) -> None:
@@ -505,13 +516,13 @@ def ensure_viewer(ctx: Context) -> None:
     if not pat:
         msg = "Secret iam-admin-pat holds no pat"
         raise StepError(msg)
-    _run_login(ctx, "python", str(ctx.repo_root / LOGIN_SCRIPT), "ensure", pat=pat)
+    run_recorder(ctx, "python", str(ctx.repo_root / LOGIN_SCRIPT), "ensure", env={"RESTORE_TEST_ADMIN_PAT": pat})
 
 
 def check_login(ctx: Context) -> None:
     """Log in on Dagster in a browser with the test user."""
-    _run_login(ctx, "playwright", "install", "chromium")
-    _run_login(ctx, "python", str(ctx.repo_root / LOGIN_SCRIPT), "login")
+    run_recorder(ctx, "playwright", "install", "chromium", env={})
+    run_recorder(ctx, "python", str(ctx.repo_root / LOGIN_SCRIPT), "login", env={})
 
 
 def check_oeapi(ctx: Context) -> None:

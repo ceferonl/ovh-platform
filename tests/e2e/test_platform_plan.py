@@ -99,14 +99,14 @@ def _newest(status, ended):
 
 def test_newest_run_of_another_job_is_accepted():
     """The query names the job and asks for every status, and the check takes the run."""
-    assert 'pipelineName: "hr_chain_job"}' in latest_run_query("hr_chain_job")
-    assert check_latest_run(_newest("SUCCESS", NOW), NOW, "hr_chain_job") == RUN_ID
+    assert 'pipelineName: "chain_job"}' in latest_run_query("chain_job")
+    assert check_latest_run(_newest("SUCCESS", NOW), NOW, "chain_job") == RUN_ID
 
 
 @pytest.mark.parametrize(("status", "ended"), [("FAILURE", NOW), ("STARTED", None)])
 def test_newest_run_must_have_success(status, ended):
-    with pytest.raises(PlatformCheckError, match=f"newest run of hr_chain_job has status {status}"):
-        check_latest_run(_newest(status, ended), NOW, "hr_chain_job")
+    with pytest.raises(PlatformCheckError, match=f"newest run of chain_job has status {status}"):
+        check_latest_run(_newest(status, ended), NOW, "chain_job")
 
 
 def test_dagster_answer_stays_out_of_error():

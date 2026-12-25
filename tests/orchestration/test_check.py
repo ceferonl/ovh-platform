@@ -14,13 +14,13 @@ import pytest
 
 from srdp.orchestration.chain import CHAIN_SCHEDULE_NAME, RUN_FAILURE_SENSOR_NAME, RUN_SUCCESS_SENSOR_NAME
 from srdp.orchestration.check import (
-    RUNS_QUERY,
     CheckSettings,
     GraphQLResponse,
     OrchestrationCheckError,
     check_orchestration,
     parse_evidence,
     post_graphql,
+    runs_query,
 )
 from srdp.orchestration.freshness import FRESHNESS_SENSOR_NAME
 
@@ -107,11 +107,16 @@ def _sent_tick_queries(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     def post(_url: str, query: str) -> GraphQLResponse:
         sent.append(query)
-        return _runs(["run-1"]) if query == RUNS_QUERY else _ticks(["1"])
+        return _runs(["run-1"]) if query == runs_query("synthetic") else _ticks(["1"])
 
     monkeypatch.setattr("srdp.orchestration.check.post_graphql", post)
     check_orchestration(CheckSettings(graphql_url=GRAPHQL_URL), "synthetic")
     return sent[1:]
+
+
+def test_runs_query_filters_location() -> None:
+    """The run query asks for runs of the given code location only."""
+    assert '{key: ".dagster/repository", value: "__repository__@hr"}' in runs_query("hr")
 
 
 def test_queries_name_the_code_location(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -123,10 +128,11 @@ def test_queries_name_the_code_location(monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_queries_filter_on_success(monkeypatch: pytest.MonkeyPatch) -> None:
     """Both queries filter on SUCCESS and name schedule and sensor."""
-    assert "statuses: [SUCCESS]" in RUNS_QUERY
+    runs = runs_query("synthetic")
+    assert "statuses: [SUCCESS]" in runs
     success, _, _ = _sent_tick_queries(monkeypatch)
     assert "statuses: [SUCCESS]" in success
-    assert CHAIN_SCHEDULE_NAME in RUNS_QUERY
+    assert CHAIN_SCHEDULE_NAME in runs
     assert RUN_SUCCESS_SENSOR_NAME in success
 
 

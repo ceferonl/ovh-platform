@@ -31,7 +31,7 @@ field.addEventListener("keydown", (event) => {{
   field.value = "";
 }});
 </script>"""
-RUNS_PAGE = f"""<h1>hr_chain_job</h1><table><tr class="RunsFeedRow_rowGrid__a1b2">
+RUNS_PAGE = f"""<h1>chain_job</h1><table><tr class="RunsFeedRow_rowGrid__a1b2">
 <td><a href="/runs/{RUN_ID}">11111111</a></td><td>Success</td></tr></table>"""
 
 
@@ -90,7 +90,7 @@ def test_chain_films_the_run_row(film: InstallFilm, studio: Studio) -> None:
     [segment] = film.chain(studio)
 
     assert segment.path.stat().st_size > 0
-    assert segment.check == "run: the newest hr_chain_job ended with success"
+    assert segment.check == "run: the newest chain_job ended with success"
 
 
 def test_domain_on_a_page_stops_the_stage(film: InstallFilm, studio: Studio, monkeypatch: pytest.MonkeyPatch) -> None:

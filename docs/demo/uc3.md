@@ -52,7 +52,7 @@ Start de stack van pad D lokaal met `just integration-up -d`.
    ```
 
    Het recept `uc3-chain` toont `run_id=<run_id>` als de run klaar is.
-   Of wacht op de volgende run van `hr_chain_schedule`.
+   Of wacht op de volgende run van `chain_schedule`.
    `mutate-fte` werkt alleen als de fte nog 0,6 is.
    Draai anders eerst `just hr-seed reset` en `just hr-seed init`.
 2. Toon de bestanden op de ontvanger.

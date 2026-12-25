@@ -137,7 +137,7 @@ De opname duurt ongeveer een kwartier.
    just beelink-run uc3-reset
    ```
 
-5. Controleer dat `uc3-sftp-receiver` draait en dat `hr_chain_schedule` aanstaat.
+5. Controleer dat `uc3-sftp-receiver` draait en dat `chain_schedule` aanstaat.
 6. Geef de lease vrij.
 
    ```bash
@@ -422,7 +422,7 @@ Een `retake` van `cluster` toont dan het aantal en de duur van de laatste.
 | Onderdelen | `srdp-zitadel`, `srdp-dagster-webserver` en `api` hebben een pod die gereed is. |
 | Login | Het veld voor de naam verschijnt en is leeg. |
 | Startpagina | Na het inloggen verschijnt minstens één kaart. |
-| Run | De nieuwste `hr_chain_job` slaagde en eindigde hooguit 30 minuten geleden, en zijn rij toont `Success`. |
+| Run | De nieuwste `chain_job` slaagde en eindigde hooguit 30 minuten geleden, en zijn rij toont `Success`. |
 | Antwoorden | De codes zijn precies 401, 403 en 200. |
 
 De laatste regel van de scène met de onderdelen telt de pods die niet gereed zijn.
