@@ -97,6 +97,17 @@ class Studio(NamedTuple):
 
 
 StageFilm = Callable[[Studio], list[FilmSegment]]
+Command = Callable[[Sequence[str]], str]
+
+
+class PreparedStage(NamedTuple):
+    """A stage that looks at the platform before the browser starts.
+
+    Attributes:
+        prepare: Looks, waits if needed, and returns the function that films the stage.
+    """
+
+    prepare: Callable[[], StageFilm]
 
 
 class StagedVideo(NamedTuple):
@@ -108,7 +119,7 @@ class StagedVideo(NamedTuple):
         limit_seconds: Maximum length of the video.
         output_root: Folder that holds one folder per recording.
         known: Values that may not show in the video or the log, by name.
-        stages: The function that films each stage, in video order.
+        stages: The function that films each stage, or its preparation, in video order.
     """
 
     name: str
@@ -116,7 +127,7 @@ class StagedVideo(NamedTuple):
     limit_seconds: float
     output_root: Path
     known: Mapping[str, str]
-    stages: Mapping[str, StageFilm]
+    stages: Mapping[str, StageFilm | PreparedStage]
 
 
 class HidingFormatter(logging.Formatter):
@@ -133,6 +144,15 @@ class HidingFormatter(logging.Formatter):
         for value in reversed(self._values):
             text = text.replace(value, HIDDEN)
         return text
+
+
+def run_command(argv: Sequence[str]) -> str:
+    """Run a program and return its standard output.
+
+    Raises:
+        RuntimeError: The program failed. The message holds no output.
+    """
+    return run_tool(argv, TOOL_TIMEOUT_SECONDS).decode()
 
 
 def open_stage(studio: Studio, context: BrowserContext) -> Stage:
@@ -275,13 +295,16 @@ def _film_into(video: StagedVideo, manifest: Manifest, stage: str) -> None:
     with removed_on_error(folder):
         with checked_log(manifest.directory, video.known):
             logger.info("Stage %s starts.", stage)
+            film = video.stages[stage]
+            if isinstance(film, PreparedStage):
+                film = film.prepare()
             with film_browser() as browser:
                 guard = SecretGuard(video.known)
                 check_probe(browser.new_context(), guard)
                 label = scenes_dir / LABEL_NAME
                 if not label.exists():
                     save_label(browser, label)
-                segments = video.stages[stage](Studio(browser, guard, folder, manifest.meta, manifest.started_at))
+                segments = film(Studio(browser, guard, folder, manifest.meta, manifest.started_at))
             _check_segments(segments, video.limit_seconds)
             logger.info("Stage %s is filmed.", stage)
         save_manifest(change(manifest, stage, segments))
@@ -395,7 +418,7 @@ def run_stages(arguments: Sequence[str], make_video: Callable[[], StagedVideo]) 
     try:
         check_debug_env(os.environ)
         video = make_video()
-    except (UnsafeEnvironmentError, ValidationError) as err:
+    except (UnsafeEnvironmentError, ValidationError, FileNotFoundError) as err:
         logger.error("%s. Run the recording with its `just` recipe.", settings_reason(err))  # noqa: TRY400  # no traceback for a setting
         return 1
     handler.setFormatter(HidingFormatter(video.known))

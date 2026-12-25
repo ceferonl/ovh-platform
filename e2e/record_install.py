@@ -1,7 +1,6 @@
 """Film a fresh installation of the platform on OVHcloud in stages. The recorder only reads."""
 
 import sys
-from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -17,7 +16,6 @@ from install_plan import (
     STATE_COMMAND,
     apply_summary,
     check_answers,
-    check_fresh_apply,
     cut_scene,
     install_closing_page,
     install_cut_page,
@@ -29,12 +27,13 @@ from install_plan import (
 from platform_plan import PlatformCheckError, check_latest_run, latest_run_query
 from playwright.sync_api import Page
 from pydantic import Field
-from recipe_log import read_recipe_run
-from record import LOGIN_NAME_FIELD, RUN_SUCCESS_TEXT, SCREEN_TIMEOUT_MS, TOOL_TIMEOUT_SECONDS, Screens, login
+from recipe_log import check_fresh, read_recipe_run
+from record import LOGIN_NAME_FIELD, RUN_SUCCESS_TEXT, SCREEN_TIMEOUT_MS, Screens, login
 from record_platform import HUB_CARD, REPO_ROOT, RING_INSIDE_SCRIPT, RUN_ROW, Stage, browser_context, show
-from record_session import LoginError, load_viewer, run_tool
+from record_session import LoginError, load_viewer
 from secret_guard import read_env_file
 from stage_recorder import (
+    Command,
     StagedVideo,
     StageSettings,
     Studio,
@@ -42,6 +41,7 @@ from stage_recorder import (
     film_scene,
     film_terminal,
     open_stage,
+    run_command,
     run_stages,
 )
 
@@ -52,8 +52,6 @@ VIDEO_NAME = "video-4-installatie-ovhcloud"
 APPLY_RECIPE = "prod-apply"
 NAMESPACE = "srdp"
 SCENES = {scene.key: scene for scene in INSTALL_SCENES}
-
-Command = Callable[[Sequence[str]], str]
 
 
 class InstallSettings(StageSettings):
@@ -72,15 +70,6 @@ class InstallSettings(StageSettings):
     kubeconfig: Path = REPO_ROOT / "deploy/opentofu/ovhcloud/kubeconfig.yaml"
     install_logs: Path = Field(default_factory=lambda: Path.home() / ".config/platform/ovhcloud-install-logs")
     viewer_file: Path = Field(default_factory=lambda: Path.home() / ".config/platform/ovhcloud/demo-viewer.secrets")
-
-
-def run_command(argv: Sequence[str]) -> str:
-    """Run a program and return its standard output.
-
-    Raises:
-        RuntimeError: The program failed. The message holds no output.
-    """
-    return run_tool(argv, TOOL_TIMEOUT_SECONDS).decode()
 
 
 class InstallFilm:
@@ -103,7 +92,7 @@ class InstallFilm:
     def cluster(self, studio: Studio) -> list[FilmSegment]:
         """Film the summary of `prod-apply` with its real length, and the nodes."""
         run = read_recipe_run(self._settings.install_logs, APPLY_RECIPE)
-        check_fresh_apply(run, studio.started_at)
+        check_fresh(APPLY_RECIPE, run.started_at, studio.started_at)
         summary = apply_summary(run.log)
         nodes = node_table(self._kubectl("get", "nodes"))
         stage = _guest(studio)

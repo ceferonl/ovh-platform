@@ -12,9 +12,18 @@ import pytest
 from film import FilmMeta, FilmSegment
 from playwright.sync_api import Browser
 from playwright.sync_api import Error as PlaywrightError
-from secret_guard import SecretGuard, SecretLeakError
+from secret_guard import SecretGuard, SecretLeakError, read_env_file
 from stage_film import StageError, find_manifest
-from stage_recorder import StagedVideo, StageFilm, StageSettings, Studio, film_stage, finish_video, run_stages
+from stage_recorder import (
+    PreparedStage,
+    StagedVideo,
+    StageFilm,
+    StageSettings,
+    Studio,
+    film_stage,
+    finish_video,
+    run_stages,
+)
 
 NAME = "video-test"
 DOMAIN = "10.0.0.1.nip.io"
@@ -38,7 +47,7 @@ def _fail() -> None:
     raise RuntimeError(msg)
 
 
-def _video(root: Path, **stages: StageFilm) -> StagedVideo:
+def _video(root: Path, **stages: StageFilm | PreparedStage) -> StagedVideo:
     films = {"first": _film("first"), "second": _film("second"), **stages}
     return StagedVideo(
         name=NAME, environment="Test", limit_seconds=180, output_root=root, known={"domain": DOMAIN}, stages=films
@@ -206,6 +215,31 @@ def test_filmed_stage_starts_no_browser(tmp_path: Path, browser_starts: list[str
     assert browser_starts == ["start", "start"]
 
 
+def test_prepared_stage_looks_before_filming(tmp_path: Path, browser_starts: list[str]) -> None:
+    """The preparation runs before the browser starts, logs to the recording and gives the film."""
+    seen: list[list[str]] = []
+
+    def prepare() -> StageFilm:
+        seen.append(list(browser_starts))
+        logger.info("Broker 0 is down.")
+        return _film("prepared")
+
+    film_stage(_video(tmp_path, first=PreparedStage(prepare)), "first", retake=False)
+
+    assert seen == [[]]
+    assert _shown(tmp_path, "first") == ["prepared"]
+    assert "Broker 0 is down." in _log(tmp_path)
+
+
+def test_filmed_stage_is_not_prepared(tmp_path: Path) -> None:
+    """A stage that is already filmed is refused before its preparation."""
+    film_stage(_video(tmp_path), "first", retake=False)
+    film_stage(_video(tmp_path), "second", retake=False)
+
+    with pytest.raises(StageError, match="already filmed"):
+        film_stage(_video(tmp_path, second=PreparedStage(lambda: pytest.fail("prepared"))), "second", retake=False)
+
+
 def test_retake_removes_the_old_files(tmp_path: Path) -> None:
     """A retake that is complete replaces the segment files of its stage."""
     for stage in ("first", "second"):
@@ -370,6 +404,19 @@ def test_bad_setting_is_named(monkeypatch: pytest.MonkeyPatch, caplog: pytest.Lo
 
     assert "invalid settings: count" in caplog.text
     assert "geheim" not in caplog.text
+
+
+def test_missing_secrets_file_is_named(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A video that needs a file with known values stops with the name of that file."""
+
+    def video() -> StagedVideo:
+        read_env_file(tmp_path / "spike.secrets")
+        return _video(tmp_path)
+
+    assert run_stages(["first"], video) == 1
+
+    assert "secret file not found" in caplog.text
+    assert "spike.secrets" in caplog.text
 
 
 def test_debug_mode_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -142,7 +142,7 @@ def test_old_apply_is_not_filmed(tmp_path: Path, settings: InstallSettings, came
     _write_apply_run(tmp_path, "0")
     later = studio._replace(started_at=STARTED + timedelta(hours=1))
 
-    with pytest.raises(PlatformCheckError, match="before this recording"):
+    with pytest.raises(RecipeRunError, match="before this recording"):
         InstallFilm(settings, FakePrograms(json.dumps(NODES))).cluster(later)
 
     assert camera.terminals == []

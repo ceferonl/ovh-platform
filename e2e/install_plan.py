@@ -1,12 +1,11 @@
 """Scenes, subtitle texts, local pages and value checks of the video of a fresh installation."""
 
 import re
-from collections.abc import Iterable
-from datetime import datetime
+from collections.abc import Sequence
 
 from platform_plan import PlatformCheckError, PlatformScene
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from recipe_log import RecipeRun
+from recipe_log import plain_text
 from recording_plan import RecordingMeta, local_page, title_page
 from stage_film import cut_text
 
@@ -27,7 +26,6 @@ RUNNING = "Running"
 SUCCEEDED = "Succeeded"
 REPLICA_SET = "ReplicaSet"
 READY = "Ready"
-COLOR_CODE = re.compile(r"\x1b\[[0-9;]*m")
 APPLY_SUMMARY = re.compile(r"^Apply complete! Resources: [1-9]\d* added, \d+ changed, \d+ destroyed\.$", re.MULTILINE)
 
 INSTALL_SCENES: tuple[PlatformScene, ...] = (
@@ -100,7 +98,9 @@ INSTALL_SCENES: tuple[PlatformScene, ...] = (
 )
 
 
-class _Condition(BaseModel):
+class Condition(BaseModel):
+    """One condition in the status of a Kubernetes object."""
+
     type: str
     status: str
 
@@ -110,7 +110,7 @@ class _NodeInfo(BaseModel):
 
 
 class _NodeStatus(BaseModel):
-    conditions: list[_Condition]
+    conditions: list[Condition]
     nodeInfo: _NodeInfo  # noqa: N815  # field name of the Kubernetes API
 
 
@@ -212,41 +212,40 @@ def apply_summary(log: str) -> str:
     Raises:
         PlatformCheckError: The log has no summary with new resources.
     """
-    found = APPLY_SUMMARY.findall(COLOR_CODE.sub("", log))
+    found = APPLY_SUMMARY.findall(plain_text(log))
     if not found:
         msg = "the log of prod-apply has no summary line with new resources"
         raise PlatformCheckError(msg)
     return found[-1]
 
 
-def check_fresh_apply(run: RecipeRun, recording_start: datetime) -> None:
-    """Check that `prod-apply` ran for the installation in this recording.
+def parse_answer[AnswerT: BaseModel](answer: str, model: type[AnswerT], program: str = "kubectl") -> AnswerT:
+    """Read the JSON answer of a program.
 
     Args:
-        run: Result of `just prod-apply`.
-        recording_start: Start of the recording, timezone-aware.
+        answer: The answer.
+        model: Model of the fields to read. Set `hide_input_in_errors` on it.
+        program: Name of the program, for the message.
+
+    Returns:
+        The model with the fields.
 
     Raises:
-        PlatformCheckError: The run started before the recording.
+        PlatformCheckError: The answer has another shape. The message quotes nothing of it.
     """
-    if run.started_at < recording_start:
-        msg = "prod-apply started before this recording, so its log is of an earlier installation"
-        raise PlatformCheckError(msg)
-
-
-def _parse[AnswerT: BaseModel](answer: str, model: type[AnswerT]) -> AnswerT:
     try:
         return model.model_validate_json(answer)
     except ValidationError as err:
-        msg = "kubectl gave an unexpected answer"
+        msg = f"{program} gave an unexpected answer"
         raise PlatformCheckError(msg) from err
 
 
-def _table(rows: Iterable[tuple[str, str, str]]) -> str:
-    """Align three columns, with three spaces between them."""
-    cells = list(rows)
-    first, second = (max(len(row[column]) for row in cells) for column in (0, 1))
-    return "\n".join(f"{row[0]:<{first}}   {row[1]:<{second}}   {row[2]}" for row in cells)
+def text_table(rows: Sequence[Sequence[str]]) -> str:
+    """Align the columns of rows of equal length, with three spaces between them."""
+    widths = [max(map(len, column)) for column in zip(*rows, strict=True)]
+    return "\n".join(
+        "   ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip() for row in rows
+    )
 
 
 def node_table(kubectl_json: str) -> str:
@@ -261,17 +260,17 @@ def node_table(kubectl_json: str) -> str:
     Raises:
         PlatformCheckError: There is no node, or a node is not ready.
     """
-    nodes = _parse(kubectl_json, _Nodes).items
+    nodes = parse_answer(kubectl_json, _Nodes).items
     if not nodes:
         msg = "the cluster has no nodes"
         raise PlatformCheckError(msg)
     rows = [("NODE", "STATUS", "VERSION")]
     for number, node in enumerate(nodes, start=1):
-        if _Condition(type=READY, status="True") not in node.status.conditions:
+        if Condition(type=READY, status="True") not in node.status.conditions:
             msg = f"node {number} is not ready"
             raise PlatformCheckError(msg)
         rows.append((str(number), READY, node.status.nodeInfo.kubeletVersion))
-    return _table(rows)
+    return text_table(rows)
 
 
 def _deployment(pod: _Pod) -> str | None:
@@ -314,7 +313,7 @@ def pod_table(kubectl_json: str) -> str:
     Raises:
         PlatformCheckError: A Deployment in `NAMED_DEPLOYMENTS` has no ready pod.
     """
-    pods = _parse(kubectl_json, _Pods).items
+    pods = parse_answer(kubectl_json, _Pods).items
     ready = {_deployment(pod) for pod in pods if _is_ready(pod)}
     for name in NAMED_DEPLOYMENTS:
         if name not in ready:
@@ -330,7 +329,7 @@ def pod_table(kubectl_json: str) -> str:
         ),
     )
     shown = ordered[:MAX_POD_ROWS]
-    table = _table([("NAME", "READY", "STATUS"), *(_pod_row(pod) for pod in shown)])
+    table = text_table([("NAME", "READY", "STATUS"), *(_pod_row(pod) for pod in shown)])
     waiting = sum(_needs_attention(pod) for pod in pods)
     note = f", niet gereed: {waiting}" if waiting else ""
     return f"{table}\n\n{len(shown)} van de {len(pods)} pods in beeld{note}"

@@ -3,7 +3,7 @@
 import json
 import traceback
 from collections.abc import Callable
-from datetime import UTC, date, datetime, timedelta
+from datetime import date
 
 import pytest
 from install_plan import (
@@ -12,7 +12,6 @@ from install_plan import (
     MAX_POD_ROWS,
     apply_summary,
     check_answers,
-    check_fresh_apply,
     cut_scene,
     install_title_page,
     node_table,
@@ -20,14 +19,12 @@ from install_plan import (
     state_count,
 )
 from platform_plan import PlatformCheckError
-from recipe_log import RecipeRun
 from recording_plan import SEGMENT_TAIL_SECONDS, RecordingMeta
 from subtitles import MAX_CUE_SECONDS, MAX_LINE_CHARS, MAX_LINES, cue_seconds, hold_seconds, wrap_cue
 
 SCENES = {scene.key: scene for scene in INSTALL_SCENES}
 FILMED = [cut_scene(scene, 3 * 3600) if scene.key == "apply" else scene for scene in INSTALL_SCENES]
 ADDRESS = "10.0.0.1"
-START = datetime(2027, 1, 15, 8, 0, tzinfo=UTC)
 
 
 def _node(ready: str = "True") -> dict[str, object]:
@@ -143,19 +140,6 @@ def test_no_addresses_in_node_table() -> None:
 def test_unready_cluster_is_refused(answer: str, match: str) -> None:
     with pytest.raises(PlatformCheckError, match=match):
         node_table(answer)
-
-
-@pytest.mark.parametrize(("seconds", "fresh"), [(-1, False), (0, True), (600, True)])
-def test_apply_must_follow_the_start(seconds: int, fresh: bool) -> None:  # noqa: FBT001
-    """An apply from before the recording belongs to another installation."""
-    started = START + timedelta(seconds=seconds)
-    run = RecipeRun(log="", started_at=started, ended_at=started + timedelta(seconds=410))
-
-    if fresh:
-        check_fresh_apply(run, START)
-    else:
-        with pytest.raises(PlatformCheckError, match="prod-apply started before this recording"):
-            check_fresh_apply(run, START)
 
 
 @pytest.mark.parametrize("table", [node_table, pod_table])

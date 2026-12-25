@@ -1,12 +1,14 @@
 """Offline tests for the results of background recipes in `e2e/recipe_log.py`."""
 
-from datetime import UTC, datetime
+import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from recipe_log import RecipeRun, RecipeRunError, read_recipe_run
+from recipe_log import RecipeRun, RecipeRunError, check_fresh, plain_text, read_newest_run, read_recipe_run
 
 RECIPE = "prod-apply"
+START = datetime(2027, 1, 15, 8, 0, tzinfo=UTC)
 FILES = {"log": "bucket 10.0.0.1\nklaar\n", "start": "1800000000\n", "end": "1800000410\n", "rc": "0\n"}
 
 
@@ -24,7 +26,7 @@ def test_finished_run_is_read(tmp_path: Path) -> None:
 
     assert run == RecipeRun(
         log="bucket 10.0.0.1\nklaar\n",
-        started_at=datetime(2027, 1, 15, 8, 0, 0, tzinfo=UTC),
+        started_at=START,
         ended_at=datetime(2027, 1, 15, 8, 6, 50, tzinfo=UTC),
     )
     assert run.seconds == 410
@@ -52,3 +54,37 @@ def test_unusable_run_is_refused(tmp_path: Path, changes: dict[str, str | None],
         read_recipe_run(tmp_path, RECIPE)
 
     assert "10.0.0.1" not in str(caught.value)
+
+
+def test_colors_are_removed() -> None:
+    assert plain_text('\x1b[33m~\x1b[0m\x1b[0m version = "4.2" \x1b[33m->\x1b[0m "4.3"') == '~ version = "4.2" -> "4.3"'
+
+
+@pytest.mark.parametrize(("seconds", "fresh"), [(-1, False), (0, True), (600, True)])
+def test_run_must_follow_the_start(seconds: int, fresh: bool) -> None:  # noqa: FBT001
+    """A run from before the recording belongs to an earlier recording."""
+    if fresh:
+        check_fresh(RECIPE, START + timedelta(seconds=seconds), START)
+    else:
+        with pytest.raises(RecipeRunError, match="prod-apply started before this recording"):
+            check_fresh(RECIPE, START + timedelta(seconds=seconds), START)
+
+
+def test_newest_run_of_a_target_is_read(tmp_path: Path) -> None:
+    """The run ID in the name chooses the log, also when another target or an older run was written later."""
+    for name in ("local-20270115080000", "local-20270114080000", "probe-stop-20270116080000", "local-kopie"):
+        (tmp_path / f"run-{name}.log").write_text(name, encoding="utf-8")
+    written = (START + timedelta(minutes=5)).timestamp()
+    os.utime(tmp_path / "run-local-20270115080000.log", (written, written))
+
+    run = read_newest_run(tmp_path, "local")
+
+    assert (run.run_id, run.log) == ("20270115080000", "local-20270115080000")
+    assert (run.started_at, run.written_at) == (START, START + timedelta(minutes=5))
+
+
+def test_missing_target_run_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "run-local-20270115080000.log").touch()
+
+    with pytest.raises(RecipeRunError, match=r"no log run-probe-stop-<run ID>\.log"):
+        read_newest_run(tmp_path, "probe-stop")

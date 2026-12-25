@@ -1,9 +1,14 @@
-"""Read the log, the start, the end and the exit code of a `just` recipe that ran in its own unit."""
+"""Read the results of `just` recipes: of a recipe in its own unit, and of `kafka-spike-run`."""
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import AwareDatetime, BaseModel
+
+COLOR_CODE = re.compile(r"\x1b\[[0-9;]*m")
+RUN_ID_FORMAT = "%Y%m%d%H%M%S"
+RUN_ID_GLOB = "[0-9]" * 14
 
 
 class RecipeRunError(AssertionError):
@@ -21,6 +26,15 @@ class RecipeRun(BaseModel, frozen=True):
     def seconds(self) -> float:
         """Length of the run."""
         return (self.ended_at - self.started_at).total_seconds()
+
+
+class TargetRun(BaseModel, frozen=True):
+    """The log of one `kafka-spike-run`, the moment in its run ID and the moment of its last line."""
+
+    run_id: str
+    log: str
+    started_at: AwareDatetime
+    written_at: AwareDatetime
 
 
 def _read(folder: Path, name: str) -> str:
@@ -74,3 +88,52 @@ def read_recipe_run(folder: Path, recipe: str) -> RecipeRun:
         msg = f"{recipe} ended before it started"
         raise RecipeRunError(msg)
     return RecipeRun(log=_read(folder, f"{recipe}.log"), started_at=started_at, ended_at=ended_at)
+
+
+def read_newest_run(folder: Path, target: str) -> TargetRun:
+    """Read the newest log of a target of `just kafka-spike-run`.
+
+    Args:
+        folder: Folder with the files `run-<target>-<run ID>.log`.
+        target: Name of the target, such as `local`.
+
+    Returns:
+        The log with the highest run ID.
+
+    Raises:
+        RecipeRunError: The target has no log.
+    """
+    prefix = f"run-{target}-"
+    paths = sorted(folder.glob(f"{prefix}{RUN_ID_GLOB}.log"))
+    if not paths:
+        msg = f"{folder} has no log {prefix}<run ID>.log"
+        raise RecipeRunError(msg)
+    path = paths[-1]
+    run_id = path.stem.removeprefix(prefix)
+    return TargetRun(
+        run_id=run_id,
+        log=path.read_text(encoding="utf-8"),
+        started_at=datetime.strptime(run_id, RUN_ID_FORMAT).replace(tzinfo=UTC),
+        written_at=datetime.fromtimestamp(path.stat().st_mtime, tz=UTC),
+    )
+
+
+def check_fresh(name: str, started_at: datetime, recording_start: datetime) -> None:
+    """Check that a run belongs to this recording.
+
+    Args:
+        name: Name of the run, for the message.
+        started_at: Start of the run, timezone-aware.
+        recording_start: Start of the recording, timezone-aware.
+
+    Raises:
+        RecipeRunError: The run started before the recording.
+    """
+    if started_at < recording_start:
+        msg = f"{name} started before this recording, so its log is of an earlier run"
+        raise RecipeRunError(msg)
+
+
+def plain_text(log: str) -> str:
+    """Return a log without color codes."""
+    return COLOR_CODE.sub("", log)
