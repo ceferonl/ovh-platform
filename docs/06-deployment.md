@@ -2296,7 +2296,7 @@ Set `setup.image.tag` in `values-prod.yaml` to a published platform version befo
 
 The hub needs `hub.image.tag` for the same reason.
 Set it next to `setup.image.tag`.
-The image `platform-hub` exists from the first release after `0.1.0-rc.9`.
+The image `platform-hub` exists from the first release after `0.1.0-rc.10`.
 Until that release exists, the hub pod of a `prod-*` deploy from a checkout cannot pull its image.
 A kind deploy builds and loads `platform-hub:dev`.
 
@@ -2403,7 +2403,7 @@ Follow these steps in order.
 
 1. Set `setup.image.tag` and `hub.image.tag` in `values-prod.yaml` to the platform release tag.
    Do this before `just prod-auth-only`.
-   Use a release after `0.1.0-rc.9`, because older releases have no `platform-hub`.
+   Use a release after `0.1.0-rc.10`, because the releases up to that one have no `platform-hub`.
    Both tags default to the SRDP version, which has no project images.
    `values-prod.yaml` also overrides the released chart, so use the `<version>` of step 3.
 2. Run `just prod-traefik-only`, `just prod-auth-only` and the Zitadel app step, as the quick reference shows.
@@ -2517,7 +2517,7 @@ helm show chart oci://ghcr.io/ceferonl/charts/integration-chart --version <versi
 ```
 
 A release `platform-v*` has the eleven images and the two charts of [What the workflow publishes](#what-the-workflow-publishes).
-The image `platform-hub` exists from the first release after `0.1.0-rc.9`.
+The image `platform-hub` exists from the first release after `0.1.0-rc.10`.
 The release `platform-v0.1.0-rc.7` has only `hr`, `srdp-oeapi-api`, `srdp-hr-dashboard`, `srdp-platform-setup` and `charts/srdp-chart`.
 A release `hhs-v*` has the images `hhs-hr`, `srdp-hhs-api`, `srdp-hhs-streamlit` and `srdp-hhs-setup`.
 Use the same `cosign verify` call for `charts/srdp-chart` and `charts/integration-chart`.
@@ -2733,9 +2733,10 @@ Without a new state bucket, the recipe does not work in that project.
        region: "<s3_region>"
    ```
 
-4. Use a platform release that contains [#422](https://github.com/ceferonl/polder/issues/422) for the chart and for `setup.image.tag`.
+4. Use a platform release that contains [#422](https://github.com/ceferonl/polder/issues/422) for the chart, for `setup.image.tag` and for `hub.image.tag`.
    The Job runs in the image `srdp-platform-setup`.
    The releases up to `0.1.0-rc.9` do not have the backup module.
+   The releases up to `0.1.0-rc.10` have no `platform-hub`.
 5. Deploy with `just prod-full-platform <version>`, or with `just prod-full` without the platform layer.
 6. Make sure that DuckLake has data files, because the Job fails on an empty data bucket.
 7. Start the first backup by hand.
