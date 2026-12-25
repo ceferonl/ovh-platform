@@ -10,9 +10,9 @@ from psycopg2 import sql
 from pydantic import Secret
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from etl.ods import OdsSettings, connect
 from srdp.io.ducklake import DuckLakeCatalog, DuckLakeSettings, storage_backend_from_env
 from srdp.io.extensions import install_extensions
+from srdp.ods.tables import OdsSettings, connect
 from srdp.setup.bootstrap import DatabaseTarget, SetupSettings, bootstrap_databases
 from srdp.setup.catalog import reconcile_catalog_access
 

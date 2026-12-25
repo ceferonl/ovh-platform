@@ -12,7 +12,7 @@ import polars as pl
 from ps_chain import Tables, add_columns, clean_absences, clean_bsn
 from ps_source import TABLES, SpikeSource, build_changes, build_source
 
-from etl.cdc import CDC_KEYS, DATE_TYPE, DECIMAL_TYPE, DELETE_OP, EPOCH, ZONED_TIMESTAMP_TYPE, parse_change
+from etl.cdc import CDC_KEYS
 from etl.cdc_silver import (
     cdc_employments,
     cdc_organisations,
@@ -23,7 +23,8 @@ from etl.cdc_silver import (
     mark_deletions,
 )
 from etl.quarantine import rejected_table
-from etl.silver import DELETED_AT_COLUMN
+from srdp.cdc import DATE_TYPE, DECIMAL_TYPE, DELETE_OP, EPOCH, ZONED_TIMESTAMP_TYPE, parse_change
+from srdp.layers import DELETED_AT_COLUMN
 
 ABSENCE_SHIFT = timedelta(weeks=5200)
 SNAPSHOT_AT = datetime(2026, 12, 3, tzinfo=UTC)

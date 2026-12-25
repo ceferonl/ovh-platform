@@ -14,10 +14,10 @@ import psycopg2
 from ps_results import record_check
 from ps_split_storage import CATALOGS, ODS_KINDS, ROUTES, AnalystSettings, list_files, storage
 
-from etl.gold import GOLD_SCHEMA
-from etl.ods import OdsSettings, connect
 from etl.platinum_columns import PLATINUM_SCHEMA
 from etl.rules import PERSON_ID_NAMESPACE
+from srdp.layers import GOLD_SCHEMA
+from srdp.ods.tables import OdsSettings, connect
 
 NUMBERS = range(100_000, 1_000_000)
 _PHASE = "analist"

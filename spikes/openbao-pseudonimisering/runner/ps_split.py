@@ -9,9 +9,10 @@ import polars as pl
 from ps_chain import ODS_TABLES, Tables
 from ps_treatment import HmacBatch, normalise, pseudonym
 
-from etl.gold import VALIDITY_COLUMNS, current_rows
+from etl.gold import VALIDITY_COLUMNS
 from etl.gold_ods import ODS_DROPPED_COLUMNS
 from etl.platinum import build_fte_per_ou
+from srdp.layers import current_rows
 
 
 class Part(StrEnum):

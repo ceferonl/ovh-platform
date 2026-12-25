@@ -26,15 +26,13 @@ from ps_split_storage import CATALOGS, SplitSettings, catalog_db, list_files, od
 from ps_treatment import HmacBatch
 from ps_vault import VaultError, call, vault_client
 
-from etl.gold import GOLD_SCHEMA
-from etl.ingest import BRONZE_DATASET
-from etl.ods import connect
 from etl.platinum import build_fte_per_ou
 from etl.platinum_columns import PLATINUM_SCHEMA
-from etl.quarantine import QUARANTINE_SCHEMA
-from etl.silver import SILVER_SCHEMA
 from seed.generate import REFERENCE_DATE
+from srdp.io.dlt_ducklake import BRONZE_DATASET
 from srdp.io.lake_dlt import dlt_destination
+from srdp.layers import GOLD_SCHEMA, QUARANTINE_SCHEMA, SILVER_SCHEMA
+from srdp.ods.tables import connect
 
 STEPS = ("keys", "gold", "ods-direct", "split", "write", "platinum", "ods-split")
 BUILDS = 3

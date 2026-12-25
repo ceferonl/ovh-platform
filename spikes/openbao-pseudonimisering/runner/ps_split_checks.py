@@ -30,12 +30,11 @@ from ps_treatment import ColumnRule, HmacBatch
 from ps_vault import call, vault_client
 
 from api.ods import POOL_SIZE, OdsReader, open_pool
-from etl.gold import GOLD_SCHEMA, current_rows
-from etl.ods import checksum
-from etl.quarantine import QUARANTINE_SCHEMA
 from etl.rules import is_active
-from etl.silver import RULE_COLUMN, SILVER_SCHEMA
+from etl.silver import RULE_COLUMN
 from seed.generate import REFERENCE_DATE
+from srdp.layers import GOLD_SCHEMA, QUARANTINE_SCHEMA, SILVER_SCHEMA, current_rows
+from srdp.ods.tables import checksum
 
 if TYPE_CHECKING:
     from collections.abc import Callable
