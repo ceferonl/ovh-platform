@@ -442,7 +442,8 @@ Then run `just padc-hub-plan` without `-exclude`, with a hub account that has `i
 You can run the recipe again after each failure.
 
 Do not run `just padc-up <env>` or `just padc-apply <env>` after a change of a resource name.
-Follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource) instead, because these recipes can then delete the cluster.
+The plan guard stops a plan that replaces the cluster, but these recipes can still apply other false replacements.
+Follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource) instead.
 
 The root `hub/` has the switch `TF_VAR_atlantis_enabled`, which is off by default.
 Turning it on needs `TF_VAR_github_hook_cidrs`, `TF_VAR_github_apps` and the files `github-app-platform-atlantis-<server>.pem` and `atlantis-<server>.secrets` in `~/.config/platform/`, for each server in `TF_VAR_atlantis_servers`.
@@ -1312,7 +1313,8 @@ For a false 404, run the recipe again, because the next plan usually has no such
 For Atlantis, comment `atlantis plan` and then `atlantis apply`.
 Never run `tofu apply` without the recipe.
 The exception is a change of a resource name.
-Then do not run these recipes, and follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource), which checks each saved plan itself.
+Then do not run these recipes, and follow [Rename a cloud resource](#pad-c-rename-a-cloud-resource).
+Its separate steps run outside the plan guard, so they check each saved plan themselves.
 
 **Recover a falsely deleted object.**
 Use these steps when the recipe stops again with the same address.
@@ -1527,9 +1529,12 @@ Each dependent resource then looks like a replacement in a full plan.
 This includes the cluster, the node pool, the subnet and the load balancer.
 
 **Warning:** never apply such a full plan, because it deletes the cluster.
-The plan guard does not stop the replacement of a cluster until [#483](https://github.com/ceferonl/polder/issues/483) is done.
+The plan guard stops a recipe or an Atlantis apply when its plan replaces a protected object, such as the cluster ([#483](https://github.com/ceferonl/polder/issues/483)).
+The separate steps of this section use `-target` and run outside the plan guard.
+Read each saved plan yourself before you apply it.
 
-These commands can apply such a plan.
+The plan guard does not stop the replacement of other types, such as the gateway or the node pool.
+Therefore these commands can still apply a part of a false replacement.
 Do not use them until the full plan of each root shows `No changes`.
 This is also true when another section or page tells you to run one of them.
 

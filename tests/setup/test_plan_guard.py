@@ -375,3 +375,9 @@ def test_unlisted_type_is_found(tmp_path: Path) -> None:
     )
     (root / ".terraform/main.tf").write_text('resource "ovh_other_bucket" "x" {}\n')
     assert _unlisted_types(tmp_path) == {"ovh_cloud_project_storage"}
+
+
+def test_rename_section_exists() -> None:
+    """The section that the guard names is a heading in the deployment guide."""
+    guide = Path(__file__).resolve().parents[2] / "docs/06-deployment.md"
+    assert "## Pad C: rename a cloud resource" in guide.read_text().splitlines()
