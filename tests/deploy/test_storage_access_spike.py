@@ -70,7 +70,7 @@ def test_list_condition_can_be_dropped() -> None:
 
 def test_spike_bucket_differs_from_ducklake() -> None:
     """The spike bucket name starts with its own prefix."""
-    assert re.search(r'bucket\s*=\s*"srdp-hhs-storage-access-spike-', read("main.tf"))
+    assert re.search(r'bucket\s*=\s*"platform-storage-access-spike-', read("main.tf"))
 
 
 ACCESS_RECIPES = ["spike-access-bucket", "spike-access-rotate", "spike-access-destroy"]
@@ -117,7 +117,7 @@ def test_access_recipes_use_prelude(recipe: str) -> None:
     assert "_spike_access_prelude" in text
     assert "deploy/opentofu/ovhcloud/storage-access-spike" in text
     assert "ovhcloud-storage-access-spike.tfstate" in text
-    assert "pad-c/envs" not in text
+    assert "lakehouse/envs" not in text
 
 
 def test_access_prelude_uses_dev_apply_account() -> None:

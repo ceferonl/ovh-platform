@@ -148,7 +148,7 @@ def test_empty_refusal_own_bucket() -> None:
 
 def test_empty_refusal_foreign_bucket() -> None:
     """A bucket of another spike is refused."""
-    for bucket in ("srdp-hhs-storage-access-spike-1a2b3c4d", "srdp-hhs-iceberg-spike-4a0b4a9c"):
+    for bucket in ("platform-storage-access-spike-1a2b3c4d", "platform-iceberg-spike-4a0b4a9c"):
         reason = cases.empty_refusal(bucket)
         assert reason is not None
         assert reason.startswith("refuse:")

@@ -36,7 +36,7 @@ domain="${SRDP_DOMAIN:-}"
 case "$domain" in "$env".?*) ;; *) fail "SRDP_DOMAIN must be the domain of $env, such as $env.hhs.<zone>" 2 ;; esac
 
 cfg="$HOME/.config/platform"
-hub="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)/deploy/opentofu/ovhcloud/pad-c/hub"
+hub="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)/deploy/opentofu/ovhcloud/lakehouse/hub"
 tmp=""
 hub_ip=""
 user_id=""

@@ -14,7 +14,7 @@ terraform {
   }
 
   # The path comes from just iceberg-spike-bucket and lies outside the checkout,
-  # in ~/.config/srdp-hhs/ovhcloud-iceberg-spike.tfstate.
+  # in ~/.config/platform/ovhcloud-iceberg-spike.tfstate.
   backend "local" {}
 }
 

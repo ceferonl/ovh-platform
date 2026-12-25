@@ -48,6 +48,8 @@ The full list is in section 12 of the [path C spec](specs/2026-12-22-pad-c-ovhcl
 - Run each `headscale` command on the hub VM, for example `ssh -i ~/.config/platform/padc-hub-ssh debian@<hub-ip> sudo headscale users list`.
 - Never put a pre-auth key in a shell argument that stays in history.
   Write it to a file with mode 600.
+- Most hub plans in this file leave out the DNS policy with `-exclude=ovh_iam_policy.dns`.
+  Do not leave it out when a change renames that policy, as [Pad C: build and remove an environment](06-deployment.md#pad-c-build-and-remove-an-environment) describes.
 
 ## Check the firewall on a VM
 
@@ -187,7 +189,7 @@ When a cleanup call fails, the script prints the command to run by hand.
 ## Reach the Dagster webserver
 
 An operator reaches `dagster.ops.<domain>` and `openmetadata.ops.<domain>` over the mesh, through the private Traefik of the environment.
-The file `deploy/opentofu/ovhcloud/pad-c/hub/headscale.tf` defines the DNS records of these hosts.
+The file `deploy/opentofu/ovhcloud/lakehouse/hub/headscale.tf` defines the DNS records of these hosts.
 The records point to the fixed address `ops-lb-ip`.
 The host of OpenMetadata works only after the steps in [Pad C: OpenMetadata](06-deployment.md#pad-c-openmetadata).
 The public Traefik answers 404 on the Dagster host.
@@ -263,7 +265,7 @@ The policy has empty owner lists in `tagOwners`, so no user can tag a node as a 
 5. Check the plan.
 6. Run `just padc-hub-apply`.
    This writes the key to the OKMS of the environment.
-7. Apply `pad-c/envs/<env>` again.
+7. Apply `lakehouse/envs/<env>` again.
    The environment reads the new key from its OKMS and passes it to the router.
    Check that the plan shows `ovh_cloud_instance.this will be replaced due to changes in replace_triggered_by`.
 8. Delete the old node of the router.
@@ -372,7 +374,7 @@ A hub plan with `routed = true` and no key file fails on purpose.
    With no routed environment, the policy denies all traffic.
 2. Run `just padc-mesh-key <env>`.
    Run `just padc-hub-apply` after you check the plan.
-3. Apply `pad-c/envs/<env>` with `TF_VAR_mesh_router=true`.
+3. Apply `lakehouse/envs/<env>` with `TF_VAR_mesh_router=true`.
    Then run `just padc-secrets <env>`, because the hub reads `mesh/routes`.
 4. Set `routed = true` for the environment and apply the hub again.
 
@@ -384,8 +386,8 @@ It writes `TF_VAR_okms_id` to `~/.config/platform/ovhcloud-<env>.secrets`.
 `just padc-secrets <env>` writes the address of the integration API to `mesh/routes`, and the hub reads only `mesh/routes`.
 After path D, apply the roots in this order.
 
-1. `pad-d/envs/<env>`.
-2. Set `TF_VAR_integration_api=true` and apply `pad-c/envs/<env>`.
+1. `integration/envs/<env>`.
+2. Set `TF_VAR_integration_api=true` and apply `lakehouse/envs/<env>`.
 3. Run `just padc-secrets <env>`.
 4. `hub/`.
 

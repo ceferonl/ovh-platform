@@ -129,7 +129,7 @@ class PlatformSettings(BaseSettings):
     mesh_proxy: str = Field(validation_alias="MESH_PROXY", pattern=PROXY_PATTERN)
     mesh_ops_address: IPv4Address = Field(validation_alias="MESH_OPS_ADDRESS")
     entra_user_file: Path = Field(default_factory=lambda: Path.home() / ".config/platform/entra-user.secrets")
-    output_root: Path = Field(default_factory=lambda: Path.home() / ".local/share/srdp-hhs/opname")
+    output_root: Path = Field(default_factory=lambda: Path.home() / ".local/share/platform/opname")
 
 
 class Stage(NamedTuple):

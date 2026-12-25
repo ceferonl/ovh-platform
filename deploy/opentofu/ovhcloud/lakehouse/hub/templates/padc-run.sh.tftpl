@@ -1,0 +1,111 @@
+#!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
+# Runs as atlantis and reads no secret. Atlantis calls it as
+# padc-run <env> <plan|apply> in the project directory, with DIR, REPO_REL_DIR
+# and PLANFILE set. It sends a tar of lakehouse/ through sudo to padc-tofu as the
+# user padc-<env>-<account>. Everything that comes back is output of PR code:
+# at plan it keeps only the plan bytes, within a size limit, and the summary
+# lines that match a fixed pattern.
+# A prod apply with DESTROY runs only for a user in the fixed list of approvers, read from USER_NAME (#337).
+set -eu
+umask 077
+if [ "$#" -ne 2 ]; then
+  echo "usage: padc-run <dev|stage|prod> <plan|apply>" >&2
+  exit 2
+fi
+env="$1"
+account="$2"
+case "$env" in
+  dev|stage|prod) ;;
+  *) echo "padc-run: environment must be dev, stage or prod" >&2; exit 2 ;;
+esac
+case "$account" in
+  plan|apply) ;;
+  *) echo "padc-run: account must be plan or apply" >&2; exit 2 ;;
+esac
+expected="deploy/opentofu/ovhcloud/lakehouse/envs/$env"
+if [ "$${REPO_REL_DIR:-}" != "$expected" ]; then
+  echo "padc-run: project directory does not match environment $env" >&2
+  exit 2
+fi
+case "$${DIR:-}" in
+  */"$expected") ;;
+  *) echo "padc-run: DIR does not end in $expected" >&2; exit 2 ;;
+esac
+case "$${PLANFILE:-}" in
+  "$DIR"/*/*) echo "padc-run: PLANFILE is not a plan file in DIR" >&2; exit 2 ;;
+  "$DIR"/*.tfplan) ;;
+  *) echo "padc-run: PLANFILE is not a plan file in DIR" >&2; exit 2 ;;
+esac
+root="$${DIR%/"$expected"}"
+# A symlink from the checkout in the path would send the writes and the tar
+# elsewhere, so the real path of DIR must be the real path of root plus expected.
+unset CDPATH
+real_dir=$(cd "$DIR" && pwd -P) || real_dir=""
+real_root=$(cd "$root" && pwd -P) || real_root=""
+if [ -z "$real_root" ] || [ "$real_dir" != "$real_root/$expected" ]; then
+  echo "padc-run: DIR is not a plain directory under the checkout" >&2
+  exit 2
+fi
+marker="$DIR/DESTROY"
+if [ -f "$marker" ] && [ ! -L "$marker" ]; then
+  destroy=yes
+elif [ -e "$marker" ] || [ -L "$marker" ]; then
+  echo "padc-run: DESTROY in $expected is not a regular file" >&2
+  exit 2
+else
+  destroy=no
+fi
+summary="$DIR/padc-summary.txt"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+if [ "$account" = apply ]; then
+  if [ ! -f "$PLANFILE" ] || [ -L "$PLANFILE" ]; then
+    echo "padc-run: PLANFILE is not a regular file" >&2
+    exit 2
+  fi
+  if [ "$env" = prod ] && [ "$destroy" = yes ]; then
+    case "$${USER_NAME:-}" in
+      ${join("|", destroy_approvers)}) ;;
+      *)
+        echo "padc-run: a destroy of prod needs atlantis-prod apply from ${join(", ", destroy_approvers)} (#337)" >&2
+        exit 1
+        ;;
+    esac
+  fi
+  cp "$PLANFILE" "$tmp/padc.plan"
+  tar -cf "$tmp/src.tar" --exclude=.git --exclude=.terraform --exclude='*.tfplan' --exclude=padc-summary.txt \
+    -C "$root" deploy/opentofu/ovhcloud/lakehouse -C "$tmp" padc.plan
+  rc=0
+  "${sudo_bin}" -n -u "padc-$env-apply" "${padc_tofu}" "$env" apply < "$tmp/src.tar" > /dev/null 2> "$tmp/err" || rc=$?
+  if [ "$rc" != 0 ]; then
+    if [ "$rc" = 5 ] && [ "$destroy" = yes ]; then
+      echo "padc-run: the destroy plan of $env creates or changes an object, or deletes a Secret Manager secret (#337). Remove a secret from the state with tofu state rm on your own machine, then run atlantis plan on the destroy PR again." >&2
+    elif [ "$rc" = 5 ]; then
+      echo "padc-run: the plan of $env creates an object that is already in the state, or deletes protected storage (#261). See \"Recover a falsely deleted object\" in docs/06-deployment.md." >&2
+    fi
+    if [ "$rc" = 6 ]; then
+      echo "padc-run: the plan guard of $env cannot run, so nothing was applied. Check /usr/bin/python3 and /usr/local/lib/padc/plan_guard.py on the Atlantis VM." >&2
+    fi
+    echo "padc-run: apply of $env failed (rc $rc)" >&2
+    exit 1
+  fi
+  exit 0
+fi
+
+tar -cf "$tmp/src.tar" --exclude=.git --exclude=.terraform --exclude='*.tfplan' --exclude=padc-summary.txt \
+  -C "$root" deploy/opentofu/ovhcloud/lakehouse
+rm -f "$PLANFILE" "$summary"
+{ rc=0; "${sudo_bin}" -n -u "padc-$env-plan" "${padc_tofu}" "$env" plan < "$tmp/src.tar" 2> "$tmp/err" || rc=$?; echo "$rc" > "$tmp/rc"; } | head -c $((${plan_max_bytes} + 1)) > "$tmp/plan"
+rc=$(cat "$tmp/rc")
+size=$(wc -c < "$tmp/plan")
+if [ "$rc" != 0 ] || [ "$size" -eq 0 ] || [ "$size" -gt ${plan_max_bytes} ]; then
+  echo "padc-run: plan of $env failed (rc $rc)" >&2
+  exit 1
+fi
+# noclobber: a path that appeared after the rm is never written through.
+set -C
+cat "$tmp/plan" > "$PLANFILE"
+grep -E '^(Plan: ([0-9]+ to import, )?[0-9]+ to add, [0-9]+ to change, [0-9]+ to destroy(, [0-9]+ to forget)?\.|No changes\. Your infrastructure matches the configuration\.|No changes\. No objects need to be destroyed\.)$' "$tmp/err" | tail -n 1 > "$summary"

@@ -19,7 +19,7 @@ from tests.deploy.test_pad_c import ACCESS_KEYS, BOOTSTRAP_KEYS, PLAN_S3_KEYS
 pytestmark = pytest.mark.xdist_group("tofu")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-TEMPLATES = REPO_ROOT / "deploy/opentofu/ovhcloud/pad-c/hub/templates"
+TEMPLATES = REPO_ROOT / "deploy/opentofu/ovhcloud/lakehouse/hub/templates"
 SPLIT = TEMPLATES.parent / "scripts/padc-split-secrets.sh"
 UPLOAD_DIR = TEMPLATES.parent / "scripts/padc-upload-dir.sh"
 PLAN_ONLY = {"OVH_PLAN_CLIENT_ID", "OVH_PLAN_CLIENT_SECRET", *PLAN_S3_KEYS}
@@ -33,7 +33,7 @@ DROPPED = {"OKMS_ID", "OKMS_REST_ENDPOINT"}
 KNOWN_KEYS = (*ACCESS_KEYS, *PLAN_S3_KEYS, *BOOTSTRAP_KEYS)
 BOTH_OVH = "OVH_PLAN_CLIENT_ID=a\nOVH_APPLY_CLIENT_ID=b\n"
 PRIVATE_MODE = 0o600
-PAD_C_DIR = "deploy/opentofu/ovhcloud/pad-c"
+PAD_C_DIR = "deploy/opentofu/ovhcloud/lakehouse"
 ENVS_DIR = f"{PAD_C_DIR}/envs"
 PLAN_BYTES = b"PLAN\x00\xffbytes"
 SUMMARY = "Plan: 1 to add, 0 to change, 0 to destroy."
