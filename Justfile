@@ -969,7 +969,8 @@ spike-pseudo-split-run: _spike-openbao-secret
 	# An init phase prints secrets on stdout, so only its stderr goes to the screen and to a log that the scan reads.
 	run_init() { local log=$1; shift; { "${compose[@]}" --profile run run --rm --no-deps -T runner "$@" 2>&1 1>&3 | tee -a "$logs/$log.log" >&2; } 3>&1; }
 	# Every other phase logs both streams, because a library can print a source value on stdout.
-	run() { "${compose[@]}" --profile run run --rm --no-deps -T -e SPIKE_SCRIPT=split.py runner "$@" 2>&1 | tee -a "$logs/split.log" >&2; }
+	# dlt logs the error of a load job itself, with the message of the database. That can hold a source value.
+	run() { "${compose[@]}" --profile run run --rm --no-deps -T -e RUNTIME__LOG_LEVEL=CRITICAL -e SPIKE_SCRIPT=split.py runner "$@" 2>&1 | tee -a "$logs/split.log" >&2; }
 	run_analyst() { "${compose[@]}" --profile run run --rm --no-deps -T analist "$@" 2>&1 | tee -a "$logs/analist.log" >&2; }
 	mkdir -p "$logs"
 	"${compose[@]}" --profile run down -v --remove-orphans

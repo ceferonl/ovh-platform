@@ -1531,13 +1531,15 @@ def test_analyst_phase_needs_no_other_secret(monkeypatch: pytest.MonkeyPatch) ->
     assert entry.main(["analist"]) == 0
 
 
-@pytest.mark.parametrize("error", [psycopg2.DataError, duckdb.ConversionException, RuntimeError])
+@pytest.mark.parametrize(
+    "error", [psycopg2.DataError, duckdb.ConversionException, RuntimeError, pl.exceptions.PanicException]
+)
 def test_error_hides_its_message(
     phase_calls: list[tuple],
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
     caplog: pytest.LogCaptureFixture,
-    error: type[Exception],
+    error: type[BaseException],
 ) -> None:
     """The message, and that of the cause, can hold a row value. The type and the place cannot."""
 
@@ -1747,3 +1749,54 @@ def test_split_recipe_stops_without_data(tmp_path: Path) -> None:
     run = run_split_recipe(tmp_path, "silver batch")
     assert run.code == 1
     assert called_phases(run)[-1] == "silver batch"
+
+
+# The phase `bronze batch` with one local row for each table, and a load job that fails on a row value.
+FAILING_LOAD = """
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import dlt
+import duckdb
+import ps_split_load
+import split
+from dlt.destinations.impl.duckdb.duck import DuckDbCopyJob
+
+
+def stop(_job):
+    (root / "job-ran").touch()
+    raise duckdb.ConversionException("Could not convert string 'Zorvik' to INT32")
+
+
+root = Path(sys.argv[1])
+target = SimpleNamespace(destination=dlt.destinations.duckdb(str(root / "lake.duckdb")))
+row = {"id": "1", "mutatiedatum": datetime(2026, 1, 1, tzinfo=UTC)}
+DuckDbCopyJob.run = stop
+split.SplitSettings.catalog = lambda *_args, **_options: None
+ps_split_load.dlt_destination = lambda _catalog: target
+ps_split_load.postgres_pages = lambda _dsn: lambda _table, _last_value: iter([[dict(row)]])
+ps_split_load._WORKDIR = root / "work"
+sys.exit(split.main(["bronze", "batch"]))
+"""
+
+
+def test_failed_load_job_hides_its_message(tmp_path: Path) -> None:
+    """Dlt logs the error of a job with its own logger, so the setting comes from the call of the recipe."""
+    run = run_split_recipe(tmp_path, "no call")
+    call = next(call for call in run.calls if call.endswith("bronze batch"))
+    given = dict(setting.split("=", 1) for setting in re.findall(r"-e (\S+)", call))
+    paths = [REPO_ROOT / "src", REPO_ROOT / "projects" / "hr" / "src", RUNNER]
+    secrets = {f"SPLIT_SPIKE_{role}_PASSWORD": "x" for role in ("WRITER", "READER", "ANALYST")}
+    env = {"PYTHONPATH": ":".join(map(str, paths)), "HOME": str(tmp_path), "RUNTIME__DLTHUB_TELEMETRY": "false"}
+    found = subprocess.run(  # noqa: S603 - our own code
+        [sys.executable, "-c", FAILING_LOAD, str(tmp_path)],
+        env=env | secrets | {"OPENBAO_SPIKE_PG_PASSWORD": "x"} | given,
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    output = found.stdout + found.stderr
+    assert found.returncode == 1
+    assert (tmp_path / "job-ran").exists()
+    assert re.search(r"Phase bronze: PipelineStepFailed at ps_ingest\.py:\d+", output), output
+    assert [line for line in output.splitlines() if "Zorvik" in line] == []

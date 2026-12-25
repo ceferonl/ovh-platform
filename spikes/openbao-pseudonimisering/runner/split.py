@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import psycopg2
+from polars.exceptions import PanicException
 from ps_bao import BaoHmac
 from ps_checks import check_audit
 from ps_places import AUDIT_LOG, LOG_DIR
@@ -148,12 +149,13 @@ def main(argv: list[str]) -> int:
     try:
         return 0 if phase.run(arguments.route) else 1
     # Every error stops here, because the traceback of any library can hold a row value or a password.
-    except Exception as err:  # noqa: BLE001
+    # `PanicException` of Polars is no `Exception`.
+    except (Exception, PanicException) as err:  # noqa: BLE001
         logger.error("Phase %s: %s at %s", arguments.phase, type(err).__name__, _place(err))  # noqa: TRY400
         return 1
 
 
-def _place(err: Exception) -> str:
+def _place(err: BaseException) -> str:
     """Return the file and the line of the spike where ``err`` left the code of the spike."""
     here = Path(__file__).parent
     frames = [frame for frame in traceback.extract_tb(err.__traceback__) if Path(frame.filename).parent == here]
