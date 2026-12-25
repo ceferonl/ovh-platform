@@ -1226,12 +1226,14 @@ They have no protected prefix.
 So a deletion of another type, such as an S3 key, does not stop them.
 For `just padc-hub-apply`, run `just padc-hub-plan` first.
 
-To remove protected objects on purpose, use the destroy recipe of the stack:
+**Caution:** each destroy recipe removes a whole stack and its data.
+No recipe removes a single protected object.
+To remove a whole stack on purpose, use its destroy recipe:
 
-- `just padc-down <env>`
-- `just padd-down <env>`
-- `just padd-kafka-down <env>`
-- `just ops-lb-down <env>`
+- `just padc-down <env>` removes the pad C environment, with its cluster, network, load balancer, lake bucket and Postgres.
+- `just padd-down <env>` removes the integration cluster of pad D and its network. On dev, it also removes Kafka.
+- `just padd-kafka-down dev` removes the managed Kafka of dev, with its topics and users.
+- `just ops-lb-down <env>` removes the ops load balancer.
 
 **Recover tainted DuckLake storage.**
 The first create of the bucket can fail while a new S3 user propagates.
@@ -1244,9 +1246,12 @@ Do these steps. They are not tested live.
 4. Run `just padc-apply <env>` again.
 
 The same steps apply to another tainted protected object, such as a cluster.
-In steps 2 and 3, use the `tofu` recipe of its stack, such as `just _padd-tofu` for pad D.
-In step 4, use the apply recipe of that stack.
-If an object exists but is broken, first delete it in the OVHcloud console.
+In steps 2 and 3, use the command for your stack from step 3 of "Recover a falsely deleted object".
+In step 2, replace `state rm <address>` with `untaint <address>`.
+In step 4, run the apply recipe of that stack, such as `just padd-kafka-up dev --yes` for Kafka.
+
+**Caution:** the deletion of a database or a bucket loses its data for good.
+If the tainted object exists but is broken, delete it in the OVHcloud console.
 Then do steps 3 and 4.
 
 In a new environment `just padc-plan <env>` fails until the cluster exists, with `Invalid for_each argument`.
@@ -1289,6 +1294,8 @@ Do these steps. They are not tested live.
 3. If the object does not exist, remove the address from the state with the command for your stack.
    - Pad C: `just _padc-tofu <env> APPLY state rm <address>`
    - Pad D: `just _padd-tofu <env> APPLY state rm <address>`
+   - Kafka: `just _padd-kafka-tofu dev APPLY state rm <address>`
+   - Ops load balancer: `just _ops-lb-tofu <env> APPLY state rm <address>`
    - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/pad-c/hub`
    - Access: in `deploy/opentofu/ovhcloud/pad-c/access`, run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate"`, then `tofu state rm <address>`.
    - Bootstrap: in `deploy/opentofu/ovhcloud/bootstrap`, run the same `tofu init` with the file `ovhcloud-bootstrap-srdp-hhs-<env>.tfstate`, or `ovhcloud-bootstrap.tfstate` for pad B, then `tofu state rm <address>`.
