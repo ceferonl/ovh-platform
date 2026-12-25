@@ -18,14 +18,14 @@ from ps_chain import ODS_TABLES, Tables
 from ps_checks import pseudonyms
 from ps_load import table_names
 from ps_places import Content, api_content, postgres_tables, read_place
-from ps_results import record_check
+from ps_results import record, record_check
 from ps_scan import KINDS, count_person_ids, find_values, frame_text, person_ids, plant, to_text
 from ps_settings import SpikeSettings
 from ps_source import SecretValues, secret_values
 from ps_split import SplitGold
 from ps_split_cdc import split_sources
 from ps_split_load import SplitLoader
-from ps_split_storage import CATALOGS, ROUTES, catalog_db, ods, storage
+from ps_split_storage import CATALOGS, ROUTES, catalog_db, list_files, ods, storage
 from ps_treatment import ColumnRule, HmacBatch
 from ps_vault import call, vault_client
 
@@ -236,7 +236,10 @@ def check_split(spike: SpikeSettings, loader: SplitLoader) -> bool:
 
 
 def scan_split_logs(log_dir: Path, audit_log: Path, secrets: SecretValues) -> bool:
-    """Search every log file for source values.
+    """Search every log file for source values in plain text.
+
+    An encoded value is not found. OpenBao gets the HMAC inputs in base64, and ``ps_checks.check_audit`` checks
+    that the audit log holds none of those inputs in a readable form.
 
     Args:
         log_dir: Directory with the logs of the runner, the analyst and the two vaults.
@@ -244,9 +247,14 @@ def scan_split_logs(log_dir: Path, audit_log: Path, secrets: SecretValues) -> bo
         secrets: The source values to search for.
 
     Returns:
-        False if a file is empty, cannot be read or holds a source value, or if ``log_dir`` has no file.
+        False if a file is empty, cannot be read or holds a source value, or if ``log_dir`` has no file or holds
+        a directory that cannot be read.
     """
-    logs = [(str(path.relative_to(log_dir)), path) for path in sorted(log_dir.rglob("*")) if path.is_file()]
+    try:
+        logs = [(str(path.relative_to(log_dir)), path) for path in list_files(log_dir)]
+    except OSError as err:
+        record(_LOG_PHASE, "log-files", "fails", {"error": type(err).__name__})
+        logs = []
     outcomes = [
         record_check(_LOG_PHASE, name, partial(judge_kinds, _read_log(name, path), secrets, frozenset()))
         for name, path in (*logs, (f"openbao-{audit_log.name}", audit_log))
@@ -306,9 +314,9 @@ def _tables_content(loader: SplitLoader, route: str, catalog: str) -> Content:
 
 def _files_content(root: Path) -> Content:
     """Return the text of every file below ``root``, also of files that only an older snapshot uses."""
-    paths = sorted(path for path in root.rglob("*") if path.is_file())
     texts = [
-        frame_text(pl.read_parquet(path)) if path.suffix == ".parquet" else to_text(path.read_bytes()) for path in paths
+        frame_text(pl.read_parquet(path)) if path.suffix == ".parquet" else to_text(path.read_bytes())
+        for path in list_files(root)
     ]
     return Content("\n".join(texts))
 

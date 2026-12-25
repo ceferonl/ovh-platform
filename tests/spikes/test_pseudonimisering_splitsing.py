@@ -8,13 +8,14 @@ import hmac
 import importlib
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
 import sys
 import uuid
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -1200,6 +1201,58 @@ def test_split_log_scan_needs_every_log(tmp_path: Path, fault: str) -> None:
     assert split_checks.scan_split_logs(logs, audit, SECRETS) is False
 
 
+@pytest.fixture
+def closed_dir(tmp_path: Path) -> Iterator[Path]:
+    """Yield a directory that nobody may read, with a source value in a file and a readable file next to it."""
+    if os.geteuid() == 0:
+        pytest.skip("root can read every directory")
+    closed = tmp_path / "places" / "closed"
+    closed.mkdir(parents=True)
+    (tmp_path / "places" / "split.log").write_text("schoon")
+    (closed / "leak.log").write_text(min(SECRETS.reasons))
+    closed.chmod(0)
+    yield closed
+    closed.chmod(0o700)
+
+
+def test_unreadable_log_directory_fails(closed_dir: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The audit log is still searched, and the error becomes a line."""
+    audit = tmp_path / "audit.log"
+    audit.write_text("schoon")
+    with caplog.at_level(logging.INFO):
+        assert split_checks.scan_split_logs(closed_dir.parent, audit, SECRETS) is False
+    lines = result_lines(caplog)
+    assert lines["log-files"]["detail"] == {"error": "PermissionError"}
+    assert failed(caplog) == {"log-files"}
+    assert "openbao-audit.log" in lines
+
+
+def test_unreadable_data_directory_fails(
+    closed_dir: Path, check_run: LocalRun, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    found = storage.storage("batch", "gold")._replace(data_path=closed_dir.parent)
+    monkeypatch.setattr(split_checks, "storage", lambda _route, _catalog: found)
+    text = split_checks._read_catalog(check_run.spike, check_run.loader, "batch", "gold")["bestanden"]
+    assert split_checks.judge_kinds(text, SECRETS, frozenset())[0] is False
+    assert "Cannot read batch-gold-bestanden: PermissionError" in caplog.text
+
+
+def test_analyst_needs_every_gold_directory(
+    closed_dir: Path, analyst_world: "AnalystWorld", monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    (closed_dir.parent / "rows.parquet").touch()
+    local_storage = analyst.storage
+
+    def closed_storage(route: str, catalog: str) -> storage.Storage:
+        found = local_storage(route, catalog)
+        return found._replace(data_path=closed_dir.parent) if catalog == "gold" else found
+
+    monkeypatch.setattr(analyst, "storage", closed_storage)
+    with caplog.at_level(logging.INFO):
+        assert analyst.run_analyst(analyst_world.settings) is False
+    assert failed(caplog) == {"analyst-files"}
+
+
 class AnalystWorld(SimpleNamespace):
     """What the analyst meets: its settings, the error per role and database, the open hosts and the paths."""
 
@@ -1246,6 +1299,9 @@ def analyst_world(built_run: LocalRun, tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(analyst, "storage", local_storage)
     monkeypatch.setattr(analyst.socket, "create_connection", dial)
     monkeypatch.setattr(analyst, "NUMBERS", range(100_000, 100_300))
+    # The machine of the test can have these directories.
+    closed = tuple(tmp_path / path.relative_to("/") for path in analyst._CLOSED_DIRS)
+    monkeypatch.setattr(analyst, "_CLOSED_DIRS", closed)
     return world
 
 
@@ -1289,13 +1345,15 @@ def replace_gold(world: AnalystWorld, rows: pl.DataFrame) -> None:
         (open_another_database, {"analyst-databases"}),
         (lose_one_connection, {"analyst-databases"}),
         (lambda world: (world.tmp_path / "cdc" / "werk").mkdir(parents=True), {"analyst-files"}),
+        (lambda world: (world.tmp_path / "lake").mkdir(), {"analyst-files"}),
+        (lambda world: (world.tmp_path / "work").mkdir(), {"analyst-files"}),
         (lambda world: world.hosts.add("kluis"), {"analyst-network"}),
         (lambda world: world.hosts.clear(), {"analyst-network"}),
         (weaken_a_key, {"analyst-guess"}),
         (change_the_key_format, {"analyst-guess"}),
         (empty_the_gold, {"analyst-gold", "analyst-guess"}),
     ],
-    ids=["nothing", "open-database", "no-connection", "other-files", "vault", "no-network", "weak-key", "key-format",
+    ids=["nothing", "open-database", "no-connection", "other-files", "lake", "work", "vault", "no-network", "weak-key", "key-format",
          "empty-gold"],
 )  # fmt: skip
 def test_analyst_finds_each_fault(

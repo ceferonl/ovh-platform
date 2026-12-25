@@ -12,7 +12,7 @@ from pathlib import Path
 
 import psycopg2
 from ps_results import record_check
-from ps_split_storage import CATALOGS, ODS_KINDS, ROUTES, AnalystSettings, storage
+from ps_split_storage import CATALOGS, ODS_KINDS, ROUTES, AnalystSettings, list_files, storage
 
 from etl.gold import GOLD_SCHEMA
 from etl.ods import OdsSettings, connect
@@ -26,7 +26,7 @@ _LAKE_HOST = "lake-db"
 _PG_PORT = 5432
 _VAULT_PORT = 8200
 _CLOSED_HOSTS = {"kluis": _VAULT_PORT, "klantkluis": _VAULT_PORT, "hr-source": _PG_PORT}
-_CLOSED_DIRS = tuple(map(Path, ("/work", "/audit", "/logs")))
+_CLOSED_DIRS = tuple(map(Path, ("/lake", "/work", "/audit", "/logs")))
 _TIMEOUT_SECONDS = 5
 _REFUSAL = "permission denied for database"
 _OPEN, _DENIED, _ERROR = "open", "denied", "error"
@@ -139,7 +139,10 @@ def _judge_gold(settings: AnalystSettings) -> tuple[bool, object]:
 
 
 def _judge_files() -> tuple[bool, object]:
-    parquet = {route: sum(1 for _ in storage(route, _GOLD).data_path.rglob("*.parquet")) for route in ROUTES}
+    parquet = {
+        route: sum(path.suffix == ".parquet" for path in list_files(storage(route, _GOLD).data_path))
+        for route in ROUTES
+    }
     closed = [storage(route, catalog).data_path for route in ROUTES for catalog in CATALOGS if catalog != _GOLD]
     present = [str(path) for path in (*closed, *_CLOSED_DIRS) if not _is_absent(path)]
     return all(parquet.values()) and not present, {"parquet_files": parquet, "present": present}

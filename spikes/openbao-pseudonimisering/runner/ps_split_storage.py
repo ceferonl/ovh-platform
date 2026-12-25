@@ -45,6 +45,15 @@ def storage(route: str, catalog: str) -> Storage:
     return Storage(db, f"{db}_writer", f"{db}_reader", data_path)
 
 
+def list_files(root: Path) -> list[Path]:
+    """Return every file below ``root``, in order of its path.
+
+    Raises:
+        OSError: If ``root`` or a directory below it cannot be read.
+    """
+    return sorted(directory / name for directory, _, names in root.walk(on_error=_raise) for name in names)
+
+
 class AnalystSettings(BaseSettings):
     """The only secret of the analyst: the password of the roles that read ``gold``."""
 
@@ -112,6 +121,10 @@ def prepare_storage(spike: SpikeSettings, settings: SplitSettings) -> None:
         with closing(connect(catalog_db(spike, route, catalog))) as conn, conn, conn.cursor() as cur:
             reconcile_catalog_access(cur, target)
         settings.catalog(route, catalog, writer=True).initialize()
+
+
+def _raise(error: OSError) -> None:
+    raise error
 
 
 def _check_name(name: str, known: tuple[str, ...]) -> None:
