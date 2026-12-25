@@ -354,12 +354,27 @@ In OpenMetadata, the setup maps the namespace of the deploy to the service `srdp
 Some code still depends on DuckLake.
 The `srdp-setup` service builds a `DuckLakeCatalog` directly, and the report reads an earlier version of a table with `AT (VERSION => ...)` in its own SQL.
 
+#### Versions and resets on Iceberg
+
+The technical schema `_lake` holds one register per table, `_lake."<schema>__<table>"`, with the snapshot of each write.
+An overwrite makes two snapshots, and only the last one counts as a version.
+The API and the OpenMetadata setup leave `_lake` out of their lists.
+
+The register is a second commit after the table, because Iceberg has no commit over two tables.
+When it fails, the asset fails with `LakeRegisterError`, and the snapshot does not count as a version.
+
+`drop_schemas` drops all registers, the given schemas and the files that dlt keeps below `<warehouse>/<schema>/`.
+The files of tables that DuckDB wrote stay in the bucket as orphans, and maintenance has to remove them.
+
+DuckDB cannot add a nested column to an existing Iceberg table.
+An asset with a new or changed struct or list column therefore fails, and the old version stays.
+Drop the table to continue, which also ends its history.
+
 #### Not built yet
 
-- `LAKE_FORMAT=iceberg` builds an `IcebergCatalog`, which attaches a warehouse and creates schemas. Writing tables, listing versions, dropping schemas and the dlt destination raise `NotImplementedError` (issue #382 of this demo).
+- `LAKE_FORMAT=iceberg` builds an `IcebergCatalog`, which attaches a warehouse, writes tables, lists their versions and drops schemas. Only the dlt destination still raises `NotImplementedError` (issue #382 of this demo).
 - Neither Docker Compose nor the Helm chart runs Lakekeeper.
 - Neither Docker Compose nor the Helm chart passes `LAKE_FORMAT` to a container.
-- The technical schema `_lake`, for the version register of Iceberg tables, does not exist yet. The API and the OpenMetadata setup already leave it out of their lists.
 
 ### Traefik
 

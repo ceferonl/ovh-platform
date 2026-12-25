@@ -25,7 +25,12 @@ EXTENSIONS = ("httpfs", "avro", "iceberg")
 TIMEOUT_SECONDS = 60
 HTTP_ERROR = 400
 
+DEFAULT_PROJECT_ID = "00000000-0000-0000-0000-000000000000"
+
 Account = Literal["admin", "writer", "reader", "candidate"]
+
+# The privileges on a warehouse. Question 6 of the probe measures that the writer needs no more.
+GRANTS: dict[Account, tuple[str, ...]] = {"writer": ("create", "modify"), "reader": ("select",)}
 
 
 class Client(BaseModel):
@@ -142,15 +147,42 @@ def lakekeeper_api(settings: ProbeSettings, account: Account) -> HttpApi:
     return HttpApi(settings.lakekeeper_url, access_token(settings, account))
 
 
-def warehouse_id(admin: HttpApi) -> str | None:
-    """Return the id of the warehouse, or None when it does not exist."""
+def warehouse_id(admin: HttpApi, name: str = WAREHOUSE) -> str | None:
+    """Return the id of a warehouse, or None when it does not exist."""
     warehouses = admin.call("GET", "/management/v1/warehouse")["warehouses"]
-    return next((entry["id"] for entry in warehouses if entry["name"] == WAREHOUSE), None)
+    return next((entry["id"] for entry in warehouses if entry["name"] == name), None)
 
 
-def set_warehouse_grants(admin: HttpApi, user: str, relations: tuple[str, ...]) -> None:
-    """Give a Lakekeeper user exactly these privileges on the warehouse."""
-    path = f"/management/v1/permissions/warehouse/{warehouse_id(admin)}/assignments"
+def create_warehouse(admin: HttpApi, settings: ProbeSettings, name: str = WAREHOUSE, prefix: str = KEY_PREFIX) -> None:
+    """Create a warehouse on Garage below a key prefix, without STS and without remote signing."""
+    body: dict[str, object] = {
+        "warehouse-name": name,
+        "project-id": DEFAULT_PROJECT_ID,
+        "storage-profile": {
+            "type": "s3",
+            "bucket": BUCKET,
+            "key-prefix": prefix,
+            "endpoint": f"http://{settings.s3_endpoint}",
+            "region": S3_REGION,
+            "path-style-access": True,
+            "flavor": "s3-compat",
+            "sts-enabled": False,
+            "remote-signing-enabled": False,
+        },
+        "storage-credential": {
+            "type": "s3",
+            "credential-type": "access-key",
+            "aws-access-key-id": settings.s3_writer_key_id,
+            "aws-secret-access-key": settings.s3_writer_secret.get_secret_value(),
+        },
+        "delete-profile": {"type": "hard"},
+    }
+    admin.call("POST", "/management/v1/warehouse", body)
+
+
+def set_warehouse_grants(admin: HttpApi, user: str, relations: tuple[str, ...], name: str = WAREHOUSE) -> None:
+    """Give a Lakekeeper user exactly these privileges on a warehouse."""
+    path = f"/management/v1/permissions/warehouse/{warehouse_id(admin, name)}/assignments"
     current = {entry["type"] for entry in admin.call("GET", path)["assignments"] if entry.get("user") == user}
     writes = [{"type": relation, "user": user} for relation in relations if relation not in current]
     deletes = [{"type": relation, "user": user} for relation in sorted(current - set(relations))]

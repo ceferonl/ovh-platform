@@ -1,16 +1,27 @@
 """Iceberg catalog settings and the ``IcebergCatalog`` lake variant on Lakekeeper."""
 
+import contextlib
 import logging
-from collections.abc import Sequence
-from typing import Self
+import re
+from collections.abc import Generator, Sequence
+from datetime import UTC, datetime
+from typing import NamedTuple, Self
 from urllib.parse import urlsplit
 
 import duckdb
+from pyarrow.fs import S3FileSystem
 from pydantic import Secret, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.io.extensions import configure_extension_directory, load_extension
-from srdp.io.lake import LAKE_ALIAS, DltLakeTarget, LakeCatalog, LakeFormat, TableVersion
+from srdp.io.lake import (
+    LAKE_ALIAS,
+    TECHNICAL_SCHEMA,
+    DltLakeTarget,
+    LakeCatalog,
+    LakeFormat,
+    TableVersion,
+)
 from srdp.io.storage import (
     IcebergS3Settings,
     RequiredStr,
@@ -134,8 +145,138 @@ def _attach_sql(settings: IcebergSettings) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Schema changes
+# ---------------------------------------------------------------------------
+
+# DuckDB stores these types wider in an Iceberg table.
+_STORED_TYPES = {
+    "TINYINT": "INTEGER",
+    "SMALLINT": "INTEGER",
+    "UTINYINT": "INTEGER",
+    "USMALLINT": "INTEGER",
+    "UINTEGER": "BIGINT",
+    "HUGEINT": "DECIMAL(38,0)",
+}
+_STORED_TYPES_PATTERN = re.compile(rf"\b({'|'.join(_STORED_TYPES)})\b")
+_WIDER_TYPES = {("INTEGER", "BIGINT"), ("FLOAT", "DOUBLE")}
+_DECIMAL_PATTERN = re.compile(r"DECIMAL\((\d+),(\d+)\)")
+
+
+class Column(NamedTuple):
+    """The name and the DuckDB type of a column."""
+
+    name: str
+    type: str
+
+
+def plan_alterations(ref: str, current: Sequence[Column], wanted: Sequence[Column]) -> list[str]:
+    """Build the ``ALTER TABLE`` statements that give a table the columns of its new rows.
+
+    A new column goes last in the table. A column whose type cannot become wider is replaced by a new one.
+    The statements first add and then drop, because a table cannot lose its last column.
+
+    Args:
+        ref: Fully-qualified table reference.
+        current: Columns of the table.
+        wanted: Columns of the new rows.
+
+    Returns:
+        The statements in order, or nothing when the columns match.
+    """
+    existing = {column.name.lower(): column for column in current}
+    added, changed = [], []
+    for name, source_type in wanted:
+        column = Column(name, _stored_type(source_type))
+        old = existing.pop(name.lower(), None)
+        if old is None:
+            added.append(f"ADD COLUMN {_quoted(name)} {column.type}")
+        elif old != column:
+            changed += _change_column(old, column)
+    dropped = [f"DROP COLUMN {_quoted(column.name)}" for column in existing.values()]
+    return [f"ALTER TABLE {ref} {action}" for action in (*added, *changed, *dropped)]
+
+
+def _change_column(old: Column, new: Column) -> list[str]:
+    """Build the actions that widen a column, or replace it when Iceberg cannot widen it."""
+    if old.name == new.name and _is_wider(old.type, new.type):
+        return [f"ALTER COLUMN {_quoted(old.name)} SET DATA TYPE {new.type}"]
+    replaced = _quoted(f"_replaced_{old.name}")
+    return [
+        f"RENAME COLUMN {_quoted(old.name)} TO {replaced}",
+        f"ADD COLUMN {_quoted(new.name)} {new.type}",
+        f"DROP COLUMN {replaced}",
+    ]
+
+
+def _stored_type(source_type: str) -> str:
+    """Return the type that an Iceberg table gives a column of ``source_type``, also inside a nested type."""
+    return _STORED_TYPES_PATTERN.sub(lambda match: _STORED_TYPES[match[0]], source_type)
+
+
+def _is_wider(old: str, new: str) -> bool:
+    """Tell whether Iceberg can widen the type ``old`` to ``new``."""
+    old_decimal, new_decimal = _DECIMAL_PATTERN.fullmatch(old), _DECIMAL_PATTERN.fullmatch(new)
+    if old_decimal and new_decimal:
+        return old_decimal[2] == new_decimal[2] and int(old_decimal[1]) < int(new_decimal[1])
+    return (old, new) in _WIDER_TYPES
+
+
+def _quoted(name: str) -> str:
+    """Quote ``name`` as a SQL identifier."""
+    escaped = name.replace('"', '""')
+    return f'"{escaped}"'
+
+
+# ---------------------------------------------------------------------------
+# Files
+# ---------------------------------------------------------------------------
+
+_SCHEMA_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def warehouse_filesystem(s3: IcebergS3Settings, ca_cert_file: str | None) -> S3FileSystem:
+    """Return the file system of the bucket that holds the warehouse.
+
+    Args:
+        s3: Endpoint and key of the bucket.
+        ca_cert_file: File with the CAs to trust instead of the public ones, or None.
+    """
+    return S3FileSystem(
+        access_key=s3.key_id,
+        secret_key=s3.secret.get_secret_value(),
+        endpoint_override=s3.endpoint,
+        scheme="https" if s3.use_ssl else "http",
+        region=s3.region,
+        force_virtual_addressing=s3.url_style == "vhost",
+        tls_ca_file_path=ca_cert_file,
+    )
+
+
+def _schema_directory(s3: IcebergS3Settings, schema: str) -> str:
+    """Return the bucket and key prefix below which dlt keeps the files of ``schema``.
+
+    Raises:
+        ValueError: If ``schema`` is not a plain name, because its files could then lie outside one directory.
+    """
+    if not _SCHEMA_NAME_PATTERN.fullmatch(schema):
+        msg = f"not a schema name: {schema!r}"
+        raise ValueError(msg)
+    return S3StorageBackend(s3).get_base_path().removeprefix("s3://") + schema
+
+
+# ---------------------------------------------------------------------------
 # Catalog
 # ---------------------------------------------------------------------------
+
+
+class LakeRegisterError(RuntimeError):
+    """A table is written, but the register does not hold its new version."""
+
+    def __init__(self, ref: str, snapshot_id: int | None) -> None:
+        """Name the table and the snapshot, which is None when it could not be read."""
+        super().__init__(
+            f"{ref} is written, but its snapshot {snapshot_id or '(unknown)'} is not registered as a version"
+        )
 
 
 class IcebergCatalog(LakeCatalog):
@@ -183,13 +324,31 @@ class IcebergCatalog(LakeCatalog):
     def table_versions(
         self, conn: duckdb.DuckDBPyConnection, schema: str, table: str, limit: int
     ) -> list[TableVersion]:
-        """Not built yet.
+        """Return up to ``limit`` versions from the register of a table, newest first.
+
+        Args:
+            conn: A connection with the catalog attached.
+            schema: Schema of the table.
+            table: Table name.
+            limit: Maximum number of versions.
+
+        Returns:
+            The versions with the time of their registration, or nothing when the table has no register.
 
         Raises:
-            NotImplementedError: Always.
+            duckdb.Error: If the catalog or the register cannot be read.
         """
-        msg = "IcebergCatalog.table_versions is not built yet, see #382"
-        raise NotImplementedError(msg)
+        register = _register_name(schema, table)
+        if not _table_exists(conn, TECHNICAL_SCHEMA, register):
+            return []
+        rows = conn.execute(
+            f"SELECT snapshot_id, recorded_at FROM {_register_ref(register)} ORDER BY recorded_at DESC LIMIT ?",  # noqa: S608
+            [limit],
+        ).fetchall()
+        return [
+            TableVersion(snapshot_id=snapshot_id, snapshot_time=recorded_at.replace(tzinfo=UTC))
+            for snapshot_id, recorded_at in rows
+        ]
 
     def ensure_schema(self, conn: duckdb.DuckDBPyConnection, schema: str) -> None:
         """Create ``schema`` if it does not exist. A step that loses the race to create it goes on.
@@ -199,32 +358,92 @@ class IcebergCatalog(LakeCatalog):
             schema: Schema name.
 
         Raises:
-            duckdb.TransactionException: The commit failed on another error.
+            duckdb.Error: The commit failed on another error.
         """
-        try:
-            conn.execute(f"CREATE SCHEMA IF NOT EXISTS {LAKE_ALIAS}.{schema}")
-        except duckdb.TransactionException as err:
-            if _ALREADY_EXISTS not in str(err):
-                raise
-            logger.info("Another step created schema %s first.", schema)
+        _create_if_missing(conn, f"CREATE SCHEMA IF NOT EXISTS {LAKE_ALIAS}.{schema}")
 
     def replace_table(self, conn: duckdb.DuckDBPyConnection, ref: str, source: str) -> None:
-        """Not built yet.
+        """Replace the rows and the columns of the table ``ref``, and register the result as one version.
+
+        A new table is created, with a new history. An existing table is changed in one transaction,
+        so it keeps its history, and an error leaves it as it was.
+        No rows over no rows makes no snapshot, and so adds no version.
+
+        Args:
+            conn: A connection with the catalog attached.
+            ref: Fully-qualified table reference.
+            source: Name of a registered view that holds the rows.
 
         Raises:
-            NotImplementedError: Always.
+            LakeRegisterError: The rows are written, but the version is not registered.
+            duckdb.Error: The rows are not written. This includes a column type that Iceberg refuses,
+                and a new or changed nested column, which DuckDB cannot add to an existing Iceberg table.
         """
-        msg = "IcebergCatalog.replace_table is not built yet, see #382"
-        raise NotImplementedError(msg)
+        _, schema, table = ref.split(".")
+        if _table_exists(conn, schema, table):
+            alterations = plan_alterations(ref, _columns(conn, ref), _columns(conn, source))
+            with _transaction(conn):
+                for alteration in alterations:
+                    conn.execute(alteration)
+                conn.execute(f"DELETE FROM {ref}")  # noqa: S608
+                conn.execute(f"INSERT INTO {ref} BY NAME SELECT * FROM {source}")  # noqa: S608
+        else:
+            # The register of a dropped table names snapshots that no longer exist.
+            _drop_table(conn, TECHNICAL_SCHEMA, _register_name(schema, table))
+            conn.execute(f"CREATE TABLE {ref} AS SELECT * FROM {source}")  # noqa: S608
+        self._register_version(conn, ref)
+
+    def _register_version(self, conn: duckdb.DuckDBPyConnection, ref: str) -> None:
+        """Add the last snapshot of ``ref`` to its register, unless the register has it already.
+
+        The snapshot is visible only after the commit of the table, so this is a second commit.
+
+        Raises:
+            LakeRegisterError: If a statement fails.
+        """
+        _, schema, table = ref.split(".")
+        register = _register_ref(_register_name(schema, table))
+        snapshot_id = None
+        try:
+            snapshot_id = _last_snapshot(conn, ref)
+            if snapshot_id is None:
+                return
+            self.ensure_schema(conn, TECHNICAL_SCHEMA)
+            _create_if_missing(
+                conn, f"CREATE TABLE IF NOT EXISTS {register} (snapshot_id BIGINT, recorded_at TIMESTAMP)"
+            )
+            conn.execute(
+                f"INSERT INTO {register} (snapshot_id, recorded_at) SELECT $id, $now "  # noqa: S608
+                f"WHERE NOT EXISTS (SELECT 1 FROM {register} WHERE snapshot_id = $id)",
+                {"id": snapshot_id, "now": datetime.now(UTC).replace(tzinfo=None)},
+            )
+        except duckdb.Error as err:
+            raise LakeRegisterError(ref, snapshot_id) from err
 
     def drop_schemas(self, conn: duckdb.DuckDBPyConnection, schemas: Sequence[str]) -> None:
-        """Not built yet.
+        """Drop ``schemas`` with their tables, all version registers, and the files that dlt keeps per schema.
+
+        The registers go first, so an interrupted reset never leaves versions of a dropped table.
+        dlt keeps its tables and its state below ``<warehouse>/<schema>/``. Those files go too, because dlt
+        registers an old table again when it finds them. The files of tables that DuckDB wrote stay in the bucket.
+
+        Args:
+            conn: A connection with the catalog attached.
+            schemas: Schema names.
 
         Raises:
-            NotImplementedError: Always.
+            ValueError: If a name is not a plain schema name. Nothing is dropped then.
+            duckdb.Error: If a table or schema cannot be dropped.
+            OSError: If the files cannot be deleted.
         """
-        msg = "IcebergCatalog.drop_schemas is not built yet, see #382"
-        raise NotImplementedError(msg)
+        directories = [_schema_directory(self._s3, schema) for schema in schemas]
+        for schema in (TECHNICAL_SCHEMA, *schemas):
+            _drop_schema(conn, schema)
+        filesystem = warehouse_filesystem(self._s3, self._settings.ca_cert_file)
+        for directory in directories:
+            # PyArrow raises this when no object has the prefix.
+            with contextlib.suppress(FileNotFoundError):
+                filesystem.delete_dir(directory)
 
     def dlt_credentials(self) -> DltLakeTarget:
         """Not built yet.
@@ -237,6 +456,86 @@ class IcebergCatalog(LakeCatalog):
 
     def initialize(self) -> None:
         """Do nothing, because a client has nothing to prepare. The deploy creates the warehouse in Lakekeeper."""
+
+
+# ---------------------------------------------------------------------------
+# Statements
+# ---------------------------------------------------------------------------
+
+
+def _register_name(schema: str, table: str) -> str:
+    """Return the name of the table in ``TECHNICAL_SCHEMA`` that registers the versions of a table."""
+    return f"{schema}__{table}"
+
+
+def _register_ref(register: str) -> str:
+    """Return the fully-qualified reference of a register."""
+    return f"{LAKE_ALIAS}.{TECHNICAL_SCHEMA}.{_quoted(register)}"
+
+
+def _table_exists(conn: duckdb.DuckDBPyConnection, schema: str, table: str) -> bool:
+    """Ask the catalog whether a table exists.
+
+    A query on the table itself is no test, because DuckDB can remember that a schema was missing.
+    """
+    return table in _table_names(conn, schema)
+
+
+def _table_names(conn: duckdb.DuckDBPyConnection, schema: str) -> list[str]:
+    """List the tables of a schema, which is empty when the schema does not exist."""
+    query = "SELECT table_name FROM duckdb_tables() WHERE database_name = ? AND schema_name = ?"
+    return [name for (name,) in conn.execute(query, [LAKE_ALIAS, schema]).fetchall()]
+
+
+def _columns(conn: duckdb.DuckDBPyConnection, relation: str) -> list[Column]:
+    """Return the columns of a table or a view."""
+    return [Column(name, column_type) for name, column_type, *_ in conn.execute(f"DESCRIBE {relation}").fetchall()]
+
+
+def _last_snapshot(conn: duckdb.DuckDBPyConnection, ref: str) -> int | None:
+    """Return the id of the newest snapshot of a table, or None for a table that never had rows."""
+    row = conn.execute(
+        f"SELECT snapshot_id FROM iceberg_snapshots({ref}) ORDER BY sequence_number DESC LIMIT 1"  # noqa: S608
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def _create_if_missing(conn: duckdb.DuckDBPyConnection, statement: str) -> None:
+    """Run a ``CREATE ... IF NOT EXISTS`` and go on when another step creates the same object at that moment."""
+    try:
+        conn.execute(statement)
+    except duckdb.Error as err:
+        if _ALREADY_EXISTS not in str(err):
+            raise
+        logger.info("Another step was first with: %s", statement)
+        # DuckDB can remember that the object was missing, and forgets that when it finds the object here.
+        conn.execute(statement)
+
+
+def _drop_table(conn: duckdb.DuckDBPyConnection, schema: str, table: str) -> None:
+    """Drop a table if it exists."""
+    conn.execute(f"DROP TABLE IF EXISTS {LAKE_ALIAS}.{schema}.{_quoted(table)}")
+
+
+def _drop_schema(conn: duckdb.DuckDBPyConnection, schema: str) -> None:
+    """Drop a schema and its tables one by one, because DuckDB has no ``CASCADE`` for Iceberg."""
+    for table in _table_names(conn, schema):
+        _drop_table(conn, schema, table)
+    conn.execute(f"DROP SCHEMA IF EXISTS {LAKE_ALIAS}.{schema}")
+
+
+@contextlib.contextmanager
+def _transaction(conn: duckdb.DuckDBPyConnection) -> Generator[None]:
+    """Commit the statements of the block together, or none of them when one fails or the run is stopped."""
+    conn.begin()
+    try:
+        yield
+        conn.commit()
+    except BaseException:
+        # A failed commit has already ended the transaction.
+        with contextlib.suppress(duckdb.TransactionException):
+            conn.rollback()
+        raise
 
 
 def iceberg_catalog_from_env() -> IcebergCatalog:

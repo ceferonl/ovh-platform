@@ -53,6 +53,7 @@ De probe draait in een eigen Compose-project `srdp-iceberg-probe`, met `deploy/d
 | Starten en inrichten, ook als de stack al draait | `just iceberg-probe-up` |
 | Alle vragen draaien, of een keuze | `just iceberg-probe-run` of `just iceberg-probe-run 4 7` |
 | De login vanuit een container draaien | `just iceberg-probe-run-container` |
+| De tests met de marker `lakekeeper` draaien | `just iceberg-probe-test` |
 | Stoppen met behoud van data | `just iceberg-probe-stop` |
 | Alles verwijderen, met secrets en CA | `just iceberg-probe-down` |
 
@@ -66,6 +67,8 @@ De probe draait in een eigen Compose-project `srdp-iceberg-probe`, met `deploy/d
 De S3-naam is op de host en in Lakekeeper gelijk, omdat `*.localhost` op de host naar loopback wijst.
 Een test op de host heeft daarom geen aparte instelling voor S3 nodig.
 Voor zo'n test is `LAKEKEEPER_TEST_URL` gelijk aan `http://127.0.0.1:18181`.
+De test leest alle andere instellingen uit het secretsbestand van de probe, en faalt als daar een waarde ontbreekt.
+Elke test maakt een eigen warehouse met een eigen `key-prefix` in de bucket `lake`, en ruimt dat na afloop op.
 
 De secrets staan in `~/.config/platform/iceberg-probe.secrets` met mode 600.
 De clients staan daar als `ICEBERG_PROBE_CLIENTS__<ACCOUNT>__CLIENT_ID` en `ICEBERG_PROBE_CLIENTS__<ACCOUNT>__CLIENT_SECRET`, met `ADMIN`, `WRITER`, `READER` of `CANDIDATE` als account.
@@ -93,6 +96,12 @@ Elke vorm draaide op een bestaande tabel met één snapshot.
 | `INTEGER` wijzigen naar `VARCHAR` in die transactie | `Catalog Error: Column 'id' of type 'INTEGER' can't be altered to type 'VARCHAR'` |
 | Dezelfde kolom met `DROP COLUMN` en `ADD COLUMN` een ander type geven | werkt, en de kolom komt achteraan |
 
+Een tabel kan zijn laatste kolom niet verliezen, met de melding `Cannot drop column: table 'a' only has one column remaining!`.
+Voeg nieuwe kolommen daarom toe voordat je oude verwijdert.
+
+`ADD COLUMN` met een struct of een lijst geeft `Not implemented Error: ADD COLUMN for Nested Types not supported for Iceberg tables`.
+Alleen `CREATE TABLE` kan zo'n kolom maken.
+
 Een nieuwe kolom staat altijd achteraan, dus `INSERT INTO ... BY NAME` is nodig als de bron een andere volgorde heeft.
 
 Iceberg kent niet elk type van DuckDB.
@@ -117,6 +126,7 @@ Een registertabel heeft daarom `BIGINT` en `TIMESTAMP` nodig.
 | Nul rijen over rijen | 1 |
 | Rijen over een lege tabel | 1 |
 | Nul rijen over een lege tabel | 0 |
+| `CREATE TABLE ... AS` zonder rijen | 0 |
 
 De nieuwe snapshots zijn vóór de `COMMIT` niet zichtbaar in `iceberg_snapshots`.
 Een register kan het id dus pas na de commit van de datatabel schrijven.
@@ -356,6 +366,7 @@ Deze uitkomsten zijn één keer gemeten, buiten `iceberg_lakekeeper.py`.
 - De lezer die zichzelf `modify` geeft.
 - dlt met `replace`, en dlt zonder `s3.endpoint`, `s3.region` of `s3.force-virtual-addressing`.
 - DuckDB 2.0.1.
+- De laatste kolom verwijderen, `ADD COLUMN` met een genest type, en `CREATE TABLE ... AS` zonder rijen.
 
 ## Niet gemeten
 

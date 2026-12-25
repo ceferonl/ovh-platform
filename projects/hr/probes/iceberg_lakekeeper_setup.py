@@ -12,15 +12,15 @@ import sys
 
 from iceberg_probe_client import (
     BUCKET,
+    GRANTS,
     ISSUER,
-    KEY_PREFIX,
-    S3_REGION,
     SECRET_FILE,
     WAREHOUSE,
     Account,
     Client,
     HttpApi,
     ProbeSettings,
+    create_warehouse,
     lakekeeper_api,
     set_warehouse_grants,
     warehouse_id,
@@ -36,9 +36,6 @@ GARAGE_ADMIN_URL = "http://127.0.0.1:13903"
 PROJECT = "iceberg-probe"
 # Question 6 of the probe uses candidate, with other privileges in each round.
 ACCOUNTS: tuple[Account, ...] = ("admin", "writer", "reader", "candidate")
-DEFAULT_PROJECT_ID = "00000000-0000-0000-0000-000000000000"
-# The privileges on the warehouse. Question 6 of the probe measures that the writer needs no more.
-GRANTS: dict[Account, tuple[str, ...]] = {"writer": ("create", "modify"), "reader": ("select",)}
 
 
 def _ensure_project(zitadel: HttpApi) -> str:
@@ -99,33 +96,6 @@ def setup_identities(settings: ProbeSettings) -> None:
     logger.info("Zitadel project and %d accounts are ready.", len(ACCOUNTS))
 
 
-def _create_warehouse(admin: HttpApi, settings: ProbeSettings) -> None:
-    """Create the warehouse on Garage, without STS and without remote signing."""
-    body: dict[str, object] = {
-        "warehouse-name": WAREHOUSE,
-        "project-id": DEFAULT_PROJECT_ID,
-        "storage-profile": {
-            "type": "s3",
-            "bucket": BUCKET,
-            "key-prefix": KEY_PREFIX,
-            "endpoint": f"http://{settings.s3_endpoint}",
-            "region": S3_REGION,
-            "path-style-access": True,
-            "flavor": "s3-compat",
-            "sts-enabled": False,
-            "remote-signing-enabled": False,
-        },
-        "storage-credential": {
-            "type": "s3",
-            "credential-type": "access-key",
-            "aws-access-key-id": settings.s3_writer_key_id,
-            "aws-secret-access-key": settings.s3_writer_secret.get_secret_value(),
-        },
-        "delete-profile": {"type": "hard"},
-    }
-    admin.call("POST", "/management/v1/warehouse", body)
-
-
 def setup_warehouse(settings: ProbeSettings) -> None:
     """Bootstrap Lakekeeper, create the warehouse and give the writer and the reader their privileges."""
     admin = lakekeeper_api(settings, "admin")
@@ -133,7 +103,7 @@ def setup_warehouse(settings: ProbeSettings) -> None:
         admin.call("POST", "/management/v1/bootstrap", {"accept-terms-of-use": True})
         logger.info("Lakekeeper bootstrapped.")
     if warehouse_id(admin) is None:
-        _create_warehouse(admin, settings)
+        create_warehouse(admin, settings)
     for name in ACCOUNTS:
         user = {"id": settings.clients[name].lakekeeper_id, "name": f"lakekeeper-{name}", "user-type": "application"}
         admin.call("POST", "/management/v1/user", {**user, "update-if-exists": True})

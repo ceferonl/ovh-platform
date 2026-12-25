@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import dagster as dg
 import polars as pl
@@ -14,6 +15,10 @@ import pytest
 from dagster import DagsterInstance, DagsterRun, RepositoryDefinition
 
 from srdp.lineage import column_lineage_metadata
+
+if TYPE_CHECKING:
+    from iceberg_probe_client import ProbeSettings
+    from tests.lakekeeper import IcebergLake
 
 DOCKER = shutil.which("docker")
 
@@ -89,6 +94,38 @@ def postgres_cluster() -> Iterator[Postgres]:
     """Start a throwaway Postgres for one module that creates a fixed database or cluster-wide roles."""
     with _run_postgres() as server:
         yield server
+
+
+@pytest.fixture
+def lakekeeper() -> "ProbeSettings":
+    """Return the settings of the Iceberg probe stack, or skip the test without ``LAKEKEEPER_TEST_URL``.
+
+    The other settings come only from the secret file that ``just iceberg-probe-up`` writes.
+    """
+    url = os.environ.get("LAKEKEEPER_TEST_URL")
+    if not url:
+        pytest.skip("needs LAKEKEEPER_TEST_URL, see just iceberg-probe-test")
+    from iceberg_probe_client import SECRET_FILE, ProbeSettings
+    from pydantic import ValidationError
+    from tests.lakekeeper import missing_settings
+
+    try:
+        settings = ProbeSettings(lakekeeper_url=url)
+        missing = missing_settings(settings)
+    except ValidationError as err:
+        missing = ["ICEBERG_PROBE_" + "__".join(str(part) for part in error["loc"]).upper() for error in err.errors()]
+    if missing:
+        pytest.fail(f"{SECRET_FILE} has no {', '.join(missing)}. Run: just iceberg-probe-up")
+    return settings
+
+
+@pytest.fixture
+def iceberg_lake(lakekeeper: "ProbeSettings") -> Iterator["IcebergLake"]:
+    """Create an empty Iceberg warehouse for one test, and remove it afterwards."""
+    from tests.lakekeeper import temporary_warehouse
+
+    with temporary_warehouse(lakekeeper) as lake:
+        yield lake
 
 
 @pytest.fixture

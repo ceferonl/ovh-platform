@@ -155,9 +155,8 @@ def load_report(catalog: LakeCatalog, conn: duckdb.DuckDBPyConnection) -> Report
         ValueError: If the current state does not hold exactly one root unit.
     """
     current = read_fte_per_ou(conn, None)
-    # The first version is the current state, so it is not a candidate.
-    older = platinum_versions(catalog, conn)[1:]
-    candidates = ((version, read_fte_per_ou(conn, version)) for version in older)
+    # The newest version can be older than the current state on Iceberg, so it is a candidate too.
+    candidates = ((version, read_fte_per_ou(conn, version)) for version in platinum_versions(catalog, conn))
     chosen = previous_differing(current, candidates)
     previous_version, previous = chosen or (None, None)
     rows = build_report(current, previous)

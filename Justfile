@@ -843,6 +843,10 @@ iceberg-probe-run *questions:
 iceberg-probe-run-container:
 	{{_spike_cube_docker}}; {{_iceberg_probe_compose}} --profile run run --rm -T runner
 
+# Run the tests with the marker lakekeeper against the Iceberg probe stack, all of them or with arguments for pytest.
+iceberg-probe-test *args:
+	LAKEKEEPER_TEST_URL=http://127.0.0.1:18181 uv run --extra ducklake --extra openlineage --extra api --extra dbt --extra platform pytest -m lakekeeper {{args}}
+
 # Stop the Iceberg probe stack. The data and the secret file stay.
 iceberg-probe-stop:
 	{{_spike_cube_docker}}; {{_iceberg_probe_compose}} stop

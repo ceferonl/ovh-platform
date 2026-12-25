@@ -2,10 +2,18 @@ from typing import cast
 
 import duckdb
 import pytest
+from pyarrow.fs import S3FileSystem
 from pydantic import ValidationError
 
 from srdp.io.extensions import EXTENSIONS
-from srdp.io.iceberg import IcebergCatalog, IcebergSettings, attach_statements
+from srdp.io.iceberg import (
+    Column,
+    IcebergCatalog,
+    IcebergSettings,
+    attach_statements,
+    plan_alterations,
+    warehouse_filesystem,
+)
 from srdp.io.lake import LakeSettings, get_lake_catalog
 from srdp.io.storage import IcebergS3Settings
 
@@ -215,24 +223,30 @@ def test_images_hold_what_attach_loads():
 
 
 class _SchemaConnection:
-    """Raise the given error on CREATE SCHEMA."""
+    """Raise the given error on the first CREATE SCHEMA. As in DuckDB, only a CREATE that succeeds shows the schema."""
 
     def __init__(self, error: duckdb.Error) -> None:
-        self._error = error
+        self._errors = [error]
+        self.sees_schema = False
 
     def execute(self, query: str) -> None:
         assert query == "CREATE SCHEMA IF NOT EXISTS ducklake.silver"
-        raise self._error
+        if self._errors:
+            raise self._errors.pop()
+        self.sees_schema = True
 
 
-def _ensure_schema(error: duckdb.Error) -> None:
-    _catalog().ensure_schema(cast("duckdb.DuckDBPyConnection", _SchemaConnection(error)), "silver")
+def _ensure_schema(error: duckdb.Error) -> _SchemaConnection:
+    conn = _SchemaConnection(error)
+    _catalog().ensure_schema(cast("duckdb.DuckDBPyConnection", conn), "silver")
+    return conn
 
 
-def test_schema_race_loser_continues():
-    """A step that loses the race to create a schema goes on, because the schema exists."""
-    _ensure_schema(
-        duckdb.TransactionException(
+@pytest.mark.parametrize("error", [duckdb.TransactionException, duckdb.HTTPException])
+def test_schema_race_loser_continues(error):
+    """A step that loses the race to create a schema goes on, and its connection sees the schema."""
+    conn = _ensure_schema(
+        error(
             "TransactionContext Error: Failed to commit: Failed to commit Iceberg transaction: Request to "
             "'http://lakekeeper:8181/catalog/v1/1/namespaces' returned a non-200 status code (Conflict_409), "
             """with reason: Conflict, body: {"error":{"message":"Namespace name 'silver' already exist in """
@@ -240,11 +254,175 @@ def test_schema_race_loser_continues():
         )
     )
 
+    assert conn.sees_schema
+
 
 def test_other_schema_error_is_raised():
     """A refused schema still fails the step."""
     with pytest.raises(duckdb.TransactionException, match="Forbidden_403"):
         _ensure_schema(duckdb.TransactionException("Failed to commit: non-200 status code (Forbidden_403)"))
+
+
+class _FailingConnection:
+    """Raise the given error on every statement and record it."""
+
+    def __init__(self, error: duckdb.Error) -> None:
+        self._error = error
+        self.statements: list[str] = []
+
+    def execute(self, query: str, _params: object = None) -> None:
+        self.statements.append(query)
+        raise self._error
+
+
+def test_lost_connection_is_not_empty():
+    """A catalog that does not answer gives its error, not an empty list of versions."""
+    conn = _FailingConnection(duckdb.IOException("Could not connect to server"))
+
+    with pytest.raises(duckdb.IOException, match="Could not connect"):
+        _catalog().table_versions(cast("duckdb.DuckDBPyConnection", conn), "silver", "orders", 10)
+
+
+@pytest.mark.parametrize("schema", ["", ".", "..", "a/b", "bronze/", " ", "bronze\n", "a.b", 'a"b', "*"])
+def test_drop_refuses_an_odd_schema(schema):
+    """A name that is not one plain directory is refused before anything is dropped, also after a good one."""
+    conn = _FailingConnection(duckdb.Error("reached the catalog"))
+
+    with pytest.raises(ValueError, match="schema name"):
+        _catalog().drop_schemas(cast("duckdb.DuckDBPyConnection", conn), ["silver", schema])
+
+    assert conn.statements == []
+
+
+class _DroppingConnection:
+    """Hold the tables of each schema, and fail on dropping a table of ``broken_schema``."""
+
+    def __init__(self, tables: dict[str, list[str]], broken_schema: str) -> None:
+        self.tables = tables
+        self._broken_schema = broken_schema
+        self._answer: list[tuple[str]] = []
+
+    def execute(self, query: str, params: list[str] | None = None) -> "_DroppingConnection":
+        if params is not None:
+            self._answer = [(table,) for table in self.tables[params[1]]]
+        elif query.startswith("DROP TABLE"):
+            _, schema, table = query.rsplit(maxsplit=1)[-1].split(".")
+            if schema == self._broken_schema:
+                msg = "Could not connect to server"
+                raise duckdb.IOException(msg)
+            self.tables[schema].remove(table.strip('"'))
+        return self
+
+    def fetchall(self) -> list[tuple[str]]:
+        return self._answer
+
+
+def test_interrupted_drop_leaves_no_versions():
+    """A reset that stops halfway has already dropped every register."""
+    conn = _DroppingConnection(
+        {"_lake": ["gold__a", "silver__b"], "gold": ["a"], "silver": ["b"]}, broken_schema="silver"
+    )
+
+    with pytest.raises(duckdb.IOException):
+        _catalog().drop_schemas(cast("duckdb.DuckDBPyConnection", conn), ["gold", "silver"])
+
+    assert conn.tables == {"_lake": [], "gold": [], "silver": ["b"]}
+
+
+# Overwrite
+
+REF = "ducklake.silver.orders"
+
+
+@pytest.mark.parametrize(
+    ("current", "wanted", "expected"),
+    [
+        ([("id", "BIGINT")], [("id", "BIGINT")], []),
+        # A new column comes first, so the table is never without columns.
+        (
+            [("id", "BIGINT")],
+            [("code", "VARCHAR")],
+            [f'ALTER TABLE {REF} ADD COLUMN "code" VARCHAR', f'ALTER TABLE {REF} DROP COLUMN "id"'],
+        ),
+        ([("id", "INTEGER")], [("id", "BIGINT")], [f'ALTER TABLE {REF} ALTER COLUMN "id" SET DATA TYPE BIGINT']),
+        ([("x", "FLOAT")], [("x", "DOUBLE")], [f'ALTER TABLE {REF} ALTER COLUMN "x" SET DATA TYPE DOUBLE']),
+        (
+            [("fte", "DECIMAL(5,4)")],
+            [("fte", "DECIMAL(38,4)")],
+            [f'ALTER TABLE {REF} ALTER COLUMN "fte" SET DATA TYPE DECIMAL(38,4)'],
+        ),
+        (
+            [("id", "INTEGER")],
+            [("id", "VARCHAR")],
+            [
+                f'ALTER TABLE {REF} RENAME COLUMN "id" TO "_replaced_id"',
+                f'ALTER TABLE {REF} ADD COLUMN "id" VARCHAR',
+                f'ALTER TABLE {REF} DROP COLUMN "_replaced_id"',
+            ],
+        ),
+        (
+            [("we ird", "INTEGER")],
+            [("we ird", "INTEGER"), ('a"b', "DATE")],
+            [f'ALTER TABLE {REF} ADD COLUMN "a""b" DATE'],
+        ),
+    ],
+    ids=["same", "other-name", "wider-integer", "wider-float", "wider-decimal", "other-type", "quoted-name"],
+)
+def test_plan_alterations(current, wanted, expected):
+    """Each change of columns gives its own ALTER statements."""
+    assert plan_alterations(REF, [Column(*c) for c in current], [Column(*c) for c in wanted]) == expected
+
+
+@pytest.mark.parametrize(
+    ("current", "wanted"),
+    [("BIGINT", "INTEGER"), ("DECIMAL(38,4)", "DECIMAL(5,4)"), ("DECIMAL(10,2)", "DECIMAL(12,4)")],
+)
+def test_narrower_type_replaces_the_column(current, wanted):
+    """Iceberg cannot narrow a type or change a scale, so the column is replaced."""
+    [rename, add, drop] = plan_alterations(REF, [Column("x", current)], [Column("x", wanted)])
+
+    assert (rename.split()[3], add.split(maxsplit=5)[3:], drop.split()[3]) == (
+        "RENAME",
+        ["ADD", "COLUMN", f'"x" {wanted}'],
+        "DROP",
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "stored"),
+    [
+        ("TINYINT", "INTEGER"),
+        ("USMALLINT", "INTEGER"),
+        ("UINTEGER", "BIGINT"),
+        ("HUGEINT", "DECIMAL(38,0)"),
+        ("STRUCT(n SMALLINT, code VARCHAR)[]", "STRUCT(n INTEGER, code VARCHAR)[]"),
+    ],
+)
+def test_stored_type_is_no_change(source, stored):
+    """A type that Iceberg stores wider matches the column it was written to."""
+    assert plan_alterations(REF, [Column("x", stored)], [Column("x", source)]) == []
+
+
+# Files
+
+FILESYSTEM = {"access_key": "GKWRITER", "secret_key": "s3-pw", "endpoint_override": "garage:3900", "region": "garage"}
+
+
+@pytest.mark.parametrize(
+    ("s3", "ca_cert_file", "expected"),
+    [
+        ({"use_ssl": False}, "/etc/certs/ca.crt", {"scheme": "http", "tls_ca_file_path": "/etc/certs/ca.crt"}),
+        ({}, "/etc/certs/ca.crt", {"scheme": "https", "tls_ca_file_path": "/etc/certs/ca.crt"}),
+        ({}, None, {"scheme": "https"}),
+        ({"url_style": "vhost"}, None, {"scheme": "https", "force_virtual_addressing": True}),
+    ],
+    ids=["http", "own-ca", "public-ca", "vhost"],
+)
+def test_filesystem_follows_the_settings(s3, ca_cert_file, expected):
+    """The file system that deletes files uses the endpoint, the key, the CA and the URL style of the warehouse."""
+    settings = IcebergS3Settings(_env_file=None, **{**S3, **s3})
+
+    assert warehouse_filesystem(settings, ca_cert_file) == S3FileSystem(**FILESYSTEM, **expected)
 
 
 # Factory and setup
