@@ -217,7 +217,7 @@ services:
     image: ${SRDP_REGISTRY:-ghcr.io/srdp-hub}/srdp-oeapi-api:${SRDP_VERSION:-dev}
     build:
       context: ../../
-      dockerfile: projects/hr/api/Dockerfile
+      dockerfile: projects/oeapi/Dockerfile
     # The API validates the JWT itself and fetches the keys over TLS, which it
     # verifies against the mkcert root CA that just docker-tls copies.
     environment:

@@ -79,7 +79,7 @@ jobs:
             dockerfile: projects/hr/Dockerfile
           - name: srdp-oeapi-api
             context: .
-            dockerfile: projects/hr/api/Dockerfile
+            dockerfile: projects/oeapi/Dockerfile
           - name: srdp-platform-setup
             context: .
             dockerfile: deploy/docker/srdp-setup.Dockerfile

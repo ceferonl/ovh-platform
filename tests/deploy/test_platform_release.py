@@ -120,7 +120,7 @@ def test_workflow_builds_the_project_images() -> None:
     matrix = workflow()["jobs"]["build"]["strategy"]["matrix"]["include"]
     assert {(m["name"], m["dockerfile"]) for m in matrix} == {
         ("hr", "projects/hr/Dockerfile"),
-        ("srdp-oeapi-api", "projects/hr/api/Dockerfile"),
+        ("srdp-oeapi-api", "projects/oeapi/Dockerfile"),
         ("srdp-hr-dashboard", "projects/hr/report/Dockerfile"),
         ("srdp-platform-setup", "deploy/docker/srdp-setup.Dockerfile"),
         ("kafka-connect", "deploy/docker/kafka-connect/Dockerfile"),

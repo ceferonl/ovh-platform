@@ -1,33 +1,22 @@
 # SPDX-License-Identifier: MPL-2.0
 import json
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
 from urllib.parse import unquote, urlparse
 
 import jsonschema
 import jwt
-import polars as pl
 import pytest
 import yaml
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
-from pydantic import SecretStr
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
-from api.auth import OeapiAuthSettings
-from etl.gold_ods import ODS_TABLES
-from srdp.layers import current_rows
-from srdp.ods.tables import OdsSettings, connect, project
-from srdp.setup.bootstrap import DatabaseTarget, SetupSettings, bootstrap_databases
-from srdp.setup.catalog import setup_catalogs
+from srdp.oeapi.auth import OeapiAuthSettings
 
-if TYPE_CHECKING:
-    from tests.conftest import Postgres
-
-SOURCE_DIR = Path(__file__).parents[4] / "docs" / "reference" / "oeapi-v6" / "source"
+SOURCE_DIR = Path(__file__).parents[2] / "docs" / "reference" / "oeapi-v6" / "source"
 
 
 def _retrieve(uri: str) -> Resource:
@@ -101,47 +90,3 @@ def mint(claims: dict[str, object] | None, key: rsa.RSAPrivateKey, alg: str = "R
 def settings(**overrides: object) -> OeapiAuthSettings:
     values: dict[str, object] = {"issuer": ISSUER, "project_id": PROJECT, "jwks_url": "https://127.0.0.1:1/keys"}
     return OeapiAuthSettings(**{**values, **overrides})
-
-
-SUPERUSER_PW = "pw"
-WRITER_PW = "wr ite'r\\pw"
-READER_PW = "re ad'er\\pw"
-
-
-class OdsRoles(NamedTuple):
-    """Connection settings of the test ODS for its writer and its reader role."""
-
-    writer: OdsSettings
-    reader: OdsSettings
-
-
-@pytest.fixture(scope="module")
-def ods_roles(postgres_cluster: "Postgres") -> OdsRoles:
-    """An empty `ods` database with the roles `ods_writer` and `ods_reader`, made by the setup step."""
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setenv("POSTGRES_PASSWORD", SUPERUSER_PW)
-        setup = SetupSettings(  # ty: ignore[missing-argument]
-            pg_host="127.0.0.1",
-            pg_port=postgres_cluster.port,
-            databases=[DatabaseTarget(name="ods", role="ods_writer", reader_role="ods_reader", ducklake_catalog=False)],
-            passwords={"ods_writer": SecretStr(WRITER_PW), "ods_reader": SecretStr(READER_PW)},
-        )
-        bootstrap_databases(setup)
-        setup_catalogs(setup)
-    common = {"host": "127.0.0.1", "port": postgres_cluster.port, "db": "ods"}
-    return OdsRoles(
-        writer=OdsSettings(**common, user="ods_writer", password=SecretStr(WRITER_PW)),
-        reader=OdsSettings(**common, user="ods_reader", password=SecretStr(READER_PW)),
-    )
-
-
-def project_gold(settings: OdsSettings, frames: Mapping[str, pl.DataFrame]) -> None:
-    """Project the current rows of the Gold frames, by entity, into the ODS as the given role."""
-    conn = connect(settings)
-    try:
-        with conn.cursor() as cur:
-            for entity, table in ODS_TABLES.items():
-                project(cur, table, current_rows(frames[entity]).select(table.columns))
-        conn.commit()
-    finally:
-        conn.close()

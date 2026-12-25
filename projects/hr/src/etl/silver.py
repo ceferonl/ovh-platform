@@ -8,17 +8,17 @@ from typing import NamedTuple
 import dagster as dg
 import polars as pl
 
-from etl.rules import (
+from hr_model.rules import (
     COST_CENTRE_CODE_TYPE,
     EMPLOYEE_ROLE,
     IDENTIFIER_TYPE,
     ORGANISATION_CODE_TYPE,
     ORGANISATION_ID_NAMESPACE,
     PERSON_ID_NAMESPACE,
-    stable_uuid,
 )
 from srdp.layers import BRONZE_SCHEMA, DELETED_AT_COLUMN, DUCKLAKE_IO_MANAGER_KEY, SILVER_SCHEMA, first_failed_rule
 from srdp.lineage.columns import passthrough_lineage
+from srdp.oeapi.identifiers import stable_uuid
 from srdp.quarantine import REJECTED_COUNT_KEY, SUPERSEDED_COLUMN
 
 RULE_COLUMN = "rejection_rule"

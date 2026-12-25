@@ -153,7 +153,7 @@ fixable = ["ALL"]
 convention = "google"
 
 [tool.ruff.lint.isort]
-known-first-party = ["srdp", "api", "etl", "seed", "stack", "oeapi", "cloudrun", "targets", "test_demo"]
+known-first-party = ["srdp", "api", "etl", "hr_model", "seed", "stack", "oeapi", "cloudrun", "targets", "test_demo"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
@@ -236,7 +236,7 @@ incompatible-method-override = "warn"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["projects/hr/src", "projects/hr/probes", "e2e"]
+pythonpath = ["projects/hr/src", "projects/hr/probes", "projects/oeapi/src", "e2e"]
 # A -m on the command line replaces the one below, as `just iceberg-probe-test` does.
 addopts = ["-ra", "-q", "--strict-config", "--strict-markers", "--import-mode=importlib", "-m", "not lakekeeper"]
 xfail_strict = true

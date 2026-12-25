@@ -33,7 +33,7 @@ from dlt.pipeline.exceptions import PipelineStepFailed
 from faker.providers.person.nl_NL import Provider as DutchPerson
 from fastapi import FastAPI
 
-from etl.rules import PERSON_ID_NAMESPACE
+from hr_model.rules import PERSON_ID_NAMESPACE
 from seed.bad_rows import BAD_CONTRACTS
 from seed.generate import CONTRACT_SCHEMA, EMPLOYEE_SCHEMA, ORG_UNIT_SCHEMA, REFERENCE_DATE, generate
 

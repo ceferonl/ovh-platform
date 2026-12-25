@@ -194,7 +194,7 @@ Een contract is actief op een peildatum als aan drie voorwaarden voldaan is (HR-
 3. `fte` > 0.
 
 De einddatum telt mee (`>=`), omdat HR2Day "tot en met" bedoelt (HR-gold-model §4.4).
-De regel staat in de functie `is_active` in `etl/rules.py`, met de peildatum als parameter (spec:89).
+De regel staat in de functie `is_active` in `hr_model/rules.py`, met de peildatum als parameter (spec:89).
 Goud (status) en platinum roepen allebei die functie aan (spec:89).
 De regel staat op één plaats, zodat goud en platinum niet uiteenlopen (spec:89).
 

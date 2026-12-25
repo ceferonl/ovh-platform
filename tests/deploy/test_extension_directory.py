@@ -13,7 +13,7 @@ DOCKERFILES = [
     "projects/cbs-example/notebooks/Dockerfile",
     "projects/cbs-example/streamlit/Dockerfile",
     "projects/hr/Dockerfile",
-    "projects/hr/api/Dockerfile",
+    "projects/oeapi/Dockerfile",
     "projects/hr/report/Dockerfile",
     "services/duckdb-ui/Dockerfile",
 ]

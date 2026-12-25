@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, create_autospec
 
 import film_screen
 import pytest
-from film_screen import FilmScreen
+from film_screen import FilmScreen, ScanGapError
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Frame, Locator, Page
 from playwright.sync_api._generated import Screencast
@@ -154,7 +154,7 @@ def test_blocking_action_stops_film(clock: FakeClock, tmp_path: Path) -> None:
     """A `during` that blocks longer than the scan gap limit is not kept."""
     page = _page(clock, ["schoon"])
 
-    with pytest.raises(SecretLeakError, match="01 was not scanned for more than 2 s"):
+    with pytest.raises(ScanGapError, match="01 was not scanned for more than 2 s"):
         _film(page, tmp_path, during=lambda: clock.wait(2100))
 
     assert list(tmp_path.iterdir()) == []
@@ -194,8 +194,10 @@ def test_missed_last_scan_is_retried(clock: FakeClock, tmp_path: Path) -> None:
     destroyed = PlaywrightError("Execution context was destroyed")
     page = _page(clock, ["schoon"] * 6 + [destroyed, "10.0.0.1"])
 
-    with pytest.raises(SecretLeakError, match="ipv4"):
+    with pytest.raises(SecretLeakError, match="ipv4") as caught:
         _film(page, tmp_path)
+
+    assert not isinstance(caught.value, ScanGapError)
 
 
 def test_unscanned_end_stops_film(clock: FakeClock, tmp_path: Path) -> None:

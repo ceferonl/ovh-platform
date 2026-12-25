@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Pydantic models of the OEAPI v6 resources that the HR API serves."""
+"""Pydantic models of the OEAPI v6 resources."""
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny
 from pydantic.alias_generators import to_camel
-
-from etl.rules import EMPLOYEE_ROLE
-
-CEDA_HR_KEY = "x-ceda-hr"
 
 
 class OeapiModel(BaseModel):
@@ -29,29 +25,8 @@ class LanguageTypedString(OeapiModel):
     value: str
 
 
-class HrContract(OeapiModel):
-    """Active contract in the `x-ceda-hr` profile."""
-
-    fte: float
-    cost_centre: str | None = None
-    contract_type: str | None = None
-
-
-class CedaHr(OeapiModel):
-    """Employment data of the `x-ceda-hr` profile."""
-
-    fte: float
-    contracts: list[HrContract]
-
-
-class PersonExt(OeapiModel):
-    """Non-standard attributes of a person."""
-
-    ceda_hr: CedaHr = Field(alias=CEDA_HR_KEY)
-
-
 class Person(OeapiModel):
-    """OEAPI v6 `Person` of an employee."""
+    """Person (`schemas/Person.yaml`), with the profile of its source in `ext`."""
 
     person_id: str
     primary_code: IdentifierEntry
@@ -60,12 +35,13 @@ class Person(OeapiModel):
     surname_prefix: str | None = None
     surname: str | None = None
     display_name: str | None = None
-    affiliations: list[str] = Field(default_factory=lambda: [EMPLOYEE_ROLE])
-    ext: PersonExt
+    affiliations: list[str]
+    # FastAPI writes a value by its declared type, so a plain `OeapiModel` leaves out the fields of a subclass.
+    ext: SerializeAsAny[OeapiModel]
 
 
 class Organisation(OeapiModel):
-    """OEAPI v6 `Organisation` of an organisation unit."""
+    """Organisation (`schemas/Organisation.yaml`)."""
 
     organisation_id: str
     primary_code: IdentifierEntry
