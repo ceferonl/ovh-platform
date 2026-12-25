@@ -1,6 +1,7 @@
 # Where DuckLake keeps its Parquet files, read through envFrom by the Dagster
 # code location, its run pods and the four apps. See ducklakeStorage in
 # values.yaml. The S3 keys are not here, they come from a role Secret.
+# It also holds the retention of the lake maintenance, see ducklakeMaintenance.
 {{- $s := .Values.ducklakeStorage }}
 {{- if not (has $s.backend (list "local" "s3")) }}
 {{- fail "ducklakeStorage.backend must be local or s3" }}
@@ -23,6 +24,7 @@ metadata:
   name: srdp-ducklake-storage
 data:
   DUCKLAKE_STORAGE_BACKEND: {{ $s.backend | quote }}
+  LAKE_MAINTENANCE_RETENTION_DAYS: {{ .Values.ducklakeMaintenance.retentionDays | quote }}
   {{- if eq $s.backend "s3" }}
   DUCKLAKE_S3_BUCKET: {{ required "ducklakeStorage.s3.bucket" $s.s3.bucket | quote }}
   DUCKLAKE_S3_PREFIX: {{ $s.s3.prefix | quote }}

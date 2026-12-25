@@ -823,6 +823,10 @@ ducklakeStorage:
     region: ""
     useSsl: true
 
+# The daily lake maintenance expires snapshots older than retentionDays, at least 1.
+ducklakeMaintenance:
+  retentionDays: 7
+
 # Garage, an S3-compatible server for testing DuckLake on S3 in kind. Not for
 # production. templates/garage.yaml runs it with one node and a setup Job that
 # creates the ducklakeStorage.s3 bucket and the writer and reader keys from the
