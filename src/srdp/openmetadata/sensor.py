@@ -71,7 +71,7 @@ def batch_body(events: Sequence[RunEvent]) -> JsonValue:
     return {"events": [Serde.to_dict(event) for event in events]}
 
 
-def ducklake_datasets_only(events: Sequence[RunEvent], namespace: str) -> list[RunEvent]:
+def filter_namespace(events: Sequence[RunEvent], namespace: str) -> list[RunEvent]:
     """Drop the datasets that OpenMetadata cannot resolve from each event.
 
     Args:
@@ -144,6 +144,6 @@ def make_openmetadata_sensor(settings: OpenMetadataSettings, namespace: str) -> 
             context.repository_def,  # ty: ignore[invalid-argument-type]
             namespace=namespace,
         )
-        push_run_events(settings, ducklake_datasets_only(events, namespace), context.log)
+        push_run_events(settings, filter_namespace(events, namespace), context.log)
 
     return hr_openmetadata_sensor
