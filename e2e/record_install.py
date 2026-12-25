@@ -17,6 +17,7 @@ from install_plan import (
     STATE_COMMAND,
     apply_summary,
     check_answers,
+    check_fresh_apply,
     cut_scene,
     install_closing_page,
     install_cut_page,
@@ -102,12 +103,13 @@ class InstallFilm:
     def cluster(self, studio: Studio) -> list[FilmSegment]:
         """Film the summary of `prod-apply` with its real length, and the nodes."""
         run = read_recipe_run(self._settings.install_logs, APPLY_RECIPE)
+        check_fresh_apply(run, studio.started_at)
         summary = apply_summary(run.log)
         nodes = node_table(self._kubectl("get", "nodes"))
         stage = _guest(studio)
         apply = cut_scene(SCENES["apply"], run.seconds)
         return [
-            *film_terminal(stage, apply, (APPLY_COMMAND, summary), f"apply: took {run.seconds} s"),
+            *film_terminal(stage, apply, (APPLY_COMMAND, summary), f"apply: took {run.seconds:.0f} s"),
             *film_terminal(stage, SCENES["nodes"], (NODES_COMMAND, nodes), "nodes: every node is ready"),
         ]
 

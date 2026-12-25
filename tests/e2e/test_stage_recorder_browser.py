@@ -10,6 +10,7 @@ from record import check_tools
 from record_platform import browser_context
 from recording_plan import local_page
 from secret_guard import SecretLeakError
+from stage_film import StageError
 from stage_recorder import StagedVideo, StageFilm, Studio, film_browser, film_page, film_stage, finish_video, open_stage
 
 COOKIE = "synthetic-cookie-value"
@@ -57,6 +58,21 @@ def test_two_stages_become_one_video(tmp_path: Path) -> None:
     subtitles = path.with_suffix(".srt").read_text(encoding="utf-8")
     assert subtitles.index("Dit is een.") < subtitles.index("Dit is twee.")
     assert "segment 2: twee: local page" in (path.parent / "rapport.txt").read_text(encoding="utf-8")
+
+
+def test_short_film_is_refused(tmp_path: Path) -> None:
+    """A real film that is shorter than its subtitles does not count as a stage."""
+
+    def film(studio: Studio) -> list[FilmSegment]:
+        long_texts = ("Deze ondertitel is veel langer dan de film.",) * 3
+        return [segment.model_copy(update={"texts": long_texts}) for segment in _page_stage("een", "Eerste")(studio)]
+
+    video = _video(tmp_path, "Tweede")
+
+    with pytest.raises(StageError, match=r"een-1\.webm is not usable"):
+        film_stage(video._replace(stages={"first": film}), "first", retake=False)
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_cookie_on_the_page_stops_the_stage(tmp_path: Path) -> None:

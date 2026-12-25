@@ -3,7 +3,7 @@
 import json
 import traceback
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from install_plan import (
@@ -12,6 +12,7 @@ from install_plan import (
     MAX_POD_ROWS,
     apply_summary,
     check_answers,
+    check_fresh_apply,
     cut_scene,
     install_title_page,
     node_table,
@@ -19,12 +20,14 @@ from install_plan import (
     state_count,
 )
 from platform_plan import PlatformCheckError
+from recipe_log import RecipeRun
 from recording_plan import SEGMENT_TAIL_SECONDS, RecordingMeta
 from subtitles import MAX_CUE_SECONDS, MAX_LINE_CHARS, MAX_LINES, cue_seconds, hold_seconds, wrap_cue
 
 SCENES = {scene.key: scene for scene in INSTALL_SCENES}
 FILMED = [cut_scene(scene, 3 * 3600) if scene.key == "apply" else scene for scene in INSTALL_SCENES]
 ADDRESS = "10.0.0.1"
+START = datetime(2027, 1, 15, 8, 0, tzinfo=UTC)
 
 
 def _node(ready: str = "True") -> dict[str, object]:
@@ -106,10 +109,12 @@ def test_listed_resource_is_refused() -> None:
 
 def test_apply_summary_is_one_clean_line() -> None:
     """Only the summary shows, without color codes and without the outputs that follow it."""
+    # The outputs of deploy/opentofu/ovhcloud/outputs.tf follow the summary.
     log = (
         "ovh_cloud_project_kube.srdp: Creation complete after 5m1s [id=geheim]\n"
         "\x1b[0m\x1b[1m\x1b[32m\nApply complete! Resources: 12 added, 0 changed, 0 destroyed.\x1b[0m\n"
-        "\x1b[0m\x1b[1m\x1b[32m\nOutputs:\n\nducklake_bucket = 'geheim'\n"
+        '\x1b[0m\x1b[1m\x1b[32m\nOutputs:\n\n\x1b[0mducklake_bucket = "geheim"\n'
+        'ducklake_reader_access_key_id = <sensitive>\nkubeconfig = <sensitive>\ns3_host = "s3.example.test"\n'
     )
 
     assert apply_summary(log) == "Apply complete! Resources: 12 added, 0 changed, 0 destroyed."
@@ -140,6 +145,19 @@ def test_unready_cluster_is_refused(answer: str, match: str) -> None:
         node_table(answer)
 
 
+@pytest.mark.parametrize(("seconds", "fresh"), [(-1, False), (0, True), (600, True)])
+def test_apply_must_follow_the_start(seconds: int, fresh: bool) -> None:  # noqa: FBT001
+    """An apply from before the recording belongs to another installation."""
+    started = START + timedelta(seconds=seconds)
+    run = RecipeRun(log="", started_at=started, ended_at=started + timedelta(seconds=410))
+
+    if fresh:
+        check_fresh_apply(run, START)
+    else:
+        with pytest.raises(PlatformCheckError, match="prod-apply started before this recording"):
+            check_fresh_apply(run, START)
+
+
 @pytest.mark.parametrize("table", [node_table, pod_table])
 def test_kubectl_answer_stays_out_of_error(table: Callable[[str], str]) -> None:
     """The printed error does not quote the answer of kubectl."""
@@ -165,6 +183,24 @@ def test_pod_table_starts_with_the_named_parts() -> None:
         [],
         ["5", "van", "de", "5", "pods", "in", "beeld"],
     ]
+
+
+def test_pods_that_do_not_run_are_shown() -> None:
+    """Pods without success come right after the named parts, and the last line counts them."""
+    healthy = [_pod(f"a{n}-5f6d7c8b9") for n in range(8)]
+    waiting = _pod("marimo-5f6d7c8b9", phase="Pending", ready=False)
+    failed = _pod("srdp-setup", phase="Failed", ready=False, kind="Job")
+    crashing = _pod("streamlit-5f6d7c8b9", ready=False)
+
+    lines = pod_table(_items(*healthy, waiting, failed, crashing, *NEEDED)).splitlines()
+
+    assert sorted(line.split() for line in lines[4:7]) == [
+        ["marimo-5f6d7c8b9-x2x4z", "0/1", "Pending"],
+        ["srdp-setup-x2x4z", "0/1", "Failed"],
+        ["streamlit-5f6d7c8b9-x2x4z", "0/1", "Running"],
+    ]
+    assert lines[7].split() == ["a0-5f6d7c8b9-x2x4z", "1/1", "Running"]
+    assert lines[-1] == "10 van de 14 pods in beeld, niet gereed: 3"
 
 
 def test_many_pods_fit_on_one_page() -> None:

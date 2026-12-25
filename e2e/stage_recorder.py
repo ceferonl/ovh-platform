@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from entra_session import settings_reason
-from film import FilmMeta, FilmSegment, finish_film
+from film import FilmMeta, FilmSegment, finish_film, narrations
 from platform_plan import PlatformScene
 from playwright.sync_api import Browser, BrowserContext, sync_playwright
 from playwright.sync_api import Error as PlaywrightError
@@ -36,11 +36,20 @@ from record_platform import (
     shoot,
     show_local,
 )
-from record_session import LOG_FORMAT, LOG_NAME, SCENES_DIR_NAME, exit_on_stop_signals, output_dir_for, run_tool
+from record_session import (
+    LOG_FORMAT,
+    LOG_NAME,
+    SCENES_DIR_NAME,
+    RecordingTooLongError,
+    exit_on_stop_signals,
+    output_dir_for,
+    run_tool,
+)
 from recording_plan import RecordingMeta
 from secret_guard import MIN_KNOWN_LENGTH, SecretGuard, SecretLeakError, UnsafeEnvironmentError, check_debug_env
 from stage_film import (
     Manifest,
+    StageError,
     add_stage,
     check_stage,
     find_manifest,
@@ -48,6 +57,7 @@ from stage_film import (
     replace_stage,
     save_manifest,
 )
+from subtitles import place_cues
 
 logger = logging.getLogger(__name__)
 
@@ -69,12 +79,21 @@ class StageSettings(BaseSettings):
 
 
 class Studio(NamedTuple):
-    """What a stage films with: the browser, the guard, the folder for its segments and the origin of the video."""
+    """What a stage films with.
+
+    Attributes:
+        browser: The browser.
+        guard: The guard with the known values of the video.
+        folder: Folder for the segments of this try.
+        meta: Origin of the video.
+        started_at: Start of the first stage, in whole seconds.
+    """
 
     browser: Browser
     guard: SecretGuard
     folder: Path
     meta: RecordingMeta
+    started_at: datetime
 
 
 StageFilm = Callable[[Studio], list[FilmSegment]]
@@ -220,33 +239,52 @@ def _new_manifest(video: StagedVideo) -> Manifest:
     """Create the folder of a new recording and return its empty manifest."""
     argv = ["git", "-C", str(REPO_ROOT), "rev-parse", "--short", "HEAD"]
     commit = run_tool(argv, TOOL_TIMEOUT_SECONDS).decode().strip()
-    now = datetime.now().astimezone()
+    now = datetime.now().astimezone().replace(microsecond=0)
     return Manifest(
         name=video.name,
         directory=output_dir_for(video.output_root.absolute(), now),
         meta=RecordingMeta(environment=video.environment, commit=commit, recorded_on=now.date()),
+        started_at=now,
         stages=tuple(video.stages),
         segments={},
     )
 
 
-def _film_into(video: StagedVideo, manifest: Manifest, stage: str) -> list[FilmSegment]:
-    """Film a stage into its own new folder, check the log and save the manifest. An error leaves no segment."""
+def _check_segments(segments: Sequence[FilmSegment], limit_seconds: float) -> None:
+    """Check that every segment file can be read and is long enough for its subtitles.
+
+    Raises:
+        StageError: A file is missing, unreadable, too short or longer than the video may be.
+    """
+    for segment in segments:
+        try:
+            place_cues(narrations([segment], limit_seconds))
+        except (RuntimeError, ValueError, RecordingTooLongError) as err:
+            msg = f"segment {segment.path.name} is not usable: {err}"
+            raise StageError(msg) from err
+
+
+def _film_into(video: StagedVideo, manifest: Manifest, stage: str) -> None:
+    """Film a stage into its own new folder, check its files and the log, and save the manifest.
+
+    An error leaves no segment.
+    """
     scenes_dir = manifest.directory / SCENES_DIR_NAME
     folder = Path(tempfile.mkdtemp(prefix=f"{stage}-", dir=scenes_dir))
     change = replace_stage if stage in manifest.segments else add_stage
     with removed_on_error(folder):
-        with checked_log(manifest.directory, video.known), film_browser() as browser:
+        with checked_log(manifest.directory, video.known):
             logger.info("Stage %s starts.", stage)
-            guard = SecretGuard(video.known)
-            check_probe(browser.new_context(), guard)
-            label = scenes_dir / LABEL_NAME
-            if not label.exists():
-                save_label(browser, label)
-            segments = video.stages[stage](Studio(browser, guard, folder, manifest.meta))
+            with film_browser() as browser:
+                guard = SecretGuard(video.known)
+                check_probe(browser.new_context(), guard)
+                label = scenes_dir / LABEL_NAME
+                if not label.exists():
+                    save_label(browser, label)
+                segments = video.stages[stage](Studio(browser, guard, folder, manifest.meta, manifest.started_at))
+            _check_segments(segments, video.limit_seconds)
             logger.info("Stage %s is filmed.", stage)
         save_manifest(change(manifest, stage, segments))
-    return segments
 
 
 def _remove_segments(segments: Sequence[FilmSegment]) -> None:
@@ -270,7 +308,7 @@ def film_stage(video: StagedVideo, stage: str, *, retake: bool) -> None:
 
     Raises:
         FileNotFoundError: A program is missing, or the video has no recording to continue.
-        StageError: The stage is already filmed, or there is nothing to retake.
+        StageError: The stage is already filmed, there is nothing to retake, or a segment file is not usable.
         SecretLeakError: A page or the log holds a secret or private data.
     """
     check_tools()

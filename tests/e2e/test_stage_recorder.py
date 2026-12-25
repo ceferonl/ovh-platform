@@ -4,6 +4,7 @@ import logging
 import stat
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import create_autospec
 
@@ -58,6 +59,16 @@ def _log(root: Path) -> str:
     return (find_manifest(root, NAME).directory / "record.log").read_text(encoding="utf-8")
 
 
+def _probe(argv: Sequence[str], _timeout: float) -> bytes:
+    """Answer like ffprobe: 5 seconds, half a second for a short file, and an error for a bad one."""
+    path = Path(argv[-1])
+    content = path.read_text(encoding="utf-8") if path.is_file() else "missing"
+    if content in ("missing", "broken"):
+        msg = "ffprobe failed with exit code 1"
+        raise RuntimeError(msg)
+    return b'{"format": {"duration": "0.5"}}' if content == "short" else b'{"format": {"duration": "5"}}'
+
+
 @pytest.fixture(autouse=True)
 def browser_starts(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> list[str]:
     """Replace the browser and the programs, and list the browser starts."""
@@ -72,6 +83,7 @@ def browser_starts(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFix
     monkeypatch.setattr("stage_recorder.save_label", lambda _browser, path: path.write_text("label"))
     monkeypatch.setattr("stage_recorder.check_probe", lambda _context, _guard: None)
     monkeypatch.setattr("stage_recorder.check_tools", lambda: None)
+    monkeypatch.setattr("film.run_tool", _probe)
     monkeypatch.setattr("stage_recorder.run_tool", lambda _argv, _timeout: b"abc1234\n")
     monkeypatch.setattr("stage_recorder.exit_on_stop_signals", lambda: None)
     caplog.set_level(logging.INFO)
@@ -144,6 +156,43 @@ def test_failed_stage_keeps_the_others(tmp_path: Path, stage: str, retake: bool)
         film_stage(_video(tmp_path, **{stage: _film("new", _fail)}), stage, retake=retake)
 
     assert _files(tmp_path) == before
+
+
+def _remove_file(studio: Studio) -> list[FilmSegment]:
+    segments = _film("second")(studio)
+    segments[0].path.unlink()
+    return segments
+
+
+@pytest.mark.parametrize("film", [_remove_file, _film("broken"), _film("short")], ids=["missing", "broken", "short"])
+def test_unusable_segment_is_not_saved(tmp_path: Path, film: StageFilm) -> None:
+    """A stage is not done when a file is missing, unreadable or shorter than its subtitles."""
+    film_stage(_video(tmp_path), "first", retake=False)
+    before = _files(tmp_path)
+
+    with pytest.raises(StageError, match=r"segment scene-1\.webm is not usable"):
+        film_stage(_video(tmp_path, second=film), "second", retake=False)
+
+    assert _files(tmp_path) == before
+    assert "Stage second is filmed." not in _log(tmp_path)
+
+
+def test_every_stage_knows_the_start(tmp_path: Path) -> None:
+    """A later stage and a retake get the moment at which the recording started."""
+    seen: list[datetime] = []
+
+    def film(studio: Studio) -> list[FilmSegment]:
+        seen.append(studio.started_at)
+        return _film("new")(studio)
+
+    before = datetime.now(tz=UTC).replace(microsecond=0)
+    film_stage(_video(tmp_path, first=film), "first", retake=False)
+    after = datetime.now(tz=UTC)
+    film_stage(_video(tmp_path, second=film), "second", retake=False)
+    film_stage(_video(tmp_path, first=film), "first", retake=True)
+
+    assert before <= seen[0] <= after
+    assert seen == [seen[0]] * 3
 
 
 def test_filmed_stage_starts_no_browser(tmp_path: Path, browser_starts: list[str]) -> None:

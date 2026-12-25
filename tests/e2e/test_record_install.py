@@ -22,6 +22,7 @@ from stage_recorder import Studio
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 META = RecordingMeta(environment="OVHcloud, regio GRA11", commit="abc1234", recorded_on=date(2027, 1, 14))
+STARTED = datetime(2027, 1, 15, 7, 30, tzinfo=UTC)
 RUN_ID = "11111111-2222-3333-4444-555555555555"
 APPLY_LOG = "Apply complete! Resources: 12 added, 0 changed, 0 destroyed.\n\nOutputs:\n\nducklake_bucket = 'geheim'\n"
 ANSWERS = "no-token=401 no-role=403 with-role=200"
@@ -90,7 +91,7 @@ def camera(monkeypatch: pytest.MonkeyPatch) -> FakeCamera:
 
 @pytest.fixture
 def studio(tmp_path: Path) -> Studio:
-    return Studio(create_autospec(Browser, instance=True), SecretGuard({}), tmp_path, META)
+    return Studio(create_autospec(Browser, instance=True), SecretGuard({}), tmp_path, META, STARTED)
 
 
 @pytest.fixture
@@ -134,6 +135,17 @@ def test_cluster_films_summary_and_nodes(
     ]
     assert _keys(segments) == ["apply-1", "nodes-1"]
     assert segments[0].texts[-1] == "Hier is ongeveer 7 minuten geknipt."
+
+
+def test_old_apply_is_not_filmed(tmp_path: Path, settings: InstallSettings, camera: FakeCamera, studio: Studio) -> None:
+    """A result that an earlier installation left behind stops the stage."""
+    _write_apply_run(tmp_path, "0")
+    later = studio._replace(started_at=STARTED + timedelta(hours=1))
+
+    with pytest.raises(PlatformCheckError, match="before this recording"):
+        InstallFilm(settings, FakePrograms(json.dumps(NODES))).cluster(later)
+
+    assert camera.terminals == []
 
 
 def test_failed_apply_is_not_filmed(

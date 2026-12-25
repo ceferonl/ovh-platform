@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from film import FilmSegment
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel
 from recording_plan import RecordingMeta
 
 MANIFEST_NAME = "manifest.json"
@@ -17,11 +17,12 @@ class StageError(ValueError):
 
 
 class Manifest(BaseModel, frozen=True):
-    """The origin of one video, its stages in video order and the segments filmed so far."""
+    """The origin and the start of one video, its stages in video order and the segments filmed so far."""
 
     name: str
     directory: Path
     meta: RecordingMeta
+    started_at: AwareDatetime
     stages: tuple[str, ...]
     segments: dict[str, list[FilmSegment]]
 

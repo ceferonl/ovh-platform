@@ -1,7 +1,7 @@
 """Tests of the stages with a login on local copies of the pages, skipped when Chromium is not installed."""
 
 from collections.abc import Generator
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -64,7 +64,7 @@ def studio(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Studio]
     meta = RecordingMeta(environment="OVHcloud", commit="abc1234", recorded_on=date(2027, 1, 14))
     try:
         with film_browser() as browser:
-            yield Studio(browser, SecretGuard({"domain": DOMAIN}), tmp_path, meta)
+            yield Studio(browser, SecretGuard({"domain": DOMAIN}), tmp_path, meta, datetime.now(tz=UTC))
     except PlaywrightError:
         pytest.skip("Chromium is not installed")
 

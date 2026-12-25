@@ -2,7 +2,7 @@
 
 import stat
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -25,6 +25,7 @@ from subtitles import cue_seconds, wrap_cue
 STAGES = ("plan", "apply", "check")
 THREE_HOURS = 3 * 60 * 60
 META = RecordingMeta(environment="OVHcloud", commit="abc1234", recorded_on=date(2027, 1, 14))
+STARTED = datetime(2027, 1, 14, 9, 30, tzinfo=UTC)
 
 
 def _segment(name: str) -> FilmSegment:
@@ -32,7 +33,7 @@ def _segment(name: str) -> FilmSegment:
 
 
 def _manifest(directory: Path, name: str = "video-test") -> Manifest:
-    return Manifest(name=name, directory=directory, meta=META, stages=STAGES, segments={})
+    return Manifest(name=name, directory=directory, meta=META, started_at=STARTED, stages=STAGES, segments={})
 
 
 def test_missing_stage_is_refused(tmp_path: Path) -> None:

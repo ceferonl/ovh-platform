@@ -2,9 +2,11 @@
 
 import re
 from collections.abc import Iterable
+from datetime import datetime
 
 from platform_plan import PlatformCheckError, PlatformScene
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from recipe_log import RecipeRun
 from recording_plan import RecordingMeta, local_page, title_page
 from stage_film import cut_text
 
@@ -22,6 +24,7 @@ MAX_POD_ROWS = 10
 MAX_POD_NAME = 50
 ELLIPSIS = "…"
 RUNNING = "Running"
+SUCCEEDED = "Succeeded"
 REPLICA_SET = "ReplicaSet"
 READY = "Ready"
 COLOR_CODE = re.compile(r"\x1b\[[0-9;]*m")
@@ -46,7 +49,7 @@ INSTALL_SCENES: tuple[PlatformScene, ...] = (
         key="apply",
         texts=(
             "Met één commando maakt OpenTofu de onderdelen in de cloud.",
-            "In beeld staat de laatste regel, met het aantal nieuwe onderdelen.",
+            "In beeld staat het resultaat, met het aantal nieuwe onderdelen.",
         ),
     ),
     PlatformScene(
@@ -216,6 +219,21 @@ def apply_summary(log: str) -> str:
     return found[-1]
 
 
+def check_fresh_apply(run: RecipeRun, recording_start: datetime) -> None:
+    """Check that `prod-apply` ran for the installation in this recording.
+
+    Args:
+        run: Result of `just prod-apply`.
+        recording_start: Start of the recording, timezone-aware.
+
+    Raises:
+        PlatformCheckError: The run started before the recording.
+    """
+    if run.started_at < recording_start:
+        msg = "prod-apply started before this recording, so its log is of an earlier installation"
+        raise PlatformCheckError(msg)
+
+
 def _parse[AnswerT: BaseModel](answer: str, model: type[AnswerT]) -> AnswerT:
     try:
         return model.model_validate_json(answer)
@@ -267,6 +285,10 @@ def _is_ready(pod: _Pod) -> bool:
     return pod.status.phase == RUNNING and bool(containers) and all(container.ready for container in containers)
 
 
+def _needs_attention(pod: _Pod) -> bool:
+    return not _is_ready(pod) and pod.status.phase != SUCCEEDED
+
+
 def _pod_row(pod: _Pod) -> tuple[str, str, str]:
     name = pod.metadata.name
     if len(name) > MAX_POD_NAME:
@@ -277,14 +299,17 @@ def _pod_row(pod: _Pod) -> tuple[str, str, str]:
 
 
 def pod_table(kubectl_json: str) -> str:
-    """Format the pods of the platform, first the parts that the subtitle names.
+    """Format the pods of the platform.
+
+    The parts that the subtitle names come first, then the pods that are not ready and did not succeed,
+    then the running pods and then the finished ones.
 
     Args:
         kubectl_json: Output of `kubectl get pods -o json` for the namespace of the platform.
 
     Returns:
         A table of at most `MAX_POD_ROWS` pods with their name, ready containers and phase,
-        and a last line with the number of pods.
+        and a last line with the number of pods and, if there are any, of pods that are not ready.
 
     Raises:
         PlatformCheckError: A Deployment in `NAMED_DEPLOYMENTS` has no ready pod.
@@ -299,13 +324,16 @@ def pod_table(kubectl_json: str) -> str:
         pods,
         key=lambda pod: (
             _deployment(pod) not in NAMED_DEPLOYMENTS,
+            not _needs_attention(pod),
             pod.status.phase != RUNNING,
             pod.metadata.name,
         ),
     )
     shown = ordered[:MAX_POD_ROWS]
     table = _table([("NAME", "READY", "STATUS"), *(_pod_row(pod) for pod in shown)])
-    return f"{table}\n\n{len(shown)} van de {len(pods)} pods in beeld"
+    waiting = sum(_needs_attention(pod) for pod in pods)
+    note = f", niet gereed: {waiting}" if waiting else ""
+    return f"{table}\n\n{len(shown)} van de {len(pods)} pods in beeld{note}"
 
 
 def check_answers(text: str) -> str:
