@@ -445,7 +445,7 @@ def test_router_reads_with_reader_role(gold_tables, ods_roles: OdsRoles, rsa_key
     app = create_app(
         extra_routers=[
             build_router(
-                TokenValidator(settings(), FakeKeys(rsa_key), "hr-reader"),
+                TokenValidator(settings(), FakeKeys(rsa_key), REQUIRED_ROLE),
                 HrOeapiSource(OdsReader(pool, threading.BoundedSemaphore(POOL_SIZE))),
             )
         ]

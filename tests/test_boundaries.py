@@ -32,7 +32,9 @@ def test_package_inits_import_no_extra() -> None:
 
 
 def test_hr_model_imports_no_etl() -> None:
-    """The API image holds hr_model without the HR chain, so hr_model imports no etl and no Dagster."""
+    """hr_model imports no etl, Dagster, seed, report or api, because of the API image and the layering."""
     modules = list(HR_MODEL.rglob("*.py"))
     assert modules
-    assert {path.name for path in modules if imported_roots(path) & {"etl", "dagster"}} == set()
+    assert {
+        path.name for path in modules if imported_roots(path) & {"etl", "dagster", "seed", "report", "api"}
+    } == set()

@@ -172,7 +172,9 @@ def test_ext_of_source_is_in_body(get: Get) -> None:
     assert get(f"/persons/{PERSON_ID}").json()["ext"] == expected
 
 
-def test_source_error_text_stays_hidden(get_from, caplog: pytest.LogCaptureFixture) -> None:
+def test_source_error_text_stays_hidden(
+    get_from: Callable[[FakeSource], Get], caplog: pytest.LogCaptureFixture
+) -> None:
     """An error of the source gives a 500 problem, and neither the body nor the log holds its text."""
     caplog.set_level(logging.DEBUG)
     response = get_from(FakeSource(RuntimeError("connection failed: password=s3cret")))("/persons")

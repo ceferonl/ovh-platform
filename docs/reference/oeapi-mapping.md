@@ -2,7 +2,8 @@
 
 Dit bestand legt vast hoe de HR-goudtabellen op OEAPI v6 passen.
 De schema's staan vastgepind in `oeapi-v6/` (tag `v6.0-rc.3`, zie `oeapi-v6/README.md`).
-Beslissing B5 van de spec noemt de vorm (spec:23) en `hr_model/mapping.py` in pakket 11 implementeert de mapping (spec:106).
+Beslissing B5 van de spec noemt de vorm (spec:23).
+Pakket 11 beschrijft de mapping (spec:106), en die staat nu in `hr_model/mapping.py`.
 Schemabestanden staan hieronder als pad onder `oeapi-v6/source/`.
 Een spec-regel staat als `spec:<regel>` en verwijst naar `docs/specs/2026-12-19-pad-a-srdp-hhs-hr-design.md`.
 De namen zijn v6-namen.

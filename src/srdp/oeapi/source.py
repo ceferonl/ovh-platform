@@ -34,7 +34,7 @@ class OeapiSource(Protocol):
         ...
 
     def persons(self, query: PersonQuery) -> list[Person]:
-        """Return the persons that changed at or after `query.since`, in a stable order.
+        """Return the persons changed at or after `query.since`, or all when it is None, in a stable order.
 
         Args:
             query: Row limit, row offset, start of the changes and reference date.
