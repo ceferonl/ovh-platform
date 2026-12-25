@@ -2213,10 +2213,14 @@ The role can read the statistics views.
 Postgres hides the details of the sessions of other roles, such as the query text.
 The role cannot connect to a database of the platform.
 `srdp-setup` does not remove a membership that already exists.
-This setup is measured with PostgreSQL 18.7 in a container and not yet on dev.
+This setup is measured with PostgreSQL 18.7 in a container and on dev.
 
 Dev turns on the exporter with `pgMonitor` on `false` ([#564](https://github.com/ceferonl/polder/issues/564)).
-The measurement on dev follows after the merge, in the same issue.
+On 2026-12-25, `up{job="postgres"}` and `pg_up` were both 1 on dev, after a restart of `monitoring-prometheus`.
+The panel "Postgres connections" of the dashboard `srdp-platform` showed data.
+The role `monitoring` was not a member of any role.
+It had no `CONNECT` on the databases of the platform.
+It can connect to `defaultdb`, which had no user tables.
 
 ### Storage and retention
 
