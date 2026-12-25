@@ -815,6 +815,64 @@ Deze onderdelen blijven achter en veranderen niets aan de stack op DuckLake:
 
 De volgende start op Iceberg gebruikt ze opnieuw en begint dus met een gevuld lakehouse.
 
+## DuckLake en Iceberg vergelijken
+
+`just lake-parity` draait de HR-keten op beide formaten en vergelijkt Gold en Platinum.
+`docs/04-architecture.md` beschrijft de opzet onder "Comparing both formats".
+
+De run leegt het DuckLake-lakehouse van de stack.
+Zet het daarna terug met stap 10 en stap 11.
+De run mag niet over 00:00 UTC heen lopen, omdat de assets de datum van vandaag gebruiken.
+
+De stack moet al een keer op Iceberg zijn gestart, zoals in [De stack op Iceberg draaien](#de-stack-op-iceberg-draaien).
+Anders richt de vergelijking de server van Lakekeeper in zonder beheerder.
+Een latere start op Iceberg faalt dan.
+Dit volgt uit de code van `lakekeeper-init` en is niet gemeten.
+
+Doe deze stappen in een eigen worktree, in deze volgorde.
+
+1. Start de gewone stack met `just beelink-up 9`.
+   `just beelink-run` werkt pas na een geslaagde start vanuit je worktree.
+2. Houd de lease vast met `just beelink-claim 240`.
+3. Pauzeer de schedule en wacht op de laatste run, zoals in [De keten met de hand draaien](#de-keten-met-de-hand-draaien).
+4. Zet `authorization = false` in `[setup.lakekeeper]` van `srdp.toml` en commit alleen die wijziging.
+   Push niet tussen deze commit en de commit van stap 10.
+5. Toon de profielen die al aanstaan, met het commando van stap 4 van [De stack op Iceberg draaien](#de-stack-op-iceberg-draaien).
+6. Start de stack met de overlay.
+   Zet de profielen uit stap 5 vóór `iceberg,s3`, met een komma ertussen.
+   Geef `--env LAKE_FORMAT=iceberg` niet mee, want de stack blijft op DuckLake.
+
+   ```bash
+   just beelink-up 9 --compose-file docker-compose.lake-compare.yml --env COMPOSE_PROFILES=iceberg,s3 --env SETUP_GARAGE_ENABLED=true
+   ```
+
+7. Controleer dat `docker logs srdp-lakekeeper-init` eindigt met `Warehouse 'lake-compare' is ready.`
+8. Vul een lege bron met `just beelink-run hr-seed init-if-empty`.
+   Wacht 60 seconden als deze stap de bron vulde, zodat Debezium de rijen in de CDC-topics zet.
+9. Vergelijk de formaten met `just beelink-run lake-parity`.
+10. Zet `authorization = true` terug en commit dat, ook als een eerdere stap faalde.
+11. Ga terug naar de gewone stack met de stappen van [Terug naar DuckLake](#terug-naar-ducklake).
+    Die stappen vullen het DuckLake-lakehouse opnieuw en geven de lease vrij.
+
+De uitkomsten van stap 9 betekenen het volgende.
+
+| Exitcode | Betekenis |
+|---|---|
+| 0 | Beide formaten geven dezelfde tabellen. |
+| 2 | Het recept weigert de stack en leegt niets. De melding noemt de oorzaak. |
+| Een andere waarde | De vergelijking faalde, of de run stopte. |
+
+Het recept toont het rapport en bewaart het in `.lighthouse/work/parity-<stempel>.md` van de eigenaar-clone.
+Het rapport noemt per route en per tabel het aantal rijen en het eerste verschil.
+De route over de CDC-topics leest elk event dat Kafka nog bewaart, dus die telt meer rijen.
+
+Na de terugweg blijven ook deze onderdelen achter, naast die van [Terug naar DuckLake](#terug-naar-ducklake):
+
+- Het warehouse `lake-compare` staat nog in de database `lakekeeper`, met zijn bestanden onder de prefix `lake-compare` in de bucket.
+- De image `hr-parity` staat nog op de host.
+- Het netwerk `srdp-lake-compare` kan blijven staan.
+- De rapporten staan nog in `.lighthouse/work/` van de eigenaar-clone.
+
 ## De stack openen vanaf de Mac
 
 1. Kopieer alleen `rootCA.pem` uit de map die `mkcert -CAROOT` op de Beelink toont naar een eigen map op de Mac.
