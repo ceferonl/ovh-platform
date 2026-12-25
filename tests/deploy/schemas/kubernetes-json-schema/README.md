@@ -2,7 +2,9 @@
 
 De map `source/` bevat ongewijzigde bestanden uit [`yannh/kubernetes-json-schema`](https://github.com/yannh/kubernetes-json-schema).
 De Dagster-subcharts verwijzen in hun `values.schema.json` naar `v1.19.0/_definitions.json` op `raw.githubusercontent.com`.
-De schemacontrole in `tests/deploy/test_chart.py` leest deze kopie, zodat de test geen netwerk nodig heeft.
+De tests in `tests/deploy/` lezen deze kopie via `offline_chart`, zodat ze geen netwerk nodig hebben.
+De functie `helm_template` in `tests/deploy/chart_schemas.py` sluit het netwerk af voor elke render.
+Een render die toch een extern schema opvraagt, faalt daardoor altijd en toont de fout van Helm.
 
 | Gegeven | Waarde |
 |:---|:---|

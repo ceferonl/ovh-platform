@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import subprocess
 import tarfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -25,6 +26,28 @@ def offline_env() -> dict[str, str]:
     """Return the environment with every HTTP request of a child process sent to a closed port."""
     env = {name: value for name, value in os.environ.items() if name.upper() not in PROXY_VARS}
     return {**env, "HTTP_PROXY": CLOSED_PROXY, "HTTPS_PROXY": CLOSED_PROXY}
+
+
+def helm_template(*args: str, stdin: str | None = None) -> str:
+    """Run `helm template` without network and return the manifests.
+
+    Raises:
+        subprocess.CalledProcessError: If the render fails, with Helm's error as a note, so pytest prints it.
+    """
+    try:
+        # No shell: every argument comes from a test module or the repository.
+        result = subprocess.run(  # noqa: S603
+            ["helm", "template", *args],  # noqa: S607
+            input=stdin,
+            capture_output=True,
+            text=True,
+            check=True,
+            env=offline_env(),
+        )
+    except subprocess.CalledProcessError as err:
+        err.add_note(err.stderr)
+        raise
+    return result.stdout
 
 
 def unpack_chart(archive: Path, target: Path) -> None:
