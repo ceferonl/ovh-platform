@@ -21,6 +21,13 @@ resource "scaleway_rdb_instance" "postgres" {
   password           = random_password.postgres.result
   public_exposition  = false
 
+  # Scaleway sets wal_level itself from these settings. The map replaces the settings of the instance.
+  settings = var.integration_enabled ? {
+    "rdb.enable_logical_replication" = "on"
+    hot_standby_feedback             = "on"
+    sync_replication_slots           = "on"
+  } : null
+
   private_network {
     pn_id       = scaleway_vpc_private_network.srdp.id
     enable_ipam = true

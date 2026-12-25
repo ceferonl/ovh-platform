@@ -687,6 +687,41 @@ def test_node_pool_fits_default_quota() -> None:
     assert int(maximum[1]) <= 5
 
 
+def test_integration_is_off_by_default() -> None:
+    """Without an explicit switch the stack has no integration layer."""
+    variables = (SCALEWAY_DIR / "variables.tf").read_text()
+    assert re.search(r'variable "integration_enabled" \{[^}]*type\s+= bool[^}]*default\s+= false', variables)
+
+
+def test_integration_raises_the_node_count() -> None:
+    """With the integration layer the pool starts and stays at the integration node count."""
+    variables = (SCALEWAY_DIR / "variables.tf").read_text()
+    cluster = (SCALEWAY_DIR / "cluster.tf").read_text()
+    count = "var.integration_enabled ? var.integration_node_count : 3"
+    for argument in ("size", "min_size"):
+        value = re.search(rf"^\s+{argument}\s+= (.+)$", cluster, re.MULTILINE)
+        assert value is not None
+        assert value[1] == count
+    default = re.search(r'variable "integration_node_count" \{[^}]*default\s+= (\d+)', variables)
+    maximum = re.search(r"max_size\s+= (\d+)", cluster)
+    assert default is not None
+    assert maximum is not None
+    assert default[1] == maximum[1] == "5"
+    assert "var.integration_node_count >= 3 && var.integration_node_count <= 5" in variables
+
+
+def test_integration_turns_on_logical_wal() -> None:
+    """With the integration layer the instance publishes changes through logical replication."""
+    postgres = (SCALEWAY_DIR / "postgres.tf").read_text()
+    settings = re.search(r"^\s+settings\s+= var\.integration_enabled \? \{([^}]*)\} : null$", postgres, re.MULTILINE)
+    assert settings is not None
+    assert dict(re.findall(r'"?([\w.]+)"?\s+= "(\w+)"', settings[1])) == {
+        "rdb.enable_logical_replication": "on",
+        "hot_standby_feedback": "on",
+        "sync_replication_slots": "on",
+    }
+
+
 def test_setup_admin_can_assume_new_roles(leaf_build: list[dict]) -> None:
     """The setup Job sets createrole_self_grant, because the admin of the managed Postgres is no superuser."""
     patch = leaf_release(leaf_build)["spec"]["postRenderers"][0]["kustomize"]["patches"][0]
