@@ -274,7 +274,12 @@ NO_PADC_SECRETS = {"srdp-garage", "srdp-backup-s3-writer"} | SHARED_S3_SECRETS
 # The dev component of the monitoring holds the ExternalSecrets of these, not srdp/ovhcloud.
 DEV_MONITORING_SECRETS = {"srdp-postgres-monitoring", "srdp-monitoring-write"}
 EXTRA_PADC_SECRETS = {"postgres-ca", "srdp-chart-values"} | {f"srdp-ducklake-s3-{name}" for name in LAKE_SERVICES}
-KAFKA_SECRETS = {"kafka-cdc-reader": "cdc-reader", "kafka-publisher": "publisher", "kafka-lineage": "lineage"}
+KAFKA_SECRETS = {
+    "kafka-cdc-reader": "cdc-reader",
+    "kafka-publisher": "publisher",
+    "kafka-lineage": "lineage",
+    "kafka-subscriber": "subscriber",
+}
 DOMAIN_ROOT = "hhs.demo-platform.eu"
 
 
@@ -382,6 +387,14 @@ def render_release(release: dict, tmp_path: Path) -> list[dict]:
 def render_leaf(env: str, tmp_path: Path) -> list[dict]:
     """Render the chart with the values of a leaf."""
     return render_release(built_release(env), tmp_path)
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_no_service_reads_kafka_subscriber(env: str, tmp_path: Path) -> None:
+    """The release names the Secret of the publisher, and never the one of the access check."""
+    text = json.dumps(render_leaf(env, tmp_path))
+    assert "kafka-publisher" in text
+    assert "kafka-subscriber" not in text
 
 
 @pytest.mark.parametrize("env", PADC_ENVS)
