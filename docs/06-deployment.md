@@ -1158,7 +1158,7 @@ The server and client certificates are valid for one year.
 `just padd-apply dev` renews them only in the last 30 days.
 Nothing renews them automatically.
 The [alerts of dev](#alerts) watch the expiry dates ([#535](https://github.com/ceferonl/polder/issues/535)).
-The alerts need a chart newer than `0.1.0-rc.12`.
+The alerts need a chart newer than `0.1.0-rc.13`.
 
 When the alert `GatewayCertificateMetricMissing` fires, Prometheus has no expiry date of that certificate.
 Check `up{job="gateway-edge"}` for the server certificate.
@@ -2304,7 +2304,7 @@ The panel `Firing alerts` of the platform dashboard on `/grafana` shows the aler
 [Renew the certificates](#renew-the-certificates) gives the steps for each alert.
 
 The rules and the panel need a chart that knows `monitoring.prometheus.alertGroups`.
-Chart `0.1.0-rc.12` ignores this value.
+Chart `0.1.0-rc.13` and older charts ignore this value.
 Make a [release](#make-a-release) and raise the pin of dev.
 The server certificate also needs the agent of `integration-dev`.
 Without this agent, `GatewayCertificateMetricMissing` fires for `gateway-edge.internal`.
