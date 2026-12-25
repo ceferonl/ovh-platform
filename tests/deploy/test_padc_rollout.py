@@ -208,7 +208,10 @@ def test_destroy_copies_to_dated_dir(rollout: Rollout) -> None:
     """The copy goes to ~/.local/share/platform/lake-stage-<UTC>/."""
     rollout.run("_padc-destroy")
     (line,) = [line for line in (rollout.root / "log").read_text().splitlines() if "padc_lake copy" in line]
-    assert re.search(rf"{re.escape(str(rollout.root))}/\.local/share/platform/lake-stage-\d{{8}}T\d{{6}}Z\b", line)
+    assert re.search(
+        rf"{re.escape(str(rollout.root))}/\.local/share/platform/lake-stage-\d{{8}}T\d{{6}}Z/value-of-lake_bucket\b",
+        line,
+    )
 
 
 def test_destroy_dev_copies_lake_bucket(rollout: Rollout) -> None:

@@ -192,7 +192,7 @@ With this file in place, the recipe does not save the key of a next leak.
 Only HTTP 403 with the code `SignatureDoesNotMatch` counts as a refusal.
 The recipe shows that answer as `refused key`.
 It shows HTTP 403 with the code `AccessDenied` as `denied`.
-After a replacement, S3 can answer `denied` for minutes, because the policy is gone while S3 still knows the key.
+After a replacement, S3 can answer `denied` for minutes.
 The recipe does not count `denied`.
 The recipe needs refusals for 300 seconds without a break.
 In [a live run](07-troubleshooting.md#new-s3-keys-fail-with-signaturedoesnotmatch), valid keys also gave this answer for about two minutes.
@@ -222,7 +222,7 @@ All times count from the start of the check, which started after the replace rec
 The check sends one list request with the old key every 30 seconds.
 
 - The answers changed between `allowed` and `denied` until 121 seconds.
-- Every request from 151 seconds on was `denied`.
+- Every request from 151 until 963 seconds was `denied`.
 - S3 first answered `refused key` at 993 seconds.
 - At 1113 seconds, S3 gave one other HTTP 403 answer, so the 300 seconds started again.
 - From 1143 seconds on, S3 refused the key for 300 seconds without a break, and the check passed.

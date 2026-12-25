@@ -1305,11 +1305,11 @@ The first pass applies only the network and the cluster.
 The second pass reads the nodes of the cluster and saves a plan of the rest.
 Both passes apply a saved plan that the recipe checks first.
 The recipe stops when the plan creates an object that is already in the state.
-It also stops when the plan deletes anything in `module.storage` or `module.storage_per_service`, as part of a replace too.
+It also stops when the plan deletes anything in `module.storage_per_service`, as part of a replace too.
 Each recipe with the plan guard also stops when the plan deletes or replaces a protected object.
 The protected types are cluster, database, network, subnet, load balancer and bucket.
 `PROTECTED_TYPES` in `src/srdp/setup/plan_guard.py` is the list.
-Atlantis has the same guard, and the VM knows the second module only after a `just padc-hub-apply`.
+Atlantis has the same guard, and the VM knows `module.storage_per_service` only after a `just padc-hub-apply`.
 Only `just padc-s3-key-replace <env> <service>` can replace the S3 user of one service, as the [runbook for a leaked key](12-leaked-s3-key.md) describes.
 In a new environment the state holds no objects, so the first create goes on.
 The recipes `just padd-apply <env>` and `just padc-hub-apply` also apply a saved plan.

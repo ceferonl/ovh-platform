@@ -84,7 +84,7 @@ def test_postgres_module_tests_pass() -> None:
 
 
 def test_secrets_module_tests_pass() -> None:
-    """The secrets module outputs five paths, or three without DuckLake S3 keys."""
+    """The secrets module outputs three paths."""
     result = run_module_tests("secrets")
     assert result.returncode == 0, result.stdout + result.stderr
     assert re.search(r"\b6 passed\b", result.stdout)
