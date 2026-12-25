@@ -31,10 +31,6 @@ De rol komt bij de eerstvolgende run van `just padc-oidc <env>` na die eerste Mi
 Getest op 2026-12-23 op dev van pad C, met Kubernetes `v1.35.11`, als upgrade van een bestaande omgeving (#292).
 `hr-demo` logde in via de knop Microsoft, en `just entra-check dev` vond de rol `hr-reader` in het token.
 
-Een testrun op Azure heeft geen Secret Manager van OVHcloud nodig.
-`just azure-up` leest `entra.secrets` uit `~/.config/platform/` en zet de IdP `Microsoft`.
-Het recept geeft de rol `hr-reader` niet aan de Entra-gebruiker.
-
 De secrets van de service accounts komen in `~/.config/platform/zitadel-service-accounts.secrets`, met mode 600.
 De keys zijn `CLIENT_ID_WITH_ROLE`, `CLIENT_SECRET_WITH_ROLE`, `CLIENT_ID_NO_ROLE` en `CLIENT_SECRET_NO_ROLE`.
 Een andere map geef je mee als argument, bijvoorbeeld `just demo-accounts /pad/naar/map`.
@@ -51,6 +47,11 @@ Na de eerste Entra-login draai je het recept nog een keer, zodat de nieuwe gebru
 Log daarna opnieuw in, want het token krijgt de rol pas bij een nieuwe login.
 
 Getest op 2026-12-22 op de Beelink, met rootless Podman en Zitadel `v4.11.1`.
+
+Een testrun op Azure heeft geen Secret Manager van OVHcloud nodig.
+`just azure-up` leest `entra.secrets` uit `~/.config/platform/` en zet de IdP `Microsoft`.
+Het recept geeft de rol `hr-reader` niet aan de Entra-gebruiker.
+De secrets van de service accounts komen op Azure in `~/.config/platform/azure/`.
 
 ## Inloggen in de console
 
@@ -186,7 +187,7 @@ Voeg per omgeving twee eigen redirect-URI's toe.
 - `https://auth.<env>.hhs.<padc_zone>/ui/login/login/externalidp/callback` (Login V1)
 
 Een testrun op Azure gebruikt dezelfde app-registratie.
-Voeg de twee redirect-URI's voor `auth.<subdomein>.<zone>` toe.
+Voeg de twee redirect-URI's voor `auth.<domein>` toe.
 De stappen staan in [Inloggen via Entra ID aanzetten](../research/2026-12-24-testrun-azure-lakehouse.md#inloggen-via-entra-id-aanzetten).
 
 Het recept `just local-oidc` op kind zet geen Entra-IdP.
