@@ -1040,6 +1040,9 @@ A call passes these steps.
 4. It calls NodePort 30445 of the integration nodes with mutual TLS (mTLS).
 5. The edge proxy `gateway-edge` sends the call to Gravitee over HTTP, inside the integration cluster.
 
+Both proxies refuse encoded characters in the path with `400 Bad Request` ([CVE-2025-66490](04-architecture.md#traefik)).
+The public Traefik refuses `%2F` with the middleware `no-encoded-slash` and the other six on its entrypoints, and `gateway-edge` refuses all seven on its entrypoints.
+
 | Host | Open |
 |:---|:---|
 | `gateway.dev.hhs.demo-platform.eu` | The gateway of Gravitee |

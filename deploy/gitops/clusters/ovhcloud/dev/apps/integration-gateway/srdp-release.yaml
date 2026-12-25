@@ -24,6 +24,7 @@
           - kind: Rule
             match: "Host(`gateway.{{ .Values.global.domain }}`)"
             middlewares:
+              - name: no-encoded-slash
               - name: gateway-rate-limit
             services:
               - name: integration-gateway
@@ -33,6 +34,7 @@
           - kind: Rule
             match: "Host(`portal.{{ .Values.global.domain }}`)"
             middlewares:
+              - name: no-encoded-slash
               - name: portal-rate-limit
             services:
               - name: integration-gateway

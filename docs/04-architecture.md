@@ -571,7 +571,7 @@ The versions were DuckDB 2.0.0, dlt 1.33.0, PyIceberg 0.12.0 and Lakekeeper 0.15
   The path `/oauth2%2Fx` also reaches that route in Compose, because the Compose rule for `/oauth2/` needs a literal slash.
   The chart Ingress uses `/oauth2` with `pathType: Prefix`, which Traefik matches by character, so there the middleware refuses `/oauth2%2Fx` with `400`.
 - The Helm chart sets the same filter in `values.yaml`, under `traefik.ports`, and renders the same middleware.
-- The private Traefik of pad C has no Marquez route, so its entrypoints refuse all seven characters, including `%2F`.
+- The private Traefik of pad C and the edge `gateway-edge` of pad D have no Marquez route, so their entrypoints refuse all seven characters, including `%2F`.
 - TLS: mkcert certificates locally (via `tls.stores.default` in `dynamic/local-tls.yml`, mounted by `docker-compose.override.yml`), Let's Encrypt in production (via the ACME cert resolver on the `websecure` entrypoint in `docker-compose.prod.yml`).
 - `docker-compose.prod.yml` replaces the static configuration with one that has no `metrics` entrypoint, so the `monitoring` profile does not work with it yet.
 

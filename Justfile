@@ -5817,7 +5817,7 @@ azure-up: chart-deps
 	layer_args=()
 	for layer in {{azure_layers}}; do layer_args+=(-f "$chart_dir/srdp-chart/$layer"); done
 	annotation='traefik.service.annotations.service\.beta\.kubernetes\.io'
-	{{_azure_just}} _traefik-crds "$chart_dir/srdp-chart-{{azure_platform_version}}.tgz"
+	{{_self_just}} _traefik-crds "$chart_dir/srdp-chart-{{azure_platform_version}}.tgz"
 	helm upgrade --install srdp "$chart_dir/srdp-chart-{{azure_platform_version}}.tgz" --namespace {{namespace}} --timeout 15m "${layer_args[@]}" {{registry_args}} "${chart_args[@]}" \
 		--set-string "$annotation/azure-pip-name=$pip_name" \
 		--set-string "$annotation/azure-load-balancer-resource-group=$TF_VAR_resource_group_name"

@@ -113,11 +113,11 @@ All notable changes to SRDP are documented here. The format follows [Keep a Chan
 
 ### Security
 
-- Every Traefik of the Compose stack, the Helm chart and pad C runs v3.8.3 (CVE-2025-66490).
+- Every Traefik of the Compose stack, the Helm chart, pad C and pad D runs v3.8.3 (CVE-2025-66490).
   The Traefik of the Compose stack and the Helm chart, and the public and private Traefik of pad C, refuse encoded characters in the path.
   The update alone refuses nothing, so SRDP sets `encodedCharacters`.
   The entrypoints refuse `%5C`, `%00`, `%3B`, `%25`, `%3F` and `%23`, and the middleware `no-encoded-slash` refuses `%2F` on every route except the Marquez UI.
-  The private Traefik of pad C refuses all seven on its entrypoints.
+  The private Traefik of pad C and the edge `gateway-edge` of pad D refuse all seven on their entrypoints.
   The Traefik of Atlantis on the hub has no filter, because it has one router with the exact path `/events`.
   A refused request gets `400 Bad Request`.
 - The first Zitadel admin must change the password at first login. Only `just docker-up` and `just local-deploy` skip this.

@@ -1736,9 +1736,14 @@ def test_dev_private_traefik_nodeport(tmp_path: Path) -> None:
 def test_private_traefik_refuses_encoded(release: Callable[[], dict], tmp_path: Path) -> None:
     """The private Traefik has no Marquez, so its entrypoints refuse all seven encoded characters."""
     (container,) = private_pod_spec(render_private_traefik(tmp_path, release()))["containers"]
+    assert_refuses_all_encoded(container["args"])
+
+
+def assert_refuses_all_encoded(args: list[str]) -> None:
+    """Assert that the entrypoints web and websecure refuse all seven encoded characters."""
     for entrypoint in ("web", "websecure"):
         prefix = f"--entryPoints.{entrypoint}.http.encodedCharacters."
-        options = [a for a in container["args"] if a.startswith(prefix)]
+        options = [a for a in args if a.startswith(prefix)]
         assert len(options) == 7
         assert all(option.endswith("=false") for option in options)
 
