@@ -72,6 +72,7 @@ from secret_guard import (
     check_debug_env,
     check_media_metadata,
     check_navigation,
+    labelled_uuid,
     load_known_secrets,
     probe_page,
     probe_value,
@@ -276,6 +277,8 @@ def scan_frame(frame: Frame, find: Callable[[str, str], list[Finding]], place: s
     findings = find(shown.text, f"{place} text")
     for value in shown.inputs:
         findings.extend(find(value, f"{place} field"))
+        if joined := labelled_uuid(value, shown.text):
+            findings.extend(find(joined, f"{place} field"))
     raise_findings(findings)
     return True
 
