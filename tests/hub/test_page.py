@@ -180,6 +180,21 @@ def test_every_link_has_title_and_description():
     }
 
 
+def test_every_link_is_a_card():
+    """The demo recordings wait on a.card."""
+    links = [attrs for tag, attrs in page_for(ALL).tags if tag == "a"]
+
+    assert [attrs.get("class") for attrs in links] == ["card"] * 11
+
+
+def test_lists_keep_their_role():
+    """Safari drops the list role of a list without markers."""
+    lists = [attrs for tag, attrs in page_for(ALL).tags if tag in {"ol", "ul"}]
+
+    assert lists
+    assert all(attrs.get("role") == "list" for attrs in lists)
+
+
 def test_admin_is_the_last_group():
     page = page_for(ALL)
 

@@ -1134,7 +1134,7 @@ duckdbUi:
     platform: true
     pullPolicy: IfNotPresent
 
-# Static hub landing page, served on the bare domain
+# Start page of the platform, served on the bare domain
 hub:
   enabled: true
   # Name of the platform on the start page.

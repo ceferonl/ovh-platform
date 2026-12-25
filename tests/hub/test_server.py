@@ -1,5 +1,6 @@
 """Tests of the server of the start page."""
 
+import logging
 import os
 import signal
 import socket
@@ -8,6 +9,7 @@ import sys
 import threading
 from collections.abc import Generator
 from http.client import HTTPConnection, HTTPMessage
+from http.server import ThreadingHTTPServer
 
 import pytest
 
@@ -17,17 +19,23 @@ PAGE = "<h1>Gegevens — één pagina</h1>"
 
 
 @pytest.fixture
-def port() -> Generator[int]:
+def server() -> Generator[ThreadingHTTPServer]:
     """Serve the test page on a free port in a thread."""
     server = make_server(PAGE, 0)
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
     try:
-        yield server.server_port
+        yield server
     finally:
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+@pytest.fixture
+def port(server: ThreadingHTTPServer) -> int:
+    """The port of the served test page."""
+    return server.server_port
 
 
 def fetch(port: int, method: str, path: str) -> tuple[int, HTTPMessage, bytes]:
@@ -97,6 +105,54 @@ def test_server_header_hides_python(port: int, path: str) -> None:
     _, headers, _ = fetch(port, "GET", path)
 
     assert headers["Server"] == "hub"
+
+
+@pytest.mark.parametrize(
+    "request_line",
+    [b"G\x1bET /a\x1bb HTTP/1.0", b"GET /a\x1b\rb HTTP/1.0"],
+)
+def test_log_escapes_control_characters(port: int, caplog: pytest.LogCaptureFixture, request_line: bytes) -> None:
+    """ESC and CR of a request never reach the log raw."""
+    caplog.set_level(logging.INFO, logger="srdp.hub.server")
+
+    send_raw(port, request_line)
+
+    assert caplog.messages
+    assert not {"\x1b", "\r"} & set("".join(caplog.messages))
+
+
+@pytest.mark.parametrize(
+    ("request_line", "logged"),
+    [
+        (b"GET /?code=hidden HTTP/1.0", "GET / 200"),
+        (b"GET /missing?code=hidden HTTP/1.0", "GET /missing 404"),
+        (b"POST /?code=hidden HTTP/1.0", "POST / 501"),
+        (b"GET /?code=hidden extra HTTP/1.0", "- - 400"),
+    ],
+)
+def test_log_leaves_out_the_query(
+    port: int, caplog: pytest.LogCaptureFixture, request_line: bytes, logged: str
+) -> None:
+    """The log names method, path and status, never a query, also for an error."""
+    caplog.set_level(logging.INFO, logger="srdp.hub.server")
+
+    send_raw(port, request_line)
+
+    assert caplog.messages == [logged]
+
+
+def test_idle_connection_is_closed(
+    server: ThreadingHTTPServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A client that sends nothing is disconnected after the time-out, without a traceback."""
+    assert server.RequestHandlerClass.timeout == 10
+    monkeypatch.setattr(server.RequestHandlerClass, "timeout", 0.2)
+
+    with socket.create_connection(("127.0.0.1", server.server_port), timeout=5) as connection:
+        answer = connection.recv(4096)
+
+    assert answer == b""
+    assert "Traceback" not in capsys.readouterr().err
 
 
 def start_hub(env: dict[str, str]) -> subprocess.Popen[str]:

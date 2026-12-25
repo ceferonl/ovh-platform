@@ -150,13 +150,13 @@
 <main>
   <section>
     <h2>De weg van de gegevens</h2>
-    <ol class="stages">
+    <ol role="list" class="stages">
     {% for stage, text, programs in stages %}
       <li>
         <h3>{{ stage }}</h3>
         <p>{{ text }}</p>
         {% if programs %}
-        <ul>
+        <ul role="list">
           {% for program in programs %}
           <li>{{ program }}</li>
           {% endfor %}
@@ -172,7 +172,7 @@
     {% if group == admin %}
     <p>Voor deze onderdelen heb je beheerrechten nodig.</p>
     {% endif %}
-    <ul class="cards">
+    <ul role="list" class="cards">
     {% for entry in entries %}
       <li>
         <a class="card" id="{{ entry.component }}" href="https://{% if entry.host %}{{ entry.host }}.{% endif %}{{ domain }}{{ entry.path }}">
