@@ -16,7 +16,7 @@ from srdp.oeapi.identifiers import stable_uuid
 KINDS = frozenset({"naam", "reden", "bsn", "persnr", "salaris"})
 _BSN_DIGITS = 9
 _CENTS = "37"
-_PSEUDONYM = re.compile(r"(?:bsn|persnr|verzuim)_[0-9a-f]{32}(?![0-9a-f])")
+_PSEUDONYM = re.compile(r"(?:bsn|persnr|contract|verzuim)_[0-9a-f]{32}(?![0-9a-f])")
 # Full pseudonyms, audit log hashes and UUIDs hold digit runs by chance.
 _NOISE = re.compile(
     _PSEUDONYM.pattern + r"|hmac-sha256:[0-9a-f]+"

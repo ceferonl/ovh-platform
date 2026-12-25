@@ -333,6 +333,8 @@ Shared across all services. The `srdp-setup` service (`src/srdp/setup/`) creates
 
 Project and app code reaches the lake through the `LakeCatalog` base class in `src/srdp/io/lake.py`.
 It attaches the catalog to a DuckDB connection under the alias `ducklake`, creates, replaces and drops schemas and tables, lists the versions of a table, hands dlt what it needs to write, and prepares the catalog during setup.
+It also does the maintenance of the lake, which merges small files, expires snapshots and deletes files.
+The deletion of scheduled files and the deletion of orphaned files hold a file lock, a PostgreSQL advisory lock that a backup can take too.
 `get_lake_catalog(LakeSettings())` in the same module builds the variant of the deploy.
 
 | Module | What it holds |
@@ -342,6 +344,7 @@ It attaches the catalog to a DuckDB connection under the alias `ducklake`, creat
 | `srdp.io.io_manager` | `LakeIOManager`, registered as `lake_io_manager`, the Dagster IO manager on any `LakeCatalog` |
 | `srdp.io.lake_dlt` | `dlt_destination`, which builds the dlt destination from a `LakeCatalog` |
 | `srdp.io.storage` | `StorageBackend` with its local and S3 variants, which decide where the data files live |
+| `srdp.maintenance` | `make_lake_maintenance_job` and its daily schedule, which run the maintenance on any `LakeCatalog`, see [DuckLake maintenance](06-deployment.md#ducklake-maintenance) |
 
 The table format and the storage backend are separate choices.
 `LAKE_FORMAT` selects the table format, with the values `ducklake` and `iceberg`.
@@ -452,6 +455,7 @@ src/
     kafka_auth.py         # Sign-in settings of the Kafka clients
     layers.py             # Names of the lakehouse layers and shared row selections
     lineage/              # Column lineage, OpenLineage bridge, sensor and check
+    maintenance.py        # Maintenance job of the lake, its schedule and settings
     ods/                  # ODS in PostgreSQL: tables, assets and reader
     oeapi/                # OEAPI v6 routes, token checks and models, without a domain
     openmetadata/         # OpenMetadata client, sensor, setup and check
