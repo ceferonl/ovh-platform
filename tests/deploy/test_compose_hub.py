@@ -1,5 +1,6 @@
 """Check which name, domain and components Compose passes to the start page."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -73,21 +74,40 @@ def test_lakehouse_has_no_portal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert hub_active(environment, monkeypatch) == BASE | {"grafana"}
 
 
-def test_every_link_has_a_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each link of the fullest stack has a host that a Traefik router matches."""
-    environment = hub_environment(tmp_path, PLATFORM_REQUIRED_ENV, tuple(beelink_files("integratie")))
-    active = hub_active(environment, monkeypatch)
-    rules = " ".join(
-        router["rule"].replace('{{ env "SRDP_DOMAIN" }}', DOMAIN)
-        for path in TRAEFIK_DYNAMIC.glob("*.yml")
+def router_rules() -> list[str]:
+    """Return the rule of each Traefik router in the dynamic files, with the domain filled in."""
+    rules: list[str] = []
+    for path in TRAEFIK_DYNAMIC.glob("*.yml"):
         # Template lines such as {{- if }} are not YAML.
-        for router in yaml.safe_load(
-            "\n".join(line for line in path.read_text().splitlines() if not line.lstrip().startswith("{{"))
-        )
-        .get("http", {})
-        .get("routers", {})
-        .values()
-    )
-    hosts = {f"{entry.host}.{DOMAIN}" if entry.host else DOMAIN for entry in ENTRIES if entry.component in active}
+        text = "\n".join(line for line in path.read_text().splitlines() if not line.lstrip().startswith("{{"))
+        routers = yaml.safe_load(text).get("http", {}).get("routers") or {}
+        rules += [router["rule"].replace('{{ env "SRDP_DOMAIN" }}', DOMAIN) for router in routers.values()]
+    return rules
 
-    assert {host for host in hosts if f"Host(`{host}`)" not in rules} == set()
+
+def serves(rule: str, host: str, path: str) -> bool:
+    """Tell whether a router rule matches the address of a link."""
+    rule = re.sub(r"!PathPrefix\(`[^`]*`\)", "", rule)
+    if f"Host(`{host}`)" not in rule:
+        return False
+    prefixes = re.findall(r"Path(?:Prefix)?\(`([^`]*)`\)", rule)
+    # A link to a path of the bare domain needs its own router, because the hub answers the rest of that domain.
+    if host == DOMAIN and path:
+        return path in prefixes
+    return not prefixes or any(path.startswith(prefix) for prefix in prefixes)
+
+
+def test_every_link_has_a_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each link that Compose can turn on has a router for its host and path."""
+    env = {**PLATFORM_REQUIRED_ENV, "COMPOSE_PROFILES": "openmetadata"}
+    environment = hub_environment(tmp_path, env, tuple(beelink_files("integratie")))
+    active = hub_active(environment, monkeypatch)
+    rules = router_rules()
+    links = {
+        (f"{entry.host}.{DOMAIN}" if entry.host else DOMAIN, entry.path)
+        for entry in ENTRIES
+        if entry.component in active
+    }
+
+    assert active == BASE | {"grafana", "openmetadata", "portal"}
+    assert {(host, path) for host, path in links if not any(serves(rule, host, path) for rule in rules)} == set()

@@ -176,11 +176,11 @@ services:
     depends_on:
       - gravitee-gateway
 
-  # The alias auth.<domain> lets uc3-camel fetch its token on the integration network.
   hub:
     environment:
       HUB_COMPONENTS__PORTAL: "true"
 
+  # The alias auth.<domain> lets uc3-camel fetch its token on the integration network.
   traefik:
     networks:
       app:
