@@ -9,7 +9,7 @@ WORKDIR /app
 
 COPY pyproject.toml uv.lock README.md ./
 COPY src/ src/
-RUN uv sync --locked --no-dev --extra ducklake --no-editable \
+RUN uv sync --locked --no-dev --extra ducklake --extra backup --no-editable \
     && mkdir -p /data/ducklake
 
 # Setup creates the DuckLake catalog tables, so it needs the extensions without a download at start.

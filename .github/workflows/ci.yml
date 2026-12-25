@@ -32,7 +32,7 @@ jobs:
         with:
           tflint_version: v0.65.0
       # The ty hook runs in the project env, so it needs every extra src/srdp imports.
-      - run: uv sync --locked --group dev --extra ducklake --extra openlineage --extra api --extra dbt
+      - run: uv sync --locked --group dev --extra ducklake --extra openlineage --extra api --extra dbt --extra backup
       # The gitleaks hook scans staged files, so it finds nothing on a CI checkout.
       # The secrets job below scans the commits of the pull request instead.
       - run: uv run pre-commit run --all-files --show-diff-on-failure
@@ -97,7 +97,7 @@ jobs:
         with:
           tofu_version: "1.13.13"
           tofu_wrapper: false
-      - run: uv sync --locked --group dev --extra ducklake --extra openlineage --extra api --extra dbt --extra platform
+      - run: uv sync --locked --group dev --extra ducklake --extra openlineage --extra api --extra dbt --extra platform --extra backup
       # Chart.lock pins every subchart, so a hit on its hash skips the fetch from the chart
       # registries. chart-deps retries a failed fetch, such as a 403 or 429 of Docker Hub.
       - id: chart-cache

@@ -32,6 +32,9 @@ ducklake = [
     "pydantic-settings>=2.9.0",
     "pyarrow>=23.0.0",
 ]
+backup = [
+    "boto3>=1.43",
+]
 dlt = [
     "dlt[ducklake]",
 ]

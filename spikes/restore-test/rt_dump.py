@@ -5,12 +5,24 @@ import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 
+from srdp.backup.job import COMPLETE_LINE, is_complete
+
+__all__ = [
+    "COMPLETE_LINE",
+    "DumpError",
+    "is_complete",
+    "lake_path",
+    "load_script",
+    "pick_dump",
+    "require_data_path",
+    "unexpected_errors",
+]
+
 ALLOWED_ERRORS: tuple[str, ...] = ("current user cannot be dropped", 'role "postgres" already exists')
 # SQL for psql, which fills in the variables `new` and `old` from its -v options.
 UPDATE_DATA_PATH = "UPDATE public.ducklake_metadata SET value = :'new' WHERE key = 'data_path' AND value = :'old';"
 # psql writes this after the last statement of a dump, so a load that ended early shows.
 LOADED_LINE = "restore-test-loaded"
-COMPLETE_LINE = "-- PostgreSQL database cluster dump complete"
 # psql reports its own errors as `psql: error:` or `psql:<file>:<line>: error:`.
 ERROR_LINE = re.compile(r"ERROR:|FATAL:|PANIC:|^psql:.*\berror:")
 
@@ -27,11 +39,6 @@ def unexpected_errors(stderr: str) -> list[str]:
 def load_script(dump: bytes) -> bytes:
     """Return the script for psql that loads a dump and then writes `LOADED_LINE` to stdout."""
     return dump + f"\n\\echo {LOADED_LINE}\n".encode()
-
-
-def is_complete(tail: str) -> bool:
-    """Return True when the end of a dump holds the closing line."""
-    return COMPLETE_LINE in tail.splitlines()
 
 
 def pick_dump(files: Mapping[str, datetime], job_started: datetime) -> str:
