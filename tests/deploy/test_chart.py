@@ -326,6 +326,12 @@ def test_api_reads_read_write_dagster(local: list[Manifest]) -> None:
     assert env["DAGSTER_GRAPHQL_URL"]["value"] == "http://srdp-dagster-webserver.srdp.svc.cluster.local:80/graphql"
 
 
+def test_api_gets_the_domain() -> None:
+    """The API gets the domain of its own environment, for the example on its token page."""
+    manifests = render("values.yaml", "values-local.yaml", set_values=("global.domain=dev.example.test",))
+    assert pod_env(manifests, "Deployment", "api")["SRDP_DOMAIN"]["value"] == "dev.example.test"
+
+
 def test_padc_api_reads_read_only_dagster() -> None:
     """The pad C layer points the API at the read-only webserver."""
     manifests = render(*PADC_FILES, set_values=PADC_SCALARS)

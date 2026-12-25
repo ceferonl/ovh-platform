@@ -15,6 +15,8 @@ All notable changes to SRDP are documented here. The format follows [Keep a Chan
   On an existing kind cluster, `just local-deploy` keeps each Secret whose name and key did not change.
   The renamed ones are in the table under Changed.
   A `.env` variable is now the Secret name without `srdp-` plus the key, so Compose and Kubernetes use one name for each credential.
+- Compose and the chart give the API its base domain in `SRDP_DOMAIN`, so the example on `/token` names the address of its own environment.
+  An API that runs outside Compose and the chart must set `SRDP_DOMAIN` and `DAGSTER_GRAPHQL_URL` itself, because the code holds no default hostname.
 
 ### Changed
 
