@@ -20,6 +20,7 @@ import pytest
 SPIKE = Path(__file__).resolve().parents[2] / "spikes" / "restore-test"
 sys.path.insert(0, str(SPIKE))
 
+import rt_compare  # noqa: E402
 import rt_dump  # noqa: E402
 import rt_stand  # noqa: E402
 
@@ -175,7 +176,19 @@ def loaded(t1: rt_stand.Stand) -> subprocess.CompletedProcess[str]:
 
 
 @pytest.fixture(scope="module")
-def refused(loaded: subprocess.CompletedProcess[str]) -> subprocess.CompletedProcess[str]:
+def dumped(loaded: subprocess.CompletedProcess[str]) -> dict[str, rt_stand.TableStand]:
+    """Read the tables of the HR source and the ODS with psql, before any program uses the restored databases."""
+    assert loaded.returncode == 0
+    stands: dict[str, rt_stand.TableStand] = {}
+    for name in rt_compare.DATABASES:
+        result = psql(name, rt_compare.TABLES_SCRIPT, "-q", "-A", "-t")
+        assert (result.returncode, result.stderr) == (0, "")
+        stands |= rt_compare.parse_tables(name, result.stdout.splitlines())
+    return stands
+
+
+@pytest.fixture(scope="module")
+def refused(dumped: dict[str, rt_stand.TableStand]) -> subprocess.CompletedProcess[str]:
     """Run the chain on the restored catalog while it still names the old bucket."""
     return run_hr(*CHAIN, target=NEW)
 
@@ -214,6 +227,12 @@ def test_dump_loads_with_allowed_errors(loaded: subprocess.CompletedProcess[str]
     assert loaded.returncode == 0
     assert loaded.stdout.splitlines()[-1] == rt_dump.LOADED_LINE
     assert rt_dump.unexpected_errors(loaded.stderr) == []
+
+
+def test_psql_reads_t1_from_the_dump(t1: rt_stand.Stand, dumped: dict[str, rt_stand.TableStand]) -> None:
+    """Right after the load, psql gives the row counts and checksums that the probe read in T1."""
+    assert dumped == {name: table for name, table in t1.tables.items() if name.startswith(("hr.", "ods."))}
+    assert {name.split(".")[0] for name, table in dumped.items() if table.rows} == {"hr", "ods"}
 
 
 def test_dlt_refuses_old_data_path(refused: subprocess.CompletedProcess[str]) -> None:

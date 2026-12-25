@@ -28,7 +28,7 @@ def _run_dir(ctx: Context) -> Path:
 
 
 def findings_file(ctx: Context, mode: Mode) -> Path:
-    """Return the path of the findings of a restore and its check, apart for the exploring restore."""
+    """Return the path of the findings of the last restore and its check, apart for the exploring restore."""
     folder = _run_dir(ctx) if mode == "full" else _run_dir(ctx) / "explore"
     return folder / FINDINGS_FILE
 
@@ -36,6 +36,22 @@ def findings_file(ctx: Context, mode: Mode) -> Path:
 def report_file(ctx: Context) -> Path:
     """Return the path of the report of the run."""
     return _run_dir(ctx) / "report.md"
+
+
+def _aside(path: Path, number: int) -> Path:
+    """Return the name of a file of an earlier attempt."""
+    return path.with_name(f"{path.stem}-attempt-{number}{path.suffix}")
+
+
+def start_attempt(ctx: Context, mode: Mode) -> None:
+    """Move the findings of the earlier attempt in this mode, and the report about them, to a name with a number."""
+    files = [findings_file(ctx, mode), *([report_file(ctx)] if mode == "full" else [])]
+    number = 1
+    while any(_aside(path, number).exists() for path in files):
+        number += 1
+    for path in files:
+        if path.exists():
+            path.rename(_aside(path, number))
 
 
 def load(path: Path) -> tuple[Finding, ...]:

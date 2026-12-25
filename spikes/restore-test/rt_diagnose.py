@@ -26,8 +26,14 @@ class _Part(BaseModel):
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
 
+class _Owner(_Part):
+    kind: str
+    name: str
+
+
 class _Metadata(_Part):
     name: str
+    ownerReferences: tuple[_Owner, ...] = ()  # noqa: N815
 
 
 class _Condition(_Part):
@@ -108,9 +114,30 @@ def read_pods(ctx: Context, run: Callable[..., str] = kubectl) -> tuple[Item, ..
     return _Items.model_validate_json(run(ctx, "get", "pods", "-n", NAMESPACE, "-o", "json")).items
 
 
-def read_workloads(ctx: Context) -> tuple[Item, ...]:
-    """Return every Deployment, StatefulSet, Job and CronJob of the platform."""
-    return _Items.model_validate_json(kubectl(ctx, "get", WORKLOADS, "-n", NAMESPACE, "-o", "json")).items
+def read_workloads(ctx: Context, run: Callable[..., str] = kubectl) -> tuple[Item, ...]:
+    """Return every Deployment, StatefulSet, Job and CronJob; a check in a poll passes `kubectl_once`."""
+    return _Items.model_validate_json(run(ctx, "get", WORKLOADS, "-n", NAMESPACE, "-o", "json")).items
+
+
+def _jobs_with(workloads: Sequence[Item], result: str) -> list[tuple[Item, _Condition]]:
+    """Return each Job that ended in a way, with the condition that tells it."""
+    return [
+        (item, condition)
+        for item in workloads
+        for condition in item.status.conditions
+        if item.kind == "Job" and condition.type == result and condition.status == "True"
+    ]
+
+
+def unhealthy_pods(pods: Sequence[Item], workloads: Sequence[Item]) -> list[Item]:
+    """Return the pods that are not healthy, without the failed pods of a Job that completed in a later pod."""
+    done = {("Job", job.metadata.name) for job, _ in _jobs_with(workloads, "Complete")}
+
+    def replaced(pod: Item) -> bool:
+        owners = {(owner.kind, owner.name) for owner in pod.metadata.ownerReferences}
+        return pod.status.phase == "Failed" and bool(owners & done)
+
+    return [pod for pod in pods if not pod.healthy and not replaced(pod)]
 
 
 def _reads(value: JsonValue, secret: str) -> bool:
@@ -189,12 +216,10 @@ def _read_log(ctx: Context, pod: Item) -> list[str]:
     return [f"laatste regels van container {container}:", *lines[-LOG_LINES:]]
 
 
-def pod_problems(ctx: Context) -> list[Finding]:
+def pod_problems(ctx: Context, workloads: Sequence[Item]) -> list[Finding]:
     """Return a finding for each pod that is not healthy, with its reason, its warnings and the end of its log."""
     found: list[Finding] = []
-    for pod in read_pods(ctx):
-        if pod.healthy:
-            continue
+    for pod in unhealthy_pods(read_pods(ctx), workloads):
         lines = _reason(pod)
         for read in (lambda item: _read_events(ctx, item.metadata.name), lambda item: _read_log(ctx, item)):
             try:
@@ -212,23 +237,34 @@ def job_problems(workloads: Sequence[Item]) -> list[Finding]:
     """Return a finding for each Job that failed."""
     return [
         Finding(step=f"Job {item.metadata.name}", ok=False, detail=f"{condition.reason}: {condition.message}")
-        for item in workloads
-        for condition in item.status.conditions
-        if item.kind == "Job" and condition.type == "Failed" and condition.status == "True"
+        for item, condition in _jobs_with(workloads, "Failed")
     ]
 
 
-def _describe(secret: str, workloads: Sequence[Item], pods: Sequence[Item], *, present: bool) -> str:
-    """Return whether a Secret exists, which workloads use it and which pods that need it are not healthy."""
+def secret_presence(ctx: Context) -> list[Finding]:
+    """Return for each Secret that Zitadel makes whether it exists."""
+    found = kubectl(ctx, "get", "secret", *ZITADEL_SECRETS, "-n", NAMESPACE, "--ignore-not-found", "-o", "name")
+    present = {line.removeprefix("secret/") for line in found.split()}
+    return [
+        Finding(
+            step=f"Secret {name}",
+            ok=name in present,
+            detail="gelezen na de installatie",
+            result="aanwezig" if name in present else "afwezig",
+        )
+        for name in ZITADEL_SECRETS
+    ]
+
+
+def _describe(secret: str, workloads: Sequence[Item], broken: Sequence[Item]) -> str:
+    """Return which workloads use a Secret and which pods that need it are not healthy."""
 
     def names(items: list[Item]) -> str:
         return ", ".join(f"{item.kind}/{item.metadata.name}" for item in items) or "geen pod of Job"
 
     readers = [item for item in workloads if _reads(item.spec, secret)]
     writers = [item for item in workloads if _writes(item.spec, secret)]
-    broken = [item for item in pods if not item.healthy and _reads(item.spec, secret)]
     lines = [
-        f"{'aanwezig' if present else 'afwezig'} na de installatie",
         f"gelezen door: {names(readers)}",
         f"gemaakt door: {names(writers)}",
     ]
@@ -238,14 +274,13 @@ def _describe(secret: str, workloads: Sequence[Item], pods: Sequence[Item], *, p
     return "\n".join(lines)
 
 
-def zitadel_secrets(ctx: Context, workloads: Sequence[Item]) -> list[Finding]:
-    """Return for each Secret that Zitadel makes whether it exists, and what needs it."""
-    pods = read_pods(ctx)
+def secret_usage(ctx: Context, workloads: Sequence[Item]) -> list[Finding]:
+    """Return for each Secret that Zitadel makes what uses it, and which pods that need it are not healthy."""
+    unhealthy = unhealthy_pods(read_pods(ctx), workloads)
     found: list[Finding] = []
     for name in ZITADEL_SECRETS:
-        shown = kubectl(ctx, "get", "secret", name, "-n", NAMESPACE, "--ignore-not-found", "-o", "name")
-        present = bool(shown.strip())
-        found.append(
-            Finding(step=f"Secret {name}", ok=present, detail=_describe(name, workloads, pods, present=present))
-        )
+        broken = [pod for pod in unhealthy if _reads(pod.spec, name)]
+        result = f"{len(broken)} ongezonde pods die het nodig hebben"
+        detail = _describe(name, workloads, broken)
+        found.append(Finding(step=f"Gebruik van Secret {name}", ok=not broken, detail=detail, result=result))
     return found

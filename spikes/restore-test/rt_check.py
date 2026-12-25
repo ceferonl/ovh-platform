@@ -4,7 +4,6 @@
 import logging
 from collections.abc import Callable
 from functools import partial
-from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 from rt_backup import INSTIGATORS_FILE, SOURCE_FOLDER, T1_FILE, T2_FILE
@@ -20,7 +19,8 @@ from rt_cluster import (
     save,
     stamp,
 )
-from rt_findings import findings_file, load, record, report_file, run_step
+from rt_compare import load_stand, require_equal
+from rt_findings import findings_file, load, report_file, run_step
 from rt_phases import check_login, check_oeapi, wait_https, wait_rollouts
 from rt_platform import (
     HR_EXEC,
@@ -32,10 +32,11 @@ from rt_platform import (
     run_chain,
     start,
     take_stand,
+    wait_idle,
 )
-from rt_report import Finding, Report, render
+from rt_report import Report, check_attempts, render
 from rt_secrets import SECRETS_FILE, load_saved
-from rt_stand import Stand, differences
+from rt_stand import differences
 from rt_state import Command, Phase, domain, require, write_private
 
 logger = logging.getLogger(__name__)
@@ -45,11 +46,6 @@ UNKNOWN = "onbekend"
 PACKAGES = {"Dagster": "dagster", "DuckDB": "duckdb", "dlt": "dlt"}
 PACKAGE_SCRIPT = "import importlib.metadata, sys; print(importlib.metadata.version(sys.argv[1]))"
 ZITADEL_IMAGE = "jsonpath={.spec.template.spec.containers[0].image}"
-
-
-def _load_stand(path: Path) -> Stand:
-    """Return a saved stand."""
-    return Stand.model_validate_json(path.read_text(encoding="utf-8"))
 
 
 # Steps
@@ -67,17 +63,12 @@ def _compare(ctx: Context) -> str:
     Raises:
         ShellError: A table or a database cannot be read.
         StandError: A layer or a service is empty.
-        StepError: Something differs from T1. There is a finding for each difference.
+        StepError: Something differs from T1. There is a finding for each difference, and nothing starts.
     """
-    t1 = _load_stand(ctx.state_dir / T1_FILE)
+    t1 = load_stand(ctx.state_dir / T1_FILE)
     now = take_stand(ctx)
     write_private(ctx.state_dir / NOW_FILE, now.model_dump_json(indent=2))
-    found = differences(t1, now)
-    for line in found:
-        record(ctx, findings_file(ctx, "full"), Finding(step="verschil met T1", ok=False, detail=line))
-    if found:
-        msg = f"{len(found)} differences with T1, so no schedule starts and the chain does not run"
-        raise StepError(msg)
+    require_equal(ctx, findings_file(ctx, "full"), differences(t1, now))
     save(ctx, compared=True)
     return f"{len(t1.tables)} tabellen met {sum(item.rows for item in t1.tables.values())} rijen zijn gelijk aan T1"
 
@@ -105,7 +96,7 @@ def _start_schedules(ctx: Context) -> str:
 
 def _show_old_run(ctx: Context) -> str:
     """Read the status of a run of T1 from Dagster."""
-    run_id = min(_load_stand(ctx.state_dir / T1_FILE).services["dagster_runs"])
+    run_id = min(load_stand(ctx.state_dir / T1_FILE).services["dagster_runs"])
     return f"run {run_id} van voor de back-up heeft status {read_run_status(ctx, run_id)}"
 
 
@@ -114,15 +105,18 @@ def _run_again(ctx: Context) -> str:
 
     Raises:
         ShellError: The chain fails.
-        StepError: The bucket does not hold more objects than the copy.
+        StepError: A run is still active after the timeout, or the bucket holds no more objects than before the chain.
     """
-    run_chain(ctx)
     lake = ctx.effects.open_store(lake_settings(read_tofu(ctx, PLATFORM), PLATFORM))
-    copied, count = ctx.store.load().lake_objects, len(lake.sizes(SOURCE_FOLDER))
-    if count <= copied:
-        msg = f"the new data bucket holds {count} objects after the chain, and the copy had {copied}"
+    # A run of a schedule that just started can still write.
+    wait_idle(ctx)
+    before = len(lake.sizes(SOURCE_FOLDER))
+    run_chain(ctx)
+    after = len(lake.sizes(SOURCE_FOLDER))
+    if after <= before:
+        msg = f"the new data bucket holds {before} objects before and {after} after the chain"
         raise StepError(msg)
-    return f"de keten is geslaagd, en de nieuwe databucket ging van {copied} naar {count} objecten"
+    return f"de keten is geslaagd, en de nieuwe databucket ging van {before} naar {after} objecten"
 
 
 def _use_api(ctx: Context) -> str:
@@ -207,9 +201,9 @@ def _write_report(ctx: Context) -> None:
     saved = load_saved((ctx.state_dir / SECRETS_FILE).read_text(encoding="utf-8"))
     report = Report(
         state=ctx.store.load(),
-        t1=_load_stand(ctx.state_dir / T1_FILE),
-        t2=_load_stand(ctx.state_dir / T2_FILE),
-        now=_load_stand(now) if now.exists() else None,
+        t1=load_stand(ctx.state_dir / T1_FILE),
+        t2=load_stand(ctx.state_dir / T2_FILE),
+        now=load_stand(now) if now.exists() else None,
         findings=load(findings_file(ctx, "full")),
         explored=load(findings_file(ctx, "omit-zitadel-secrets")),
         versions=_read_versions(ctx),
@@ -226,10 +220,12 @@ def check(ctx: Context) -> None:
         PhaseError: The phase does not allow a check.
         RuntimeError: Something differs from T1, or a step failed. A second call goes on after the comparison.
     """
+    started = ctx.effects.now()
     state = ctx.store.load()
     require(Command.CHECK, state)
-    save(ctx, phase=Phase.CHECK_STARTED)
-    stamp(ctx, "check_started")
+    kept = {name: moment for name, moment in state.stamps.items() if name != "usable_at"}
+    attempt = {f"check_{check_attempts(state) + 1}_started": started}
+    save(ctx, phase=Phase.CHECK_STARTED, stamps={"check_started": started} | kept | attempt)
     if not state.compared:
         (ctx.state_dir / NOW_FILE).unlink(missing_ok=True)
     try:

@@ -33,7 +33,16 @@ from rt_cluster import (
     save_volumes,
     stamp,
 )
-from rt_diagnose import job_problems, pod_problems, read_pods, read_workloads, zitadel_secrets
+from rt_compare import compare_dump
+from rt_diagnose import (
+    job_problems,
+    pod_problems,
+    read_pods,
+    read_workloads,
+    secret_presence,
+    secret_usage,
+    unhealthy_pods,
+)
 from rt_dump import (
     LOADED_LINE,
     UPDATE_DATA_PATH,
@@ -43,7 +52,7 @@ from rt_dump import (
     require_data_path,
     unexpected_errors,
 )
-from rt_findings import Mode, findings_file, record, run_step, try_step
+from rt_findings import Mode, findings_file, record, run_step, start_attempt, try_step
 from rt_lake import Route, Store, copy_objects, wait_for_key
 from rt_ovh import Watch
 from rt_phases import (
@@ -59,7 +68,6 @@ from rt_phases import (
     wait_https,
 )
 from rt_platform import psql, query
-from rt_report import Finding
 from rt_secrets import S3_SECRETS, SECRETS_FILE, ZITADEL_SECRETS, load_saved
 from rt_shell import ShellError
 from rt_state import Command, Phase, domain, require, write_private
@@ -85,11 +93,12 @@ FAILED_NOTE = (
 )
 
 
-def _begin(ctx: Context) -> None:
-    """Save the start of the restore and the phase, and forget the times and the comparison of an earlier restore."""
+def _begin(ctx: Context, mode: Mode) -> None:
+    """Save the start of the restore and the phase, and put the findings and the times of an earlier one away."""
     started = ctx.effects.now()
     state = ctx.store.load()
     require(Command.RESTORE, state)
+    start_attempt(ctx, mode)
     kept = {name: moment for name, moment in state.stamps.items() if not name.startswith(RESTORE_STAMPS)}
     save(ctx, phase=Phase.RESTORE_STARTED, stamps=kept | {"restore_started": started}, compared=False)
 
@@ -200,7 +209,7 @@ def _restore_databases(ctx: Context, backup: Store) -> None:
         _load_dump(ctx, read_dump(backup, ctx.store.load().dump_name))
 
 
-def _build(ctx: Context, mode: Mode) -> None:
+def _build(ctx: Context, mode: Mode) -> str:
     """Build an empty environment and put the Secrets, the lake and the databases back."""
     backup = require_backup(ctx)
     build_cluster(ctx)
@@ -218,9 +227,17 @@ def _build(ctx: Context, mode: Mode) -> None:
     stamp(ctx, "restore_dns")
     _restore_databases(ctx, backup)
     stamp(ctx, "restore_dump")
+    return "cluster, geheimen, databestanden en dump staan terug"
 
 
 # After the load of the dump
+
+
+def _compare_tables(ctx: Context, mode: Mode) -> str:
+    """Compare `hr` and `ods` with T1; the Job hr-source-seed of the layer `full` fills an empty `hr` again."""
+    detail = compare_dump(ctx, findings_file(ctx, mode))
+    stamp(ctx, "restore_tables")
+    return detail
 
 
 def _move_data_path(ctx: Context) -> str:
@@ -277,9 +294,16 @@ def _restore_accounts(ctx: Context) -> str:
     return "Zitadel kent de serviceaccounts van voor het verlies"
 
 
-def _steps_after_dump(ctx: Context, limit: float) -> tuple[tuple[str, Callable[[], str]], ...]:
+def _save_volumes(ctx: Context) -> str:
+    """Save the volumes of the cluster for the cleanup."""
+    save_volumes(ctx)
+    return "de volumes van het cluster zijn bekend"
+
+
+def _steps_after_dump(ctx: Context, mode: Mode, limit: float) -> tuple[tuple[str, Callable[[], str]], ...]:
     """Return the steps after the load of the dump, in their order."""
     return (
+        ("hr en ods uit de dump", partial(_compare_tables, ctx, mode)),
         ("data_path", partial(_move_data_path, ctx)),
         ("laag full", partial(_install_rest, ctx, limit)),
         ("Zitadel over HTTPS", partial(_wait_login_server, ctx)),
@@ -290,9 +314,9 @@ def _steps_after_dump(ctx: Context, limit: float) -> tuple[tuple[str, Callable[[
 def _finish(ctx: Context) -> None:
     """Install the rest of the platform; the first failure stops the restore."""
     path = findings_file(ctx, "full")
-    for name, step in _steps_after_dump(ctx, HELM_CALL_TIMEOUT):
+    steps = (*_steps_after_dump(ctx, "full", HELM_CALL_TIMEOUT), ("volumes", partial(_save_volumes, ctx)))
+    for name, step in steps:
         run_step(ctx, path, name, step)
-    save_volumes(ctx)
     stamp(ctx, "restore_ended")
     save(ctx, phase=Phase.RESTORED)
     logger.info("The platform is restored. Run restore-test-check.")
@@ -308,7 +332,8 @@ def _wait_pods(ctx: Context) -> str:
 
     def healthy() -> bool:
         nonlocal broken
-        broken = [pod.metadata.name for pod in read_pods(ctx, kubectl_once) if not pod.healthy]
+        pods = unhealthy_pods(read_pods(ctx, kubectl_once), read_workloads(ctx, kubectl_once))
+        broken = [pod.metadata.name for pod in pods]
         return not broken
 
     if not poll(ctx, healthy, SETTLE_WATCH):
@@ -323,12 +348,20 @@ def _log_in(ctx: Context) -> str:
     return "de testgebruiker komt op Dagster uit"
 
 
+def _look_for_secrets(ctx: Context) -> str:
+    """Record which Zitadel Secrets exist."""
+    found = secret_presence(ctx)
+    for finding in found:
+        record(ctx, findings_file(ctx, "omit-zitadel-secrets"), finding)
+    return f"{sum(item.ok for item in found)} van de {len(found)} aanwezig"
+
+
 def _diagnose(ctx: Context) -> str:
-    """Record the state of the Zitadel Secrets and of every pod and Job that failed."""
+    """Record what uses the Zitadel Secrets, and every pod and Job that failed."""
     path = findings_file(ctx, "omit-zitadel-secrets")
     workloads = read_workloads(ctx)
-    problems = [*job_problems(workloads), *pod_problems(ctx)]
-    for finding in (*zitadel_secrets(ctx, workloads), *problems):
+    problems = [*job_problems(workloads), *pod_problems(ctx, workloads)]
+    for finding in (*secret_usage(ctx, workloads), *problems):
         record(ctx, path, finding)
     return f"{len(problems)} pods en Jobs met een probleem"
 
@@ -337,9 +370,10 @@ def _explore(ctx: Context) -> None:
     """Install the rest of the platform without the Zitadel Secrets and record what fails."""
     path = findings_file(ctx, "omit-zitadel-secrets")
     steps = (
-        *_steps_after_dump(ctx, EXPLORE_HELM_TIMEOUT),
+        *_steps_after_dump(ctx, "omit-zitadel-secrets", EXPLORE_HELM_TIMEOUT),
         ("pods", partial(_wait_pods, ctx)),
         ("inloggen", partial(_log_in, ctx)),
+        ("geheimen van Zitadel", partial(_look_for_secrets, ctx)),
         ("diagnose", partial(_diagnose, ctx)),
     )
     for name, step in steps:
@@ -360,15 +394,13 @@ def restore(ctx: Context, mode: Mode) -> None:
         PhaseError: The phase does not allow a restore.
         RuntimeError: A step failed. The phase stays `restore_started`.
     """
-    _begin(ctx)
+    _begin(ctx, mode)
     try:
-        _build(ctx, mode)
+        run_step(ctx, findings_file(ctx, mode), "herstel tot en met de dump", partial(_build, ctx, mode))
         if mode == "full":
             _finish(ctx)
         else:
             _explore(ctx)
     except Exception as err:
-        detail = ctx.shell.clean(f"{type(err).__name__}: {err}")
-        record(ctx, findings_file(ctx, mode), Finding(step="herstel", ok=False, detail=detail))
         err.add_note(FAILED_NOTE)
         raise

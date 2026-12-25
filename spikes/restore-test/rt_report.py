@@ -11,6 +11,8 @@ from rt_stand import Stand, loss
 from rt_state import RunState
 
 UNKNOWN = "niet gemeten"
+# `check_started` holds the start of the first attempt, and each attempt has a stamp with its number.
+ATTEMPT_STAMP = re.compile(r"check_\d+_started")
 MINUTE = 60
 HOUR = 3600
 # Name, first stamp and last stamp of each step.
@@ -22,7 +24,8 @@ STEPS = (
     ("Herstel: databestanden", "restore_secrets", "restore_lake"),
     ("Herstel: Traefik, PostgreSQL, netwerkcontrole en DNS", "restore_lake", "restore_dns"),
     ("Herstel: dump laden", "restore_dns", "restore_dump"),
-    ("Herstel: data_path", "restore_dump", "restore_data_path"),
+    ("Herstel: hr en ods vergelijken met T1", "restore_dump", "restore_tables"),
+    ("Herstel: data_path", "restore_tables", "restore_data_path"),
     ("Herstel: rest van het platform", "restore_data_path", "restore_full"),
     ("Herstel: accounts en project-ID", "restore_full", "restore_ended"),
     ("Controle tot het platform bruikbaar is", "check_started", "usable_at"),
@@ -30,13 +33,14 @@ STEPS = (
 
 
 class Finding(BaseModel):
-    """Result of one step."""
+    """Result of one step, where `result` replaces the word for success or failure."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     step: str
     ok: bool
     detail: str
+    result: str = ""
 
 
 class Report(BaseModel):
@@ -55,6 +59,11 @@ class Report(BaseModel):
     explored: tuple[Finding, ...] = ()
     versions: dict[str, str]
     secrets: tuple[str, ...] = ()
+
+
+def check_attempts(state: RunState) -> int:
+    """Return how many times the check of this restore started."""
+    return sum(ATTEMPT_STAMP.fullmatch(name) is not None for name in state.stamps)
 
 
 def _duration(state: RunState, first: str, last: str) -> str:
@@ -132,7 +141,7 @@ def _losses(report: Report) -> list[str]:
 
 def _finding(item: Finding) -> list[str]:
     """Return the lines of one finding, with its detail as code that the detail cannot close."""
-    result = f"- {item.step}: {'gelukt' if item.ok else 'mislukt'}"
+    result = f"- {item.step}: {item.result or ('gelukt' if item.ok else 'mislukt')}"
     if "\n" not in item.detail and "`" not in item.detail:
         return [f"{result}, `{item.detail}`" if item.detail else result]
     longest = max((len(run) for run in re.findall("`+", item.detail)), default=0)
@@ -163,8 +172,10 @@ def render(report: Report) -> str:
         f"- Van de start tot het eind van het herstel: {_duration(state, 'restore_started', 'restore_ended')}",
         f"- Van de start tot een bruikbaar platform: {_duration(state, 'restore_started', 'usable_at')}",
         f"- Opruimen voor het herstel, apart gemeten: {_duration(state, 'cleanup_started', 'cleanup_ended')}",
+        f"- Aantal pogingen van de controle: {check_attempts(state)}",
         "",
         "De tijd tot een bruikbaar platform bevat ook de pauze tussen het herstel en de controle.",
+        "Bij meer dan een poging bevat die tijd ook de pauzes tussen de pogingen van de controle.",
         "De tijd om het verlies te ontdekken en een besluit te nemen telt niet mee.",
     ]
     steps = [(name, _moment(state.stamps.get(first)), _duration(state, first, last)) for name, first, last in STEPS]

@@ -1,5 +1,6 @@
 """Check the recovery test (#383) offline, without credentials."""
 
+import ast
 import base64
 import contextlib
 import hashlib
@@ -28,6 +29,7 @@ import psycopg2.extensions
 import pytest
 import yaml
 from pydantic import SecretStr
+from tests.conftest import docker
 from tests.deploy.test_kafka_profile_spike import run_tofu
 
 if TYPE_CHECKING:
@@ -54,6 +56,7 @@ probe_dagster = importlib.import_module("probe_dagster")
 rt_phases = importlib.import_module("rt_phases")
 rt_report = importlib.import_module("rt_report")
 rt_findings = importlib.import_module("rt_findings")
+rt_compare = importlib.import_module("rt_compare")
 rt_diagnose = importlib.import_module("rt_diagnose")
 rt_restore = importlib.import_module("rt_restore")
 rt_check = importlib.import_module("rt_check")
@@ -2068,6 +2071,9 @@ class World:
             if self.update_works and self.data_path == variables["old"]:
                 self.data_path = variables["new"]
             return ""
+        if script == rt_compare.TABLES_SCRIPT:
+            self.events.append(f"read tables {database}")
+            return self.table_lines(database)
         rows = {
             "zitadel": ["user-1", "user-2"],
             "dagster": self.runs,
@@ -2076,6 +2082,21 @@ class World:
             "hr": ["t" if self.tables["hr.public.contract"]["checksum"] == "b" else "f"],
         }
         return "".join(f"{row}\n" for row in rows[database])
+
+    def table_lines(self, database: str) -> str:
+        """Return the row count and the checksum of each table of a database, as psql gives them."""
+        lines = [
+            json.dumps({"table": name.removeprefix(f"{database}."), "rows": table["rows"], "checksum": checksum})
+            for name, table in self.tables.items()
+            if name.startswith(f"{database}.")
+            for checksum in [table["checksum"] if table["rows"] else None]
+        ]
+        return "".join(f"{line}\n" for line in lines)
+
+    def seed_source(self) -> None:
+        """Fill an empty HR source with the rows of T1, like the Job hr-source-seed."""
+        if not self.tables.get("hr.public.contract", {"rows": 0})["rows"]:
+            self.tables["hr.public.contract"] = {"rows": 3, "checksum": "a"}
 
     def run_dump_job(self) -> None:
         """Start the Job, which needs the volume that the reader can hold, and no nightly Job beside it."""
@@ -2326,7 +2347,7 @@ class FakeShell(rt_shell.Shell):
         if any(part in text for part in (" job ", " jobs ", "cronjob", "pod", "apply -n srdp -f -")):
             return self._dump_objects(text)
         if "get secret" in text:
-            return self._secret(call.argv[call.argv.index("secret") + 1])
+            return self._secret(call.argv)
         if "get deployment" in text:
             return "deployment.apps/api\ndeployment.apps/hub\n"
         return ""
@@ -2352,9 +2373,12 @@ class FakeShell(rt_shell.Shell):
         }
         return next((answer for part, answer in answers.items() if part in text), None)
 
-    def _secret(self, name: str) -> str:
-        """Return a Secret; before `fill`, every Secret holds the admin token."""
+    def _secret(self, argv: tuple[str, ...]) -> str:
+        """Return a Secret, or the names that exist; before `fill`, every Secret holds the admin token."""
         secrets = self._world.secrets
+        if argv[-2:] == ("-o", "name"):
+            return "".join(f"secret/{name}\n" for name in argv if name in secrets)
+        name = argv[argv.index("secret") + 1]
         data = secrets.get(name) if secrets or self._world.lost else {"pat": base64.b64encode(b"admin-pat-1").decode()}
         return json.dumps({"metadata": {"name": name}, "type": "Opaque", "data": data}) if data else ""
 
@@ -2452,7 +2476,7 @@ class FakeShell(rt_shell.Shell):
             world.on_accounts()
         if argv[-1] == "prod-hr-chain":
             if world.lost and world.chain_writes:
-                world.stores["rt-lake-2"].objects["restore-test/gold/new.parquet"] = b"new"
+                world.stores["rt-lake-2"].objects[f"restore-test/gold/new-{len(world.runs)}.parquet"] = b"new"
             world.runs.append(f"run-{len(world.runs) + 1}")
             if world.tables["hr.public.contract"]["checksum"] == "b":
                 world.tables["lake.gold.contract"] = {"rows": 4, "checksum": "b"}
@@ -2466,6 +2490,8 @@ class FakeShell(rt_shell.Shell):
             shutil.copy(CHART / "values-prod.example.yaml", chart)
         if text.startswith("helm upgrade") and not self._world.service:
             self._world.add_service()
+        if text.startswith("helm upgrade") and "values-platform.yaml" in text and self._world.lost:
+            self._world.seed_source()
         if text.startswith("helm list"):
             return json.dumps([item for item in self._world.releases[-1:] if item["status"].startswith("pending")])
         if text.startswith("helm history"):
@@ -4291,6 +4317,199 @@ def test_missing_database_stops_restore(lost: "rt_cluster.Context", world: World
     assert world.count("values-platform.yaml") == 0
 
 
+SEEDED = "hr.public.contract"
+COMPARED = "hr en ods uit de dump"
+
+
+def test_empty_source_stops_restore(lost: "rt_cluster.Context", world: World) -> None:
+    """An `hr` that comes back empty stops the restore before hr-source-seed can fill it with the rows of T1."""
+    world.tables[SEEDED] = {"rows": 0, "checksum": "0"}
+    with pytest.raises(rt_cluster.StepError, match="1 differences"):
+        rt_restore.restore(lost, "full")
+    assert world.count("values-platform.yaml") == 0
+    assert world.tables[SEEDED]["rows"] == 0
+    found = findings(lost)
+    assert not found[COMPARED].ok
+    assert found["verschil met T1"].detail == f"{SEEDED}: 0 rows instead of 3"
+    assert lost.store.load().phase == "restore_started"
+
+
+@pytest.mark.parametrize("name", [SEEDED, "ods.public.contract"])
+@pytest.mark.parametrize("change", ["rows", "checksum", "missing", "extra"])
+def test_changed_dump_table_stops_restore(lost: "rt_cluster.Context", world: World, name: str, change: str) -> None:
+    """Each difference in the tables of `hr` and `ods` stops the restore, and the finding names the table."""
+    if change == "missing":
+        del world.tables[name]
+    elif change == "extra":
+        name = name.replace("contract", "extra")
+        world.tables[name] = {"rows": 1, "checksum": "a"}
+    else:
+        world.tables[name] = {"rows": 3, "checksum": "a"} | {change: 2 if change == "rows" else "z"}
+    with pytest.raises(rt_cluster.StepError, match="1 differences"):
+        rt_restore.restore(lost, "full")
+    assert findings(lost)["verschil met T1"].detail.startswith(f"{name}: ")
+    assert world.count("values-platform.yaml") == 0
+
+
+def test_compare_runs_before_the_seed(lost: "rt_cluster.Context", world: World) -> None:
+    """The comparison of `hr` and `ods` comes after the load and before the layer `full`, and the report names it."""
+    rt_restore.restore(lost, "full")
+    assert in_order(world, "read tables hr", "read tables ods", "values-platform.yaml")
+    assert world.databases == set(DATABASES)
+    stamps = lost.store.load().stamps
+    assert stamps["restore_dump"] <= stamps["restore_tables"] <= stamps["restore_data_path"]
+    assert findings(lost)[COMPARED].ok
+    assert "2 tabellen met 6 rijen" in findings(lost)[COMPARED].detail
+    rt_check.check(lost)
+    assert f"- {COMPARED}: gelukt" in report(lost)
+
+
+def test_explore_records_empty_source(lost: "rt_cluster.Context", world: World) -> None:
+    """The exploring mode records the difference and goes on."""
+    world.tables[SEEDED] = {"rows": 0, "checksum": "0"}
+    rt_restore.restore(lost, "omit-zitadel-secrets")
+    found = findings(lost, "omit-zitadel-secrets")
+    assert not found[COMPARED].ok
+    assert SEEDED in found["verschil met T1"].detail
+    assert world.count("values-platform.yaml") == 1
+    assert lost.store.load().phase == "explored"
+
+
+def test_failed_table_read_stops_restore(lost: "rt_cluster.Context", world: World) -> None:
+    """A table that psql cannot read is no equal table."""
+    world.sql_errors["ods"] = "ERROR:  could not read block 0"
+    with pytest.raises(rt_cluster.StepError, match="could not read block"):
+        rt_restore.restore(lost, "full")
+    assert world.count("values-platform.yaml") == 0
+
+
+ODD_TABLES = (
+    "CREATE TABLE contract (id text, fte numeric(5,4), start date, changed timestamptz, naam text, ratio float8)",
+    "INSERT INTO contract VALUES ('1', 0.6, '2026-01-02', '2026-07-01 12:00+02', E'a|b\\n\"c\"', 0.1)",
+    "INSERT INTO contract VALUES ('2', NULL, NULL, now(), '', 1e-9)",
+    'CREATE SCHEMA "Odd schema"',
+    """CREATE TABLE "Odd schema"."it's %s|a.b" AS SELECT 1 AS t""",
+    "CREATE TABLE leeg (id int)",
+)
+PSQL_IN_CONTAINER = 'printf "%s" "$1" | PGPASSWORD=pw psql -X -q -A -t -h 127.0.0.1 -U postgres -d "$2"'
+
+
+def test_psql_reads_tables_like_the_probe(database: psycopg2.extensions.connection, postgres: "Postgres") -> None:
+    """The script for psql gives the tables, row counts and checksums of `probe_stand.py`, also for odd names."""
+    with database.cursor() as cur:
+        for statement in ODD_TABLES:
+            cur.execute(statement)
+    database.commit()
+    name = database.info.dbname
+    result = docker("exec", postgres.name, "sh", "-c", PSQL_IN_CONTAINER, "sh", rt_compare.TABLES_SCRIPT, name)
+    assert result.stderr == b""
+    read = rt_compare.parse_tables("hr", result.stdout.decode().splitlines())
+    assert len(read) == 3
+    assert {key: table.model_dump() for key, table in read.items()} == probe_stand.read_postgres(database, "hr")
+
+
+def test_table_sql_follows_the_probe() -> None:
+    """The SQL for the list of tables and for the checksum is the SQL of `probe_stand.py`."""
+    tree = ast.parse((REPO_ROOT / "spikes/restore-test/probe_stand.py").read_text(encoding="utf-8"))
+    texts = {node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)}
+    assert rt_compare.CHECKSUM in texts
+    assert rt_compare.TABLES == probe_stand.POSTGRES_TABLES
+    assert rt_compare.EMPTY_CHECKSUM == probe_stand.EMPTY_CHECKSUM
+
+
+def test_second_restore_starts_new_findings(lost: "rt_cluster.Context", world: World) -> None:
+    """The report holds only the findings of the last restore, and those of the earlier attempts stay in a file."""
+
+    def lose_again() -> None:
+        rt_backup.lose(lost)
+        world.secrets, world.databases, world.data_path = {}, set(), OLD_PATH
+        world.stores["rt-lake-2"].objects.clear()
+
+    world.load_errors = "ERROR:  first attempt"
+    with pytest.raises(rt_dump.DumpError):
+        rt_restore.restore(lost, "full")
+    path = rt_findings.findings_file(lost, "full")
+    first = path.read_text()
+    lose_again()
+    world.load_errors, world.chain_writes = ALLOWED_LOAD_ERRORS, False
+    rt_restore.restore(lost, "full")
+    with pytest.raises(rt_cluster.StepError, match="objects"):
+        rt_check.check(lost)
+    second, old_report = path.read_text(), report(lost)
+    lose_again()
+    world.chain_writes = True
+    rt_restore.restore(lost, "full")
+    assert not rt_findings.report_file(lost).exists()
+    rt_check.check(lost)
+    text = report(lost)
+    assert "first attempt" in first
+    assert "first attempt" not in text
+    assert "mislukt" not in text
+    assert text.count("nieuwe run: ") == 1
+    folder = path.parent
+    assert (folder / "findings-attempt-1.json").read_text() == first
+    assert (folder / "findings-attempt-2.json").read_text() == second
+    assert (folder / "report-attempt-2.md").read_text() == old_report
+
+
+def test_second_exploration_starts_new_findings(lost: "rt_cluster.Context", world: World) -> None:
+    """The findings of an earlier exploration move aside, and a full restore leaves the last ones in place."""
+    rt_restore.restore(lost, "omit-zitadel-secrets")
+    path = rt_findings.findings_file(lost, "omit-zitadel-secrets")
+    first = path.read_text()
+    for mode in ("omit-zitadel-secrets", "full"):
+        rt_backup.lose(lost)
+        world.secrets, world.databases, world.data_path = {}, set(), OLD_PATH
+        rt_restore.restore(lost, mode)
+    steps = [item.step for item in rt_findings.load(path)]
+    assert len(steps) == len(set(steps))
+    assert [item.name for item in sorted(path.parent.iterdir())] == ["findings-attempt-1.json", "findings.json"]
+    assert (path.parent / "findings-attempt-1.json").read_text() == first
+
+
+def test_exploration_keeps_the_report(lost: "rt_cluster.Context") -> None:
+    """An exploring restore leaves the report of a full restore in place."""
+    path = rt_findings.report_file(lost)
+    rt_state.write_private(path, "old")
+    rt_restore.restore(lost, "omit-zitadel-secrets")
+    assert path.read_text() == "old"
+
+
+def test_restore_saves_late_volumes(lost: "rt_cluster.Context", world: World) -> None:
+    """A volume that the layer `full` adds is in the state for the cleanup."""
+    world.on_accounts = lambda: world.pvs.append("v-late")
+    rt_restore.restore(lost, "full")
+    assert "v-late" in lost.store.load().volume_ids
+
+
+def test_refused_restore_keeps_findings(restored: "rt_cluster.Context") -> None:
+    """A restore that the phase does not allow leaves the findings in place."""
+    before = rt_findings.findings_file(restored, "full").read_text()
+    with pytest.raises(rt_state.PhaseError):
+        rt_restore.restore(restored, "full")
+    assert rt_findings.findings_file(restored, "full").read_text() == before
+
+
+@pytest.mark.parametrize("moment", ["dump", "helm"])
+def test_failure_is_recorded_once(lost: "rt_cluster.Context", world: World, moment: str) -> None:
+    """A failed restore gives one failed finding, with a long message cut."""
+    run = lost.shell.run_split
+    script = "values-platform.yaml" if moment == "helm" else "tofu"
+
+    def fail(call: "rt_shell.Call") -> tuple[str, str]:
+        if any(script in arg for arg in call.argv):
+            raise rt_shell.ShellError("\n".join(f"{number} {'x' * 5000}" for number in range(100)))
+        return run(call)
+
+    lost.shell.run_split = fail
+    with pytest.raises(rt_shell.ShellError) as error:
+        rt_restore.restore(lost, "full")
+    failed = [item for item in rt_findings.load(rt_findings.findings_file(lost, "full")) if not item.ok]
+    assert [item.step for item in failed] == ["laag full" if moment == "helm" else "herstel tot en met de dump"]
+    assert len(failed[0].detail.splitlines()) == 25
+    assert "restore-test-lose" in " ".join(error.value.__notes__)
+
+
 def test_unchanged_data_path_stops_restore(lost: "rt_cluster.Context", world: World) -> None:
     """The path is read back after the UPDATE, because psql gives no error when no row changes."""
     world.update_works = False
@@ -4443,10 +4662,11 @@ def test_omit_mode_records_failures(lost: "rt_cluster.Context", world: World) ->
     assert not found["prod-demo-accounts"].ok
     assert "iam-admin-pat not found" in found["prod-demo-accounts"].detail
     assert [found[f"Secret {name}"].ok for name in ZITADEL] == [False] * 3
-    assert all("afwezig" in found[f"Secret {name}"].detail for name in ZITADEL)
-    assert "Deployment/srdp-zitadel-login" in found["Secret login-client"].detail
-    assert "Job/srdp-zitadel-setup" in found["Secret iam-admin-pat"].detail
-    assert "Job/" not in found["Secret iam-admin"].detail
+    assert [found[f"Secret {name}"].result for name in ZITADEL] == ["afwezig"] * 3
+    assert "Deployment/srdp-zitadel-login" in found["Gebruik van Secret login-client"].detail
+    assert "ContainerCreating" in found["Gebruik van Secret login-client"].detail
+    assert "Job/srdp-zitadel-setup" in found["Gebruik van Secret iam-admin-pat"].detail
+    assert "Job/" not in found["Gebruik van Secret iam-admin"].detail
     pod = found["Pod srdp-zitadel-login-1"]
     assert not pod.ok
     assert "ContainerCreating" in pod.detail
@@ -4498,7 +4718,7 @@ def test_explore_present_secret(lost: "rt_cluster.Context", world: World) -> Non
     rt_restore.restore(lost, "omit-zitadel-secrets")
     found = findings(lost, "omit-zitadel-secrets")
     assert found["Secret iam-admin"].ok
-    assert "aanwezig" in found["Secret iam-admin"].detail
+    assert found["Secret iam-admin"].result == "aanwezig"
     assert not found["Secret login-client"].ok
 
 
@@ -4515,7 +4735,7 @@ def test_pod_problem_names_reason_and_log(lost: "rt_cluster.Context", world: Wor
     waiting = {"waiting": {"reason": "CrashLoopBackOff", "message": "back-off"}}
     world.pods = [crashed_pod(state=waiting, lastState=ended), pod_item("ok-1"), pod_item("done-1", phase="Succeeded")]
     world.logs = "".join(f"line {number} masterkey-value 203.0.113.9 {'x' * 5000}\n" for number in range(40))
-    (found,) = rt_diagnose.pod_problems(lost)
+    (found,) = rt_diagnose.pod_problems(lost, ())
     assert found.step == "Pod api-1"
     for text in ("CrashLoopBackOff", "Error", "3"):
         assert text in found.detail
@@ -4530,10 +4750,64 @@ def test_pod_problem_names_reason_and_log(lost: "rt_cluster.Context", world: Wor
 def test_running_pod_log_is_the_current_one(lost: "rt_cluster.Context", world: World) -> None:
     """A container that runs without being ready has no earlier run to read."""
     world.pods = [crashed_pod(state={"running": {"startedAt": "2026-12-24T10:00:00Z"}})]
-    (found,) = rt_diagnose.pod_problems(lost)
+    (found,) = rt_diagnose.pod_problems(lost, ())
     assert "log line" in found.detail
     call = next(call for call in world.calls if "logs" in call.argv)
     assert "--previous" not in call.argv
+
+
+def failed_pod(name: str, job: str) -> dict[str, object]:
+    """Return a pod of a Job that ended with an error."""
+    pod = pod_item(name, ready=False, phase="Failed")
+    pod["metadata"]["ownerReferences"] = [{"kind": "Job", "name": job}]
+    return pod
+
+
+def job(name: str, result: str, status: str = "True") -> dict[str, object]:
+    """Return a Job with one condition."""
+    return {"kind": "Job", "metadata": {"name": name}, "status": {"conditions": [{"type": result, "status": status}]}}
+
+
+def test_retried_job_pod_is_no_problem(lost: "rt_cluster.Context", world: World) -> None:
+    """A failed pod counts only while its Job is not complete, and the wait for the pods does not wait for it."""
+    world.workloads = [job("done", "Complete"), job("bad", "Failed"), job("busy", "Complete", "False")]
+    world.pods = [failed_pod("done-1", "done"), failed_pod("bad-1", "bad"), failed_pod("busy-1", "busy")]
+    found = rt_diagnose.pod_problems(lost, rt_diagnose.read_workloads(lost))
+    assert [item.step for item in found] == ["Pod bad-1", "Pod busy-1"]
+    world.pods = [pod_item("db-postgresql-primary-0"), pod_item("api-1", ready=False)]
+    world.pods[1]["metadata"]["ownerReferences"] = [{"kind": "Job", "name": "done"}]
+    assert [item.step for item in rt_diagnose.pod_problems(lost, rt_diagnose.read_workloads(lost))] == ["Pod api-1"]
+
+
+def test_explore_ignores_retried_job_pod(lost: "rt_cluster.Context", world: World) -> None:
+    """The exploring mode counts the pods as ready when only a complete Job has a failed pod."""
+    world.workloads = [job("done", "Complete")]
+    world.pods.append(failed_pod("done-1", "done"))
+    rt_restore.restore(lost, "omit-zitadel-secrets")
+    found = findings(lost, "omit-zitadel-secrets")
+    assert found["pods"].ok
+    assert "Pod done-1" not in found
+
+
+def test_secrets_are_recorded_first(lost: "rt_cluster.Context", world: World) -> None:
+    """The presence of the three Secrets is recorded, also when the rest of the diagnosis fails."""
+    run = lost.shell.run_split
+
+    def fail(call: "rt_shell.Call") -> tuple[str, str]:
+        if "deployment,statefulset,job,cronjob" in call.argv:
+            msg = "forbidden"
+            raise rt_shell.ShellError(msg)
+        return run(call)
+
+    lost.shell.run_split = fail
+    rt_restore.restore(lost, "omit-zitadel-secrets")
+    found = findings(lost, "omit-zitadel-secrets")
+    assert [found[f"Secret {name}"].result for name in ZITADEL] == ["afwezig"] * 3
+    assert found["geheimen van Zitadel"].ok
+    assert not found["diagnose"].ok
+    steps = list(found)
+    assert steps.index("Secret iam-admin") < steps.index("diagnose")
+    assert world.count("get secret iam-admin iam-admin-pat login-client") == 1
 
 
 def test_failed_job_is_a_problem(lost: "rt_cluster.Context", world: World) -> None:
@@ -4678,6 +4952,66 @@ def test_chain_without_new_objects_fails(restored: "rt_cluster.Context", world: 
     assert "usable_at" not in restored.store.load().stamps
 
 
+def test_earlier_objects_do_not_count(restored: "rt_cluster.Context", world: World) -> None:
+    """The count before the chain is new, so objects that an earlier attempt added do not count."""
+    world.stores["rt-lake-2"].objects["restore-test/gold/earlier.parquet"] = b"x"
+    world.chain_writes = False
+    with pytest.raises(rt_cluster.StepError, match="3 objects before and 3 after"):
+        rt_check.check(restored)
+
+
+def test_late_run_is_not_the_chain(restored: "rt_cluster.Context", world: World) -> None:
+    """The count before the chain waits for a run that a schedule started."""
+    world.active, world.chain_writes = [1, 0], False
+    objects = world.stores["rt-lake-2"].objects
+    world.on_active = lambda: objects.setdefault("restore-test/gold/scheduled.parquet", b"x")
+    with pytest.raises(rt_cluster.StepError, match="3 objects before and 3 after"):
+        rt_check.check(restored)
+
+
+def test_failed_second_check_is_not_usable(restored: "rt_cluster.Context", monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second check drops the `usable_at` of the first one, so its failure cannot show a successful restore."""
+    write, written = rt_check.write_private, []
+
+    def refuse(path: Path, content: str) -> None:
+        if path.name == "report.md" and not written:
+            written.append(path)
+            msg = "disk full"
+            raise OSError(msg)
+        write(path, content)
+
+    monkeypatch.setattr(rt_check, "write_private", refuse)
+    with pytest.raises(OSError, match="disk full"):
+        rt_check.check(restored)
+    assert "usable_at" in restored.store.load().stamps
+
+    def no_login(_ctx: object) -> None:
+        msg = "login failed"
+        raise rt_shell.ShellError(msg)
+
+    monkeypatch.setattr(rt_check, "check_login", no_login)
+    with pytest.raises(rt_shell.ShellError):
+        rt_check.check(restored)
+    assert "usable_at" not in restored.store.load().stamps
+    assert "Het herstel is niet geslaagd" in report(restored)
+
+
+def test_report_counts_check_attempts(restored: "rt_cluster.Context", world: World) -> None:
+    """The report shows how many times the check ran, and the time runs from the first one."""
+    world.chain_writes = False
+    with pytest.raises(rt_cluster.StepError):
+        rt_check.check(restored)
+    first = restored.store.load().stamps["check_started"]
+    assert "- Aantal pogingen van de controle: 1\n" in report(restored)
+    world.chain_writes = True
+    world.slept += 600
+    rt_check.check(restored)
+    assert "- Aantal pogingen van de controle: 2\n" in report(restored)
+    stamps = restored.store.load().stamps
+    assert stamps["check_started"] == first
+    assert (stamps["check_2_started"] - first).total_seconds() >= 600
+
+
 def test_failed_login_is_not_usable(restored: "rt_cluster.Context", monkeypatch: pytest.MonkeyPatch) -> None:
     """The platform is usable only after the login, and the report still comes."""
 
@@ -4740,7 +5074,8 @@ def test_whole_run_after_exploring(lost: "rt_cluster.Context", world: World) -> 
     assert state.stamps["restore_started"] > first
     text = report(lost)
     assert "geslaagd" in text
-    assert "Secret iam-admin-pat: mislukt" in text
+    assert "Secret iam-admin-pat: afwezig" in text
+    assert "Secret iam-admin-pat: mislukt" not in text
 
 
 def test_report_holds_no_secret(restored: "rt_cluster.Context") -> None:
