@@ -383,8 +383,10 @@ def test_stack_sees_only_own_eso_token(padd_sandbox: Sandbox, recipe: str, stack
         assert (call["eso"], call["ieso"]) == tokens, call
 
 
+# `apply -f -` reads all of stdin. Without that, the writer of the pipe can get SIGPIPE, and pipefail stops the recipe.
 STUB_KUBECTL = """echo "kubectl $*" >> "$LOG"
 case "$*" in
+  *"apply -f -"*) cat > /dev/null;;
   *"exec padd-kafka-slot"*) [ -n "$SLOT_FAIL" ] && exit 1;;
   *"get helmreleases"*) printf 'flux-system helm-controller\\nexternal-secrets eso\\nintegration demo\\n';;
   *"get namespace"*) [ -n "$NS_FAIL" ] && exit 1;;
