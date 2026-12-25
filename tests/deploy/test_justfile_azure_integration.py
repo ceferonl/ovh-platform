@@ -49,7 +49,7 @@ STRIMZI_INSTALL = "helm upgrade --install strimzi oci://quay.io/strimzi-helm/str
 CHART_INSTALL = "helm upgrade --install integration "
 HR = "srdp-dagster-user-deployments-hr"
 SEED = f"exec deploy/{HR} -c dagster-user-deployments -- python -m seed"
-KAFKA_SECRETS = ("kafka-cdc-reader", "kafka-publisher", "kafka-lineage")
+KAFKA_SECRETS = ("kafka-cdc-reader", "kafka-publisher", "kafka-lineage", "kafka-subscriber")
 CLEANUP_WARNING = "integration layer cleanup incomplete, tofu destroy goes on"
 STALE_KUBECONFIG = "/nonexistent/other-cluster.yaml"
 GATEWAY_URL = "http://127.0.0.1:18082"
@@ -423,7 +423,7 @@ def test_shared_up_uses_only_its_argument(cluster: Stubs) -> None:
 
 
 def test_integration_up_waits_for_kafka_secrets(cluster: Stubs) -> None:
-    """The three Kafka Secrets in srdp are refreshed and Ready before the script makes the other Secrets."""
+    """The Kafka Secrets in srdp are refreshed and Ready before the script makes the other Secrets."""
     lines = run_ok(cluster, UP)
     names = " ".join(f"externalsecret/{name}" for name in KAFKA_SECRETS)
     wait = first_index(lines, f"kubectl wait {names} --namespace srdp --for=condition=Ready")
