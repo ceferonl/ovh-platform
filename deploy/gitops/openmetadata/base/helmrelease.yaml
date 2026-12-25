@@ -28,6 +28,17 @@ spec:
             patch: |
               - op: remove
                 path: /spec/jobTemplate/spec/template/spec/affinity/podAntiAffinity/requiredDuringSchedulingIgnoredDuringExecution
+          # Only one node allows the server, and a second pod does not fit there, so an update stops the old pod first.
+          - target:
+              kind: Deployment
+              name: openmetadata
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: openmetadata
+              spec:
+                strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
   chart:
     spec:
       chart: openmetadata

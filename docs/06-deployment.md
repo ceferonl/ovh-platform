@@ -2364,6 +2364,8 @@ Only the leaf of dev has the Component.
 The server never shares a node with the search index.
 With one node, one of the two pods stays `Pending` until a second node is there.
 The reindex job does not have this rule, so it can run on the node of the search index.
+An update stops the old server pod before it starts the new one.
+OpenMetadata is down until the new pod is ready.
 
 To turn it on in a leaf, do these steps in `apps/kustomization.yaml` of the leaf.
 
