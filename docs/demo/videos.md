@@ -2,7 +2,6 @@
 
 Deze pagina beschrijft de zes end-to-end video's van [#447](https://github.com/ceferonl/polder/issues/447).
 Ze noemt de eisen aan elke video, de controles tijdens de opname en per video het recept met de voorwaarden.
-Video 3 heeft nog geen recept.
 [Opname en presentatie](opname.md) beschrijft de oudere opname `demo-keten.webm` van `just demo-record`.
 
 ## Eisen aan elke video
@@ -38,7 +37,7 @@ De maintainer beslist of een video publiek wordt.
 - Tijdens het filmen leest een scan elke 500 ms de tekst en de invulvelden van de pagina.
 - De scan zoekt de geheimen die de opname kent, en e-mailadressen, IP-adressen, account-ID's en bedragen.
 - Zit er meer dan 2 seconden tussen twee volledige scans, dan stopt de opname van video 2.
-  De opnames van video 1, 4, 5 en 6 filmen dat segment opnieuw, hooguit twee keer, en stoppen daarna ook.
+  De opnames van video 1, 3, 4, 5 en 6 filmen dat segment opnieuw, hooguit twee keer, en stoppen daarna ook.
 - Na het samenvoegen controleert de opname de video en de gegevens over het bestand op de bekende geheimen.
   Ze controleert de ondertitels, `rapport.txt` en `record.log` ook op de persoonsgegevens en accountgegevens.
 - De opname stopt als een ondertitel buiten de grenzen valt of niet in zijn segment past.
@@ -246,9 +245,9 @@ Neem dan opnieuw op wanneer de machine rustig is.
 
 ## Een video in stappen opnemen
 
-De video's 4, 5 en 6 volgen werk dat uren kan duren.
+De video's 3, 4, 5 en 6 volgen werk met lange wachttijden, soms van uren.
 De opname filmt daarom per aanroep één stap en sluit daarna af.
-De opname leest alleen, en de beheerder draait zelf elk recept dat iets wijzigt.
+De opname leest alleen, en de beheerder doet zelf elke stap die iets wijzigt.
 
 - De eerste stap van een video maakt een nieuwe map voor de opname.
   Elke volgende stap gaat verder in de nieuwste map van die video.
@@ -275,6 +274,170 @@ In de map van de opname staan daardoor twee extra onderdelen.
 
 `finish` laat beide staan.
 Verwijder ze met de hand nadat je de hele video hebt bekeken.
+
+## Video 3: van pull request tot draaiend platform
+
+Het bestand heet `video-3-pr-tot-platform`.
+De video volgt één pull request op dev.
+Hij toont eerst de oude intervallen van Flux op het cluster, en daarna de wijziging en het plan van Atlantis.
+Dan volgen de apply, de merge en de nieuwe intervallen op het cluster.
+
+De pull request wijzigt twee bestanden.
+
+| Bestand | Wijziging | Wie voert het uit |
+|---|---|---|
+| `deploy/opentofu/ovhcloud/lakehouse/envs/dev/main.tf` | `sync_interval = "1m"` in de module `flux` | Atlantis, vóór de merge |
+| `deploy/gitops/clusters/ovhcloud/dev/apps/external-dns-values.yaml` | `spec.interval: 10m` bij beide HelmReleases | Flux, na de merge |
+
+### Voorwaarden
+
+- Dev draait, met `flux2-sync` op `2m` en `external-dns-ingress` op `30m`.
+- `~/.config/platform/kubeconfig-padc-dev.yaml` geeft leestoegang tot dev.
+  Zet `SRDP_KUBECONFIG` als het bestand ergens anders staat.
+- `gh` is ingelogd en mag de repository lezen.
+  De browser logt niet in bij GitHub.
+- `uv`, `just`, `ffmpeg`, `ffprobe`, `certutil`, `git`, `gh` en `kubectl` staan geïnstalleerd.
+- De variabelen `DEBUG` en `PWDEBUG` zijn leeg.
+- Niemand anders merget tijdens de laatste twee stappen naar `main`.
+
+### Opnemen
+
+In de voorbeelden is `<pr>` het nummer van de pull request.
+De opname opent, wijzigt en merget zelf niets.
+Geef elke stap met een nummer hetzelfde nummer, want de opname controleert dat niet.
+
+1. Film de oude intervallen.
+
+   ```bash
+   just demo-record-change before
+   ```
+
+2. Open de pull request met de twee wijzigingen uit de tabel.
+3. Wacht op het plan van Atlantis en film de wijziging met het plan.
+   Atlantis moet `Plan: 0 to add, 2 to change, 0 to destroy.` antwoorden.
+
+   ```bash
+   just demo-record-change plan <pr>
+   ```
+
+4. Geef in een comment het commando `atlantis apply -d deploy/opentofu/ovhcloud/lakehouse/envs/dev`.
+5. Wacht op het antwoord en film de apply.
+
+   ```bash
+   just demo-record-change apply <pr>
+   ```
+
+6. Merge de pull request met een squash en film de status.
+
+   ```bash
+   just demo-record-change merge <pr>
+   ```
+
+7. Wacht tot Flux de merge-commit heeft toegepast en film het cluster meteen.
+
+   ```bash
+   just demo-record-change after <pr>
+   ```
+
+   Dat duurt hooguit enkele minuten.
+   Is Flux nog niet zo ver, dan stopt de stap en kan hij opnieuw.
+8. Maak de video en bekijk hem.
+
+   ```bash
+   just demo-record-change finish
+   ```
+
+Film een stap opnieuw met `retake` als derde argument, zoals `just demo-record-change plan <pr> retake`.
+De stap `before` heeft geen nummer, dus geef daar een leeg tweede argument.
+
+```bash
+just demo-record-change before "" retake
+```
+
+Een `retake` van `before` kan niet meer na de apply, want dan staat het nieuwe interval op het cluster.
+Een `retake` van `after` kan niet meer na een volgende merge naar `main`, want dan staat `apps` op een andere commit.
+
+### Controles per scène
+
+Elke stap doet een deel van de controles voordat de browser start.
+`before` leest dan alleen het cluster, `plan` en `merge` lezen alleen GitHub, en `apply` en `after` lezen beide.
+De toegevoegde regels, de getoonde comments en het label `Merged` controleert de stap daarna op de pagina zelf.
+
+| Scène | Controle |
+|---|---|
+| Oude intervallen | `flux2-sync` staat op `2m` en `external-dns-ingress` op `30m`, en beide zijn `Ready`. |
+| Wijziging | Het eerste bestand heeft één toegevoegde regel met `sync_interval = "1m"`, en het tweede heeft er twee met `interval: 10m`. |
+| Plan | Het nieuwste antwoord van Atlantis op een plan gaat alleen over de map van dev, bevat geen fout en noemt 0, 2 en 0. |
+| Apply | Het nieuwste antwoord op een apply gaat alleen over de map van dev, bevat geen fout en meldt `apply of dev finished` of `Apply complete!`. Vóór dat antwoord staat een comment met alleen `atlantis apply`, zonder map of met `-d` en de map van dev. |
+| Nieuw interval | `flux2-sync` staat op `1m` en is `Ready`. |
+| Merge | De pull request is gemerged, en GitHub toont het label `Merged`. |
+| Merge-commit | Kustomization `apps` staat op de merge-commit en op `1m`, en is `Ready`. |
+| Nieuwe controle | `external-dns-ingress` staat op `10m` en is `Ready`. |
+
+De lengte van elke knip komt uit de tijden van GitHub en Flux.
+
+| Knip | Van | Tot |
+|---|---|---|
+| Plan | Het openen van de pull request | De comment met het plan |
+| Apply | De comment met het plan | Het antwoord op de apply |
+| Merge | Het antwoord op de apply | De merge |
+| Merge-commit | De merge | De eerste geslaagde run van `apps` met de merge-commit, uit `status.history` |
+
+Flux telt een nieuwe commit bij de vorige run als de manifests van `apps` gelijk bleven.
+De eerste run ligt dan vóór de merge, en de stap `after` stopt.
+
+Geen controle toetst de volgende uitspraken uit het beeld en de ondertitels.
+
+- Het platform draait bij OVHcloud, en alle gegevens zijn verzonnen.
+- Flux haalt de code op en controleert de onderdelen op het genoemde interval.
+  De opname leest alleen de instelling.
+- Flux controleert elk onderdeel van het platform.
+- De twee wijzigingen in het plan zijn aanpassingen aan Flux.
+  Atlantis toont alleen de aantallen.
+- Beide onderdelen voor webadressen krijgen elke 10 minuten een controle.
+  De opname leest na de merge alleen `external-dns-ingress`.
+- De pull request wijzigt verder niets.
+- Het plan hoort bij de nieuwste commit van de pull request.
+
+### Wat afwijkt van de echte pagina's
+
+- Van GitHub staat alleen het bestand, de comment of de kop van de pull request in beeld.
+  De opname haalt de rest van de pagina weg, vergroot de letters en zet een kader om de regel uit de ondertitel.
+- De scènes met een commando tonen een nagemaakte terminalpagina.
+  De tabel bevat alleen de naam, het interval, de status en de eerste 8 tekens van de revisie.
+- Het wachten tussen de stappen is geknipt, en de ondertitels noemen de echte duur.
+- De scènes met het commando en met `Merged` tonen de openbare GitHub-naam van wie het commando geeft en merget.
+  De scan zoekt niet naar namen.
+
+### Bekende beperkingen
+
+- Vlak na een nieuwe comment kan een stap met een timeout stoppen.
+  Waarschijnlijk toont GitHub zonder login dan nog de oude pagina.
+  De stap kan na een halve minuut opnieuw.
+- Na de merge is `external-dns-ingress` ongeveer een halve minuut niet `Ready`, omdat Flux het nieuwe interval verwerkt.
+  De stap `after` stopt dan en kan opnieuw.
+
+### Na de opname
+
+Zet beide intervallen terug, ook als de opname is mislukt.
+
+1. Verwijder `sync_interval` en de twee regels met `interval: 10m` op een nieuwe branch.
+2. Controleer met `just padc-plan dev` dat alleen `helm_release.sync` en `helm_release.kustomizations` wijzigen.
+3. Draai `just padc-apply dev`.
+4. Merge de branch.
+   Flux zet daarna het interval van external-dns terug.
+
+### Opnames
+
+| Omgeving | Commit | Datum | Duur | Bestandsnaam |
+|---|---|---|---|---|
+| OVHcloud dev, chart `0.1.0-rc.7` | `df6d5361` | 2026-12-25 | 121,6 s | `video-3-pr-tot-platform.webm` en `.srt` |
+
+De video toont pull request [#500](https://github.com/ceferonl/polder/pull/500).
+De volgorde van de ondertitels bij de vier knippen is na de opname gecorrigeerd in het `.srt`-bestand en in `ondertitels.md`.
+De beelden zijn ongewijzigd.
+
+![Begin, midden en einde van video 3](images/video-3.jpg)
 
 ## Video 4: een verse installatie op OVHcloud
 
@@ -792,7 +955,6 @@ Dit geldt voor video 5 en video 6.
 
 | Video | Onderwerp | Bestandsnaam | Status |
 |---|---|---|---|
-| 3 | Van pull request tot draaiend platform op dev | `video-3-pr-tot-platform` | nog niet opgenomen |
 | 4 | Een verse installatie op OVHcloud | `video-4-installatie-ovhcloud` | nog niet opgenomen |
 | 5 | Managed Kafka met een upgrade | `video-5-managed-kafka` | nog niet opgenomen |
 | 6 | Strimzi met uitval | `video-6-strimzi-uitval` | nog niet opgenomen |
