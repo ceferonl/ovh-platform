@@ -90,8 +90,7 @@ spec:
             - name: GF_NEWS_NEWS_FEED_ENABLED
               value: "false"
           resources:
-            limits:
-              memory: 384Mi
+            {{- toYaml .Values.monitoring.grafana.resources | nindent 12 }}
           ports:
             - name: http
               containerPort: 3000

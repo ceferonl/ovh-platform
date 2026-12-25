@@ -40,6 +40,7 @@ DNS_KEY = {"client-id": "dns-id-x", "client-secret": "dns-secret-x"}
 ENTRA = {"tenant-id": "t1", "client-id": "e1", "client-secret": "s3cr3t", "hr-demo-user": "hr-demo@tenant.test"}
 FILES = {DNS_PATH: DNS_KEY, ENTRA_PATH: ENTRA}
 WRITES = {"create", "update"}
+JWT_PATH = "srdp/srdp-openmetadata-jwt"
 TOFU: dict[str, dict[str, object]] = {
     "srdp/srdp-postgres": {"password": "tofu-pw", "username": "avnadmin", "host": "pg.example.test"},
     "srdp/postgres-ca": {"ca.crt": "tofu-ca"},
@@ -284,6 +285,13 @@ def test_read_tofu_secrets_accepts_no_mesh() -> None:
     assert read_tofu_secrets(json.dumps(data)) == data
 
 
+def test_hr_cdc_path_is_optional() -> None:
+    """srdp/srdp-hr-cdc is written when present and its absence is no error."""
+    data = {**TOFU, "srdp/srdp-hr-cdc": {"password": "synthetic"}}
+    assert read_tofu_secrets(json.dumps(data)) == data
+    assert "srdp/srdp-hr-cdc" not in read_tofu_secrets(json.dumps(TOFU))
+
+
 @pytest.mark.parametrize(
     ("text", "match"),
     [
@@ -391,3 +399,20 @@ def test_run_writes_entra_path() -> None:
     written = run(store, load_secrets(), FILES, TOFU)
     assert ENTRA_PATH in written
     assert store.data[ENTRA_PATH] == ENTRA
+
+
+def test_pair_is_kept() -> None:
+    """A stored key pair stays as it is."""
+    pair: dict[str, object] = {"private_key.der": "a", "public_key.der": "b"}
+    store = FakeStore({JWT_PATH: dict(pair)})
+    sync_platform_secrets(store, load_secrets())
+    assert store.data[JWT_PATH] == pair
+
+
+@pytest.mark.parametrize("half", ["private_key.der", "public_key.der"])
+def test_half_pair_writes_nothing(half: str) -> None:
+    """One half of the key pair stops the run before any write and names the path."""
+    store = FakeStore({JWT_PATH: {half: "a"}})
+    with pytest.raises(ValueError, match="srdp-openmetadata-jwt"):
+        sync_platform_secrets(store, load_secrets())
+    assert not store.writes()

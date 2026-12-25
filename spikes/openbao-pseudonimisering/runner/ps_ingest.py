@@ -15,7 +15,8 @@ from ps_source import TABLES
 from psycopg2 import sql
 from psycopg2.extras import RealDictCursor
 
-from etl.ingest import BRONZE_DATASET, CURSOR_COLUMN
+from etl.ingest import CURSOR_COLUMN
+from srdp.io.dlt_ducklake import BRONZE_DATASET
 
 type Rows = list[dict[str, object]]
 type ReadPages = Callable[[str, datetime | None], Iterator[Rows]]

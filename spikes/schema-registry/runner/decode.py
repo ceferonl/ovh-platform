@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Decode registry messages of spike #166 into the inline envelope that `etl.cdc.parse_change` reads."""
+"""Decode registry messages of spike #166 into the inline envelope that `srdp.cdc.parse_change` reads."""
 
 import json
 import struct
@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from etl.cdc import FieldSchema, StructSchema
+from srdp.cdc import FieldSchema, StructSchema
 
 MAGIC_BYTE = 0
 PREFIX_LENGTH = 5
@@ -101,7 +101,7 @@ def _field_schemas(struct: JsonSchemaProperty) -> list[FieldSchema]:
 
 
 def struct_schema(json_schema: Mapping[str, JsonValue]) -> StructSchema:
-    """Map the JSON Schema of a Debezium envelope to the Connect schema that `etl.cdc` reads.
+    """Map the JSON Schema of a Debezium envelope to the Connect schema that `srdp.cdc` reads.
 
     Args:
         json_schema: The parsed JSON Schema from the registry.

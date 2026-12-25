@@ -216,7 +216,7 @@ Een sleutel zonder volgende versie en zonder DELETE blijft actueel.
 
 De Silver-tabellen van pad D hebben geen kolomlineage, omdat `modified_at` uit het tijdstip van het event komt.
 `quarantine.hr_employment` heeft in pad D ook geen kolomlineage, omdat de tabel twee bovenliggende tabellen heeft, namelijk `silver.hr_employment_rejected` en `silver.hr_employment_unlinked`.
-`passthrough_lineage` in `projects/hr/src/etl/lineage.py` kent maar één bovenliggende tabel.
+`passthrough_lineage` in `src/srdp/lineage/columns.py` kent maar één bovenliggende tabel.
 
 Pad D toetst de verwijzingen tussen contract, medewerker en eenheid in `silver.hr_employment_linked` en `silver.hr_employment_unlinked`.
 Elke run beoordeelt alle versies opnieuw tegen de actuele stand.
@@ -350,7 +350,7 @@ Een eenheid waarvan de parent niet in zilver staat, krijgt in goud een lege `par
 
 Quarantaine (P6).
 
-`etl/quarantine.py` schrijft per entiteit (`person`, `organisation` en `employment`) de asset `quarantine.hr_<entiteit>`.
+`etl/quarantine.py` maakt per entiteit (`person`, `organisation` en `employment`) de asset `quarantine.hr_<entiteit>` met `make_quarantine_asset` uit `src/srdp/quarantine.py`.
 De asset leest `silver.hr_<entiteit>_rejected`, houdt alleen de rijen met `superseded = false`, laat die kolom weg en voegt de kolom `run_id` toe met de Dagster-run-id.
 De IO-manager vervangt de tabel bij elke materialisatie.
 De check `no_rejected_rows` heeft de severity `WARN` en faalt zodra de tabel rijen heeft.

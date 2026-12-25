@@ -107,6 +107,11 @@ run "demo_project" {
     condition     = jsondecode(ovh_okms_secret.network.version.data)["integration-subnet-cidr"] == "10.10.12.0/22" && jsondecode(ovh_okms_secret.network.version.data)["data-subnet-cidr"] == "10.10.0.0/20"
     error_message = "integration/network must hold the demo range and the subnet of dev."
   }
+
+  assert {
+    condition     = jsondecode(ovh_okms_secret.network.version.data)["kafka-port"] == "20186" && output.kafka_port == 20186
+    error_message = "integration/network and kafka_port must hold the measured Kafka port."
+  }
 }
 
 run "network_outputs" {
@@ -121,4 +126,34 @@ run "network_outputs" {
     condition     = output.subnet_id == ovh_cloud_network_private_vrack_subnet.integration.id
     error_message = "subnet_id must be the ID of the subnet in the demo project."
   }
+}
+
+run "kafka_port_below_range" {
+  command = plan
+
+  variables {
+    kafka_port = 0
+  }
+
+  expect_failures = [var.kafka_port]
+}
+
+run "kafka_port_above_range" {
+  command = plan
+
+  variables {
+    kafka_port = 65536
+  }
+
+  expect_failures = [var.kafka_port]
+}
+
+run "kafka_port_fraction" {
+  command = plan
+
+  variables {
+    kafka_port = 20186.5
+  }
+
+  expect_failures = [var.kafka_port]
 }

@@ -1,0 +1,9 @@
+{{- if or .Values.uc3.enabled .Values.uc3Replay.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: uc3-ca
+data:
+  ca.pem: |
+    {{- .Files.Get "files/uc3-ca.pem" | trim | nindent 4 }}
+{{- end }}
