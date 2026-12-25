@@ -1635,7 +1635,7 @@ def test_analyst_phase_needs_no_other_secret(monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.parametrize(
-    "error", [psycopg2.DataError, duckdb.ConversionException, RuntimeError, pl.exceptions.PanicException]
+    "error", [psycopg2.DataError, duckdb.ConversionException, RuntimeError, ValueError, pl.exceptions.PanicException]
 )
 def test_error_hides_its_message(
     phase_calls: list[tuple],
@@ -1656,6 +1656,24 @@ def test_error_hides_its_message(
     assert re.search(rf"prepare: {error.__name__} at split\.py:\d+", shown)
     assert "Zorvik" not in shown
     assert "12345678" not in shown
+    assert phase_calls == []
+
+
+def test_split_error_shows_its_message(
+    phase_calls: list[tuple], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The message names the table, the column and the count. The cause stays hidden."""
+
+    def stop(_spike: object, _split: object) -> None:
+        message = "hr_contract.contract_id: no key for 3 value(s)"
+        raise split.SplitError(message) from ValueError("bsn 12345678")
+
+    monkeypatch.setattr(entry, "prepare_storage", stop)
+    assert entry.main(["prepare"]) == 1
+    assert re.search(
+        r"prepare: SplitError at split\.py:\d+: hr_contract\.contract_id: no key for 3 value\(s\)$", caplog.messages[-1]
+    )
+    assert "12345678" not in caplog.text
     assert phase_calls == []
 
 
@@ -1688,6 +1706,10 @@ READABLE_ENTRY = {
 }
 
 
+VAULT_LINE = "2026-12-25T03:09:12.310Z [INFO]  core: post-unseal setup complete\n"
+COMPOSE_WARNING = 'time="2026-12-25T03:09:12+01:00" level=warning msg="The OPENBAO_SPIKE_X variable is not set."\n'
+
+
 @pytest.mark.usefixtures("split_secrets")
 @pytest.mark.parametrize(
     ("change", "failures"),
@@ -1695,6 +1717,7 @@ READABLE_ENTRY = {
         (lambda _root: None, set()),
         (lambda root: (root / "logs" / "analist.log").unlink(), {"required-logs"}),
         (lambda root: (root / "logs" / "openbao.log").write_text(""), {"required-logs", "openbao.log"}),
+        (lambda root: (root / "logs" / "openbao.log").write_text(COMPOSE_WARNING), {"required-logs"}),
         (lambda root: (root / "logs" / "split.log").write_text(min(SECRETS.reasons)), {"split.log"}),
         (lambda root: (root / "audit.log").write_text(json.dumps(READABLE_ENTRY)), {"audit-log"}),
         (
@@ -1702,7 +1725,7 @@ READABLE_ENTRY = {
             {"required-logs", "openbao-audit.log", "audit-log"},
         ),
     ],
-    ids=["nothing", "no-analyst-log", "empty-vault-log", "leak", "readable-audit", "no-files"],
+    ids=["nothing", "no-analyst-log", "empty-vault-log", "compose-warning", "leak", "readable-audit", "no-files"],
 )
 def test_scan_logs_runs_every_check(
     tmp_path: Path,
@@ -1713,8 +1736,9 @@ def test_scan_logs_runs_every_check(
 ) -> None:
     """One failure hides no other. The input in the audit log is base64, which the scan for values cannot read."""
     (tmp_path / "logs").mkdir()
-    for name in ("setup", "split", "analist", "openbao"):
+    for name in ("setup", "split", "analist"):
         (tmp_path / "logs" / f"{name}.log").write_text("schoon")
+    (tmp_path / "logs" / "openbao.log").write_text(COMPOSE_WARNING + VAULT_LINE)
     (tmp_path / "audit.log").write_text(json.dumps(AUDIT_ENTRY))
     change(tmp_path)
     monkeypatch.setattr(entry, "LOG_DIR", tmp_path / "logs")

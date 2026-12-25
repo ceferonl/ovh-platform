@@ -7,6 +7,7 @@ All logging goes to stderr.
 
 import argparse
 import logging
+import re
 import sys
 import traceback
 from collections.abc import Callable
@@ -23,6 +24,7 @@ from ps_places import AUDIT_LOG, LOG_DIR
 from ps_results import record_check
 from ps_settings import SpikeSettings
 from ps_source import apply_changes, load_source, secret_values
+from ps_split import SplitError
 from ps_split_analyst import judge_reachable, run_analyst
 from ps_split_cdc import split_sources
 from ps_split_checks import check_split, scan_split_logs
@@ -32,7 +34,10 @@ from ps_vault import vault_client
 
 logger = logging.getLogger(__name__)
 
-_REQUIRED_LOGS = ("split.log", "analist.log", "openbao.log")
+_VAULT_LOG = "openbao.log"
+_REQUIRED_LOGS = ("split.log", "analist.log", _VAULT_LOG)
+# A line of the core of OpenBao. Compose writes its own warnings to the same file.
+_VAULT_LINE = re.compile(r"^\S+ \[(?:INFO|WARN|ERROR)\] +core: ", re.MULTILINE)
 
 
 class Phase(NamedTuple):
@@ -103,10 +108,16 @@ def _scan_logs(_spike: SpikeSettings, _settings: SplitSettings, _target: str) ->
 
 
 def _judge_required(log_dir: Path) -> tuple[bool, dict[str, int]]:
-    """Judge whether every required log has content. The detail holds the bytes per log, 0 if it is missing."""
+    """Judge whether every required log has content, and whether OpenBao itself wrote a line in the log of the vaults.
+
+    Returns:
+        Whether the logs pass, and the bytes per log, 0 if it is missing, with the number of lines of OpenBao.
+    """
     logs = {name: log_dir / name for name in _REQUIRED_LOGS}
     sizes = {name: path.stat().st_size if path.exists() else 0 for name, path in logs.items()}
-    return all(sizes.values()), sizes
+    vault = logs[_VAULT_LOG].read_text(errors="replace") if sizes[_VAULT_LOG] else ""
+    found = sizes | {"openbao_lines": len(_VAULT_LINE.findall(vault))}
+    return all(found.values()), found
 
 
 def _analyst(_target: str) -> bool:
@@ -148,7 +159,11 @@ def main(argv: list[str]) -> int:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
         return 0 if phase.run(arguments.route) else 1
-    # Every error stops here, because the traceback of any library can hold a row value or a password.
+    except SplitError as err:
+        # Its message holds only a table, a column and a count.
+        logger.error("Phase %s: %s at %s: %s", arguments.phase, type(err).__name__, _place(err), err)  # noqa: TRY400
+        return 1
+    # Every other error stops here, because the traceback of any library can hold a row value or a password.
     # `PanicException` of Polars is no `Exception`.
     except (Exception, PanicException) as err:  # noqa: BLE001
         logger.error("Phase %s: %s at %s", arguments.phase, type(err).__name__, _place(err))  # noqa: TRY400
