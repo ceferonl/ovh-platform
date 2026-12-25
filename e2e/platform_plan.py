@@ -1,20 +1,21 @@
 """Scenes, subtitle texts, local pages and value checks of the platform recording."""
 
-import html
 import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
-from recording_plan import RecordingMeta, employee_summary, format_date_nl, local_page
+from recording_plan import RecordingMeta, employee_summary, local_page, title_page
 
+# The chart version that dev pins names the job this way.
 PLATFORM_JOB = "hr_chain_job"
 PLATFORM_LOCATION = "hr"
 LATEST_RUN_QUERY = (
     f'{{ runsOrError(filter: {{pipelineName: "{PLATFORM_JOB}", statuses: [SUCCESS]}}, limit: 1) '
     "{ ... on Runs { results { runId endTime } } } }"
 )
+RUN_SUCCESS = "SUCCESS"
 MAX_RUN_AGE = timedelta(minutes=30)
 MAX_EMPLOYEES = 5
 # The smallest page that OEAPI allows.
@@ -98,7 +99,9 @@ PLATFORM_SCENES: tuple[PlatformScene, ...] = (
 
 class _Run(BaseModel):
     runId: str  # noqa: N815  # field name of the Dagster GraphQL API
-    endTime: AwareDatetime  # noqa: N815  # field name of the Dagster GraphQL API
+    # `LATEST_RUN_QUERY` filters on this status and does not ask for it.
+    status: str = RUN_SUCCESS
+    endTime: AwareDatetime | None  # noqa: N815  # field name of the Dagster GraphQL API
 
 
 class _Runs(BaseModel):
@@ -132,14 +135,7 @@ def platform_title_page(meta: RecordingMeta) -> str:
     Returns:
         A complete HTML document.
     """
-    esc = html.escape
-    return local_page(
-        "<h1>Het HR-platform bij OVHcloud</h1>\n"
-        "<p>Synthetische data</p>\n"
-        f"<p>{esc(format_date_nl(meta.recorded_on))}</p>\n"
-        f"<p>Omgeving: {esc(meta.environment)}</p>\n"
-        f"<p>Commit: {esc(meta.commit)}</p>"
-    )
+    return title_page(meta, "Het HR-platform bij OVHcloud")
 
 
 def cut_page() -> str:
@@ -152,18 +148,35 @@ def platform_closing_page() -> str:
     return local_page("<h1>Eén login voor gebruikers, Dagster beheren via een besloten netwerk</h1>")
 
 
-def check_latest_run(answer: Mapping[str, object], now: datetime) -> str:
-    """Check that the chain ran with success a short time ago.
+def latest_run_query(job: str) -> str:
+    """Build the query for the newest run of a job, whatever its status.
 
     Args:
-        answer: Answer of Dagster to `LATEST_RUN_QUERY`.
-        now: Current time, timezone-aware.
+        job: Name of the job.
 
     Returns:
-        ID of the latest successful run.
+        A GraphQL query whose answer fits `check_latest_run`.
+    """
+    return (
+        f'{{ runsOrError(filter: {{pipelineName: "{job}"}}, limit: 1) '
+        "{ ... on Runs { results { runId status endTime } } } }"
+    )
+
+
+def check_latest_run(answer: Mapping[str, object], now: datetime, job: str = PLATFORM_JOB) -> str:
+    """Check that a job ran with success a short time ago.
+
+    Args:
+        answer: Answer of Dagster to `LATEST_RUN_QUERY`, or to `latest_run_query` for the job.
+        now: Current time, timezone-aware.
+        job: Name of the job, for the messages.
+
+    Returns:
+        ID of the run in the answer.
 
     Raises:
-        PlatformCheckError: The answer has another shape, or has no run that ended within `MAX_RUN_AGE`.
+        PlatformCheckError: The answer has another shape, or its run is missing, has no success or
+            ended longer than `MAX_RUN_AGE` ago.
     """
     try:
         runs = _RunsAnswer.model_validate(answer).data.runsOrError.results
@@ -171,13 +184,17 @@ def check_latest_run(answer: Mapping[str, object], now: datetime) -> str:
         msg = "Dagster gave an unexpected answer to the query for the latest run"
         raise PlatformCheckError(msg) from err
     if not runs:
-        msg = f"Dagster has no successful run of {PLATFORM_JOB}"
+        msg = f"Dagster has no successful run of {job}"
         raise PlatformCheckError(msg)
-    age = now - runs[0].endTime
+    run = runs[0]
+    if run.status != RUN_SUCCESS or run.endTime is None:
+        msg = f"the newest run of {job} has status {run.status}"
+        raise PlatformCheckError(msg)
+    age = now - run.endTime
     if age > MAX_RUN_AGE:
-        msg = f"the latest successful run of {PLATFORM_JOB} ended {round(age.total_seconds() / 60)} minutes ago"
+        msg = f"the latest successful run of {job} ended {round(age.total_seconds() / 60)} minutes ago"
         raise PlatformCheckError(msg)
-    return runs[0].runId
+    return run.runId
 
 
 def employee_lines(items: Sequence[Mapping[str, object]]) -> str:

@@ -277,6 +277,50 @@ def test_login_fails_without_token(tmp_path: Path) -> None:
     assert "csecret" not in result.stderr + result.stdout
 
 
+def test_cost_hidden_calls_no_api(tmp_path: Path) -> None:
+    """With KAFKA_SPIKE_HIDE_COST=1, kafka-spike-cost prints one line without an amount and calls no API."""
+    env = stub_curl(tmp_path, f"touch {tmp_path / 'called'}; exit 1")
+    env["KAFKA_SPIKE_HIDE_COST"] = "1"
+    result = run_just("kafka-spike-cost", env=env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "cost: hidden (KAFKA_SPIKE_HIDE_COST is set)\n"
+    assert not (tmp_path / "called").exists()
+
+
+@pytest.mark.parametrize("value", ["0", "", None], ids=["zero", "empty", "unset"])
+def test_cost_not_hidden(tmp_path: Path, value: str | None) -> None:
+    """With any other value or no variable, kafka-spike-cost goes on to log in."""
+    env = stub_curl(tmp_path, f"touch {tmp_path / 'called'}; exit 1")
+    env.pop("KAFKA_SPIKE_HIDE_COST", None)
+    if value is not None:
+        env["KAFKA_SPIKE_HIDE_COST"] = value
+    result = run_just("kafka-spike-cost", env=env)
+    assert (tmp_path / "called").exists()
+    assert "hidden" not in result.stdout
+
+
+@pytest.mark.parametrize("value", ["1", None], ids=["set", "unset"])
+def test_bg_passes_hide_cost(tmp_path: Path, value: str | None) -> None:
+    """kafka-spike-bg gives the unit KAFKA_SPIKE_HIDE_COST when it is set, and leaves it out when it is not."""
+    env = home_env(tmp_path)
+    env.pop("KAFKA_SPIKE_HIDE_COST", None)
+    if value is not None:
+        env["KAFKA_SPIKE_HIDE_COST"] = value
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "systemd-run"
+    stub.write_text(f'#!/bin/sh\nprintf "%s " "$@" > "{tmp_path / "args"}"\n')
+    stub.chmod(0o755)
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    result = run_just("kafka-spike-bg", "kafka-spike-apply", env=env)
+    assert result.returncode == 0, result.stderr
+    args = (tmp_path / "args").read_text()
+    if value is None:
+        assert "KAFKA_SPIKE_HIDE_COST" not in args
+    else:
+        assert f"--setenv=KAFKA_SPIKE_HIDE_COST={value} " in args
+
+
 def test_worker_template_is_ssl_only() -> None:
     """The worker template uses SSL for the worker and its three clients, without SASL."""
     text = WORKER_TEMPLATE.read_text()

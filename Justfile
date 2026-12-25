@@ -478,6 +478,38 @@ demo-record-platform env="dev":
 	uv run "${extras[@]}" playwright install chromium
 	exec scripts/padc-mesh-session.sh "$env" uv run --no-sync "${extras[@]}" python e2e/record_platform.py
 
+# Film one stage of a fresh installation on OVHcloud as video 4: empty, cluster, platform, login, chain or answers, and then finish.
+# Give retake as second argument to film a stage again. The recorder only reads, so run each prod recipe yourself before its stage.
+demo-record-install stage retake="":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	stage={{quote(stage)}}
+	retake={{quote(retake)}}
+	unset SSL_CERT_FILE SRDP_DOMAIN
+	case "$stage" in
+	  platform|login|chain|answers)
+	    SRDP_DOMAIN="$(KUBECONFIG="{{kubeconfig}}" helm get values srdp --namespace {{namespace}} -o json | jq -er .global.domain)" || { echo "the release srdp has no domain" >&2; exit 1; }
+	    export SRDP_DOMAIN ;;
+	esac
+	export SRDP_KUBECONFIG="{{kubeconfig}}" PYTHONPATH=projects/hr/src:e2e
+	extras=(--group recording --extra api --extra ducklake --extra platform --extra openlineage)
+	uv run "${extras[@]}" playwright install chromium
+	exec uv run --no-sync "${extras[@]}" python e2e/record_install.py "$stage" ${retake:+"$retake"}
+
+# Film one stage of a Kafka video, and then finish. The variant is managed (video 5: cluster, change, flow, upgrade, count) or strimzi (video 6: cluster, flow, broker, broker_count, node, node_count).
+# Give retake as third argument to film a stage again. The recorder only reads, so run each kafka-spike recipe yourself, as docs/demo/videos.md describes.
+demo-record-kafka variant stage retake="":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	variant={{quote(variant)}}
+	stage={{quote(stage)}}
+	retake={{quote(retake)}}
+	unset SSL_CERT_FILE
+	export PYTHONPATH=projects/hr/src:e2e
+	extras=(--group recording --extra api --extra ducklake --extra platform --extra openlineage)
+	uv run "${extras[@]}" playwright install chromium
+	exec uv run --no-sync "${extras[@]}" python e2e/record_kafka.py "$variant" "$stage" ${retake:+"$retake"}
+
 # Pack demo/presentatie with a recording into presentatie.zip next to the video. Pass the demo date as YYYY-MM-DD, or nothing.
 demo-presentation video date="":
 	PYTHONPATH=projects/hr/src:e2e uv run python e2e/presentation_package.py {{quote(video)}} {{quote(stack_owner / "deploy/docker/.env")}} {{quote(date)}}
@@ -2753,9 +2785,10 @@ _kafka-spike-api method path body="":
 	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
 	api {{quote(method)}} {{quote(path)}} {{quote(body)}} | redact
 
-# Kafka spike (#165): estimate the cost of the spike resources from their creation times, output through redact.
+# Kafka spike (#165): estimate the cost of the spike resources from their creation times, output through redact. KAFKA_SPIKE_HIDE_COST=1 hides it.
 kafka-spike-cost:
 	#!/usr/bin/env bash
+	if [ "${KAFKA_SPIKE_HIDE_COST:-}" = 1 ]; then echo "cost: hidden (KAFKA_SPIKE_HIDE_COST is set)"; exit 0; fi
 	umask 077
 	{{_kafka_spike_prelude}}
 	login "${KAFKA_SPIKE_CLIENT_ID:?KAFKA_SPIKE_CLIENT_ID missing, run kafka-spike-access}" "${KAFKA_SPIKE_CLIENT_SECRET:?KAFKA_SPIKE_CLIENT_SECRET missing, run kafka-spike-access}"
@@ -3255,6 +3288,8 @@ kafka-spike-run target:
 	run_probe_stop() {
 		local row_seq
 		echo "run $run, target $target"
+		# demo-record-kafka compares this moment with the end of the upgrade or the fault.
+		echo "producer stops at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 		# produce flushes for up to 30 s after SIGTERM, so send SIGTERM and wait; the 10 s grace of a stop would cut it.
 		step "stop producer" bash -c 'docker kill --signal TERM kafka-spike-probe-produce && timeout 60 docker wait kafka-spike-probe-produce'
 		step "probe_stop" dc exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -c "INSERT INTO probe_stop (run_id) VALUES ('$run')"
@@ -3280,6 +3315,13 @@ kafka-spike-run target:
 		probe-stop) run_probe_stop 2>&1 | redact | tee "$log";;
 	esac
 
+# Kafka spike (#165): print the counter of a running probe, which is probe_seq of employee 1 in the local source. demo-record-kafka reads it.
+_kafka-spike-probe-seq:
+	#!/usr/bin/env bash
+	umask 077
+	{{_kafka_spike_prelude}}
+	docker compose -f docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml --env-file "$dir/spike.env" exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -At -c "SELECT probe_seq FROM employee WHERE id = 1"
+
 # Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-destroy, kafka-spike-build or kafka-profile-spike-up, -down, -upgrade, -fault) in its own user unit, outside the session
 [positional-arguments]
 kafka-spike-bg recipe *args:
@@ -3294,8 +3336,8 @@ kafka-spike-bg recipe *args:
 	rm -f "$logs/$recipe".{start,end,rc,log}
 	epoch=$(date +%s)
 	echo "$epoch" > "$logs/$recipe.start"
-	# The unit does not inherit the environment of this shell. DOCKER_HOST points the docker CLI to rootless Podman.
-	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" ${DOCKER_HOST:+"--setenv=DOCKER_HOST=$DOCKER_HOST"} -p WorkingDirectory="$PWD" \
+	# The unit does not inherit the environment of this shell. DOCKER_HOST points the docker CLI to rootless Podman, KAFKA_SPIKE_HIDE_COST keeps amounts out of the log.
+	if ! systemd-run --user --collect --unit="kafka-spike-$recipe-$epoch" --setenv=PATH="$PATH" --setenv=HOME="$HOME" ${DOCKER_HOST:+"--setenv=DOCKER_HOST=$DOCKER_HOST"} ${KAFKA_SPIKE_HIDE_COST:+"--setenv=KAFKA_SPIKE_HIDE_COST=$KAFKA_SPIKE_HIDE_COST"} -p WorkingDirectory="$PWD" \
 		bash -c 'umask 077; logs=$1; recipe=$2; shift 2; rc=0; just "$recipe" "$@" > "$logs/$recipe.log" 2>&1 || rc=$?; date +%s > "$logs/$recipe.end"; echo "$rc" > "$logs/$recipe.rc.tmp"; mv "$logs/$recipe.rc.tmp" "$logs/$recipe.rc"' bash "$logs" "$recipe" "$@"; then
 		rm -f "$logs/$recipe.start"
 		exit 1
@@ -4452,6 +4494,19 @@ _padc-destroy env:
 prod-apply:
 	cd deploy/opentofu/ovhcloud && source ./secrets.sh && tofu init -backend-config=backend.hcl && tofu apply -auto-approve
 
+# List the resources in the OpenTofu state of the OVHcloud cluster. A state that does not exist yet gives no lines. Run tofu init first.
+prod-state-list:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	cd deploy/opentofu/ovhcloud
+	source ./secrets.sh
+	errors="$(mktemp)"
+	trap 'rm -f "$errors"' EXIT
+	if ! tofu state list 2> "$errors" && ! grep -qF 'No state file was found' "$errors"; then
+		cat "$errors" >&2
+		exit 1
+	fi
+
 # Tear down the OVHcloud cluster
 prod-destroy:
 	just prod-uninstall || echo "Helm uninstall skipped (cluster may already be down)"
@@ -4511,6 +4566,24 @@ prod-demo-accounts secrets_dir="~/.config/platform/ovhcloud":
 	mkdir -p -m 700 "$dir"
 	domain="$(helm get values srdp --namespace {{namespace}} -o json | jq -r .global.domain)"
 	uv run --no-project python src/srdp/setup/local_secrets.py demo-accounts-kind {{namespace}} "$domain" "$dir"
+
+# Create the Zitadel user demo-viewer for demo-record-install on the OVHcloud cluster, without admin rights
+prod-demo-viewer secrets_dir="~/.config/platform/ovhcloud":
+	#!/usr/bin/env bash
+	set -euo pipefail
+	umask 077
+	if [ ! -f "{{kubeconfig}}" ]; then echo "kubeconfig not found, run 'just prod-use-kubeconfig' first"; exit 1; fi
+	export KUBECONFIG="{{kubeconfig}}"
+	dir={{quote(secrets_dir)}}
+	dir="${dir/#\~/$HOME}"
+	mkdir -p -m 700 "$dir"
+	domain="$(helm get values srdp --namespace {{namespace}} -o json | jq -er .global.domain)"
+	token_file="$(mktemp)"
+	trap 'rm -f "$token_file"' EXIT
+	kubectl -n {{namespace}} get secret iam-admin-pat -o jsonpath='{.data.pat}' | base64 -d > "$token_file" || true
+	[ -s "$token_file" ] || { echo "Secret iam-admin-pat not found, is Zitadel deployed?" >&2; exit 1; }
+	unset SSL_CERT_FILE
+	SRDP_DOMAIN="$domain" SRDP_ADMIN_PAT_PATH="$token_file" SRDP_SECRETS_DIR="$dir" PYTHONPATH=projects/hr/src:e2e uv run python e2e/record_viewer.py
 
 # Start the HR chain job in the HR code location and wait for its result
 prod-hr-chain:

@@ -23,6 +23,7 @@ LOG_NAME = "record.log"
 REPORT_NAME = "rapport.txt"
 SHEET_NAME = "contactvel.png"
 LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
+NOISY_LOGGERS = ("httpx", "httpcore")
 OUTPUT_ARTIFACTS = (VIDEO_NAME, SCENES_DIR_NAME, LOG_NAME, SHEET_NAME, REPORT_NAME)
 VIEWER_FILE_MODE = 0o600
 OUTPUT_DIR_MODE = 0o700
