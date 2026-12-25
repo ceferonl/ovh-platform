@@ -46,6 +46,7 @@ Het ontwerp staat in [de spec van de spike](../specs/2026-12-24-issue-421-moment
 | Gold is na sleutelrotatie opnieuw te bouwen zonder nieuwe laadbeurt | Gehaald voor batch. Voor CDC is rotatie niet getest |
 | De notitie eindigt met een advies voor één plek per route, en legt uit waarom O, T en A simulatiedata gebruiken | Zie [het advies](#advies) en [O, T en A](#o-t-en-a) |
 | De spike is met een recept te herhalen en raakt de demo-stack niet | `just spike-pseudo-split-run`, in een eigen Compose-project zonder gepubliceerde poorten |
+| De rij over pseudonimisering in de keuzes noemt de uitkomst | Zie de rij "Pseudonimisering" in [keuzes nu en later](../reference/keuzes-nu-en-later.md) |
 
 ## Versies en omgeving
 
@@ -181,10 +182,16 @@ De HMAC komt na het opschonen, dus de route maakt voor de sleutel niet uit.
 ### Afgekeurde rijen
 
 De afgekeurde rijen staan leesbaar in de quarantaine in `werk`.
-Van de vijf afgekeurde ids staat er geen in `identity`, en in `gold` en `sensitive` vond de zoektest geen enkel personeelsnummer.
-De CDC-route keurt één contractversie meer af dan batch, namelijk vier tegen drie.
-Dat is een contract van de verwijderde medewerker, met de regel `person_deleted`.
-Dezelfde versie staat ook als afgesloten rij in Gold, want ze was tot de verwijdering geldig.
+De toets telt per route vijf afgekeurde ids, namelijk één medewerker, drie contracten en één verzuimrij.
+Geen daarvan staat in `identity`, en in `gold` en `sensitive` vond de zoektest geen enkel personeelsnummer.
+
+De toets laat rijen buiten beschouwing die door een verwijdering zijn afgekeurd.
+Bij CDC is dat er één, volgens een offline telling met de code van de spike.
+De quarantaine van contracten bevat daar vier rijen, tegen drie bij batch.
+De vierde rij is een contract van de verwijderde medewerker, met de regel `person_deleted`.
+Dezelfde versie staat ook als afgesloten rij in `gold`, `identity` en `sensitive`.
+Dat hoort bij het ontwerp, want de versie was tot de verwijdering geldig en blijft deel van de historie.
+Een lezer van Gold ziet die versie dus wel, met een pseudoniem en zonder de reden van afkeuring.
 
 Verzuim volgt die regel niet.
 Een verzuimversie vanaf de verwijdertijd van de medewerker valt in de spike weg zonder afgekeurde rij.
@@ -347,9 +354,9 @@ Van de lezers is alleen de analist getest, en de verdeling over de andere lezers
 
 | Vraag | Batch | CDC |
 |---|---|---|
-| Leesbare waarden, en wie erbij kan | In `werk` alleen de pipeline, in `identity` alleen de ODS-taak, in `sensitive` wie het nodig heeft, en in de ODS de API en de koppelingen. Een lezer van Gold kan bij geen van deze plekken | Gelijk aan batch. De topics blijven daarnaast leesbaar voor `cdc-connect` en `cdc-reader` |
+| Leesbare waarden, en wie erbij kan | In `werk` alleen de pipeline en de beheerder van de afgekeurde rijen, in `identity` alleen de ODS-taak, in `sensitive` wie het nodig heeft, en in de ODS de API en de koppelingen. Een lezer van Gold kan bij geen van deze plekken | Gelijk aan batch. De topics blijven daarnaast leesbaar voor `cdc-connect` en `cdc-reader` |
 | ODS herleidbaar | Ja. De inhoud is gelijk aan die uit de ongesplitste Gold | Ja, met dezelfde toets |
-| Afgekeurde rijen | Leesbaar in `werk`, dus een beheerder kan ze nog herstellen. Een lezer van Gold ziet ze niet | Gelijk aan batch, met één afgekeurde contractversie extra door de verwijderde medewerker |
+| Afgekeurde rijen | Leesbaar in `werk`, dus de beheerder van de afgekeurde rijen kan ze nog herstellen. Een lezer van Gold ziet ze niet | Gelijk aan batch, behalve voor een rij die door een verwijdering is afgekeurd. Die staat in de quarantaine, en als afgesloten versie ook in `gold`, `identity` en `sensitive`. Een lezer van Gold ziet haar met een pseudoniem |
 | Rotatie | Sleuteltabellen en Gold opnieuw bouwen uit Silver, en daarna oude snapshots opruimen. Geen nieuwe laadbeurt | Niet getest. Beide routes gebruiken dezelfde code na Silver, dus de verwachting is gelijk |
 | Kosten | Vier catalogi met eigen rollen en opslag, een ODS-taak die er drie leest, en ongeveer 1,2 tot 1,8 seconden extra per bouwbeurt bij 200 medewerkers | Gelijk aan batch, met de bescherming van de topics erbij |
 
@@ -486,7 +493,8 @@ Het vervolg staat in [#474](https://github.com/ceferonl/polder/issues/474), met 
 
 Productie levert geen gegevens aan O, T of A.
 Elke omgeving heeft een eigen bron, dus daar valt niets te pseudonimiseren.
-Dat past beter dan gepseudonimiseerde productiegegevens, want die blijven persoonsgegevens en zijn in deze spike met drie kolommen bijna allemaal te herkennen.
+Dat past beter dan gepseudonimiseerde productiegegevens, want die blijven persoonsgegevens.
+In deze spike was bijna elke actieve medewerker met drie kolommen terug te vinden door wie zowel Gold als de ODS leest.
 
 - **O** bevat weinig gegevens, en die zijn synthetisch.
 - **T** bevat alleen wat een test nodig heeft, ook synthetisch.
