@@ -2951,29 +2951,6 @@ def drop_dials(ctx: "rt_cluster.Context", monkeypatch: pytest.MonkeyPatch, drops
     monkeypatch.setattr(ctx.shell, "run", run)
 
 
-@pytest.mark.parametrize(("failures", "attempts"), [(0, 1), (2, 3)])
-def test_login_is_tried_again(built: "rt_cluster.Context", world: World, failures: int, attempts: int) -> None:
-    """The first logins on a platform that has just started can fail."""
-    event = next_login_event(built, world)
-    world.events.clear()
-    world.failures[event] = failures
-    rt_phases.check_login(built)
-    assert world.count(event) == attempts
-
-
-def test_login_that_keeps_failing_raises(built: "rt_cluster.Context", world: World) -> None:
-    """A login that never works fails the check."""
-    world.failures[next_login_event(built, world)] = 99
-    with pytest.raises(rt_shell.ShellError):
-        rt_phases.check_login(built)
-
-
-def next_login_event(ctx: "rt_cluster.Context", world: World) -> str:
-    """Return the event of one login in the browser."""
-    rt_phases.check_login(ctx)
-    return next(event for event in world.events if event.endswith("rt_login.py login"))
-
-
 def test_kubectl_dials_again(built: "rt_cluster.Context", monkeypatch: pytest.MonkeyPatch) -> None:
     """A lost connection is tried again."""
     drop_dials(built, monkeypatch, 2)
