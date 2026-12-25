@@ -7,8 +7,8 @@ from datetime import UTC, date, datetime
 import dagster as dg
 import polars as pl
 
-from etl.rules import COST_CENTRE_CODE_TYPE, is_active
 from etl.silver import LOAD_COLUMNS, ORGANISATION_TYPES, VALID_VERSION_ORDER, add_validity
+from hr_model.rules import COST_CENTRE_CODE_TYPE, is_active
 from srdp.events.watermark import watermark_metadata
 from srdp.layers import DELETED_AT_COLUMN, GOLD_SCHEMA, SILVER_SCHEMA, current_rows, latest_versions
 from srdp.lineage.columns import passthrough_lineage

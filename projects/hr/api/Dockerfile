@@ -28,7 +28,7 @@ ENV PATH="/app/.venv/bin:${PATH}" \
 
 # The project's own API add-on: mounts its router onto the platform's core app.
 COPY projects/hr/src/api/ api/
-COPY projects/hr/src/etl/__init__.py projects/hr/src/etl/rules.py etl/
+COPY projects/hr/src/hr_model/ hr_model/
 
 EXPOSE 8000
 

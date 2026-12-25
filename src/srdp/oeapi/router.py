@@ -15,11 +15,12 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
-from api.auth import OeapiProblemError, TokenValidator
 from api.mapping import to_organisations, to_persons
-from api.models import Organisation, Page, Person, Problem
-from api.ods import OdsReader
-from etl.rules import EMPLOYEE_ROLE, ORGANISATION_ID_NAMESPACE, PERSON_ID_NAMESPACE, stable_uuid
+from hr_model.rules import EMPLOYEE_ROLE, ORGANISATION_ID_NAMESPACE, PERSON_ID_NAMESPACE
+from srdp.ods.reader import OdsReader
+from srdp.oeapi.auth import OeapiProblemError, TokenValidator
+from srdp.oeapi.identifiers import stable_uuid
+from srdp.oeapi.models import Organisation, Page, Person, Problem
 
 logger = logging.getLogger(__name__)
 

@@ -4,7 +4,7 @@
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-from etl.rules import EMPLOYEE_ROLE
+from hr_model.rules import EMPLOYEE_ROLE
 
 CEDA_HR_KEY = "x-ceda-hr"
 

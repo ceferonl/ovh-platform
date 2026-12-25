@@ -21,9 +21,9 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
-from tests.projects.hr.api.conftest import ISSUER, KID, PROJECT, ROLE_CLAIM, FakeKeys, mint, public_jwk, settings
+from tests.oeapi.conftest import ISSUER, KID, PROJECT, ROLE_CLAIM, FakeKeys, mint, public_jwk, settings
 
-from api.auth import OeapiProblemError, TokenValidator, jwks_client
+from srdp.oeapi.auth import OeapiProblemError, TokenValidator, jwks_client
 
 
 def b64(data: bytes) -> str:

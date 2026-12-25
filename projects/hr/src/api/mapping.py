@@ -8,8 +8,7 @@ from decimal import Decimal
 
 import polars as pl
 
-from api.models import CedaHr, HrContract, IdentifierEntry, LanguageTypedString, Organisation, Person, PersonExt
-from etl.rules import (
+from hr_model.rules import (
     COST_CENTRE_CODE_TYPE,
     EMPLOYEE_ROLE,
     IDENTIFIER_TYPE,
@@ -18,6 +17,7 @@ from etl.rules import (
     PERSON_ID_NAMESPACE,
     is_active,
 )
+from srdp.oeapi.models import CedaHr, HrContract, IdentifierEntry, LanguageTypedString, Organisation, Person, PersonExt
 
 NAME_LANGUAGE = "nl-NL"
 

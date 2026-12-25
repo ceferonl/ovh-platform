@@ -13,7 +13,7 @@ COPY src/ src/
 RUN uv sync --locked --no-dev --no-editable --extra ducklake --extra api
 
 COPY projects/hr/src/api/ api/
-COPY projects/hr/src/etl/__init__.py projects/hr/src/etl/rules.py etl/
+COPY projects/hr/src/hr_model/ hr_model/
 
 # The OpenAPI document of the router. The settings are synthetic, only let the app load and are not in the document.
 RUN mkdir /out \

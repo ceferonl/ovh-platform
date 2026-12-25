@@ -8,7 +8,7 @@ import polars as pl
 
 from etl.gold import HIERARCHY_LEVELS
 from etl.platinum_columns import FTE_PER_OU_COLUMNS, PLATINUM_SCHEMA
-from etl.rules import is_active
+from hr_model.rules import is_active
 from srdp.layers import GOLD_SCHEMA, current_rows
 
 

@@ -31,8 +31,8 @@ from ps_treatment import ColumnRule, HmacBatch, normalise, pseudonym
 from ps_vault import call, token_policies, vault_client
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 
-from etl.rules import is_active
 from etl.silver import RULE_COLUMN
+from hr_model.rules import is_active
 from seed.generate import REFERENCE_DATE
 from srdp.layers import GOLD_SCHEMA, SILVER_SCHEMA, current_rows
 

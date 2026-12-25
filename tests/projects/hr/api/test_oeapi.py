@@ -17,17 +17,20 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 from pydantic import SecretStr
-from tests.projects.hr.api.conftest import ROLE_CLAIM, FakeKeys, OdsRoles, mint, project_gold, settings
+from tests.ods.conftest import OdsRoles
+from tests.oeapi.conftest import ROLE_CLAIM, FakeKeys, mint, settings
+from tests.projects.hr.api.conftest import project_gold
 
-import api.ods as ods_module
-from api.auth import TokenValidator
-from api.ods import POOL_SIZE, OdsReader, open_pool
-from api.oeapi import build_router, reference_date
-from etl.rules import ORGANISATION_ID_NAMESPACE, PERSON_ID_NAMESPACE, stable_uuid
+import srdp.ods.reader as ods_module
+from hr_model.rules import ORGANISATION_ID_NAMESPACE, PERSON_ID_NAMESPACE
 from seed.generate import REFERENCE_DATE
 from srdp.api import main
 from srdp.api.main import create_app
+from srdp.ods.reader import POOL_SIZE, OdsReader, open_pool
 from srdp.ods.tables import OdsSettings
+from srdp.oeapi.auth import TokenValidator
+from srdp.oeapi.identifiers import stable_uuid
+from srdp.oeapi.router import build_router, reference_date
 
 COLLECTION_SCHEMA = "/get/responses/200/content/application~1vnd.oeapi+json/schema"
 LATEST_CHANGE = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
