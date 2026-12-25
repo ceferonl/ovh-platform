@@ -3068,7 +3068,7 @@ def test_azure_apps_get_no_writer_secret(azure: list[Manifest]) -> None:
 
 RESOURCE_KEYS = [(kind, unit) for kind in ("requests", "limits") for unit in ("cpu", "memory")]
 RESOURCE_RENDERS = {
-    **{case: render_args for case, render_args in RENDERS.items() if case != "iceberg"},
+    **RENDERS,
     "quarto": (("values.yaml",), ("quarto.enabled=true",)),
     "platform-hr": (SCHEMA_LAYERS["platform-hr"], ()),
     "platform-hr-cdc": (SCHEMA_LAYERS["platform-hr"], ("hrSource.cdcPublication=true",)),

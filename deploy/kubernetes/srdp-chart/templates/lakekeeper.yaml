@@ -28,6 +28,8 @@ spec:
         # Lakekeeper reads the discovery document once, at its start, and stops without it.
         - name: wait-for-issuer
           image: curlimages/curl:8.22.0@sha256:58adaa4e8dca9c988bae2aba4ab3434a0bb2da16bbe3f92dec39ec7785166777
+          resources:
+            {{- toYaml .Values.waitContainers.resources | nindent 12 }}
           securityContext:
             runAsNonRoot: true
             runAsUser: 100
@@ -114,6 +116,8 @@ spec:
 image: "{{ .Values.lakekeeper.image.repository }}:{{ .Values.lakekeeper.image.tag }}"
 imagePullPolicy: {{ .Values.lakekeeper.image.pullPolicy }}
 {{ include "srdp.containerSecurityContext" . }}
+resources:
+  {{- toYaml .Values.lakekeeper.resources | nindent 2 }}
 env:
   - name: LAKEKEEPER__PG_HOST_W
     value: {{ .Values.global.postgresqlHost | quote }}

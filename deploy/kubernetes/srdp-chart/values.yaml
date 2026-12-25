@@ -833,6 +833,14 @@ lake:
 # srdp-iceberg-s3-{writer,reader}, see deploy/secrets.toml.
 lakekeeper:
   enabled: false
+  # At rest each server used at most 60 MiB, see docs/research/2026-12-24-lakekeeper-oidc-rechten.md. The migration uses the values of its server.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
   # false makes Lakekeeper check no privileges, so the reader account can also write.
   authorization: true
   warehouse: lake
@@ -857,6 +865,13 @@ lakekeeper:
     tag: "v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628"
     pullPolicy: IfNotPresent
   openfga:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
     image:
       repository: openfga/openfga
       tag: "v1.14.0@sha256:f0d5591d7ddda326ac4b84dbc9d9192cb13e97f79957749006ef0774b0d818f6"

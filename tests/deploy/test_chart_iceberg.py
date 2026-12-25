@@ -344,6 +344,27 @@ def test_iceberg_workloads_run_hardened(iceberg: list[Manifest], name: str) -> N
         assert context["capabilities"] == {"drop": ["ALL"]}, container["name"]
 
 
+@pytest.mark.parametrize(
+    ("key", "workload", "names"),
+    [
+        ("lakekeeper.resources", "lakekeeper", {"migrate", "lakekeeper"}),
+        ("lakekeeper.openfga.resources", "openfga", {"migrate", "openfga"}),
+        ("setup.resources", "lakekeeper-init", {"lakekeeper-init"}),
+        ("waitContainers.resources", "lakekeeper", {"wait-for-lakekeeper-db", "wait-for-issuer"}),
+        ("waitContainers.resources", "api", {WAIT}),
+    ],
+)
+def test_one_memory_limit_reaches_its_containers(
+    iceberg: list[Manifest], key: str, workload: str, names: set[str]
+) -> None:
+    """An environment changes one memory limit, and the other values and containers keep theirs."""
+    default = {c["name"]: c["resources"] for c in containers(pod(iceberg, workload))}
+    manifests = render_iceberg(f"{key}.limits.memory=2Gi")
+    changed = {c["name"]: c["resources"] for c in containers(pod(manifests, workload))}
+    raised = {n: {**default[n], "limits": {**default[n]["limits"], "memory": "2Gi"}} for n in names}
+    assert changed == default | raised
+
+
 def test_lakekeeper_stays_inside_the_cluster(iceberg: list[Manifest]) -> None:
     """Lakekeeper and OpenFGA have a cluster Service, and no Ingress or IngressRoute points at them."""
     for name in ("lakekeeper", "openfga"):
@@ -445,7 +466,7 @@ def test_every_copy_of_the_lakekeeper_wait_is_the_same(iceberg: list[Manifest]) 
     """values-iceberg.yaml carries a copy of the template, because the subchart cannot call it."""
     waits = {name: pod(iceberg, name)["initContainers"][0] for name in CLIENTS}
     for name, wait in waits.items():
-        for key in ("image", "command", "securityContext"):
+        for key in ("image", "command", "securityContext", "resources"):
             assert wait[key] == waits["api"][key], (name, key)
 
 

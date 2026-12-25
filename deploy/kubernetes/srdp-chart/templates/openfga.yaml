@@ -69,6 +69,8 @@ spec:
 image: "{{ .Values.lakekeeper.openfga.image.repository }}:{{ .Values.lakekeeper.openfga.image.tag }}"
 imagePullPolicy: {{ .Values.lakekeeper.openfga.image.pullPolicy }}
 {{ include "srdp.containerSecurityContext" . }}
+resources:
+  {{- toYaml .Values.lakekeeper.openfga.resources | nindent 2 }}
 {{- if .Values.global.postgresqlSslMode }}
 volumeMounts:
   {{- include "srdp.postgresCaVolumeMount" . | nindent 2 }}

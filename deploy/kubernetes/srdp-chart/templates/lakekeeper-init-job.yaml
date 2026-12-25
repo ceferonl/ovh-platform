@@ -23,6 +23,8 @@ spec:
       containers:
         - name: lakekeeper-init
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.setup.resources | nindent 12 }}
           image: {{ include "srdp.image" (list . .Values.setup.image) }}
           imagePullPolicy: {{ .Values.setup.image.pullPolicy }}
           command: ["python", "-m", "srdp.setup.lakekeeper"]
