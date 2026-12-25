@@ -4,14 +4,15 @@ variable "service_name" {
   type        = string
 }
 
-variable "storage_region" {
+# Not storage_region, because secrets.sh sets one value for this root and the root of the cluster.
+variable "backup_region" {
   description = "Object Storage region of the backup bucket, in upper case and outside GRA, where the cluster runs. It needs no compute quota."
   type        = string
   default     = "DE"
 
   validation {
-    condition     = contains(["DE", "RBX", "SBG", "WAW"], var.storage_region)
-    error_message = "storage_region must be DE, RBX, SBG or WAW."
+    condition     = contains(["DE", "RBX", "SBG", "WAW"], var.backup_region)
+    error_message = "backup_region must be DE, RBX, SBG or WAW."
   }
 }
 

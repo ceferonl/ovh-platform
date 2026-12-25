@@ -2156,6 +2156,7 @@ class World:
         self.offsite_jobs: list[tuple[str, datetime, str]] = []
         self.offsite_result = "Complete"
         self.offsite_manifest = True
+        self.chart_values = (CHART / "values.yaml").read_text(encoding="utf-8")
         self.dump_body = DUMP_BODY
         self.offsite_copy: Callable[[dict[str, bytes]], dict[str, bytes]] = dict
         self.on_dump: Callable[[], object] = lambda: None
@@ -2718,6 +2719,8 @@ class FakeShell(rt_shell.Shell):
     def _other(self, call: "rt_shell.Call") -> str:
         text = shlex.join(call.argv)
         self._event(text)
+        if text.startswith("helm show values"):
+            return self._world.chart_values
         if text.startswith("helm pull"):
             chart = Path(call.argv[call.argv.index("--untardir") + 1]) / "srdp-chart"
             chart.mkdir(parents=True)
@@ -2865,11 +2868,22 @@ def test_up_accepts_later_version(ctx: "rt_cluster.Context", version: str) -> No
 def test_up_refuses_unpublished_chart(ctx: "rt_cluster.Context", world: World) -> None:
     """A version that the registry does not have stops `up` before the client, and is not saved."""
     ref = rt_values.chart_ref((REPO_ROOT / "srdp.toml").read_text(encoding="utf-8"))
-    show = f"helm show chart {ref} --version 0.1.0-rc.99"
+    show = f"helm show values {ref} --version 0.1.0-rc.99"
     world.failures[show] = 1
-    with pytest.raises(rt_shell.ShellError, match="helm show chart"):
+    with pytest.raises(rt_shell.ShellError, match="helm show values"):
         rt_phases.up(ctx, "0.1.0-rc.99", "")
     assert world.events == [show]
+    assert ctx.store.load() == rt_state.RunState()
+
+
+def test_up_refuses_chart_without_backup(ctx: "rt_cluster.Context", world: World) -> None:
+    """A chart from before #422 stops `up` before the client and the cluster, and is not saved."""
+    values = yaml.safe_load(world.chart_values)
+    del values["offsiteBackup"]
+    world.chart_values = yaml.safe_dump(values)
+    with pytest.raises(rt_cluster.StepError, match=r"chart 0\.1\.0-rc\.8 has no offsiteBackup.*#422"):
+        rt_phases.up(ctx, "0.1.0-rc.8", "")
+    assert [event for event in world.events if not event.startswith("helm show values")] == []
     assert ctx.store.load() == rt_state.RunState()
 
 

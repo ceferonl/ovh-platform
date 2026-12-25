@@ -16,7 +16,7 @@ run "bucket_of_the_platform" {
   command = apply
 
   assert {
-    condition     = var.storage_region == "DE"
+    condition     = var.backup_region == "DE"
     error_message = "The default region must be DE."
   }
 
@@ -32,7 +32,7 @@ run "bucket_of_the_platform" {
 
   assert {
     condition     = output.s3_host == "s3.de.io.cloud.ovh.net" && output.s3_region == "de"
-    error_message = "The S3 host and region must follow the storage region."
+    error_message = "The S3 host and region must follow the backup region."
   }
 }
 
@@ -40,18 +40,18 @@ run "region_with_compute_is_refused" {
   command = plan
 
   variables {
-    storage_region = "GRA"
+    backup_region = "GRA"
   }
 
-  expect_failures = [var.storage_region]
+  expect_failures = [var.backup_region]
 }
 
 run "region_outside_eu_is_refused" {
   command = plan
 
   variables {
-    storage_region = "UK"
+    backup_region = "UK"
   }
 
-  expect_failures = [var.storage_region]
+  expect_failures = [var.backup_region]
 }

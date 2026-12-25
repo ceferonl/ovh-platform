@@ -9,7 +9,7 @@ module "backup_bucket" {
   source = "../modules/backup-bucket"
 
   service_name   = var.service_name
-  storage_region = var.storage_region
+  storage_region = var.backup_region
   bucket_name    = "platform-backup-${random_id.suffix.hex}"
   description    = "platform backup"
   retention_days = var.retention_days

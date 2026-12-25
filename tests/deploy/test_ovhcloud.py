@@ -188,6 +188,19 @@ def test_backup_bucket_has_own_state() -> None:
     assert re.findall(r'^\s*key\s*=\s*"([^"]+)"', state, re.MULTILINE) == ["platform/backup.tfstate"]
 
 
+def test_backup_root_shares_only_the_project() -> None:
+    """The roots of the cluster and of the backup read one secrets.sh, and only the project ID is for both."""
+    names = [
+        {
+            name
+            for path in root.glob("*.tf")
+            for name in re.findall(r'^variable "(\w+)"', path.read_text(), re.MULTILINE)
+        }
+        for root in (OVHCLOUD_DIR, OVHCLOUD_DIR / "backup")
+    ]
+    assert names[0] & names[1] == {"service_name"}
+
+
 def test_kubeconfig_is_in_the_ovhcloud_stack() -> None:
     """The prod recipes write and read the kubeconfig next to the OVHcloud stack."""
     assert run_just("--evaluate", "kubeconfig").strip().endswith("/deploy/opentofu/ovhcloud/kubeconfig.yaml")

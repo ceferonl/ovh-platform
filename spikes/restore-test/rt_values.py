@@ -90,6 +90,15 @@ def _merge(base: dict[str, JsonValue], overlay: dict[str, JsonValue]) -> dict[st
     return result
 
 
+def has_offsite_backup(chart_values: str) -> bool:
+    """Tell whether a chart has the settings of the nightly backup.
+
+    Args:
+        chart_values: The content of the `values.yaml` of the chart.
+    """
+    return "offsiteBackup" in yaml.safe_load(chart_values)
+
+
 def layer_args(layer: Layer, chart_dir: Path) -> list[str]:
     """Return the Helm arguments of a layer, without the values file of the run.
 

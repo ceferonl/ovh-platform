@@ -139,7 +139,7 @@ def _begin(ctx: Context, version: str) -> None:
     Raises:
         PhaseError: The phase does not allow `up`.
         ShellError: The registry does not have the chart version, or cannot be read.
-        StepError: The version cannot be used, or a program is missing.
+        StepError: The version cannot be used, a program is missing, or the chart has no nightly backup.
     """
     state = ctx.store.load()
     require(Command.UP, state)
@@ -153,8 +153,10 @@ def _begin(ctx: Context, version: str) -> None:
     if missing:
         msg = f"programs not found: {', '.join(missing)}"
         raise StepError(msg)
-    show = ("helm", "show", "chart", rt_values.chart_ref(_srdp_toml(ctx)), "--version", version)
-    ctx.shell.run(Call(argv=show, hold_lock=True))
+    show = ("helm", "show", "values", rt_values.chart_ref(_srdp_toml(ctx)), "--version", version)
+    if not rt_values.has_offsite_backup(ctx.shell.run(Call(argv=show, hold_lock=True))):
+        msg = f"chart {version} has no offsiteBackup, use a version that contains #422"
+        raise StepError(msg)
     run_id = state.run_id or new_run_id(ctx.effects.now())
     save(ctx, phase=Phase.UP_STARTED, run_id=run_id, version=version)
     stamp(ctx, "up_started")

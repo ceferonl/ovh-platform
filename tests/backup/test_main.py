@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 import logging
 import os
+import subprocess
+import sys
 from unittest.mock import MagicMock
 
 import pytest
@@ -8,6 +10,21 @@ import pytest
 from srdp.backup import __main__ as entry
 from srdp.backup.settings import BackupSettings
 from srdp.io.lake import LakeCatalog
+
+# Runs the module like the CronJob does, with a backup that fails.
+FAILING_RUN = """
+import runpy
+
+from srdp.backup import job
+
+
+def fail(plan, now):
+    raise job.BackupError("synthetic failure")
+
+
+job.run_backup = fail
+runpy.run_module("srdp.backup", run_name="__main__")
+"""
 
 
 @pytest.fixture(autouse=True)
@@ -17,9 +34,8 @@ def _clean_backup_env(monkeypatch):
             monkeypatch.delenv(name)
 
 
-@pytest.mark.parametrize(("prefix", "expected"), [("", ""), ("/", ""), ("nightly", "nightly/"), ("/a/b/", "a/b/")])
-def test_plan_has_normal_prefixes(monkeypatch, prefix, expected):
-    """Both bucket prefixes are empty or end in one slash, and the data path is that of the lake."""
+def set_buckets(monkeypatch, prefix: str) -> None:
+    """Set the variables of the backup bucket and of the data bucket."""
     for start, bucket in (("BACKUP_S3_", "backup"), ("DUCKLAKE_S3_", "lake")):
         values = {
             "BUCKET": bucket,
@@ -32,6 +48,12 @@ def test_plan_has_normal_prefixes(monkeypatch, prefix, expected):
         }
         for name, value in values.items():
             monkeypatch.setenv(f"{start}{name}", value)
+
+
+@pytest.mark.parametrize(("prefix", "expected"), [("", ""), ("/", ""), ("nightly", "nightly/"), ("/a/b/", "a/b/")])
+def test_plan_has_normal_prefixes(monkeypatch, prefix, expected):
+    """Both bucket prefixes are empty or end in one slash, and the data path is that of the lake."""
+    set_buckets(monkeypatch, prefix)
     monkeypatch.setattr(entry, "get_lake_catalog", lambda _settings: MagicMock(spec=LakeCatalog))
     plan = entry.build_plan(BackupSettings())
     assert (plan.source_prefix, plan.target_prefix) == (expected, expected)
@@ -46,4 +68,15 @@ def test_bad_config_exits_and_stops(monkeypatch, tmp_path, caplog):
         entry.main()
     assert error.value.code == 1
     assert "Invalid backup config (bucket)" in caplog.text
+    assert (tmp_path / "stop").exists()
+
+
+def test_failed_backup_gives_exit_code_1(monkeypatch, tmp_path):
+    """A BackupError from the run ends the process with exit code 1, its message and the file `stop`."""
+    set_buckets(monkeypatch, "")
+    monkeypatch.setenv("BACKUP_WORK_DIR", str(tmp_path))
+    monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "synthetic")
+    result = subprocess.run([sys.executable, "-c", FAILING_RUN], capture_output=True, text=True, check=False)  # noqa: S603
+    assert result.returncode == 1, result.stderr
+    assert "BackupError: synthetic failure" in result.stderr
     assert (tmp_path / "stop").exists()
