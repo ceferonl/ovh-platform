@@ -694,6 +694,7 @@ class LocalRun(SimpleNamespace):
     loader: "loading.SplitLoader"
     vault: FakeVault
     ods: dict[str, Tables]
+    builds: dict[str, tuple[dict[str, float], bool]]
 
 
 def make_local_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LocalRun:
@@ -719,7 +720,7 @@ def make_local_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LocalRun:
         monkeypatch.setattr(module, "storage", local_storage)
         monkeypatch.setattr(module, "vault_client", vault.client)
     loader = loading.SplitLoader(spike, catalogs)
-    return LocalRun(root=tmp_path, loader=loader, spike=spike, catalogs=catalogs, vault=vault, ods=projected)
+    return LocalRun(root=tmp_path, loader=loader, spike=spike, catalogs=catalogs, vault=vault, ods=projected, builds={})
 
 
 @pytest.fixture
@@ -735,26 +736,6 @@ def load_local(run: LocalRun, route: str) -> None:
         with closing(run.catalogs.catalog(route, "werk", writer=True).connect()) as lake:
             write_tables(lake, "bronze", bronze(*cdc_route.split_sources()))
     run.loader.build_silver(route)
-
-
-@pytest.mark.parametrize("route", ["batch", "cdc"])
-def test_build_fills_every_catalog(local_run: LocalRun, route: str) -> None:
-    load_local(local_run, route)
-    loader = local_run.loader
-    times, equal = loader.build(route, fake_hmac)
-    assert tuple(times) == loading.STEPS
-    assert equal is True
-    parts = loader.parts(route)._asdict()
-    assert {f"{part}.{name}": rows.columns for part, tables in parts.items() for name, rows in tables.items()} == OUTPUT
-    assert set(loader.layer(route, "gold", "platinum")) == {"fte_per_ou"}
-    assert loader.layer(route, "werk", "gold") == {}
-    assert set(loader.layer(route, "werk", "quarantine")) == {
-        "hr_person", "hr_organisation", "hr_employment", "hr_absence"
-    }  # fmt: skip
-    assert loader.layer(route, "werk", "silver")["hr_person_key"].columns == ["employee_id", "person_key"]
-    direct, joined = (loader.ods_tables(route, kind) for kind in ("direct", "split"))
-    assert all(rows.height for rows in direct.values())
-    assert_same_ods(joined, direct)
 
 
 def test_build_judges_the_stored_platinum(local_run: LocalRun, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -802,9 +783,58 @@ def after_build(run: LocalRun, change: Callable[[], None]) -> None:
     run.loader.build = changed_build
 
 
+class FakeLoader:
+    """The calls of ``SplitLoader`` that a rotation makes, in memory. Each build adds one file per table of gold."""
+
+    def __init__(self, run: LocalRun) -> None:
+        """Store the run, whose ODS and catalog database a build fills."""
+        self.run = run
+        self.bronze = pl.DataFrame({"employee_id": ["1"]})
+        self.files: list[Path] = []
+        self.stored: split.SplitGold | None = None
+
+    def build(self, _route: str, hmac_batch: Callable[[list[str]], list[bytes]]) -> tuple[dict[str, float], bool]:
+        """Split the gold of the batch route, and store it."""
+        silver, gold = batch()
+        self.stored = split.split_gold(gold, split.build_keys(silver, hmac_batch))
+        self.run.ods |= {"batch_ods_split": split.join_ods(self.stored), "batch_gold": self.stored.gold}
+        data = self.run.root / "batch_gold"
+        data.mkdir(exist_ok=True)
+        for name, rows in self.stored.gold.items():
+            self.files.append(data / f"{name}-{len(self.files)}.parquet")
+            rows.write_parquet(self.files[-1])
+        return {}, True
+
+    def parts(self, _route: str) -> split.SplitGold:
+        """Return the parts of the last build."""
+        return self.stored
+
+    def layer(self, _route: str, catalog: str, schema: str) -> Tables:
+        """Return bronze, or the tables of gold."""
+        if catalog == "werk":
+            return {"hr_employee": self.bronze}
+        return self.stored.gold if schema == "gold" else {}
+
+    def ods_tables(self, route: str, kind: str) -> Tables:
+        """Return the ODS of the last build."""
+        return self.run.ods[f"{route}_ods_{kind}"]
+
+    def expire(self, _route: str) -> None:
+        """Remove the files of the earlier builds."""
+        for path in self.files[: -len(self.stored.gold)]:
+            path.unlink(missing_ok=True)
+
+
+@pytest.fixture
+def fake_run(local_run: LocalRun) -> LocalRun:
+    """Build the batch route once with a fake loader."""
+    local_run.loader = FakeLoader(local_run)
+    local_run.loader.build("batch", loading.BaoHmac(local_run.vault.client("kluis"), "pipeline"))
+    return local_run
+
+
 def add_bronze_row(run: LocalRun) -> None:
-    with closing(run.catalogs.catalog("batch", "werk", writer=True).connect()) as lake:
-        lake.execute("INSERT INTO ducklake.bronze.hr_employee SELECT * FROM ducklake.bronze.hr_employee LIMIT 1")
+    run.loader.bronze = pl.concat([run.loader.bronze, run.loader.bronze])
 
 
 def change_ods(run: LocalRun) -> None:
@@ -834,29 +864,10 @@ def hide_the_catalog(run: LocalRun) -> None:
     run.ods["batch_gold"] = {}
 
 
-@pytest.mark.parametrize(
-    ("sabotage", "failures"),
-    [
-        (break_nothing, set()),
-        (keep_the_key, {"rotate-new-keys", "rotate-no-old-key"}),
-        (keep_snapshots, {"rotate-no-old-key"}),
-        (lambda run: after_build(run, lambda: run.loader.expire("batch")), {"rotate-control"}),
-        (lambda run: after_build(run, lambda: add_bronze_row(run)), {"rotate-bronze-rows"}),
-        (lambda run: after_build(run, lambda: change_ods(run)), {"rotate-ods-equal"}),
-        (differ_in_platinum, {"rotate-platinum-equal"}),
-        (hide_the_catalog, {"rotate-no-old-key"}),
-    ],
-    ids=["nothing", "same-key", "no-expire", "early-expire", "bronze", "ods", "platinum", "blind-search"],
-)
-def test_rotation_finds_each_fault(
-    local_run: LocalRun, caplog: pytest.LogCaptureFixture, sabotage: Callable[[LocalRun], None], failures: set[str]
-) -> None:
-    """Rotate for real on local files, with one fault at a time."""
-    load_local(local_run, "batch")
-    local_run.loader.build("batch", loading.BaoHmac(local_run.vault.client("kluis"), "pipeline"))
-    sabotage(local_run)
+def assert_rotation(run: LocalRun, caplog: pytest.LogCaptureFixture, failures: set[str]) -> None:
+    """Rotate, and check that exactly the given checks fail."""
     with caplog.at_level(logging.INFO):
-        assert loading.rotate(local_run.loader, local_run.spike) is not bool(failures)
+        assert loading.rotate(run.loader, run.spike) is not bool(failures)
     lines = result_lines(caplog)
     assert set(lines) == ROTATE_CHECKS
     assert failed(caplog) == failures
@@ -865,20 +876,42 @@ def test_rotation_finds_each_fault(
     assert not re.search(r"(persnr|contract|verzuim)_[0-9a-f]", caplog.text)
 
 
-def test_rotation_needs_every_directory(local_run: LocalRun, caplog: pytest.LogCaptureFixture) -> None:
-    """A directory that cannot be read can hold an old key, although every other file is clean."""
-    if os.geteuid() == 0:
-        pytest.skip("root can read every directory")
+@pytest.mark.parametrize(
+    ("sabotage", "failures"),
+    [
+        (break_nothing, set()),
+        (keep_snapshots, {"rotate-no-old-key"}),
+        (lambda run: after_build(run, lambda: run.loader.expire("batch")), {"rotate-control"}),
+    ],
+    ids=["nothing", "no-expire", "early-expire"],
+)
+def test_rotation_on_real_files(
+    local_run: LocalRun, caplog: pytest.LogCaptureFixture, sabotage: Callable[[LocalRun], None], failures: set[str]
+) -> None:
+    """Only DuckLake itself shows which files an old snapshot keeps."""
     load_local(local_run, "batch")
     local_run.loader.build("batch", loading.BaoHmac(local_run.vault.client("kluis"), "pipeline"))
-    closed = local_run.root / "batch_gold" / "closed"
-    closed.mkdir(mode=0)
-    try:
-        with caplog.at_level(logging.INFO):
-            assert loading.rotate(local_run.loader, local_run.spike) is False
-    finally:
-        closed.chmod(0o700)
-    assert failed(caplog) == {"rotate-control", "rotate-no-old-key"}
+    sabotage(local_run)
+    assert_rotation(local_run, caplog, failures)
+
+
+@pytest.mark.parametrize(
+    ("sabotage", "failures"),
+    [
+        (keep_the_key, {"rotate-new-keys", "rotate-no-old-key"}),
+        (lambda run: after_build(run, lambda: add_bronze_row(run)), {"rotate-bronze-rows"}),
+        (lambda run: after_build(run, lambda: change_ods(run)), {"rotate-ods-equal"}),
+        (differ_in_platinum, {"rotate-platinum-equal"}),
+        (lambda run: after_build(run, lambda: hide_the_catalog(run)), {"rotate-no-old-key"}),
+    ],
+    ids=["same-key", "bronze", "ods", "platinum", "blind-search"],
+)
+def test_rotation_finds_each_fault(
+    fake_run: LocalRun, caplog: pytest.LogCaptureFixture, sabotage: Callable[[LocalRun], None], failures: set[str]
+) -> None:
+    """Rotate with a fake loader, with one fault at a time. Every other check passes."""
+    sabotage(fake_run)
+    assert_rotation(fake_run, caplog, failures)
 
 
 def test_rotation_of_nothing_fails(local_run: LocalRun, caplog: pytest.LogCaptureFixture) -> None:
@@ -897,13 +930,13 @@ def test_rotation_of_nothing_fails(local_run: LocalRun, caplog: pytest.LogCaptur
     assert failed(caplog) == ROTATE_CHECKS - {"rotate-platinum-equal"}
 
 
-def test_refused_rotation_stops(local_run: LocalRun) -> None:
+def test_refused_rotation_stops(fake_run: LocalRun) -> None:
     """Without the rotation there is no key version 2 to build with."""
-    load_local(local_run, "batch")
-    local_run.loader.build("batch", loading.BaoHmac(local_run.vault.client("kluis"), "pipeline"))
-    refused = local_run.spike.model_copy(update={"kluis_token": local_run.spike.pipeline_token})
+    refused = fake_run.spike.model_copy(update={"kluis_token": fake_run.spike.pipeline_token})
+    built = len(fake_run.loader.files)
     with pytest.raises(loading.VaultError, match="403"):
-        loading.rotate(local_run.loader, refused)
+        loading.rotate(fake_run.loader, refused)
+    assert len(fake_run.loader.files) == built
 
 
 SECRETS = source.secret_values(*cdc_route.split_sources())
@@ -1035,6 +1068,18 @@ def move_a_version(parts: split.SplitGold) -> split.SplitGold:
     return parts._replace(sensitive=rows)
 
 
+def close_a_version(parts: split.SplitGold) -> split.SplitGold:
+    """Mark one current contract as closed, with the same dates."""
+    first = pl.col("contract_key") == parts.gold["hr_contract"].filter("is_current")["contract_key"][0]
+    return parts._replace(gold=with_value(parts.gold, "hr_contract", first, is_current=pl.lit(value=False)))
+
+
+def read_in_another_zone(parts: split.SplitGold) -> split.SplitGold:
+    """Give the moments of ``identity`` in a zone where most of them fall on the next day."""
+    moved = pl.col("valid_from", "valid_to").dt.convert_time_zone("Pacific/Kiritimati")
+    return parts._replace(identity={name: rows.with_columns(moved) for name, rows in parts.identity.items()})
+
+
 def empty_the_absences(parts: split.SplitGold) -> split.SplitGold:
     """Empty both sides, so that there is nothing to compare."""
     return parts._replace(
@@ -1050,8 +1095,10 @@ def empty_the_absences(parts: split.SplitGold) -> split.SplitGold:
         (add_a_rejected_contract, {"gold.hr_contract": 1, "sensitive.hr_contract_salary": 1}),
         (repeat_a_version, {"gold.hr_employee": 1}),
         (move_a_version, {"sensitive.hr_absence": 2}),
+        (close_a_version, {"gold.hr_contract": 2}),
+        (read_in_another_zone, {}),
     ],
-    ids=["nothing", "rejected-contract", "repeated", "other-day"],
+    ids=["nothing", "rejected-contract", "repeated", "other-day", "closed", "other-zone"],
 )
 @both_routes
 def test_versions_equal_the_identity(
@@ -1122,7 +1169,7 @@ def built_run(tmp_path_factory: pytest.TempPathFactory) -> LocalRun:
         run = make_local_run(tmp_path_factory.mktemp("built"), patch)
         for route in ("batch", "cdc"):
             load_local(run, route)
-            run.loader.build(route, loading.BaoHmac(run.vault.client("kluis"), "pipeline"))
+            run.builds[route] = run.loader.build(route, loading.BaoHmac(run.vault.client("kluis"), "pipeline"))
     return run
 
 
@@ -1130,12 +1177,32 @@ def built_run(tmp_path_factory: pytest.TempPathFactory) -> LocalRun:
 def check_run(built_run: LocalRun, monkeypatch: pytest.MonkeyPatch) -> LocalRun:
     run = make_local_run(built_run.root, monkeypatch)
     run.ods.update(built_run.ods)
+    run.builds.update(built_run.builds)
     pool = SimpleNamespace(closeall=lambda: None)
     monkeypatch.setattr(
         split_checks, "open_pool", lambda settings: lambda: SimpleNamespace(**vars(pool), db=settings.db)
     )
     monkeypatch.setattr(split_checks, "OdsReader", lambda pool, _slots: LocalOds(run.ods[pool().db]))
     return run
+
+
+@pytest.mark.parametrize("route", ["batch", "cdc"])
+def test_build_fills_every_catalog(check_run: LocalRun, route: str) -> None:
+    loader = check_run.loader
+    times, equal = check_run.builds[route]
+    assert tuple(times) == loading.STEPS
+    assert equal is True
+    parts = loader.parts(route)._asdict()
+    assert {f"{part}.{name}": rows.columns for part, tables in parts.items() for name, rows in tables.items()} == OUTPUT
+    assert set(loader.layer(route, "gold", "platinum")) == {"fte_per_ou"}
+    assert loader.layer(route, "werk", "gold") == {}
+    assert set(loader.layer(route, "werk", "quarantine")) == {
+        "hr_person", "hr_organisation", "hr_employment", "hr_absence"
+    }  # fmt: skip
+    assert loader.layer(route, "werk", "silver")["hr_person_key"].columns == ["employee_id", "person_key"]
+    direct, joined = (loader.ods_tables(route, kind) for kind in ("direct", "split"))
+    assert all(rows.height for rows in direct.values())
+    assert_same_ods(joined, direct)
 
 
 def change_layer(run: LocalRun, place: tuple[str, str, str], change: Callable[[Tables], Tables]) -> None:
@@ -1359,6 +1426,15 @@ def test_unreadable_log_directory_fails(closed_dir: Path, tmp_path: Path, caplog
     assert lines["log-files"]["detail"] == {"error": "PermissionError"}
     assert failed(caplog) == {"log-files"}
     assert "openbao-audit.log" in lines
+
+
+def test_rotation_needs_every_directory(closed_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A directory that cannot be read can hold an old key, although every other file is clean."""
+    found = storage.storage("batch", "gold")._replace(data_path=closed_dir.parent)
+    monkeypatch.setattr(loading, "storage", lambda _route, _catalog: found)
+    assert loading._gold_files() == ""
+    closed_dir.chmod(0o700)
+    assert "schoon" in loading._gold_files()
 
 
 def test_unreadable_data_directory_fails(
