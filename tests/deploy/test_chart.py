@@ -8,8 +8,10 @@ import shlex
 import shutil
 import subprocess
 import tarfile
+import time
 import tomllib
 from copy import deepcopy
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -3352,24 +3354,29 @@ def test_staged_rollout_turns_offsite_off(variable: str) -> None:
     assert offsite_cronjobs(manifests) == []
 
 
-def run_dump_script(work: Path, dumpall_exit: int = 0, timeout: float = 30) -> subprocess.CompletedProcess[str]:
-    """Run the rendered script of `dump` with `sh` on `work`, with a fake pg_dumpall that records its arguments."""
-    [dump] = [c for c in offsite_pod()["containers"] if c["name"] == "dump"]
+def run_with_fake_dumpall(
+    command: list[str], work: Path, env: dict[str, str], dumpall_exit: int = 0, timeout: float = 30
+) -> subprocess.CompletedProcess[str]:
+    """Run a rendered command with a fake pg_dumpall in `work/bin`, which records its arguments in `work/args`."""
     bin_dir = work / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok=True)
     fake = bin_dir / "pg_dumpall"
     fake.write_text(
         "#!/bin/sh\n"
-        'echo "$@" > "$WORK_DIR/args"\n'
+        f'echo "$@" > "{work}/args"\n'
         'for arg; do case $arg in --file=*) echo dump > "${arg#--file=}" ;; esac; done\n'
         f"exit {dumpall_exit}\n"
     )
     fake.chmod(0o755)
-    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "WORK_DIR": str(work)}
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", **env}
     # The script comes from the chart of this repo.
-    return subprocess.run(  # noqa: S603
-        dump["command"], env=env, capture_output=True, text=True, check=False, timeout=timeout
-    )
+    return subprocess.run(command, env=env, capture_output=True, text=True, check=False, timeout=timeout)  # noqa: S603
+
+
+def run_dump_script(work: Path, dumpall_exit: int = 0, timeout: float = 30) -> subprocess.CompletedProcess[str]:
+    """Run the rendered script of `dump` with `sh` on `work`."""
+    [dump] = [c for c in offsite_pod()["containers"] if c["name"] == "dump"]
+    return run_with_fake_dumpall(dump["command"], work, {"WORK_DIR": str(work)}, dumpall_exit, timeout)
 
 
 def test_dump_script_waits_for_the_lock(tmp_path: Path) -> None:
@@ -3411,3 +3418,75 @@ def test_dump_script_reports_a_failed_dump(tmp_path: Path) -> None:
     assert run_dump_script(tmp_path, dumpall_exit=1).returncode == 1
     assert (tmp_path / "dump.failed").exists()
     assert not (tmp_path / "dump.pgdump").exists()
+
+
+LOCAL_BACKUP_JOB = "db-postgresql-primary-pgdumpall"
+
+
+def local_backup_cronjob() -> Manifest:
+    """Return the CronJob of the subchart that dumps to the PVC."""
+    manifests = render("values.yaml", set_values=("zitadel-db.architecture=replication",))
+    return find(manifests, "CronJob", LOCAL_BACKUP_JOB)
+
+
+def run_local_dump(work: Path, hostname: str = "pod-a", dumpall_exit: int = 0) -> subprocess.CompletedProcess[str]:
+    """Run the rendered local dump script on `work/dumps`, with the clock at 2026-12-25 02:00:07."""
+    [(_, spec)] = workload_pod_specs([local_backup_cronjob()])
+    (work / "bin").mkdir(exist_ok=True)
+    (work / "dumps").mkdir(exist_ok=True)
+    clock = work / "bin" / "date"
+    clock.write_text(f"#!/bin/sh\nexec {shutil.which('date')} -d '2026-12-25 02:00:07' \"$@\"\n")
+    clock.chmod(0o755)
+    env = {"PGDUMP_DIR": str(work / "dumps"), "PGPASSWORD": "example", "HOSTNAME": hostname}
+    return run_with_fake_dumpall(spec["containers"][0]["command"], work, env, dumpall_exit)
+
+
+def aged_file(folder: Path, name: str, days: int) -> Path:
+    """Make a file in `folder` that was last written this many days ago."""
+    folder.mkdir(exist_ok=True)
+    path = folder / name
+    path.write_text("old\n")
+    written = time.time() - timedelta(days=days).total_seconds()
+    os.utime(path, (written, written))
+    return path
+
+
+def test_local_dumps_have_unique_names(tmp_path: Path) -> None:
+    """Two pods that dump in the same second give two files, both ending in `.pgdump`."""
+    for hostname in ("pod-a", "pod-b"):
+        result = run_local_dump(tmp_path, hostname)
+        assert result.returncode == 0, result.stderr
+    assert sorted(path.name for path in (tmp_path / "dumps").iterdir()) == [
+        "pg_dumpall-2026-12-25-02-00-07-pod-a.pgdump",
+        "pg_dumpall-2026-12-25-02-00-07-pod-b.pgdump",
+    ]
+    assert (tmp_path / "args").read_text().split()[:-1] == [
+        "--clean",
+        "--if-exists",
+        "--load-via-partition-root",
+        "--quote-all-identifiers",
+        "--no-password",
+    ]
+
+
+def test_old_local_dumps_are_deleted(tmp_path: Path) -> None:
+    """A dump or part file of 15 days goes, one of 13 days and another file of 30 days stay."""
+    dumps = tmp_path / "dumps"
+    old = [aged_file(dumps, f"pg_dumpall-old.{suffix}", 15) for suffix in ("pgdump", "part")]
+    kept = [aged_file(dumps, "pg_dumpall-recent.pgdump", 13), aged_file(dumps, "notes.txt", 30)]
+    result = run_local_dump(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert [path.name for path in old if path.exists()] == []
+    assert [path.name for path in kept if not path.exists()] == []
+
+
+def test_failed_dump_keeps_old_dumps(tmp_path: Path) -> None:
+    """A failed pg_dumpall gives an error, deletes no old dump and leaves no new file."""
+    old = aged_file(tmp_path / "dumps", "pg_dumpall-old.pgdump", 15)
+    assert run_local_dump(tmp_path, dumpall_exit=1).returncode != 0
+    assert list((tmp_path / "dumps").iterdir()) == [old]
+
+
+def test_local_backup_never_overlaps() -> None:
+    """The CronJob that dumps to the PVC runs one Job at a time."""
+    assert local_backup_cronjob()["spec"]["concurrencyPolicy"] == "Forbid"
