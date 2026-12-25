@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tomllib
@@ -5286,16 +5287,18 @@ def test_lock_lives_as_long_as_the_child(tmp_path: Path, monkeypatch: pytest.Mon
     config.mkdir(parents=True)
     write_settings(config)
     monkeypatch.setenv("HOME", str(tmp_path))
-    leave = f"import subprocess; subprocess.Popen(['sleep', '2'], close_fds=False, {QUIET})"
+    pid = tmp_path / "pid"
+    child = f"subprocess.Popen(['sleep', '600'], close_fds=False, {QUIET})"
+    leave = f"import pathlib, subprocess; pathlib.Path({str(pid)!r}).write_text(str({child}.pid))"
     call = rt_shell.Call(argv=(sys.executable, "-c", leave), hold_lock=held)
     monkeypatch.setattr(run_cli.rt_phases, "down", lambda ctx: ctx.shell.run(call))
-    assert run_cli.main(["down"]) == 0
-    logs = config / "restore-test-logs"
-    if not held:
-        with run_cli.exclusive(logs):
-            return
-    with pytest.raises(rt_cluster.StepError, match="active"), run_cli.exclusive(logs):
-        pass
+    try:
+        assert run_cli.main(["down"]) == 0
+        refused = pytest.raises(rt_cluster.StepError, match="active") if held else contextlib.nullcontext()
+        with refused, run_cli.exclusive(config / "restore-test-logs"):
+            pass
+    finally:
+        os.kill(int(pid.read_text()), signal.SIGKILL)
 
 
 def test_cli_runs_one_command_at_a_time(tmp_path: Path) -> None:
