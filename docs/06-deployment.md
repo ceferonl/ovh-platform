@@ -372,6 +372,9 @@ Write these keys in `~/.config/platform/ovhcloud-<env>.secrets` before the first
 - `TF_VAR_service_name=<project>` is the service name of the Public Cloud project.
 - `TF_VAR_vrack_id=pn-<number>` is the service name of the vRack of the project.
 - `TF_VAR_break_glass_cidr=<cidr>` is the address that may reach the Kubernetes API.
+  An empty value adds no address.
+  Keep the key in the file, also with an empty value.
+  See [Break-glass](11-operator-mesh.md#break-glass).
 - `TF_VAR_atlantis_cidr=<cidr>` is optional.
   It comes from the output `atlantis_public_ips` (`tofu output -json atlantis_public_ips` in `hub/`).
   Set it again after each replacement of the Atlantis VM.
@@ -945,8 +948,9 @@ The route of the integration cluster is then the same /32 as the route of the pa
 Run `headscale nodes list-routes` on the hub to check that the router serves the route.
 
 In dev the hub step is applied, and the route works through the mesh (tested on 2026-12-24, #393).
-`just padc-mesh-probe dev` stops at step 0 while the break-glass of dev is open.
-Then test the route through the SOCKS5 port of a separate `tailscaled`, as [the mesh page](11-operator-mesh.md#use-a-separate-tailscaled) describes.
+While the break-glass of dev is open, `just padc-mesh-probe dev` reports step 0 as an error, runs the other checks and exits with 1.
+The probe then also tests the route to the data cluster.
+To test the address of the integration API, use the SOCKS5 port of a separate `tailscaled`, as [the mesh page](11-operator-mesh.md#use-a-separate-tailscaled) describes.
 
 1. Add `probe` to `TF_VAR_operators` in `~/.config/platform/ovhcloud-hub.secrets`.
    Without an operator, the ACL lets no client reach the route.

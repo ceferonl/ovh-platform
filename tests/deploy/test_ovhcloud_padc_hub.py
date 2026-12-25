@@ -773,13 +773,16 @@ def test_atlantis_mesh_needs_key_message() -> None:
 
 
 def test_probe_closes_direct_path_first() -> None:
-    """A direct curl without the proxy must fail before the control dial, so break-glass is proven closed."""
+    """The probe runs the direct check, without the proxy, before the control dial."""
     shown = run_just("--show", "_padc-mesh-probe-checks")
     direct = [line for line in shown.splitlines() if "--noproxy" in line and "/version" in line]
     assert len(direct) == 1
     assert "--socks5" not in direct[0]
     assert shown.index(direct[0]) < shown.index('dial "$api_host" 443')
     assert "API reachable without the mesh: break-glass still open" in shown
+    lines = [line.strip() for line in shown.splitlines()]
+    assert lines.count("check_direct") == 1
+    assert lines.index("status=0") < lines.index("check_direct") < lines.index("check_control")
 
 
 def test_probe_checks_router_routes_in_status() -> None:
@@ -912,9 +915,9 @@ def run_probe_functions(tmp_path: Path, curl_rc: int, call: str) -> subprocess.C
     """Run the dial and check functions of padc-mesh-probe with a fake curl that logs each call."""
     shown = run_just("--show", "_padc-mesh-probe-checks")
     functions = re.findall(
-        r"^\s*(?:dial|check_version|check_control)\(\) \{\n.*?^\s*\}$", shown, re.MULTILINE | re.DOTALL
+        r"^\s*(?:dial|check_direct|check_version|check_control)\(\) \{\n.*?^\s*\}$", shown, re.MULTILINE | re.DOTALL
     )
-    assert len(functions) == 3, "padc-mesh-probe lacks dial, check_version or check_control"
+    assert len(functions) == 4, "padc-mesh-probe lacks dial, check_direct, check_version or check_control"
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     calls = tmp_path / "calls"
@@ -934,6 +937,21 @@ def run_probe_functions(tmp_path: Path, curl_rc: int, call: str) -> subprocess.C
     )
     result.stdout += f"calls={len(calls.read_text().splitlines()) if calls.exists() else 0}\n"
     return result
+
+
+def test_probe_open_direct_path_sets_status(tmp_path: Path) -> None:
+    """A direct /version call that succeeds sets status 1 and lets the other checks run."""
+    result = run_probe_functions(tmp_path, 0, "check_direct")
+    assert result.returncode == 0, result.stderr
+    assert "status=1" in result.stdout
+    assert "API reachable without the mesh: break-glass still open" in result.stderr
+
+
+def test_probe_closed_direct_path_passes(tmp_path: Path) -> None:
+    """A direct /version call that fails keeps status 0."""
+    result = run_probe_functions(tmp_path, 28, "check_direct")
+    assert "status=0" in result.stdout
+    assert "API unreachable without the mesh (expected)" in result.stdout
 
 
 def test_probe_version_fails_on_first_timeout(tmp_path: Path) -> None:

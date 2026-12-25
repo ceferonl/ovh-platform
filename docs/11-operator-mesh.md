@@ -395,12 +395,117 @@ After path D, apply the roots in this order.
 
 Break-glass gives one address direct access to the Kubernetes API, without the mesh.
 Use it only when the mesh does not work.
+Close it after each use in every environment, also in dev.
+
+These steps cover the data cluster only.
+The integration cluster of path D (`integration/envs/<env>`) reads the same variable.
+It keeps its address until its own apply ([#579](https://github.com/ceferonl/polder/issues/579)).
+
+### Open break-glass
 
 1. Set `TF_VAR_break_glass_cidr=<cidr>` in `~/.config/platform/ovhcloud-<env>.secrets`.
-2. Run `just padc-plan <env>` and check the plan.
-3. Run `just padc-apply <env>`.
-4. After use, remove the key in stage and prod, and apply again.
-   This follows §3.3 of the path C spec.
+2. Save a plan of the cluster.
+
+   ```bash
+   f="$HOME/.config/platform/ovhcloud-padc-<env>-access"
+   (umask 077; just _padc-tofu <env> APPLY plan -input=false -target=module.cluster -out="$f.tfplan")
+   ```
+
+3. [Apply the saved access plan](#apply-a-saved-access-plan).
+
+A full plan reads the nodes over the API, so step 2 plans the cluster only.
+Opening a closed API with these steps was not tested live.
+
+Atlantis keeps the old value until a hub apply.
+An Atlantis apply can therefore close the access again while you use it.
+
+### Close break-glass
+
+Do not use `just padc-apply <env>` to close the access.
+It applies two plans without a check, and the second plan needs the API that the first one closed.
+
+The mesh probe needs `probe` in `TF_VAR_operators` in `~/.config/platform/ovhcloud-hub.secrets`.
+If you stop after step 1, [remove `probe` from the mesh](#remove-probe-from-the-mesh).
+
+1. Add `probe` to `TF_VAR_operators`, if it is not there.
+2. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
+3. Check that the plan changes only the [expected addresses](#expected-addresses-in-the-hub-plan), or nothing.
+   Stop at any other address.
+   After such a stop, run `rm ~/.config/platform/ovhcloud-padc-hub.tfplan`.
+4. If the plan has a change, run `just padc-hub-apply`.
+5. Run `just padc-mesh-probe <env>`.
+6. Continue only if the output shows steps 1 to 4 and only one error.
+   That error is `API reachable without the mesh: break-glass still open`.
+   Stop at every other error.
+7. Write down the value of `TF_VAR_break_glass_cidr`.
+   Keep it until step 11 passes.
+8. Set `TF_VAR_break_glass_cidr=` with an empty value.
+   Keep the key, because each environment requires the variable.
+9. Save the plan while the access is still open.
+
+   ```bash
+   f="$HOME/.config/platform/ovhcloud-padc-<env>-access"
+   (umask 077; just _padc-tofu <env> APPLY plan -input=false -out="$f.tfplan")
+   ```
+
+10. [Apply the saved access plan](#apply-a-saved-access-plan).
+    If you stop after step 8 and before the apply, restore the old value.
+11. Run `just padc-mesh-probe <env>` again.
+    It must show steps 1 to 4 and no error.
+12. If step 11 fails, [open break-glass](#open-break-glass) with the old value.
+    This uses the OVHcloud API, which the restriction does not cover.
+    This recovery was not tested live.
+13. [Remove `probe` from the mesh](#remove-probe-from-the-mesh).
+
+### Apply a saved access plan
+
+Use the shell that saved the plan, because it holds `f`.
+
+1. Show the changes of the plan.
+
+   ```bash
+   (umask 077; just _padc-tofu <env> APPLY show -json "$f.tfplan" > "$f.json")
+   jq -r '.resource_changes[] | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | "\(.change.actions | join(",")) \(.address)"' "$f.json"
+   ```
+
+2. Continue only if the output is `update module.cluster.ovh_cloud_project_kube_iprestrictions.this`.
+   Stop at any other line.
+3. Run `just _padc-tofu <env> APPLY apply -input=false "$f.tfplan"`.
+4. Run `rm "$f.tfplan" "$f.json"`, also after a stop.
+   Both files hold secrets in readable text.
+
+### Remove probe from the mesh
+
+1. Remove `probe` from `TF_VAR_operators`.
+2. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
+3. Check that the plan changes only the [expected addresses](#expected-addresses-in-the-hub-plan).
+4. If the plan is good, run `just padc-hub-apply`.
+5. If you stop, run `rm ~/.config/platform/ovhcloud-padc-hub.tfplan`.
+   A later `just padc-hub-apply` then cannot apply the rejected plan.
+
+### Expected addresses in the hub plan
+
+- `terraform_data.headscale_files` changes when you add or remove `probe`.
+- `terraform_data.atlantis_env["<server>/<env>"]` changes when `ovhcloud-<env>.secrets` changed after the last hub apply.
+  The server is `nonprod` for dev and stage, and `prod` for prod.
+  Atlantis keeps a copy of that file, so opening and closing break-glass both cause this change.
+
+See [Pad C: build and remove an environment](06-deployment.md#pad-c-build-and-remove-an-environment).
+
+### Plan with break-glass closed
+
+With break-glass closed, `just padc-plan <env>` and `just padc-apply <env>` need the mesh, because the root reads the nodes.
+Run the plan in a [temporary mesh session](#run-a-command-in-a-temporary-mesh-session).
+The session needs `probe` in the ACL, so do steps 1 to 4 of [Close break-glass](#close-break-glass) first.
+After the plan, [remove `probe` from the mesh](#remove-probe-from-the-mesh).
+
+```bash
+SRDP_DOMAIN=<env>.hhs.<zone> scripts/padc-mesh-session.sh <env> \
+  env HTTPS_PROXY=socks5://localhost:1055 just padc-plan <env>
+```
+
+On 2026-12-25 this command gave `No changes` in dev.
+An apply over the mesh was not tested.
 
 ## Version bump of Headscale
 
