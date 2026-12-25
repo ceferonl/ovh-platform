@@ -24,6 +24,12 @@ Zorg dat deze programma's op de machine staan.
 - `ssh-keygen`
 - OpenSSL 3.2 of nieuwer, voor de sleutels van de SOAP-koppeling
 
+### Platformversie voor het profiel integratie
+
+Het profiel `integratie` vraagt in `azure_platform_version` een release met #516.
+De toegangscontrole van Kafka draait met het image van `hr` uit die release.
+De huidige waarde `0.1.0-rc.9` heeft de controle met mTLS nog niet.
+
 ### Instellingen
 
 De recepten lezen twee bestanden in `~/.config/platform/`.
@@ -138,7 +144,7 @@ Het recept opent daarom een port-forward op poort 18082 van de eigen machine.
 Zorg dat die poort vrij is.
 Na een groene set stuurt het recept één SOAP-bericht en controleert het of dat bericht op Kafka staat.
 
-Drie controles slaan zich over op Azure.
+Twee controles slaan zich over op Azure.
 [Profiel integratie](testset-cloudrun.md#profiel-integratie) noemt per controle de reden.
 
 ### Na een afgebroken testset

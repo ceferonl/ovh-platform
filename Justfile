@@ -433,7 +433,7 @@ kafka action service:
 	esac
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{integration_compose}} "$action" "$service"
 
-# Check that the subscriber cannot publish, that another consumer group is refused and that a wrong password is refused.
+# Compose only: check that subscriber cannot publish and that a foreign group and a wrong password are refused.
 check-kafka-access:
 	cd deploy/docker && SRDP_DOMAIN='{{domain}}' SRDP_LOGIN_PUBLIC_HOST='{{login_public_host}}' {{integration_compose}} exec -T gold-event-listener python -m srdp.events.access_check
 
