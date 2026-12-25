@@ -4,6 +4,7 @@
 import os
 import time
 from contextlib import closing
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import dagster as dg
 import duckdb
 import psycopg2
 from report.data import load_report
-from tests.lake_connection import METADATA, _catalog_files, _files
+from tests.lake_connection import METADATA, _age_catalog, _catalog_files, _files
 
 from seed import source
 from srdp.io.lake import LakeSettings, get_lake_catalog
@@ -41,6 +42,7 @@ def _age_lake(conn: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
         ("ducklake_files_scheduled_for_deletion", "schedule_start"),
     ):
         conn.execute(f"UPDATE {METADATA}.{table} SET {column} = {column} - INTERVAL {AGE_DAYS} DAY")
+    _age_catalog(conn, timedelta(days=AGE_DAYS))
     then = time.time() - AGE_DAYS * 86400
     for path in (tmp_path / "lake").rglob("*"):
         if path.is_file():

@@ -2094,6 +2094,20 @@ Without a bucket copy, a dump restores reliably only within 2 days, and only whi
 After that, the [DuckLake maintenance](#ducklake-maintenance) can have deleted files that the dump names.
 An older dump needs a bucket copy from the same moment.
 
+These 2 days hold only while the same catalog runs.
+After a loss of PostgreSQL, `srdp-setup` makes a new, empty catalog that knows none of the old files.
+The job then stops with `ForeignFileError` and keeps the files that are older than the new catalog.
+Dagster keeps the state of its schedules in the database `dagster`.
+Without that state, `lake_maintenance_schedule` is on after the redeploy.
+
+After a loss of PostgreSQL, keep `lake_maintenance_schedule` stopped until the dump is back:
+
+1. If the database `dagster` still exists, stop the schedule before the redeploy.
+2. If the database `dagster` is also lost, load the dump before you start Dagster.
+   [Restore in an empty environment](#restore-in-an-empty-environment) gives this order.
+3. If Dagster already runs on the new catalog, stop the schedule immediately.
+4. Start the schedule after the dump is back.
+
 The volume stays after `helm uninstall`.
 The recipe `just prod-uninstall` deletes the volume with the dumps.
 
@@ -2361,6 +2375,7 @@ The job does four steps in this order:
 
 Step 2 keeps the newest snapshot.
 It also keeps the last 145 versions of `platinum.fte_per_ou`.
+Step 4 deletes nothing when an orphaned file is older than the catalog, and the job then fails.
 
 The test suite tests the job with local data files.
 Nobody has tested the job with DuckLake on S3.
@@ -2455,6 +2470,7 @@ The line `SELECT 1;` makes `psql` fail when its session ended during the copy, b
 |:---|:---|
 | `LakeLockedError` | A backup still holds the lock. Wait until the backup is complete. Then start the job again |
 | `KnownFileError` | Do not bypass this error. Compare `DUCKLAKE_DATA_PATH`, or for `s3` the bucket and prefix in `DUCKLAKE_S3_*`, with the `data_path` row in `ducklake_metadata`. See [duckdb/ducklake#1105](https://github.com/duckdb/ducklake/issues/1105) |
+| `ForeignFileError` | The data files are older than the catalog, so they can belong to another catalog. Restore the dump of the catalog. Only when the old lake may go, remove the old files yourself, or give the new catalog an empty data path. If the message says that the catalog has no creation time, the job cannot compare the ages and deletes no orphaned file |
 
 The job waits 30 minutes for the lock before it raises `LakeLockedError`.
 

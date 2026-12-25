@@ -4,7 +4,7 @@ import logging
 import time
 from collections.abc import Collection, Generator, Sequence
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Literal
 from urllib.parse import quote
@@ -17,10 +17,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from srdp.io.extensions import load_extension
 from srdp.io.lake import (
+    DEFAULT_SCHEMA,
     LAKE_ALIAS,
     DltLakeStorage,
     DltLakeTarget,
     DltS3Access,
+    ForeignFileError,
     KnownFileError,
     LakeCatalog,
     LakeFormat,
@@ -289,6 +291,16 @@ UNION ALL
 SELECT path FROM __ducklake_metadata_{LAKE_ALIAS}.ducklake_delete_file
 """  # noqa: S608
 
+# The creation time of a catalog is in the uuid of its first schema `main`, when that is a UUIDv7.
+_CATALOG_CREATED_SQL = f"""
+SELECT schema_uuid, CASE WHEN uuid_extract_version(schema_uuid) = 7 THEN uuid_extract_timestamp(schema_uuid) END
+FROM __ducklake_metadata_{LAKE_ALIAS}.ducklake_schema
+WHERE schema_name = '{DEFAULT_SCHEMA}'
+ORDER BY begin_snapshot LIMIT 1
+"""  # noqa: S608
+
+_ORPHANS_SQL = f"CALL ducklake_delete_orphaned_files('{LAKE_ALIAS}', older_than => ?, dry_run => true)"
+
 
 def _delete_old_files(conn: duckdb.DuckDBPyConnection, older_than: datetime) -> int:
     """Delete the files scheduled for deletion before ``older_than`` and return their number."""
@@ -297,19 +309,49 @@ def _delete_old_files(conn: duckdb.DuckDBPyConnection, older_than: datetime) -> 
 
 
 def _delete_orphaned_files(conn: duckdb.DuckDBPyConnection, older_than: datetime) -> int:
-    """Delete the orphaned files from before ``older_than``, after a check of their names.
+    """Delete the orphaned files from before ``older_than``, after a check of their names and their age.
 
     Raises:
         KnownFileError: If a candidate has the name of a file in the catalog.
+        ForeignFileError: If a candidate is older than the catalog, or the catalog has no creation time.
     """
-    dry_run = f"CALL ducklake_delete_orphaned_files('{LAKE_ALIAS}', older_than => ?, dry_run => true)"
-    candidates = {PurePosixPath(row[0]).name for row in conn.execute(dry_run, [older_than]).fetchall()}
-    known = candidates & {PurePosixPath(row[0]).name for row in conn.execute(_CATALOG_FILES_SQL).fetchall()}
+    known = _orphans(conn, older_than) & _file_names(conn.execute(_CATALOG_FILES_SQL))
     if known:
         msg = f"{len(known)} orphan candidates have a name that the catalog knows, such as {min(known)}"
         raise KnownFileError(msg)
+    created = _catalog_created(conn)
+    foreign = _orphans(conn, min(older_than, created))
+    if foreign:
+        msg = (
+            f"{len(foreign)} orphan candidates, such as {min(foreign)}, "
+            f"are older than the catalog, created at {created.astimezone(UTC).isoformat()}"
+        )
+        raise ForeignFileError(msg)
     sql = f"CALL ducklake_delete_orphaned_files('{LAKE_ALIAS}', older_than => ?)"
     return len(conn.execute(sql, [older_than]).fetchall())
+
+
+def _orphans(conn: duckdb.DuckDBPyConnection, older_than: datetime) -> set[str]:
+    """Return the names of the files from before ``older_than`` that the catalog does not know."""
+    return _file_names(conn.execute(_ORPHANS_SQL, [older_than]))
+
+
+def _file_names(result: duckdb.DuckDBPyConnection) -> set[str]:
+    """Return the file names of the paths in the first column of ``result``."""
+    return {PurePosixPath(row[0]).name for row in result.fetchall()}
+
+
+def _catalog_created(conn: duckdb.DuckDBPyConnection) -> datetime:
+    """Return the creation time of the catalog.
+
+    Raises:
+        ForeignFileError: If the uuid of the schema ``main`` is missing or not version 7.
+    """
+    schema_uuid, created = conn.execute(_CATALOG_CREATED_SQL).fetchone() or (None, None)
+    if created is None:
+        msg = f"the catalog has no creation time: the uuid of schema {DEFAULT_SCHEMA} is {schema_uuid}, not version 7"
+        raise ForeignFileError(msg)
+    return created
 
 
 class DuckLakeCatalog(LakeCatalog):
@@ -502,6 +544,8 @@ class DuckLakeCatalog(LakeCatalog):
         Raises:
             LakeLockedError: If the lock is still held after ``lock_timeout``.
             KnownFileError: If a candidate has the name of a file in the catalog. No file is deleted.
+            ForeignFileError: If a candidate is older than the catalog, or the catalog has no creation time.
+                No file is deleted.
         """
         with self.file_lock(lock_timeout):
             return _delete_orphaned_files(conn, older_than)

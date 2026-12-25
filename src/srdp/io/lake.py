@@ -105,6 +105,10 @@ class KnownFileError(RuntimeError):
     """A file that would be deleted as an orphan has a name that the catalog knows."""
 
 
+class ForeignFileError(RuntimeError):
+    """A file that would be deleted as an orphan can belong to another catalog."""
+
+
 class LakeCatalog(ABC):
     """Base class for lake table formats.
 
@@ -241,6 +245,8 @@ class LakeCatalog(ABC):
         Raises:
             LakeLockedError: If the lock is still held after ``lock_timeout``.
             KnownFileError: If a candidate has the name of a file in the catalog. No file is deleted.
+            ForeignFileError: If a candidate is older than the catalog, or the catalog has no creation time.
+                No file is deleted.
         """
 
     @abstractmethod

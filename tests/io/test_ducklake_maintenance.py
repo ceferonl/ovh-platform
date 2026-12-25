@@ -7,17 +7,19 @@ import shutil
 import subprocess
 import textwrap
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import psycopg2
 import pytest
-from tests.lake_connection import METADATA, _catalog_files, _files
+from tests.lake_connection import METADATA, _age_catalog, _catalog_files, _files
 
 from srdp.io.ducklake import FILE_LOCK_KEY
-from srdp.io.lake import KnownFileError, LakeLockedError, LakeSettings, get_lake_catalog
+from srdp.io.lake import ForeignFileError, KnownFileError, LakeLockedError, LakeSettings, get_lake_catalog
 
 FUTURE = timedelta(days=1)
+GRACE = timedelta(days=2)
 NO_WAIT = timedelta(milliseconds=200)
 DOCKER = shutil.which("docker")
 BACKUP_SCRIPT = rf"""SELECT pg_advisory_lock({FILE_LOCK_KEY});
@@ -146,19 +148,87 @@ def test_old_files_go_and_catalog_files_stay(lake, tmp_path):
     assert conn.execute("SELECT count(*) FROM ducklake.p.t").fetchone() == (100,)
 
 
+def _age_file(path: Path, age: timedelta) -> None:
+    then = time.time() - age.total_seconds()
+    os.utime(path, (then, then))
+
+
+def _add_file(tmp_path: Path, name: str, age: timedelta) -> Path:
+    """Write a file that no catalog knows next to the data files of the lake."""
+    path = next((tmp_path / "lake").rglob("*.parquet")).with_name(name)
+    path.write_bytes(b"x")
+    _age_file(path, age)
+    return path
+
+
 def test_orphan_goes_but_young_file_stays(lake, tmp_path):
     """An unknown file older than the limit goes. A young one, such as an uncommitted write, stays."""
     catalog, conn = lake
     _replace(conn, 1)
-    folder = next((tmp_path / "lake").rglob("*.parquet")).parent
-    old, young = folder / "old.parquet", folder / "young.parquet"
-    old.write_bytes(b"x")
-    young.write_bytes(b"x")
-    three_days_ago = time.time() - 3 * 86400
-    os.utime(old, (three_days_ago, three_days_ago))
-    assert catalog.delete_orphaned_files(conn, datetime.now(UTC) - timedelta(days=2), NO_WAIT) == 1
+    _age_catalog(conn, timedelta(days=30))
+    old = _add_file(tmp_path, "old.parquet", timedelta(days=3))
+    young = _add_file(tmp_path, "young.parquet", timedelta(0))
+    assert catalog.delete_orphaned_files(conn, datetime.now(UTC) - GRACE, NO_WAIT) == 1
     assert not old.exists()
     assert young.exists()
+
+
+def test_orphan_goes_after_a_long_stop(lake, tmp_path):
+    """An orphan from before the oldest snapshot goes when the catalog is older than the orphan."""
+    catalog, conn = lake
+    _expired_lake(catalog, conn)
+    _age_catalog(conn, timedelta(days=30))
+    age = timedelta(days=20)
+    orphan = _add_file(tmp_path, "orphan.parquet", age)
+    oldest = conn.execute("SELECT min(snapshot_time) FROM ducklake_snapshots('ducklake')").fetchone()
+    assert oldest[0] > datetime.now(UTC) - age
+    assert catalog.delete_orphaned_files(conn, datetime.now(UTC) - GRACE, NO_WAIT) == 1
+    assert not orphan.exists()
+
+
+@pytest.fixture
+def new_catalog(lake, postgres, monkeypatch):
+    """A new catalog in another database, on the data path of a lake with one table."""
+    _, old_conn = lake
+    _replace(old_conn, 1)
+    database = f"ducklake_{uuid.uuid4().hex[:8]}"
+    postgres.createdb(database)
+    monkeypatch.setenv("DUCKLAKE_PG_DB", database)
+    catalog = get_lake_catalog(LakeSettings())
+    with catalog.connect(writer=True) as conn:
+        yield catalog, conn
+
+
+def test_new_catalog_keeps_foreign_files(new_catalog, tmp_path):
+    """A new catalog on the data path of an old one raises on the aged files of the old one, and no file goes."""
+    catalog, conn = new_catalog
+    before = _files(tmp_path)
+    for path in (tmp_path / "lake").rglob("*.parquet"):
+        _age_file(path, timedelta(days=3))
+    with pytest.raises(ForeignFileError, match=rf"^1 .*{min(before)}.* created at 20\d\d-"):
+        catalog.delete_orphaned_files(conn, datetime.now(UTC) - GRACE, NO_WAIT)
+    assert _files(tmp_path) == before
+
+
+def test_new_catalog_ignores_young_files(new_catalog, tmp_path):
+    """Files of the old catalog that are younger than the limit do not raise, because they are no candidates."""
+    catalog, conn = new_catalog
+    before = _files(tmp_path)
+    assert catalog.delete_orphaned_files(conn, datetime.now(UTC) - GRACE, NO_WAIT) == 0
+    assert _files(tmp_path) == before
+
+
+@pytest.mark.parametrize("value", [str(uuid.UUID(int=0, version=4)), None])
+def test_catalog_without_age_keeps_files(lake, tmp_path, value):
+    """A catalog uuid that is not version 7 raises, because it holds no creation time, and no file goes."""
+    catalog, conn = lake
+    _replace(conn, 1)
+    _add_file(tmp_path, "old.parquet", timedelta(days=3))
+    conn.execute(f"UPDATE {METADATA}.ducklake_schema SET schema_uuid = ?::UUID WHERE schema_name = 'main'", [value])
+    before = _files(tmp_path)
+    with pytest.raises(ForeignFileError, match=str(value)):
+        catalog.delete_orphaned_files(conn, datetime.now(UTC) - GRACE, NO_WAIT)
+    assert _files(tmp_path) == before
 
 
 def test_known_file_stops_orphan_deletion(lake, tmp_path):
