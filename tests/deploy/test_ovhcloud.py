@@ -220,7 +220,7 @@ def test_prod_demo_accounts_keeps_kind_secrets_apart() -> None:
 def test_prod_hr_chain_launches_chain_job() -> None:
     """The chain recipe starts the chain job in the HR code location."""
     recipe = run_just("--show", "prod-hr-chain")
-    assert "from etl.uc3_stack import main" in recipe
+    assert "from etl.cli import main" in recipe
     assert "srdp-dagster-user-deployments-hr" in recipe
 
 
@@ -239,10 +239,10 @@ def test_prod_hr_chain_shows_info_logs(tmp_path: Path) -> None:
     package = tmp_path / "etl"
     package.mkdir()
     (package / "__init__.py").touch()
-    (package / "uc3_stack.py").write_text(
+    (package / "cli.py").write_text(
         "import logging\n\n\n"
         "def main(argv: list[str]) -> int:\n"
-        '    logging.getLogger("etl.uc3_stack").info("synthetic chain step %s", argv[0])\n'
+        '    logging.getLogger("etl.cli").info("synthetic chain step %s", argv[0])\n'
         "    return 0\n"
     )
     kubeconfig = tmp_path / "kubeconfig.yaml"

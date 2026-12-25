@@ -1,0 +1,547 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Check the operator monitoring in deploy/gitops: the shared base, the dev component and the integration-dev leaf."""
+
+import base64
+import ipaddress
+import subprocess
+from functools import cache
+from pathlib import Path
+
+import pytest
+import yaml
+from tests.deploy.test_chart import Manifest, containers, find, pod_specs
+from tests.deploy.test_compose import COMPOSE_FILE
+from tests.deploy.test_gitops import (
+    GITOPS,
+    PRIVATE_CLASS,
+    SUBSTITUTION,
+    built_documents,
+    flux_substitute,
+    kustomize_build,
+    render_private_traefik,
+    render_release,
+    selects,
+)
+
+MONITORING_BASE = GITOPS / "monitoring/base"
+WORKLOADS = [("Deployment", "monitoring-agent"), ("DaemonSet", "node-exporter")]
+DEV_APPS = GITOPS / "clusters/ovhcloud/dev/apps"
+DEV_COMPONENT = DEV_APPS / "monitoring"
+INTEGRATION_LEAF = GITOPS / "clusters/ovhcloud/integration-dev"
+INTEGRATION_MONITORING = INTEGRATION_LEAF / "monitoring"
+
+
+def write_kustomization(folder: Path, content: Manifest) -> None:
+    """Write a kustomization.yaml into a folder."""
+    (folder / "kustomization.yaml").write_text(yaml.safe_dump(content))
+
+
+def relative(target: Path, folder: Path) -> str:
+    """Return the path of a target relative to a folder, because kustomize takes no absolute path."""
+    return str(target.relative_to(folder.resolve(), walk_up=True))
+
+
+@cache
+def base_text() -> str:
+    """Return the kustomize build of the base."""
+    return kustomize_build(MONITORING_BASE)
+
+
+def base() -> list[Manifest]:
+    """Return every document of the base."""
+    return list(yaml.safe_load_all(base_text()))
+
+
+def scrape_jobs() -> list[Manifest]:
+    """Return the scrape jobs in cluster.yml of the ConfigMap that the agent mounts."""
+    [config_map] = [d for d in base() if d["kind"] == "ConfigMap"]
+    assert config_map["metadata"]["name"].startswith("monitoring-agent-scrape")
+    return yaml.safe_load(config_map["data"]["cluster.yml"])["scrape_configs"]
+
+
+def pod_spec(kind: str, name: str) -> Manifest:
+    """Return the pod spec of a workload in the base."""
+    return find(base(), kind, name)["spec"]["template"]["spec"]
+
+
+def images(docs: list[Manifest]) -> set[str]:
+    """Return the image of every container in the workloads."""
+    specs = [d["spec"]["template"]["spec"] for d in docs if d["kind"] in {"Deployment", "DaemonSet"}]
+    return {c["image"] for spec in specs for c in containers(spec)}
+
+
+def compose_image(service: str) -> str:
+    """Return the image of a service in docker-compose.yml."""
+    return yaml.safe_load(COMPOSE_FILE.read_text())["services"][service]["image"]
+
+
+def config_sources(spec: Manifest) -> dict[str, str]:
+    """Map each path below /etc/prometheus to the ConfigMap that the agent mounts there."""
+    [container] = spec["containers"]
+    [mount] = [m for m in container["volumeMounts"] if m["mountPath"] == "/etc/prometheus"]
+    assert mount["readOnly"] is True
+    [volume] = [v for v in spec["volumes"] if v["name"] == mount["name"]]
+    maps = [s["configMap"] for s in volume["projected"]["sources"] if "configMap" in s]
+    return {item["path"]: m["name"] for m in maps for item in m["items"]}
+
+
+def test_agent_cluster_role_is_read_only() -> None:
+    """The agent finds nodes and pods and reads kubelet metrics, without nodes/proxy or Secrets."""
+    rules = find(base(), "ClusterRole", "monitoring-agent")["rules"]
+    assert rules == [
+        {"apiGroups": [""], "resources": ["nodes", "pods"], "verbs": ["get", "list", "watch"]},
+        {"apiGroups": [""], "resources": ["nodes/metrics"], "verbs": ["get"]},
+    ]
+
+
+def test_agent_role_is_bound_to_its_account() -> None:
+    """The ClusterRoleBinding gives the role only to the ServiceAccount that the agent runs as."""
+    binding = find(base(), "ClusterRoleBinding", "monitoring-agent")
+    assert binding["roleRef"]["name"] == "monitoring-agent"
+    assert binding["subjects"] == [{"kind": "ServiceAccount", "name": "monitoring-agent", "namespace": "monitoring"}]
+    assert find(base(), "ServiceAccount", "monitoring-agent")["metadata"]["namespace"] == "monitoring"
+    assert pod_spec("Deployment", "monitoring-agent")["serviceAccountName"] == "monitoring-agent"
+
+
+def test_agent_scrapes_nodes_and_kubelets() -> None:
+    """The jobs cover the agent itself, node-exporter, the kubelet and cAdvisor, with verified TLS."""
+    jobs = {j["job_name"]: j for j in scrape_jobs()}
+    assert set(jobs) == {"monitoring-agent", "node", "kubelet", "cadvisor"}
+    assert jobs["cadvisor"]["metrics_path"] == "/metrics/cadvisor"
+    for name in ("kubelet", "cadvisor"):
+        assert jobs[name]["scheme"] == "https"
+        assert not jobs[name]["tls_config"].get("insecure_skip_verify", False)
+        assert jobs[name]["metric_relabel_configs"][0]["action"] == "keep"
+
+
+def test_agent_scrapes_every_30_seconds() -> None:
+    """Each job sets its own interval, so a leaf cannot forget it."""
+    assert {j["scrape_interval"] for j in scrape_jobs()} == {"30s"}
+
+
+def test_node_job_names_the_node() -> None:
+    """The node job keeps port 9100 of the node-exporter pods and sets instance to the node name."""
+    [job] = [j for j in scrape_jobs() if j["job_name"] == "node"]
+    assert job["kubernetes_sd_configs"] == [{"role": "pod", "namespaces": {"names": ["monitoring"]}}]
+    keep, instance = job["relabel_configs"]
+    assert keep == {
+        "source_labels": ["__meta_kubernetes_pod_label_app", "__meta_kubernetes_pod_container_port_number"],
+        "regex": "node-exporter;9100",
+        "action": "keep",
+    }
+    assert instance == {"source_labels": ["__meta_kubernetes_pod_node_name"], "target_label": "instance"}
+    daemonset = find(base(), "DaemonSet", "node-exporter")["spec"]["template"]
+    assert daemonset["metadata"]["labels"] == {"app": "node-exporter"}
+    assert [p["containerPort"] for p in daemonset["spec"]["containers"][0]["ports"]] == [9100]
+
+
+def test_base_has_no_flux_variable() -> None:
+    """Flux substitution on integration-dev finds nothing to replace in the base."""
+    assert "${" not in base_text()
+
+
+def test_agent_runs_in_agent_mode() -> None:
+    """The agent keeps only a write-ahead log and no TSDB."""
+    spec = pod_spec("Deployment", "monitoring-agent")
+    [container] = spec["containers"]
+    assert "--agent" in container["args"]
+    assert not [a for a in container["args"] if a.startswith("--storage.tsdb")]
+    assert container["resources"] == {"requests": {"cpu": "25m", "memory": "96Mi"}, "limits": {"memory": "192Mi"}}
+    [wal] = [a.split("=")[1] for a in container["args"] if a.startswith("--storage.agent.path=")]
+    [mount] = [m for m in container["volumeMounts"] if m["mountPath"] == wal]
+    assert {"name": mount["name"], "emptyDir": {}} in spec["volumes"]
+
+
+def test_agent_config_comes_from_the_leaf(tmp_path: Path) -> None:
+    """A leaf generates monitoring-agent-config, and kustomize puts the hashed name in the Deployment."""
+    assert config_sources(pod_spec("Deployment", "monitoring-agent"))["prometheus.yml"] == "monitoring-agent-config"
+    (tmp_path / "prometheus.yml").write_text("global: {}\n")
+    leaf = {
+        "resources": [relative(MONITORING_BASE, tmp_path)],
+        "configMapGenerator": [
+            {"name": "monitoring-agent-config", "namespace": "monitoring", "files": ["prometheus.yml"]}
+        ],
+    }
+    write_kustomization(tmp_path, leaf)
+    docs = list(yaml.safe_load_all(kustomize_build(tmp_path)))
+    spec = find(docs, "Deployment", "monitoring-agent")["spec"]["template"]["spec"]
+    generated = {k: d["metadata"]["name"] for d in docs if d["kind"] == "ConfigMap" for k in d["data"]}
+    assert generated["prometheus.yml"].startswith("monitoring-agent-config-")
+    assert config_sources(spec) == {
+        "prometheus.yml": generated["prometheus.yml"],
+        "scrape.d/cluster.yml": generated["cluster.yml"],
+    }
+
+
+def test_node_exporter_runs_on_every_node() -> None:
+    """node-exporter tolerates every taint and mounts the host root read-only."""
+    spec = pod_spec("DaemonSet", "node-exporter")
+    assert spec["tolerations"] == [{"operator": "Exists"}]
+    [container] = spec["containers"]
+    assert container["args"] == ["--path.rootfs=/host"]
+    [mount] = [m for m in container["volumeMounts"] if m["mountPath"] == "/host"]
+    assert mount["readOnly"] is True
+    assert mount["mountPropagation"] == "HostToContainer"
+    assert {"name": mount["name"], "hostPath": {"path": "/"}} in spec["volumes"]
+    assert container["resources"] == {"requests": {"cpu": "10m", "memory": "24Mi"}, "limits": {"memory": "64Mi"}}
+
+
+def test_monitoring_namespace_allows_host_path() -> None:
+    """Pod Security admits the hostPath volume of node-exporter, which only the privileged level does."""
+    labels = find(base(), "Namespace", "monitoring")["metadata"]["labels"]
+    assert labels == {"pod-security.kubernetes.io/enforce": "privileged"}
+
+
+def test_monitoring_images_equal_compose() -> None:
+    """Both images have the tag and the digest of docker-compose.yml."""
+    assert images(base()) == {compose_image("prometheus"), compose_image("node-exporter")}
+
+
+@pytest.mark.parametrize(("kind", "name"), WORKLOADS)
+def test_monitoring_base_runs_hardened(kind: str, name: str) -> None:
+    """Both workloads run without root, capabilities or a writable root, and pull with dhi-pull."""
+    spec = pod_spec(kind, name)
+    assert spec["imagePullSecrets"] == [{"name": "dhi-pull"}]
+    assert spec["securityContext"]["runAsNonRoot"] is True
+    assert spec["automountServiceAccountToken"] is (name == "monitoring-agent")
+    for container in spec["containers"]:
+        assert container["securityContext"] == {
+            "allowPrivilegeEscalation": False,
+            "readOnlyRootFilesystem": True,
+            "capabilities": {"drop": ["ALL"]},
+        }
+
+
+def dev_overlay(folder: Path) -> list[Manifest]:
+    """Return every document of the dev apps with the monitoring component, from an overlay in a folder."""
+    overlay = {"resources": [relative(DEV_APPS, folder)], "components": [relative(DEV_COMPONENT, folder)]}
+    write_kustomization(folder, overlay)
+    return list(yaml.safe_load_all(kustomize_build(folder)))
+
+
+def clients(policy: Manifest) -> set[tuple[str, str]]:
+    """Return the namespace and the pod label value of each source in a NetworkPolicy spec."""
+    assert policy["policyTypes"] == ["Ingress"]
+    found = set()
+    for source in [s for rule in policy["ingress"] for s in rule["from"]]:
+        [namespace] = source["namespaceSelector"]["matchLabels"].values()
+        [label] = source["podSelector"]["matchLabels"].values()
+        found.add((namespace, label))
+    return found
+
+
+def agent_config(docs: list[Manifest]) -> Manifest:
+    """Return the prometheus.yml that a leaf generates for the agent."""
+    [config_map] = [
+        d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"].startswith("monitoring-agent-config-")
+    ]
+    assert config_map["metadata"]["namespace"] == "monitoring"
+    return yaml.safe_load(config_map["data"]["prometheus.yml"])
+
+
+def external_secret(docs: list[Manifest], namespace: str, name: str) -> Manifest:
+    """Return the spec of the ExternalSecret with this namespace and name."""
+    [found] = [
+        d for d in docs if d["kind"] == "ExternalSecret" and d["metadata"] == {"name": name, "namespace": namespace}
+    ]
+    return found["spec"]
+
+
+def render_template(template: str, properties: dict[str, str], folder: Path) -> Manifest:
+    """Return the JSON that a target template of External Secrets gives for the properties in the store.
+
+    Helm renders it, because both use Go templates with the sprig functions.
+    """
+    (folder / "templates").mkdir()
+    (folder / "Chart.yaml").write_text(yaml.safe_dump({"apiVersion": "v2", "name": "secret", "version": "0.0.0"}))
+    (folder / "values.yaml").write_text(yaml.safe_dump(properties))
+    (folder / "templates/secret.yaml").write_text("{{ with .Values }}" + template + "{{ end }}")
+    # Fixed argv, no shell: the folder comes from pytest.
+    result = subprocess.run(["helm", "template", str(folder)], capture_output=True, text=True, check=True)  # noqa: S603, S607
+    return yaml.safe_load(result.stdout)
+
+
+def assert_dhi_login(template: Manifest, folder: Path) -> None:
+    """Check that a target template gives a login for dhi.io only, also when both values hold JSON characters."""
+    assert (template["engineVersion"], template["type"]) == ("v2", "kubernetes.io/dockerconfigjson")
+    [(key, text)] = template["data"].items()
+    assert key == ".dockerconfigjson"
+    user, token = 'example"user', 'example"to\\ken'
+    chart = folder / "chart"
+    chart.mkdir()
+    config = render_template(text, {"username": user, "token": token}, chart)
+    auth = base64.b64encode(f"{user}:{token}".encode()).decode()
+    assert config == {"auths": {"dhi.io": {"username": user, "password": token, "auth": auth}}}
+
+
+def test_dev_component_is_not_listed_yet() -> None:
+    """The built dev leaf has no namespace monitoring until dev runs a chart with the monitoring parts."""
+    docs = yaml.safe_load_all(kustomize_build(DEV_APPS))
+    assert "monitoring" not in {d["metadata"]["name"] for d in docs if d and d["kind"] == "Namespace"}
+
+
+def test_dev_component_turns_monitoring_on(tmp_path: Path) -> None:
+    """The component adds its values to the release srdp and keeps those of the leaf."""
+    values = find(dev_overlay(tmp_path), "HelmRelease", "srdp")["spec"]["values"]
+    assert values["monitoring"] == {
+        "enabled": True,
+        "retention": "7d",
+        "prometheus": {"remoteWriteReceiver": True},
+        "postgresExporter": {"enabled": True},
+    }
+    assert values["global"]["imagePullSecrets"] == [{"name": "dhi-pull"}]
+    assert values["global"]["domain"] == "dev.hhs.demo-platform.eu"
+
+
+def test_dev_component_renders_with_chart(tmp_path: Path) -> None:
+    """The chart renders the monitoring with these values, and every pod with a dhi.io image pulls with dhi-pull."""
+    chart = render_release(find(dev_overlay(tmp_path), "HelmRelease", "srdp"), tmp_path)
+    specs = dict(pod_specs(chart))
+    assert {name for name in specs if name.startswith("monitoring-")} == {
+        "monitoring-prometheus",
+        "monitoring-loki",
+        "monitoring-alloy",
+        "monitoring-grafana",
+        "monitoring-postgres-exporter",
+    }
+    hardened = [s for s in specs.values() if any(c["image"].startswith("dhi.io/") for c in containers(s))]
+    assert hardened
+    assert all({"name": "dhi-pull"} in s["imagePullSecrets"] for s in hardened)
+
+
+def test_dev_write_route_is_exact_and_private(tmp_path: Path) -> None:
+    """Only the private Traefik serves remote write, on one exact path behind basic auth."""
+    docs = dev_overlay(tmp_path)
+    ingress = find(docs, "Ingress", "monitoring-write-ingress")
+    assert ingress["metadata"]["namespace"] == "srdp"
+    assert ingress["spec"]["ingressClassName"] == PRIVATE_CLASS
+    [rule] = ingress["spec"]["rules"]
+    assert rule["host"] == "metrics.ops.dev.hhs.demo-platform.eu"
+    assert ingress["spec"]["tls"] == [{"hosts": [rule["host"]]}]
+    [path] = rule["http"]["paths"]
+    assert (path["path"], path["pathType"]) == ("/api/v1/write", "Exact")
+    assert path["backend"]["service"] == {"name": "monitoring-prometheus", "port": {"number": 9090}}
+    assert ingress["metadata"]["annotations"] == {
+        "traefik.ingress.kubernetes.io/router.middlewares": "srdp-monitoring-write-auth@kubernetescrd",
+        "traefik.ingress.kubernetes.io/router.entrypoints": "websecure",
+        "traefik.ingress.kubernetes.io/router.tls.certresolver": "le-dns",
+        "traefik.ingress.kubernetes.io/router.tls.domains.0.main": "*.ops.dev.hhs.demo-platform.eu",
+    }
+    assert not [d for d in docs if d["apiVersion"].startswith("traefik.io/")]
+
+
+def test_dev_write_middleware_survives_helm(tmp_path: Path) -> None:
+    """The private Traefik release makes the basic auth Middleware in srdp and keeps its own NetworkPolicy."""
+    release = find(dev_overlay(tmp_path), "HelmRelease", "srdp-traefik-private")
+    extra = release["spec"]["values"]["extraObjects"]
+    assert [o["metadata"]["name"] for o in extra if o["kind"] == "NetworkPolicy"] == ["srdp-traefik-private-ingress"]
+    [middleware] = [o for o in extra if o["kind"] == "Middleware"]
+    assert middleware["metadata"] == {"name": "monitoring-write-auth", "namespace": "srdp"}
+    assert middleware["spec"] == {"basicAuth": {"secret": "srdp-monitoring-write", "removeHeader": True}}
+    rendered = render_private_traefik(tmp_path, release)
+    assert find(rendered, "Middleware", "monitoring-write-auth") == middleware
+    [role] = [m for m in rendered if m["kind"] == "ClusterRole"]
+    [secrets] = [r for r in role["rules"] if "secrets" in r["resources"]]
+    assert "resourceNames" not in secrets
+    assert "get" in secrets["verbs"]
+
+
+def test_dev_metrics_policies(tmp_path: Path) -> None:
+    """Prometheus and Loki take traffic only from their own clients."""
+    docs = dev_overlay(tmp_path)
+    prometheus = find(docs, "NetworkPolicy", "monitoring-prometheus")
+    loki = find(docs, "NetworkPolicy", "monitoring-loki")
+    assert prometheus["metadata"]["namespace"] == loki["metadata"]["namespace"] == "srdp"
+    assert clients(prometheus["spec"]) == {
+        ("srdp", "monitoring-grafana"),
+        ("monitoring", "monitoring-agent"),
+        ("traefik-private", "traefik"),
+    }
+    assert clients(loki["spec"]) == {("srdp", "monitoring-grafana"), ("srdp", "monitoring-alloy")}
+
+
+def test_dev_policies_match_real_pods(tmp_path: Path) -> None:
+    """Each selector picks exactly the pods that it names, by the labels of the rendered workloads."""
+    docs = dev_overlay(tmp_path)
+    workloads = {
+        "srdp": render_release(find(docs, "HelmRelease", "srdp"), tmp_path),
+        "traefik-private": render_private_traefik(tmp_path, find(docs, "HelmRelease", "srdp-traefik-private")),
+        "monitoring": [d for d in docs if d["metadata"].get("namespace") == "monitoring"],
+    }
+
+    def picked(namespace: str, selector: Manifest) -> list[str]:
+        return [
+            d["metadata"]["name"]
+            for d in workloads[namespace]
+            if d["kind"] in {"Deployment", "DaemonSet", "StatefulSet", "Job"}
+            and selects(selector, d["spec"]["template"].get("metadata", {}).get("labels", {}))
+        ]
+
+    pods = {"traefik": "srdp-traefik-private"}
+    for name in ("monitoring-prometheus", "monitoring-loki"):
+        policy = find(docs, "NetworkPolicy", name)["spec"]
+        assert picked("srdp", policy["podSelector"]) == [name]
+        for source in [s for rule in policy["ingress"] for s in rule["from"]]:
+            assert set(source["namespaceSelector"]["matchLabels"]) == {"kubernetes.io/metadata.name"}
+            [namespace] = source["namespaceSelector"]["matchLabels"].values()
+            [label] = source["podSelector"]["matchLabels"].values()
+            assert picked(namespace, source["podSelector"]) == [pods.get(label, label)]
+
+
+def test_dev_component_secrets(tmp_path: Path) -> None:
+    """Every monitoring credential comes from the store, and no document is a Secret."""
+    docs = dev_overlay(tmp_path)
+    keys = {
+        ("srdp", "srdp-postgres-monitoring"): "srdp/srdp-postgres-monitoring",
+        ("srdp", "srdp-monitoring-write"): "srdp/srdp-monitoring-write",
+        ("srdp", "dhi-pull"): "srdp/srdp-dhi-pull",
+        ("monitoring", "dhi-pull"): "srdp/srdp-dhi-pull",
+    }
+    for (namespace, name), key in keys.items():
+        spec = external_secret(docs, namespace, name)
+        assert spec["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": "ovh-secret-manager"}
+        assert spec["target"]["name"] == name
+        assert spec["dataFrom"] == [{"extract": {"key": key}}]
+    assert not [d for d in docs if d["kind"] == "Secret"]
+
+
+def test_dev_write_secret_is_basic_auth(tmp_path: Path) -> None:
+    """Traefik reads the user integration and the password from a Secret of the basic-auth type."""
+    template = external_secret(dev_overlay(tmp_path), "srdp", "srdp-monitoring-write")["target"]["template"]
+    assert template == {
+        "engineVersion": "v2",
+        "type": "kubernetes.io/basic-auth",
+        "data": {"username": "integration", "password": "{{ .password }}"},
+    }
+
+
+@pytest.mark.parametrize("namespace", ["srdp", "monitoring"])
+def test_dev_pull_secret_is_only_for_dhi(namespace: str, tmp_path: Path) -> None:
+    """The kubelet gets a login for dhi.io and for no other registry."""
+    template = external_secret(dev_overlay(tmp_path), namespace, "dhi-pull")["target"]["template"]
+    assert_dhi_login(template, tmp_path)
+
+
+def test_dev_agent_writes_in_cluster(tmp_path: Path) -> None:
+    """The agent reads the scrape jobs of the base and writes to the Prometheus of the same cluster."""
+    docs = dev_overlay(tmp_path)
+    config = agent_config(docs)
+    assert config["global"]["external_labels"] == {"cluster": "dev"}
+    assert config["scrape_config_files"] == ["/etc/prometheus/scrape.d/*.yml"]
+    assert [w["url"] for w in config["remote_write"]] == ["http://monitoring-prometheus.srdp.svc:9090/api/v1/write"]
+    sources = config_sources(find(docs, "Deployment", "monitoring-agent")["spec"]["template"]["spec"])
+    assert sources["prometheus.yml"].startswith("monitoring-agent-config-")
+
+
+def integration_egress() -> list[Manifest]:
+    """Return the egress rules of the agent on integration-dev."""
+    policy = find(built_documents(INTEGRATION_MONITORING), "CiliumNetworkPolicy", "monitoring-agent")
+    return policy["spec"]["egress"]
+
+
+def test_integration_agent_writes_through_ops_lb() -> None:
+    """The agent pushes over TLS with basic auth, and hostAliases points the host at the load balancer."""
+    docs = built_documents(INTEGRATION_MONITORING)
+    config = agent_config(docs)
+    assert config["global"]["external_labels"] == {"cluster": "integration-dev"}
+    assert config["scrape_config_files"] == ["/etc/prometheus/scrape.d/*.yml"]
+    [write] = config["remote_write"]
+    assert write["url"] == "https://metrics.ops.dev.hhs.demo-platform.eu/api/v1/write"
+    assert write["basic_auth"] == {"username": "integration", "password_file": "/etc/prometheus/write/password"}
+    assert "tls_config" not in write
+    spec = find(docs, "Deployment", "monitoring-agent")["spec"]["template"]["spec"]
+    assert spec["hostAliases"] == [{"ip": "${OPS_LB_IP}", "hostnames": ["metrics.ops.dev.hhs.demo-platform.eu"]}]
+
+
+def test_integration_agent_mounts_password() -> None:
+    """The write password joins the config volume, next to both ConfigMaps of the agent."""
+    spec = find(built_documents(INTEGRATION_MONITORING), "Deployment", "monitoring-agent")["spec"]["template"]["spec"]
+    assert set(config_sources(spec)) == {"prometheus.yml", "scrape.d/cluster.yml"}
+    [config] = [v for v in spec["volumes"] if v["name"] == "config"]
+    secrets = [s["secret"] for s in config["projected"]["sources"] if "secret" in s]
+    assert secrets == [{"name": "monitoring-write", "items": [{"key": "password", "path": "write/password"}]}]
+
+
+def test_integration_monitoring_secrets(tmp_path: Path) -> None:
+    """Both credentials come from the integration domain, and no document is a Secret."""
+    docs = built_documents(INTEGRATION_MONITORING)
+    expected = {
+        "dhi-pull": {
+            ("username", "integration/dhi-pull", "username"),
+            ("token", "integration/dhi-pull", "token"),
+        },
+        "monitoring-write": {("password", "integration/monitoring-write", "password")},
+    }
+    assert {d["metadata"]["name"] for d in docs if d["kind"] == "ExternalSecret"} == set(expected)
+    for name, pairs in expected.items():
+        spec = external_secret(docs, "monitoring", name)
+        assert spec["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": "ovh-secret-manager"}
+        assert spec["target"]["name"] == name
+        assert {(i["secretKey"], i["remoteRef"]["key"], i["remoteRef"]["property"]) for i in spec["data"]} == pairs
+    assert not [d for d in docs if d["kind"] == "Secret"]
+    assert_dhi_login(external_secret(docs, "monitoring", "dhi-pull")["target"]["template"], tmp_path)
+
+
+def test_integration_monitoring_one_variable() -> None:
+    """Flux substitutes only OPS_LB_IP, so it empties no other text of the leaf."""
+    text = kustomize_build(INTEGRATION_MONITORING)
+    assert {m.group(0) for m in SUBSTITUTION.finditer(text)} == {"${OPS_LB_IP}"}
+    assert text.count("${") == text.count("${OPS_LB_IP}")
+
+
+def test_integration_monitoring_fails_closed() -> None:
+    """An empty OPS_LB_IP gives the invalid CIDR /32 and a host alias without an address."""
+    assert [c for rule in integration_egress() for c in rule.get("toCIDR", [])] == ["${OPS_LB_IP}/32"]
+    docs = list(yaml.safe_load_all(flux_substitute(kustomize_build(INTEGRATION_MONITORING), {})))
+    policy = find(docs, "CiliumNetworkPolicy", "monitoring-agent")
+    [cidr] = [c for rule in policy["spec"]["egress"] for c in rule.get("toCIDR", [])]
+    with pytest.raises(ValueError, match="does not appear to be an IPv4 or IPv6 network"):
+        ipaddress.ip_network(cidr)
+    [alias] = find(docs, "Deployment", "monitoring-agent")["spec"]["template"]["spec"]["hostAliases"]
+    assert alias["ip"] is None
+
+
+def test_integration_agent_egress() -> None:
+    """The agent reaches DNS, the nodes, the API server, two namespaces and the load balancer, nothing else."""
+    namespace = "k8s:io.kubernetes.pod.namespace"
+
+    def ports(number: int, *protocols: str) -> list[Manifest]:
+        return [{"ports": [{"port": str(number), "protocol": p} for p in protocols]}]
+
+    # The ports of the API server behind its Service and of the pods in integration are not fixed here.
+    assert integration_egress() == [
+        {"toEndpoints": [{"matchLabels": {namespace: "kube-system"}}], "toPorts": ports(53, "UDP", "TCP")},
+        {"toEntities": ["kube-apiserver"]},
+        {"toEntities": ["host", "remote-node"], "toPorts": ports(10250, "TCP")},
+        {
+            "toEndpoints": [{"matchLabels": {namespace: "monitoring", "app": "node-exporter"}}],
+            "toPorts": ports(9100, "TCP"),
+        },
+        {"toEndpoints": [{"matchLabels": {namespace: "integration"}}]},
+        {"toCIDR": ["${OPS_LB_IP}/32"], "toPorts": ports(443, "TCP")},
+    ]
+
+
+def test_integration_monitoring_denies_egress() -> None:
+    """Every pod in monitoring starts without egress, and only the agent gets a policy that opens some."""
+    docs = built_documents(INTEGRATION_MONITORING)
+    deny = find(docs, "NetworkPolicy", "default-deny-egress")
+    assert deny["metadata"]["namespace"] == "monitoring"
+    assert deny["spec"] == {"podSelector": {}, "policyTypes": ["Egress"]}
+    assert [d["metadata"]["name"] for d in docs if d["kind"] == "NetworkPolicy"] == ["default-deny-egress"]
+    [allow] = [d for d in docs if d["kind"] == "CiliumNetworkPolicy"]
+    assert allow["metadata"]["namespace"] == "monitoring"
+    assert set(allow["spec"]) == {"endpointSelector", "egress"}
+    selector = allow["spec"]["endpointSelector"]
+    picked = [
+        d["metadata"]["name"]
+        for d in docs
+        if d["kind"] in {"Deployment", "DaemonSet"} and selects(selector, d["spec"]["template"]["metadata"]["labels"])
+    ]
+    assert picked == ["monitoring-agent"]
+
+
+def test_integration_leaf_without_monitoring() -> None:
+    """The build of the whole leaf leaves monitoring out, because its own Flux Kustomization substitutes OPS_LB_IP."""
+    leaf = yaml.safe_load((INTEGRATION_LEAF / "kustomization.yaml").read_text())
+    assert leaf["resources"] == ["infra", "config", "network", "apps"]

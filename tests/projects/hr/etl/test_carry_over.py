@@ -11,9 +11,10 @@ import psycopg2
 import pytest
 from tests.lake_connection import connect_lake
 
-from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager, make_hr_assets, make_resource
+from etl.ingest import make_hr_assets, make_resource
 from seed import source
 from seed.settings import SourceSettings
+from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
 from srdp.io.ducklake import ducklake_catalog_from_env
 from srdp.io.lake import LakeSettings, get_lake_catalog
 from srdp.io.lake_dlt import dlt_destination

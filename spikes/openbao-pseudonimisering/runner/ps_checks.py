@@ -31,10 +31,10 @@ from ps_treatment import ColumnRule, HmacBatch, normalise, pseudonym
 from ps_vault import call, token_policies, vault_client
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 
-from etl.gold import GOLD_SCHEMA, current_rows
 from etl.rules import is_active
-from etl.silver import RULE_COLUMN, SILVER_SCHEMA
+from etl.silver import RULE_COLUMN
 from seed.generate import REFERENCE_DATE
+from srdp.layers import GOLD_SCHEMA, SILVER_SCHEMA, current_rows
 
 TREATED_RUN = "pseudo"
 _PHASE = "check"

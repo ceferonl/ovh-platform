@@ -1,4 +1,4 @@
-"""Tests for copying the role passwords to the integration OKMS domain."""
+"""Tests for filling the integration OKMS domain."""
 
 import logging
 import urllib.error
@@ -35,6 +35,8 @@ FULL_SOURCE: dict[str, dict[str, object]] = {
     "srdp/srdp-gravitee": {key: f"g-{key}" for key in GRAVITEE_KEYS},
     "srdp/srdp-uc3-sftp": {"client-private-key": "client-1", "host-private-key": "host-1"},
     "srdp/srdp-soap": {"sender-keystore-password": "sp", "truststore-password": "tp"},
+    "srdp/srdp-dhi-pull": {"username": "robot", "token": "t"},
+    "srdp/srdp-monitoring-write": {"password": "w"},
 }
 
 
@@ -111,14 +113,12 @@ def test_non_string_value_writes_nothing() -> None:
 
 
 def test_copy_logs_no_value(caplog: pytest.LogCaptureFixture) -> None:
-    """Log holds paths and keys, not values."""
-    source = FakeStore({READER: {"password": "reader-pw-7f3k"}, UC3: {"db-password": "uc3-pw-9q2m"}})
+    """Log holds the target path of every copy, and no value."""
+    source = {path: {key: f"value-of-{path}-{key}" for key in data} for path, data in FULL_SOURCE.items()}
     with caplog.at_level(logging.INFO):
-        copy_secrets(source, FakeStore(), TWO_COPIES)
-    assert TARGET_READER in caplog.text
-    assert TARGET_UC3 in caplog.text
-    assert "reader-pw-7f3k" not in caplog.text
-    assert "uc3-pw-9q2m" not in caplog.text
+        copy_secrets(FakeStore({path: dict(data) for path, data in source.items()}), FakeStore(), COPIES)
+    assert [item.target for item in COPIES if item.target not in caplog.text] == []
+    assert "value-of-" not in caplog.text
 
 
 def test_copy_groups_keys_per_target() -> None:
@@ -133,7 +133,17 @@ def test_copy_groups_keys_per_target() -> None:
         ("create", "integration/srdp-gravitee", {key: f"g-{key}" for key in GRAVITEE_KEYS}),
         ("create", "integration/srdp-uc3-sftp", {"client-private-key": "client-1", "host-private-key": "host-1"}),
         ("create", "integration/srdp-soap", {"sender-keystore-password": "sp", "truststore-password": "tp"}),
+        ("create", "integration/dhi-pull", {"username": "robot", "token": "t"}),
+        ("create", "integration/monitoring-write", {"password": "w"}),
     ]
+
+
+def test_changed_key_replaces_target_path() -> None:
+    """One changed key rewrites the target with every copied key and drops the others."""
+    copies = (Copy(source="srdp/srdp-dhi-pull", keys=("username", "token"), target="integration/dhi-pull"),)
+    target = FakeStore({"integration/dhi-pull": {"username": "robot", "token": "old", "extra": "x"}})
+    copy_secrets(FakeStore(dict(FULL_SOURCE)), target, copies)
+    assert target.writes == [("update", "integration/dhi-pull", {"username": "robot", "token": "t"})]
 
 
 @pytest.fixture

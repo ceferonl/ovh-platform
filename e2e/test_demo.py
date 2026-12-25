@@ -11,11 +11,10 @@ import polars as pl
 import pytest
 from pydantic import SecretStr
 
-from etl.gold import GOLD_SCHEMA
 from etl.platinum import PLATINUM_SCHEMA
-from etl.quarantine import CHECK_NAME, ENTITIES, QUARANTINE_ASSETS, QUARANTINE_SCHEMA
+from etl.quarantine import ENTITIES, QUARANTINE_ASSETS
 from etl.rules import EMPLOYEE_ROLE, PERSON_ID_NAMESPACE, stable_uuid
-from etl.silver import BRONZE_SCHEMA, FTE_DTYPE, SILVER_SCHEMA
+from etl.silver import FTE_DTYPE
 from oeapi import (
     HTTP_OK,
     NO_ROLE_ACCOUNT,
@@ -34,6 +33,8 @@ from seed.source import (
     MUTATION_FTE_AFTER,
     MUTATION_FTE_BEFORE,
 )
+from srdp.layers import BRONZE_SCHEMA, GOLD_SCHEMA, QUARANTINE_SCHEMA, SILVER_SCHEMA
+from srdp.quarantine import CHECK_NAME
 from stack import Chain, Clock, Runner, cdc_offsets, container_now, read_frame, seed, wait_for_cdc
 
 CATALOG = "ducklake"

@@ -1,0 +1,59 @@
+# Prometheus and Loki have no login of their own, so only their clients reach them.
+# A NetworkPolicy does not block the kubelet probes from the node, or the scrape of localhost.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: monitoring-prometheus
+  namespace: srdp
+spec:
+  podSelector:
+    matchLabels:
+      app: monitoring-prometheus
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: srdp
+          podSelector:
+            matchLabels:
+              app: monitoring-grafana
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app: monitoring-agent
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik-private
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: monitoring-loki
+  namespace: srdp
+spec:
+  podSelector:
+    matchLabels:
+      app: monitoring-loki
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: srdp
+          podSelector:
+            matchLabels:
+              app: monitoring-grafana
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: srdp
+          podSelector:
+            matchLabels:
+              app: monitoring-alloy

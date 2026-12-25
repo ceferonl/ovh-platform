@@ -1,0 +1,8 @@
+# The agent of dev. It runs the scrape jobs of monitoring/base and writes to the Prometheus of the SRDP chart.
+global:
+  external_labels:
+    cluster: dev
+scrape_config_files:
+  - /etc/prometheus/scrape.d/*.yml
+remote_write:
+  - url: http://monitoring-prometheus.srdp.svc:9090/api/v1/write

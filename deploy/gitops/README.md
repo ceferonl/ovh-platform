@@ -15,6 +15,8 @@ deploy/gitops/
     base/                    # Component with OpenMetadata and its search index, only in the leaf dev
   integration/
     base/                    # HelmChart integration-chart, HelmReleases integration and gravitee, and their HelmRepositories
+  monitoring/
+    base/                    # Prometheus agent and node-exporter of the operator, for each cluster
   clusters/
     <cloud>/<env>/           # one leaf per cluster
       kustomization.yaml     #   pulls in infra and apps, Flux does not read it
@@ -35,6 +37,18 @@ The leaf of pad D has four folders, `infra`, `config`, `network` and `apps`, and
 Only `network` has `postBuild.substituteFrom`, so a `${...}` in a HelmRelease under `apps` stays as it is.
 In dev, `network` also opens the Kafka port and the traffic inside the namespace `integration`.
 The Kafka port comes from the key `kafka-port` of `integration/network`, which `just padd-apply dev` writes.
+
+Two folders hold the monitoring of dev, and both use `monitoring/base`.
+
+- `clusters/ovhcloud/dev/apps/monitoring` is a Kustomize component.
+  It turns on the monitoring of the SRDP chart and adds the secrets, the write route, the NetworkPolicies and the agent of dev.
+- `clusters/ovhcloud/integration-dev/monitoring` is a fifth folder in the leaf of the integration cluster.
+  It holds the agent that writes the metrics of that cluster to dev.
+  It needs a Flux Kustomization of its own with `postBuild.substituteFrom`, for the variable `OPS_LB_IP`.
+
+No Flux Kustomization applies these folders yet, so no cluster runs them.
+The rollout waits for #356 and #105.
+The section "Pad C: monitoring on dev" in `docs/06-deployment.md` gives the steps.
 
 The Flux path of a cluster is `deploy/gitops/clusters/<cloud>/<env>`.
 The `flux2-sync` release in `deploy/opentofu/ovhcloud/flux.tf` sets this path.

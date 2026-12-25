@@ -15,8 +15,9 @@ from ps_settings import SpikeSettings
 from ps_treatment import ColumnRule, HmacBatch
 from ps_vault import vault_client
 
-from etl.gold import GOLD_SCHEMA, STATUS_ACTIVE, current_rows
+from etl.gold import STATUS_ACTIVE
 from seed.generate import REFERENCE_DATE
+from srdp.layers import GOLD_SCHEMA, current_rows
 
 VALID_BSNS = 90_909_091
 EMPLOYEE_NUMBERS = 900_000

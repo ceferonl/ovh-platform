@@ -115,6 +115,7 @@ def write_stubs(stub_dir: Path) -> None:
         stub_dir / "helm",
         'echo "helm $*" >> "$STUB_LOG"\n'
         'case "$1 $2 $3" in "upgrade --install srdp") printf \'%s\\n\' "$@" > "$STUB_HELM_SRDP" ;; esac\n'
+        'if [ "$1" = package ]; then find -L "$2/files" -name "*.json" | sed "s|^$2/|packaged |" >> "$STUB_LOG"; fi\n'
         'case "$1 $2" in "get values") printf \'{"global":{"domain":"%s"}}\\n\' "$STUB_DOMAIN" ;; esac\n'
         "exit 0\n",
     )
@@ -368,6 +369,16 @@ def test_azure_up_pins_released_images(stubs: Stubs) -> None:
     assert Path(helm_srdp_argv(stubs)[3]).name == f"srdp-chart-{version}.tgz"
 
 
+def test_azure_up_packages_dashboards(stubs: Stubs) -> None:
+    """The chart copy that helm package reads holds every dashboard as a readable file."""
+    lines = run_ok(stubs, "azure-up")
+    packaged = {line.removeprefix("packaged ") for line in lines if line.startswith("packaged ")}
+    files = REPO_ROOT / CHART / "files"
+    expected = {f"files/dashboards/{p.name}" for p in (REPO_ROOT / "config/grafana/dashboards").glob("*.json")}
+    expected |= {f"files/dashboards-kubernetes/{p.name}" for p in (files / "dashboards-kubernetes").glob("*.json")}
+    assert packaged == expected
+
+
 def test_azure_up_sets_domain_paths(stubs: Stubs) -> None:
     """The srdp release gets the Zitadel and oauth2-proxy domain paths from the domain output."""
     run_ok(stubs, "azure-up")
@@ -420,12 +431,20 @@ def test_azure_up_ends_with_oidc_and_demo_accounts(stubs: Stubs) -> None:
     """After the chart, oidc-kind and prod-demo-accounts run against the Azure kubeconfig."""
     lines = run_ok(stubs, "azure-up")
     kubeconfig = kubeconfig_path(stubs)
-    oidc = first_index(lines, f"local_secrets.py oidc-kind srdp {DOMAIN} KUBECONFIG={kubeconfig}")
+    oidc = first_index(lines, f"local_secrets.py oidc-kind srdp {DOMAIN} {config_dir(stubs)} KUBECONFIG={kubeconfig}")
     accounts = first_index(
         lines,
         f"local_secrets.py demo-accounts-kind srdp {DOMAIN} {config_dir(stubs) / 'azure'} KUBECONFIG={kubeconfig}",
     )
     assert first_index(lines, "helm upgrade --install srdp") < oidc < accounts
+
+
+def test_azure_up_keeps_entra_values_out_of_argv(stubs: Stubs) -> None:
+    """With entra.secrets present, no value from it reaches the output or the arguments."""
+    (config_dir(stubs) / "entra.secrets").write_text("ENTRA_CLIENT_SECRET_ZITADEL=entra-secret-example\n")
+    result = run_recipe(stubs.env, "azure-up")
+    assert result.returncode == 0, result.stderr
+    assert "entra-secret-example" not in result.stdout + result.stderr + stubs.log.read_text()
 
 
 def test_azure_up_waits_for_trusted_zitadel(stubs: Stubs) -> None:
