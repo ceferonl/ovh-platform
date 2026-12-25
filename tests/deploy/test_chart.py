@@ -3392,13 +3392,14 @@ def test_staged_rollout_turns_offsite_off(variable: str) -> None:
 def run_with_fake_dumpall(
     command: list[str], work: Path, env: dict[str, str], dumpall_exit: int = 0, timeout: float = 30
 ) -> subprocess.CompletedProcess[str]:
-    """Run a rendered command with a fake pg_dumpall in `work/bin`, which records its arguments in `work/args`."""
+    """Run a rendered command with a fake pg_dumpall in `work/bin`, which records its arguments and password in `work`."""
     bin_dir = work / "bin"
     bin_dir.mkdir(exist_ok=True)
     fake = bin_dir / "pg_dumpall"
     fake.write_text(
         "#!/bin/sh\n"
         f'echo "$@" > "{work}/args"\n'
+        f'echo "$PGPASSWORD" > "{work}/password"\n'
         'for arg; do case $arg in --file=*) echo dump > "${arg#--file=}" ;; esac; done\n'
         f"exit {dumpall_exit}\n"
     )
@@ -3456,6 +3457,7 @@ def test_dump_script_reports_a_failed_dump(tmp_path: Path) -> None:
 
 
 LOCAL_BACKUP_JOB = "db-postgresql-primary-pgdumpall"
+LOCAL_RETENTION = "zitadel-db.backup.cronjob.retentionDays"
 
 
 def local_backup_cronjob() -> Manifest:
@@ -3472,7 +3474,12 @@ def run_local_dump(work: Path, hostname: str = "pod-a", dumpall_exit: int = 0) -
     clock = work / "bin" / "date"
     clock.write_text(f"#!/bin/sh\nexec {shutil.which('date')} -d '2026-12-25 02:00:07' \"$@\"\n")
     clock.chmod(0o755)
-    env = {"PGDUMP_DIR": str(work / "dumps"), "PGPASSWORD": "example", "HOSTNAME": hostname}
+    (work / "postgres-password").write_text("example\n")
+    env = {
+        "PGDUMP_DIR": str(work / "dumps"),
+        "PGPASSWORD_FILE": str(work / "postgres-password"),
+        "HOSTNAME": hostname,
+    }
     return run_with_fake_dumpall(spec["containers"][0]["command"], work, env, dumpall_exit)
 
 
@@ -3520,6 +3527,54 @@ def test_failed_dump_keeps_old_dumps(tmp_path: Path) -> None:
     old = aged_file(tmp_path / "dumps", "pg_dumpall-old.pgdump", 15)
     assert run_local_dump(tmp_path, dumpall_exit=1).returncode != 0
     assert list((tmp_path / "dumps").iterdir()) == [old]
+
+
+def test_local_dump_has_a_time_limit(tmp_path: Path) -> None:
+    """A dump that `timeout` stops gives an error, deletes no old dump and leaves no new file."""
+    old = aged_file(tmp_path / "dumps", "pg_dumpall-old.pgdump", 15)
+    fake = tmp_path / "bin" / "timeout"
+    fake.parent.mkdir()
+    fake.write_text(f'#!/bin/sh\necho "$@" > "{tmp_path}/limited"\nexit 124\n')
+    fake.chmod(0o755)
+    assert run_local_dump(tmp_path).returncode == 124
+    assert (tmp_path / "limited").read_text().split()[:3] == ["3600", "pg_dumpall", "--clean"]
+    assert list((tmp_path / "dumps").iterdir()) == [old]
+
+
+def test_local_dump_gets_the_password(tmp_path: Path) -> None:
+    """The password comes from the file of the Secret, and pg_dumpall gets it under the time limit."""
+    result = run_local_dump(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "password").read_text() == "example\n"
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "0.5", "14d", "null", "99999999999999999999"])
+def test_bad_local_retention_fails(tmp_path: Path, value: str) -> None:
+    """A retention below 1 or not a whole number fails and names the value, with --set and in a values file."""
+    leaf = tmp_path / "leaf.yaml"
+    leaf.write_text(f"zitadel-db: {{backup: {{cronjob: {{retentionDays: {value}}}}}}}\n")
+    message = "zitadel-db.backup.cronjob.retentionDays must be a whole number of at least 1, not "
+    # Helm removes a null, and shows a large number of a values file with an exponent.
+    shown = {"null": "<nil>"}.get(value, value)
+    assert f"{message}{shown}" in render_error("values.yaml", set_values=(f"{LOCAL_RETENTION}={value}",))
+    assert message in render_error("values.yaml", str(leaf))
+
+
+@pytest.mark.parametrize("switch", ["zitadel-db.enabled=false", "zitadel-db.backup.enabled=false"])
+def test_unused_local_retention_is_not_checked(switch: str) -> None:
+    """Without the local dump, its retention does not stop the render."""
+    assert render("values.yaml", set_values=(switch, f"{LOCAL_RETENTION}=0"))
+
+
+@pytest.mark.parametrize(
+    ("setting", "age"), [(None, "+13"), ("30", "+29"), ("14", "+13"), ('"14"', "+13"), ("1", "+0")]
+)
+def test_local_retention_reaches_find(tmp_path: Path, setting: str | None, age: str) -> None:
+    """`find` gets one day less than the retention, which is 14 days unless a values file sets it."""
+    leaf = tmp_path / "leaf.yaml"
+    leaf.write_text(f"zitadel-db: {{backup: {{cronjob: {{retentionDays: {setting}}}}}}}\n" if setting else "{}\n")
+    [(_, spec)] = workload_pod_specs([find(render("values.yaml", str(leaf)), "CronJob", "db-postgresql-pgdumpall")])
+    assert re.findall(r"-mtime (\S+) -delete", spec["containers"][0]["command"][-1]) == [age]
 
 
 def test_local_backup_never_overlaps() -> None:

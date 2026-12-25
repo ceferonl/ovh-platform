@@ -33,6 +33,15 @@
 {{- if and .Values.monitoring.enabled .Values.monitoring.postgresExporter.enabled (index .Values "zitadel-db" "enabled") }}
 {{- fail "monitoring.postgresExporter needs an external Postgres. With zitadel-db.enabled, set zitadel-db.metrics.enabled instead." }}
 {{- end }}
+{{- /* The CronJob gives `find` this value minus 1, and below 1 that matches every dump, also the new one. */ -}}
+{{- $db := index .Values "zitadel-db" }}
+{{- if and $db.enabled $db.backup.enabled }}
+{{- $days := toString $db.backup.cronjob.retentionDays }}
+{{- /* `int` gives 0 for a number that is too large. */ -}}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" $days)) (lt (int $days) 1) }}
+{{- fail (printf "zitadel-db.backup.cronjob.retentionDays must be a whole number of at least 1, not %s." $days) }}
+{{- end }}
+{{- end }}
 {{- /* The off-site backup dumps the bundled Postgres and copies the data files from the lake bucket. */ -}}
 {{- if .Values.offsiteBackup.enabled }}
 {{- if ne .Values.ducklakeStorage.backend "s3" }}

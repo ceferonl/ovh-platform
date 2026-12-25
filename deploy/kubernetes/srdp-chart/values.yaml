@@ -160,7 +160,7 @@ zitadel-db:
     cronjob:
       schedule: "0 2 * * *"
       concurrencyPolicy: Forbid
-      # Days that a dump stays on the PVC. A run deletes older dumps after its own dump succeeds.
+      # Days that a dump stays on the PVC, at least 1. A run deletes older dumps after its own dump succeeds.
       retentionDays: 14
       command:
         - /bin/bash
@@ -170,7 +170,8 @@ zitadel-db:
           dump="${PGDUMP_DIR}/pg_dumpall-$(date '+%Y-%m-%d-%H-%M-%S')-${HOSTNAME}.pgdump"
           # A failed run removes its partial file, so retries cannot fill the volume.
           trap 'rm -f "${dump}.part"' EXIT
-          PGPASSWORD="${PGPASSWORD:-$(< "$PGPASSWORD_FILE")}" pg_dumpall --clean --if-exists --load-via-partition-root --quote-all-identifiers --no-password --file="${dump}.part"
+          # With Forbid, a dump that hangs blocks every later one, and the Job has no deadline of its own.
+          PGPASSWORD="${PGPASSWORD:-$(< "$PGPASSWORD_FILE")}" timeout 3600 pg_dumpall --clean --if-exists --load-via-partition-root --quote-all-identifiers --no-password --file="${dump}.part"
           mv "${dump}.part" "$dump"
           # -mtime counts whole days, so +13 deletes from an age of 14 days.
           find "$PGDUMP_DIR" -maxdepth 1 -type f \( -name 'pg_dumpall-*.pgdump' -o -name 'pg_dumpall-*.part' \) -mtime +{{ sub (int .Values.backup.cronjob.retentionDays) 1 }} -delete
