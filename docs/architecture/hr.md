@@ -107,7 +107,8 @@ Is `GOLD_EVENTS_BOOTSTRAP_SERVERS` gezet, dan voegt `projects/hr/src/etl/definit
 - Bij een gelijke `mutatiedatum` kiest goud de laatst geladen versie van een eenheid: `tests/projects/hr/etl/test_gold.py:test_gold_tie_uses_latest_load`.
 - Een wijziging zonder nieuwe `mutatiedatum` bereikt goud via Debezium: `tests/projects/hr/etl/test_cdc_chain.py:test_update_without_mutatiedatum_reaches_gold`.
 - Een verwijderde medewerker heeft geen actuele rij in goud en geen rij in de ODS, en telt niet meer mee in de fte van de eenheid in platinum: `tests/projects/hr/etl/test_cdc_chain.py:test_delete_closes_employee_everywhere`.
-- Een contractversie van na de verwijdering van de medewerker komt niet in goud: `tests/projects/hr/etl/test_cdc_silver.py:test_link_after_delete_not_in_gold`.
+- Een contractversie van na de verwijdering van de medewerker komt niet in goud zolang de medewerker verwijderd is: `tests/projects/hr/etl/test_cdc_silver.py:test_link_after_delete_not_in_gold`.
+- Een later Debezium-bericht over dezelfde medewerker krijgt in zilver altijd een latere wijzigingstijd, ook als de klok van de bron terugloopt: `tests/projects/hr/etl/test_cdc_silver.py:test_versions_rise_when_clock_goes_back`.
 - Twee runs op dezelfde Debezium-berichten geven dezelfde inhoud, op de kolom `run_id` na: `tests/projects/hr/etl/test_cdc_chain.py:test_two_runs_give_same_content`.
 - Dezelfde seed geeft dezelfde bronrijen: `tests/projects/hr/seed/test_generate.py:test_same_seed_gives_same_rows`.
 
@@ -127,8 +128,10 @@ De metingen in deze lijst zijn van 22 december 2026, op de data van de seed.
 - Er zijn geen aparte goudtabellen per route, omdat elke afnemer dan een keuze erbij krijgt.
 - Er is geen tweede schakelaar naast `HR_CDC_BOOTSTRAP_SERVERS`, omdat twee instellingen elkaar kunnen tegenspreken.
 - De bronstabellen uit Debezium hebben geen eigen job, omdat twee jobs dan tegelijk dezelfde tabellen en dezelfde dlt-state kunnen schrijven.
-- Zilver toetst een contract niet aan de laatste stand van zijn eenheid.
-  Een oude, geldige versie verdwijnt dan uit goud zodra de eenheid verandert.
+- De brontabellen hebben geen foreign keys.
+  Zilver toetst de verwijzingen, en de seed moet daarvoor een foute verwijzing kunnen schrijven.
+- Zilver toetst een contract niet aan het huidige type of de huidige kostenplaats van zijn eenheid.
+  Een oude, geldige versie verdwijnt dan uit goud zodra een van beide verandert.
 - Zilver keurt een contract niet af omdat het ouder is dan de eerste versie van zijn medewerker, eenheid of kostenplaats.
   De bron kent geen ontstaansdatum, en met die regel vielen 145 van de 212 contracten af.
 - De regel `parent_unknown` werkt niet door in de boom.
@@ -151,10 +154,15 @@ De metingen in deze lijst zijn van 22 december 2026, op de data van de seed.
   Goud toont geen gat in dat contract, en `modified_at` van de medewerker kan terugvallen naar een eerdere waarde.
   Een afnemer die daarna met een later tijdstip in `changed_since` vraagt, krijgt de medewerker niet.
 - Niet elke verwijdering verhoogt `max_modified_at` in het goud-event, dus een afnemer die op dat veld wacht, mist er een deel van.
-  In `gold.hr_employee` stijgt het veld niet door een verwijderde medewerker zonder lopende contractversie.
+  In `gold.hr_employee` stijgt het veld niet door een verwijderde medewerker zonder actuele contractrij in goud (`is_current`).
   In `gold.hr_contract` en `gold.hr_organisation` stijgt het door geen enkele verwijdering.
 - Een wissel naar de route met Debezium bouwt goud op uit de berichten.
   De historie op `mutatiedatum` vervalt, en `changed_since` geeft één keer iedereen, voor een tijdstip van vóór de eerste snapshot.
 - Een nieuwe snapshot van Debezium geeft elke rij een extra versie met dezelfde inhoud.
+- Tussen de topics van Debezium bestaat geen volgorde.
+  Een contract kan daardoor eerder binnenkomen dan zijn medewerker, en staat dan in quarantaine tot een run waarin de medewerker er wel is.
+- Op de route met Debezium faalt de run van de keten als Kafka onbereikbaar is.
+  De API geeft dan de laatste stand uit de ODS.
 - `just hr-seed init` weigert een bron die al gevuld is.
 - `just hr-seed reset` verwijdert ook de schema's in het lake, dus de geschiedenis van het dashboard begint daarna opnieuw.
+  Op de route met Debezium komen de oude rijen uit de topics terug in goud, als afgesloten historie.

@@ -89,7 +89,7 @@ De OEAPI-API leest daaruit, zoals [API](api.md) beschrijft.
 ### Pseudonimisering
 
 Het platform pseudonimiseert nu niets, en de bouw staat in [#474](https://github.com/ceferonl/polder/issues/474).
-Het advies uit twee spikes is een pseudoniem per persoon in zilver, berekend met een HMAC in OpenBao.
+Het advies uit twee spikes is om in zilver pseudoniemen te berekenen met een HMAC in OpenBao.
 Daarna gaat de canonieke laag in delen naar aparte catalogi, met een eigen leesrecht per gevoeligheid.
 De ODS-taak koppelt de echte nummers terug, zodat koppelingen met andere systemen blijven werken.
 [Pseudonimisering](../reference/pseudonimisering.md) beschrijft de techniek, de metingen en de voorwaarden.

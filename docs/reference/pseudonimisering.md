@@ -39,6 +39,7 @@ Dit alternatief is niet getest, en de keuze hoort bij de bouw.
 
 Het bestaande `personId` is geen pseudoniem.
 Het volgt met `uuid5` uit het personeelsnummer en een vaste waarde in `projects/hr/src/hr_model/rules.py`, dus iedereen met de code kan het narekenen.
+Het pseudoniem heet daarom `person_key`, zodat niemand het met `personId` verwart.
 
 ## Behandeling per veld
 
@@ -123,6 +124,7 @@ Deze regels houden de splitsing veilig:
 
 De ODS-taak leest `gold`, `identity` en `sensitive` en schrijft de echte nummers terug.
 Een actuele rij zonder tegenhanger stopt de taak voordat ze iets schrijft.
+De leidinggevende zoekt de taak op in alle versies van `hr_employee_identity`, omdat een verwijderde medewerker nog leidinggevende van een afdeling kan zijn.
 De ODS bevat geen pseudoniem, zodat een afnemer van de API niet rechtstreeks met Gold kan koppelen.
 
 In een keten zonder Platinum is Silver de canonieke laag, en zit de splitsing bij het schrijven van Silver.
@@ -137,7 +139,7 @@ De percentages en tijden komen van een kleine synthetische set en kunnen bij een
 |---|---|
 | Bronwaarden in de gesplitste Gold | 0, in tabellen, databestanden en catalogus, voor batch en CDC |
 | ODS uit de gesplitste Gold, vergeleken met de ongesplitste | Gelijk, voor batch en CDC |
-| Actieve medewerkers die Gold plus ODS één op één koppelt | 98,9 procent met afdeling, fte en eerste startdatum. Met de datums waarop contracten geldig werden erbij is dat 100 procent bij batch en 98,9 procent bij CDC |
+| Actieve medewerkers die Gold plus ODS één op één koppelt | 98,9 procent met afdeling, fte en eerste startdatum. Met de datums waarop contracten geldig werden erbij is dat 100 procent bij batch en 98,9 procent bij CDC. Het tweede getal van CDC zegt niets over datums, omdat alle nagemaakte snapshotrijen één tijdstip delen |
 | Actieve medewerkers die een afdeling leiden | 11,3 procent |
 | Alle geldige BSN's proberen met het HMAC-recht | 28 tot 29 minuten met één client, berekend uit 52.229 tot 53.795 HMAC's per seconde |
 | Alle personeelsnummers van zes cijfers proberen | Ongeveer 17 seconden, berekend uit dezelfde snelheid |
@@ -187,7 +189,8 @@ Twee voorwaarden gelden alleen bij pseudonimiseren in dlt:
 - De beheerder van de kluis kan de sleutel exporteerbaar maken, en dat is niet terug te draaien.
 - De kluis stopt als hij start terwijl de klantkluis nog verzegeld is. Zonder herstartbeleid blijft hij dan gestopt.
 - De topics `hr-cdc.public.*` hebben `retention.ms=-1` en bewaren leesbare waarden (`deploy/docker/kafka-init.sh`).
-- Het exacte `modified_at` is een verborgen sleutel, want het was in de demobron uniek per medewerker en per contract. Dat geldt ook voor `max_modified_at` in een goud-event.
+- Het exacte `modified_at` is een verborgen sleutel, want het was in de demobron uniek per medewerker en per contract. Dat geldt ook voor `max_modified_at` in een goud-event. Afronden op een datum verkleint het risico en neemt het niet weg, want de datum was nog uniek voor 149 van de 200 medewerkers.
+- OpenBao meldt een fout in één waarde van een lijst bij het resultaat van die waarde. De pipeline moet dus elk resultaat controleren.
 - De exacte `mutatiedatum` van verzuim staat in `hr_absence_identity`. In een echte bron ligt die vaak op de dag van de ziekmelding, en dan verraadt ze de begindatum. Wie ook `sensitive` leest, vindt daar het pseudoniem van de persoon.
 - De naam van een afdeling staat naast het pseudoniem van de leidinggevende. Wie weet wie een afdeling leidt, kent daarmee het pseudoniem van die persoon.
 - Een run die tussen twee catalogi stopt, kan delen uit verschillende runs koppelen. De bouw heeft een gedeeld run-id nodig.
@@ -211,6 +214,8 @@ Twee voorwaarden gelden alleen bij pseudonimiseren in dlt:
 Productie levert geen gegevens aan de ontwikkel-, test- en acceptatieomgeving, dus daar valt niets te pseudonimiseren.
 O en T gebruiken een kleine synthetische bron.
 A gebruikt simulatiedata die er realistisch uitziet, en die staat nog open in [#430](https://github.com/ceferonl/polder/issues/430).
+Vraagt een instelling toch om echte patronen in A, dan krijgt A een extract dat vóór de bron van A al gepseudonimiseerd is.
+Dat is niet getest.
 
 ## Herhalen
 
