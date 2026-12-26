@@ -3,7 +3,8 @@
 Gemeten op 2026-12-23 op een Fedora-host met rootless Podman via `DOCKER_HOST`, met een verse installatie van de spike-stack.
 De laatste volledige run begon met `just spike-cube-down` en draaide daarna `just spike-cube-test -k "not memory"` en `just spike-cube-test -k memory`.
 Alle getallen in deze notitie komen uit die run, tenzij een zin iets anders zegt.
-Het ontwerp staat in [de spec](../specs/2026-12-23-issue-155-cube-core-spike-design.md).
+De uitkomsten zijn verwerkt in [Een semantische laag op het lake](../reference/semantische-laag.md).
+Verwijzingen naar `spec §` gaan over het ontwerp van de spike, dat niet meer in de repo staat.
 De code staat in `spikes/cube-core/`, de test in `tests/spikes/test_cube_core.py`.
 
 ## Samenvatting en advies

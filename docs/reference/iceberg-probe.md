@@ -459,7 +459,7 @@ De chart in een cluster, de overlay voor productie, OVHcloud en een upgrade van 
 
 ## Niet gemeten
 
-- Object Storage van OVHcloud; [spike #369](../research/2026-12-24-iceberg-s3-ovhcloud.md) mat dat met andere versies en zonder deze login.
+- Object Storage van OVHcloud; [spike #369](lake-op-objectopslag.md) mat dat met andere versies en zonder deze login.
 - Kubernetes, en Docker op de Mac.
 - Een upgrade van Lakekeeper of OpenFGA.
 - Overschrijven van grote tabellen, en onderhoud dat de oude bestanden opruimt.

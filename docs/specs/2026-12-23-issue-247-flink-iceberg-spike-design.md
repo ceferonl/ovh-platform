@@ -43,7 +43,7 @@ Niet-doelen:
 
 - Spike #248 houdt Iceberg aan als doel van #247 (code, `docs/research/2026-12-23-delta-duckdb-ovhcloud.md:168`).
 - Spike #249 geeft geen reden om van Lakekeeper af te wijken (code, `docs/research/2026-12-23-unity-catalog-duckdb-ovhcloud.md`, sectie "Advies").
-- OVHcloud geeft Lakekeeper geen tijdelijke sleutels via STS, en DuckDB kan geen remote signing. DuckDB heeft dus een eigen S3-sleutel nodig (code, `docs/research/2026-12-22-iceberg-duckdb-ovhcloud.md`, sectie "Uitkomsten op OVHcloud").
+- OVHcloud geeft Lakekeeper geen tijdelijke sleutels via STS, en DuckDB kan geen remote signing. DuckDB heeft dus een eigen S3-sleutel nodig (code, `docs/reference/tabelformaten.md`, sectie "Toegang tot de opslag").
 
 ### 3.2 Versies
 
@@ -56,7 +56,7 @@ Niet-doelen:
 | OpenLineage | `openlineage-flink` 1.56.0 | gemeten op Maven Central |
 | Kafka | 4.4.0 | code, `spikes/camel-kafka/compose.yml` |
 | Debezium | 3.8.0.Final | code, `deploy/docker/hhs-kafka-connect/Dockerfile` |
-| Lakekeeper | v0.15.3 | code, `docs/research/2026-12-22-iceberg-duckdb-ovhcloud/compose.yml` |
+| Lakekeeper | v0.15.3 | code, `spikes/iceberg-duckdb/compose.yml`, waar de code sinds #590 staat |
 | Marquez | 0.51.1 | code, `deploy/docker/docker-compose.yml` |
 | DuckDB en Polars | 2.0.0 en 2.1.0 | code, `uv.lock` |
 
