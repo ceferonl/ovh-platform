@@ -64,7 +64,7 @@ De module `integration/soap-stub` is de testzender.
 
 ### Goud-events en leveringen
 
-Na een geslaagde run publiceert Dagster per goudtabel één CloudEvent op `srdp.gold.materialized`.
+Is `GOLD_EVENTS_BOOTSTRAP_SERVERS` gezet, dan publiceert `hr` na een geslaagde run per goudtabel één CloudEvent op `srdp.gold.materialized`.
 Het event bevat onder meer het aantal rijen en de hoogste wijzigingstijd, en geen rijen uit de tabel.
 De Camel-routes in `integration/uc3` leveren na zo'n event gewijzigde medewerkers als CSV-bestand via SFTP.
 `src/srdp/delivery` maakt van elke levering een materialisatie in Dagster en lineage in Marquez.
@@ -83,6 +83,7 @@ De gateway controleert het token van Zitadel en begrenst het aantal aanroepen pe
 2. De bronsasset leest elk topic tot het einde dat bij de start van het lezen gold.
 3. dlt voegt de wijzigingen toe aan brons en bewaart de volgende offset in zijn eigen state.
 4. De zilverasset leidt per sleutel de laatste stand af en markeert verwijderde rijen met `is_deleted`.
+   Goud in `hr` gebruikt op deze route andere zilverassets, uit `projects/hr/src/etl/cdc_silver.py`, die zelf versies opbouwen uit brons.
 
 ### Van goud naar een CSV-bestand
 
@@ -104,7 +105,8 @@ De gateway controleert het token van Zitadel en begrenst het aantal aanroepen pe
 
 - Dezelfde run twee keer publiceren geeft hetzelfde `ce_id`: `tests/events/test_sensor.py:test_twice_gives_same_ce_id`.
 - De listener laadt Dagster niet: `tests/events/test_listener.py:test_listener_does_not_import_dagster`.
-- De broker weigert een vervalst certificaat: `tests/events/test_access_check_broker.py:test_broker_refuses_the_forged_certificate`.
+- Een Kafka-broker die een clientcertificaat verplicht, weigert een vervalst certificaat: `tests/events/test_access_check_broker.py:test_broker_refuses_the_forged_certificate`.
+  De test draait op een eigen wegwerpbroker.
 - Geen service in Compose heeft Kafka in `depends_on`: `tests/deploy/test_compose_kafka.py:test_nothing_depends_on_kafka`.
 - De Camel-services van UC3 delen in Compose geen netwerk met Dagster: `tests/deploy/test_compose_integration_uc3.py:test_camel_networks_skip_dagster`.
 - De gateway staat per abonnement zestig aanroepen per minuut toe: `tests/deploy/test_gravitee_setup.py:test_plan_limits_the_rate`.

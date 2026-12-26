@@ -79,11 +79,11 @@ Een fout in een OEAPI-route komt terug als `application/problem+json`, zonder de
 
 ## Afgewezen aanpakken
 
-[ADR-0002](../adr/0002-api-and-access-strategy.md) legt de keuze voor FastAPI vast, en wees deze aanpakken af.
+[ADR-0002](../adr/0002-api-and-access-strategy.md) legt de keuze voor FastAPI vast.
 
-- gRPC past minder bij een API voor mensen en scripts, omdat een externe partij dan een gegenereerde client of grpc-web nodig heeft.
-  Het platform zou ook de validatie en de OpenAPI-documentatie van FastAPI kwijtraken.
-- Dagster en DuckDB rechtstreeks openstellen haalt de ene plek weg waar authenticatie, autorisatie en audit samenkomen.
+- Dagster en DuckDB rechtstreeks openstellen is afgewezen, omdat dan de ene plek verdwijnt waar authenticatie, autorisatie en audit samenkomen.
+- gRPC is uitgesteld, omdat een externe partij dan een gegenereerde client of grpc-web nodig heeft en het platform de validatie en OpenAPI-documentatie van FastAPI kwijtraakt.
+  Na v1 kan gRPC terugkomen voor specifieke hot paths, als metingen daar aanleiding toe geven.
 
 ## Bekende valkuilen
 

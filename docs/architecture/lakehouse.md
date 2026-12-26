@@ -73,11 +73,13 @@ Beide formaten voeren dezelfde basisklasse `LakeCatalog` uit, en DuckDB koppelt 
 
 `src/srdp/layers.py` legt de schemanamen `bronze`, `silver`, `gold` en `quarantine` vast.
 Het schema `platinum` staat in het project `hr`, in `projects/hr/src/etl/platinum_columns.py`.
-Het eerste deel van een asset-sleutel is het schema, en de overige delen vormen samen de tabelnaam.
+Bij een asset-sleutel van meer delen is het eerste deel het schema, en vormen de overige delen samen de tabelnaam.
+Een sleutel van één deel komt in het schema `main`.
 
 ### Quarantaine
 
 De quarantainetabel bevat de afgekeurde rijen uit zilver die niet door een nieuwere versie zijn vervangen, met het id van de run.
+Op de CDC-route van `hr` verdwijnt een afgekeurde rij ook uit quarantaine als de bron de rij daarna verwijdert.
 De controle `no_rejected_rows` waarschuwt als er rijen in staan, en houdt de keten niet tegen.
 
 ### ODS
@@ -115,7 +117,8 @@ OpenMetadata is een optionele datacatalogus, die in `hr` alleen meedoet met `OPE
 
 Het schedule `lake_maintenance_schedule` start elke dag om 04:30 een onderhoudsrun.
 De run voegt kleine bestanden samen, laat oude snapshots verlopen en verwijdert daarna oude en verweesde bestanden.
-Snapshots blijven standaard zeven dagen bewaard.
+Snapshots blijven standaard zeven dagen bewaard, en de nieuwste snapshot blijft altijd staan.
+Van `platinum.fte_per_ou` bewaart `hr` ook na die termijn de nieuwste 145 versies.
 
 ## Invarianten
 
@@ -148,8 +151,7 @@ Snapshots blijven standaard zeven dagen bewaard.
   Het schedule slaat dan elke dag over, en de onderhoudsmethoden geven `NotImplementedError`.
 - dbt werkt alleen op DuckLake, en de dbt-plugin stopt op Iceberg met een foutmelding.
 - Op Iceberg kan DuckDB geen nieuwe of gewijzigde geneste kolom toevoegen aan een bestaande tabel, dus zo'n asset faalt.
-- De parameter `writer` van `LakeCatalog.connect` beperkt geen toegang.
-  De inloggegevens bepalen wat een verbinding mag.
+- De parameter `writer` van `LakeCatalog.connect` beperkt geen toegang, want de inloggegevens bepalen wat een verbinding mag.
 - De IO-managers van de bronsassets en van `gold_ods` kunnen niets laden.
   Een asset die brons leest, zet daarom zelf `input_manager_key`, zoals `src/srdp/cdc.py` doet.
 - Een nieuwe installatie op Iceberg start eerst op DuckLake, zoals [Troubleshooting](../07-troubleshooting.md#a-fresh-install-on-iceberg) beschrijft.
