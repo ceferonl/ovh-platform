@@ -22,6 +22,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
@@ -121,6 +122,12 @@ class Build:
     returncode: int
     error: str
 
+    def outcome(self) -> str:
+        """Return ``ok`` only after exit 0, and else the error, or the exit code of a build without one."""
+        if self.returncode == 0:
+            return "ok"
+        return self.error or f"exit {self.returncode}"
+
 
 class InvalidKillError(RuntimeError):
     """The process was not killed while it wrote, so the scenario proves nothing."""
@@ -147,6 +154,26 @@ def short(text: str) -> str:
 def describe(err: Exception) -> str:
     """Return the type and the message of an error on one line."""
     return short(f"{type(err).__name__}: {err}")
+
+
+def is_outcome(err: Exception) -> bool:
+    """Tell whether an error comes from a library under test. PyIceberg has no base class for its errors."""
+    return type(err).__module__.split(".")[0] in {"pyiceberg", "_duckdb", "duckdb", "floe"}
+
+
+def attempt(action: Callable[[], object]) -> str:
+    """Run a step that may fail, and return ``ok`` or the error of the library.
+
+    Raises:
+        Exception: If the error is a bug of the spike or a broken setup.
+    """
+    try:
+        action()
+    except Exception as err:
+        if not is_outcome(err):
+            raise
+        return describe(err)
+    return "ok"
 
 
 # --- State of a table and the store ---
@@ -359,8 +386,12 @@ def build(run: Run, variables: Fields, *, output: str | None = None) -> Build:
     if done.returncode == 0:
         return Build(0, "")
     message = (
-        json.loads(results.read_text())["results"][0]["message"] if results.exists() else done.stdout[-ERROR_LENGTH:]
+        json.loads(results.read_text())["results"][0]["message"] or ""
+        if results.exists()
+        else done.stdout[-ERROR_LENGTH:]
     )
+    # The result line holds a cut version.
+    logger.info("DBT ERROR %s", " ".join(message.split()))
     return Build(done.returncode, short(message))
 
 
@@ -372,7 +403,7 @@ def build_and_compare(run: Run, variables: Fields, *, output: str | None = None)
     after = table_state(load(run.lake, ORDERS))
     log_state("after", after)
     fields: Fields = {"exit": done.returncode} | changes(before, after)
-    return fields | ({"error": done.error} if done.error and done.returncode > 0 else {})
+    return fields | ({"error": done.outcome()} if done.returncode > 0 else {})
 
 
 # --- Scenarios ---
@@ -383,7 +414,7 @@ def first_build(run: Run) -> Fields:
     log_state("before", None)
     done = build(run, {"rows": ROWS})
     if done.returncode:
-        return {"exit": done.returncode, "error": done.error}
+        return {"exit": done.returncode, "error": done.outcome()}
     after = table_state(load(run.lake, ORDERS))
     log_state("after", after)
     return {"exit": 0} | asdict(after)
@@ -452,7 +483,7 @@ def killed_first_build(run: Run) -> Fields:
     fields: Fields = {"exit": done.returncode, "load_table": lookup, "objects_left": len(left)}
     fields |= {"data_files_left": len(data_files(left)), "next_build_exit": again.returncode}
     if again.returncode:
-        return fields | {"error": again.error}
+        return fields | {"error": again.outcome()}
     location = load(run.lake, name).location().removeprefix("s3://")
     return fields | {"left_below_next_table": sum(path.startswith(f"{location}/") for path in left)}
 
@@ -481,7 +512,7 @@ def schema_change(run: Run) -> Fields:
     name = "gold_schema"
     first = build(run, {"rows": SMALL_ROWS, "table": name, "columns": SCHEMA_BASE})
     if first.returncode:
-        return {"error": first.error}
+        return {"error": first.outcome()}
     before = table_state(load(run.lake, name))
     log_state("before", before)
     fields: Fields = {}
@@ -491,7 +522,7 @@ def schema_change(run: Run) -> Fields:
         after = table_state(table)
         log_state(f"after {change}", after)
         logger.info("COLUMNS %s %s", change, ", ".join(f"{f.name}:{f.field_type}" for f in table.schema().fields))
-        fields[change] = done.error or "ok"
+        fields[change] = done.outcome()
         fields[f"{change}_metadata_files"] = after.metadata_files - before.metadata_files
         before = after
     return fields
@@ -526,18 +557,15 @@ def conflicting_commit(run: Run) -> Fields:
         name = f"gold_conflict_{kind}"
         first = build(run, {"rows": SMALL_ROWS, "table": name, "columns": "id::bigint as order_id"})
         if first.returncode:
-            return fields | {"error": first.error}
+            return fields | {"error": first.outcome()}
         other_commit = interferences(run.lake, name)[kind]
         plugin = InterruptedPlugin("duckdb_iceberg", run.lake.properties() | {"chunk_bytes": CHUNK_BYTES})
         plugin.configure_connection(duckdb.connect())
         relation = SimpleNamespace(schema=NAMESPACE, identifier=name)
         sql = f"select id::bigint as order_id from range({SMALL_ROWS * 2}) as source (id)"  # noqa: S608
         log_state(f"before {kind}", table_state(load(run.lake, name)))
-        try:
-            plugin.store(SimpleNamespace(relation=relation, config={"sql": sql}))
-            fields[kind] = "committed"
-        except Exception as err:  # noqa: BLE001 - the error is the outcome
-            fields[kind] = describe(err)
+        target = SimpleNamespace(relation=relation, config={"sql": sql})
+        fields[kind] = attempt(partial(plugin.store, target))
         table = load(run.lake, name)
         after = table_state(table)
         log_state(f"after {kind}", after)
@@ -597,7 +625,8 @@ def killed_delete_insert(run: Run) -> Fields:
     name = "gold_delete_insert"
     ref = f"lake.{NAMESPACE}.{name}"
     con = attached(run.lake)
-    # CREATE TABLE AS fails in DuckDB 1.5.6, so the table is made and filled in two steps.
+    # CREATE TABLE AS fails in DuckDB 1.5.6, so the table under test is made and filled in two steps.
+    create_as = attempt(lambda: con.execute(f"CREATE TABLE {ref}_as AS SELECT 1::bigint AS order_id"))
     con.execute(f"CREATE TABLE {ref} ({ORDERS_COLUMNS})")
     con.execute(f"INSERT INTO {ref} BY NAME {ORDERS_SQL}")
     before = table_state(load(run.lake, name))
@@ -616,7 +645,8 @@ def killed_delete_insert(run: Run) -> Fields:
     replaced = table_state(load(run.lake, name))
     log_state("after replace", replaced)
     replace = changes(killed, replaced)
-    return {"exit": process.exitcode} | changes(before, killed) | {f"replace_{key}": replace[key] for key in replace}
+    fields: Fields = {"exit": process.exitcode} | changes(before, killed)
+    return fields | {f"replace_{key}": replace[key] for key in replace} | {"create_table_as": create_as}
 
 
 def delegation(run: Run) -> Fields:
@@ -624,7 +654,7 @@ def delegation(run: Run) -> Fields:
     name = f"gold_{run.lake.output}"
     done = build(run, {"rows": SMALL_ROWS, "table": name})
     if done.returncode:
-        return {"exit": done.returncode, "error": done.error}
+        return {"exit": done.returncode, "error": done.outcome()}
     after = table_state(load(run.lake, name))
     log_state("after", after)
     # DuckDB reads this source itself, as a Gold model reads Silver.
@@ -633,7 +663,7 @@ def delegation(run: Run) -> Fields:
     return {
         "exit": 0,
         "rows": after.rows,
-        "read_by_duckdb": reading.error or "ok",
+        "read_by_duckdb": reading.outcome(),
         "config_without_header": offered_config(run.lake, name, None),
         "config_vended": offered_config(run.lake, name, "vended-credentials"),
         "config_remote_signing": offered_config(run.lake, name, "remote-signing"),
@@ -650,9 +680,23 @@ def vended(run: Run) -> Fields:
     signed = delegation(Run(run.versions, signing, run.project))
     fields |= {f"signing_{key}": signed[key] for key in signed}
     if "error" not in signed:
-        fields["signing_delete"] = delete_attempt(load(signing, "gold_vended"))
+        # This table is opened with the key of the store, as the keyed output does.
+        table = load(signing, "gold_vended")
+        fields |= {"signing_file_access_with_key": type(table.io).__name__, "signing_delete": delete_attempt(table)}
     plain = build(run, {"rows": SMALL_ROWS, "table": "gold_vended"}, output="vended")
-    return fields | {"neither": plain.error or "ok"}
+    return fields | {"neither": plain.outcome()}
+
+
+def keyed(run: Run) -> Fields:
+    """Build with the key of the store, and write once more with the default delegation header of PyIceberg."""
+    fields = delegation(run)
+    if "error" in fields:
+        return fields
+    properties = {key: value for key, value in run.lake.properties().items() if DELEGATION_HEADER not in key}
+    table = load_catalog("spike", **properties).load_table((NAMESPACE, "gold_keyed"))
+    fields["file_access_with_key"] = type(load(run.lake, "gold_keyed").io).__name__
+    fields["write_with_default_header"] = attempt(lambda: table.append(table.scan().to_arrow()))
+    return fields
 
 
 def delete_attempt(table: "Table") -> str:
@@ -689,11 +733,8 @@ def maintenance(run: Run) -> Fields:
     before, objects = table_state(table), list_objects(table.location())
     log_state("before", before)
     fields: Fields = {}
-    try:
-        floe.maintain_table(table, storage=storage, older_than_days=0, retain_last=1, orphan_delay_days=0)
-        fields["below_floor"] = "ok"
-    except Exception as err:  # noqa: BLE001 - the error is the outcome
-        fields["below_floor"] = describe(err)
+    below = partial(floe.maintain_table, table, storage=storage, older_than_days=0, retain_last=1, orphan_delay_days=0)
+    fields["below_floor"] = attempt(below)
     floored = floe.maintain_table(table, storage=storage)
     fields |= {"floor_expired": floored["expired_snapshots"], "floor_orphans": len(floored["orphan_files"])}
     fields["floor_objects_deleted"] = len(objects - list_objects(table.location()))
@@ -729,9 +770,10 @@ SCENARIOS: dict[str, Callable[[Run], Fields]] = {
     "conflicting-commit": conflicting_commit,
     "killed-delete-insert": killed_delete_insert,
     "vended": vended,
-    "keyed": delegation,
+    "keyed": keyed,
     "maintenance": maintenance,
 }
+KILL_SCENARIOS = ("killed-while-writing", "killed-first-build", "killed-delete-insert")
 POLDER_SCENARIOS = ("first-build", "rebuild", "killed-while-writing", "rebuild-after-kill", "killed-delete-insert")
 
 
@@ -749,18 +791,18 @@ def report(run: Run, scenario: str) -> bool:
     """Run one scenario and log its result.
 
     Returns:
-        False when the scenario proves nothing. An error of the scenario is an outcome.
+        False when the scenario proves nothing: any error of a kill scenario, or an error of the spike or its setup.
+        An error of a library under test is an outcome.
     """
     logger.info("--- %s", scenario)
     valid = True
     fields: Fields
     try:
         fields = SCENARIOS[scenario](run)
-    except InvalidKillError as err:
-        fields = {"invalid": str(err)}
-        valid = False
-    except Exception as err:  # noqa: BLE001 - the error is the outcome
-        fields = {"error": describe(err)}
+    except Exception as err:  # noqa: BLE001 - every error ends in the result line
+        kind = "invalid" if scenario in KILL_SCENARIOS else "error" if is_outcome(err) else "broken"
+        fields = {kind: describe(err)}
+        valid = kind == "error"
     logger.info("%s", result_line(scenario, run.versions, fields))
     return valid
 
@@ -807,7 +849,7 @@ def main() -> int:
     """Run the version sets.
 
     Returns:
-        0, also when a scenario fails, or 1 when a scenario proves nothing.
+        0, also when a library fails in a scenario, or 1 when a scenario proves nothing.
     """
     logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stdout)
     logger.setLevel(logging.INFO)

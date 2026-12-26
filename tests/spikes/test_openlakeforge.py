@@ -7,13 +7,15 @@ import shutil
 import signal
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
+import duckdb
 import pytest
 import yaml
+from pyiceberg.exceptions import NoSuchTableError
 from tests.recipes import JUSTFILE, recipe_body
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -333,30 +335,70 @@ def test_polder_runs_the_five_shared_scenarios() -> None:
     )
 
 
-def raise_invalid_kill(_run: object) -> dict[str, object]:
-    raise lakekeeper_spike.InvalidKillError(returncode=1, new_data_files=3)
+def raising(error: Exception) -> Callable[[object], dict[str, object]]:
+    """Return a scenario that raises the error."""
+
+    def scenario(_run: object) -> dict[str, object]:
+        raise error
+
+    return scenario
 
 
-def raise_conflict(_run: object) -> dict[str, object]:
-    message = "commit refused"
-    raise RuntimeError(message)
+REFUSED = lakekeeper_spike.SetupError("warehouse refused")
+NO_TABLE = NoSuchTableError("no table")
 
 
 @pytest.mark.parametrize(
-    ("scenario", "valid", "line"),
+    ("name", "scenario", "proves", "line"),
     [
-        (lambda _run: {"rows": 5, "error": "two words"}, True, 'RESULT s versions=olf rows=5 error="two words"'),
-        (raise_conflict, True, 'RESULT s versions=olf error="RuntimeError: commit refused"'),
-        (raise_invalid_kill, False, 'RESULT s versions=olf invalid="returncode 1, new data files 3"'),
+        ("rebuild", lambda _run: {"rows": 5, "error": "two words"}, True, 'rows=5 error="two words"'),
+        ("rebuild", raising(NO_TABLE), True, 'error="NoSuchTableError: no table"'),
+        ("rebuild", raising(duckdb.IOException("no store")), True, 'error="IOException: no store"'),
+        ("rebuild", raising(AttributeError("bug in the spike")), False, 'broken="AttributeError: bug in the spike"'),
+        ("vended", raising(REFUSED), False, 'broken="SetupError: warehouse refused"'),
+        ("killed-while-writing", raising(NO_TABLE), False, 'invalid="NoSuchTableError: no table"'),
+        ("killed-first-build", raising(REFUSED), False, 'invalid="SetupError: warehouse refused"'),
+        ("killed-delete-insert", raising(duckdb.IOException("no")), False, 'invalid="IOException: no"'),
+        (
+            "killed-while-writing",
+            raising(lakekeeper_spike.InvalidKillError(returncode=1, new_data_files=3)),
+            False,
+            'invalid="InvalidKillError: returncode 1, new data files 3"',
+        ),
     ],
 )
-def test_scenario_reports_one_result(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, scenario: object, line: str, *, valid: bool
+def test_only_expected_errors_are_an_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    name: str,
+    scenario: object,
+    line: str,
+    *,
+    proves: bool,
 ) -> None:
-    """A failing scenario is an outcome; only an invalid kill makes the run fail."""
+    """A bug, a broken setup and every error of a kill scenario make the run fail."""
     caplog.set_level("INFO")
-    monkeypatch.setitem(lakekeeper_spike.SCENARIOS, "s", scenario)
+    monkeypatch.setitem(lakekeeper_spike.SCENARIOS, name, scenario)
     run = lakekeeper_spike.Run(versions="olf", lake=None, project=Path("unused"))
 
-    assert lakekeeper_spike.report(run, "s") is valid
-    assert caplog.messages[-1] == line
+    assert lakekeeper_spike.report(run, name) is proves
+    assert caplog.messages[-1] == f"RESULT {name} versions=olf {line}"
+
+
+def test_attempt_lets_a_bug_through() -> None:
+    """A step inside a scenario reports the same errors as the scenario itself."""
+
+    def fail(error: Exception) -> None:
+        raise error
+
+    assert lakekeeper_spike.attempt(lambda: None) == "ok"
+    assert lakekeeper_spike.attempt(lambda: fail(NO_TABLE)) == "NoSuchTableError: no table"
+    with pytest.raises(AttributeError):
+        lakekeeper_spike.attempt(lambda: fail(AttributeError("bug")))
+
+
+@pytest.mark.parametrize(
+    ("returncode", "error", "outcome"), [(0, "", "ok"), (1, "Binder Error", "Binder Error"), (2, "", "exit 2")]
+)
+def test_failed_build_is_never_ok(returncode: int, error: str, outcome: str) -> None:
+    assert lakekeeper_spike.Build(returncode, error).outcome() == outcome

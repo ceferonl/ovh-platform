@@ -12,7 +12,7 @@ De vraag is of een Gold-build van OpenLakeForge met DuckDB en PyIceberg één at
 **Beide antwoorden zijn ja.**
 Een build van 5 miljoen rijen gaf precies één nieuw metadatabestand.
 Een build die halverwege een `SIGKILL` kreeg, liet het snapshot en de rijen van de tabel ongewijzigd.
-Dat gold voor de versies van OpenLakeForge en voor de versies uit onze `uv.lock`.
+Dat gold voor de set `olf` met de versies van OpenLakeForge en voor de set `polder` met de directe pakketten uit onze `uv.lock`.
 De transactie met `DELETE` en `INSERT` die polder al heeft, gaf bij een kill dezelfde uitkomst.
 Atomair vervangen is dus geen reden om over te stappen.
 
@@ -21,7 +21,7 @@ Atomair vervangen is dus geen reden om over te stappen.
 De meting liep op 26 december 2026 op de Beelink, als verse installatie met `just spike-openlakeforge-run lakekeeper`.
 Lakekeeper is v0.15.3 zonder login, met Postgres 17 als catalogus.
 De opslag is een lokale S3-server, `pgsty/silo` met release 2026-09-03.
-De hele run duurde 4 minuten en 33 seconden, inclusief het downloaden van de pakketten.
+De hele run duurde 4 minuten en 9 seconden, inclusief het downloaden van de pakketten.
 
 | Onderdeel | Set `olf` | Set `polder` |
 |---|---|---|
@@ -34,6 +34,7 @@ De hele run duurde 4 minuten en 33 seconden, inclusief het downloaden van de pak
 | PyArrow | 27.0.0 | 24.0.0 |
 | Floe | 1.7.0 | niet gebruikt |
 
+De set `polder` zet negen pakketten vast op de versies uit `uv.lock`, en de overige pakketten kunnen afwijken.
 De regels `VERSIONS` in de uitvoer noemen elk geïnstalleerd pakket.
 De plugin `duckdb_iceberg` en de macro's komen ongewijzigd uit OpenLakeForge.
 De plugin schrijft in de spike blokken van 16 MiB, en de standaard is 128 MiB.
@@ -79,10 +80,13 @@ Het scenario voert dezelfde SQL uit, zonder de code van polder zelf aan te roepe
 | Punt | Plugin van OpenLakeForge | `DELETE` plus `INSERT` van polder |
 |---|---|---|
 | Tabel na een kill | ongewijzigd | ongewijzigd |
-| Commits per vervanging | 1 | 1 |
+| Commits op de tabel per vervanging | 1 | 1 |
 | Snapshots per vervanging van 5 miljoen rijen | 15, bij blokken van 16 MiB | 2 |
 | Tussenstanden in de historie | een lege tabel en 13 deels gevulde tabellen | een lege tabel |
 | Oude rijen | de oude databestanden vervallen uit het nieuwe snapshot | de oude databestanden blijven met deletebestanden in de tabel, zie [de probe](iceberg-probe.md#vraag-2-snapshots-per-overschrijving) |
+
+`replace_table` doet daarna nog een tweede commit, voor het versieregister (gelezen, niet gedraaid).
+Een kill tussen die twee commits is niet gemeten.
 
 Een lezer van de huidige tabel ziet de tussenstanden nooit.
 Wie een ouder snapshot kiest, kan wel een deels gevulde tabel krijgen (gelezen, niet gedraaid).
@@ -103,6 +107,7 @@ Een regel die de laatste 10 snapshots bewaart, bewaart bij 15 snapshots per buil
 
 ### Een tweede schrijver
 
+Alleen de set `olf` draaide dit scenario, op tabellen van 1.000 rijen en met één blok per build.
 `conflicting-commit` liet een andere PyIceberg-client committen nadat de plugin zijn blokken had geschreven en voordat hij committe.
 
 | Commit van de ander | Uitkomst van de build | Werk van de ander |
@@ -111,7 +116,9 @@ Een regel die de laatste 10 snapshots bewaart, bewaart bij 15 snapshots per buil
 | `overwrite` met één rij | `ValidationException: Added data files were found matching the filter` | bewaard |
 | een tabeleigenschap | geslaagd, met de 2.000 nieuwe rijen | bewaard |
 
-De build overschrijft dus nooit stil de rijen van een ander.
+Bij die ene `append` en die ene `overwrite` overschreef de build de rijen van de ander niet.
+De controle op nieuwe databestanden geldt alleen bij isolatieniveau `serializable`, de standaard van PyIceberg (gelezen, niet gedraaid).
+Het niveau `snapshot` en grotere tabellen zijn niet gemeten.
 De fout is een `ValidationException`, terwijl het plan een `CommitFailedException` verwachtte.
 PyIceberg 0.12.0 vangt de eerste `CommitFailedException` zelf op en probeert de commit opnieuw.
 Bij die herhaling controleert het of er intussen databestanden bij kwamen, en dan stopt het.
@@ -119,6 +126,7 @@ Na de fout blijft één databestand als wees achter, want PyIceberg ruimt alleen
 
 ### Toegang tot de opslag
 
+Alleen de set `olf` draaide deze scenario's, dus het lezen met DuckDB geldt hier voor versie 1.5.6.
 Lakekeeper stuurt per tabel instellingen mee, en die gaan in PyIceberg voor op het profiel.
 De header `X-Iceberg-Access-Delegation` veranderde de namen van die instellingen in geen van de drie warehouses.
 De instellingen van het warehouse bepalen dus wat er gebeurt.
@@ -128,13 +136,17 @@ De instellingen van het warehouse bepalen dus wat er gebeurt.
 | zonder STS en remote signing, zoals bij polder | `keyed` | werkt | werkt | adres en regio, zonder sleutel |
 | zonder STS en remote signing | `vended` | `ACCESS_DENIED` | niet bereikt | adres en regio, zonder sleutel |
 | met STS | `vended` | werkt | werkt | een tijdelijke sleutel met `s3.session-token` |
-| zonder STS, met remote signing | `vended` | werkt | HTTP-fout op de manifestlijst | `s3.signer` en `py-io-impl` |
+| zonder STS, met remote signing | `vended` | werkt | HTTP 403 op de manifestlijst | `s3.signer` en `py-io-impl` |
 
-- Het profiel `keyed` heeft bij PyIceberg een lege header en een eigen S3-sleutel nodig.
-  Bij DuckDB zijn dat `access_delegation_mode: none` en een S3-secret.
+- Het profiel `keyed` geeft PyIceberg een eigen S3-sleutel en zet de header op null.
+  Op het warehouse zonder STS en remote signing slaagde een `append` ook met de standaardheader, dus daar is null niet nodig.
+- DuckDB krijgt in dat profiel een S3-secret en `access_delegation_mode: none`.
+  Zonder die modus gebruikt DuckDB 2.0.0 het secret niet, zoals [de probe](iceberg-probe.md#duckdb-logt-in) mat.
+- De HTTP 403 komt doordat DuckDB 1.5.6 zonder sleutel leest.
+  De melding is `No credentials are provided`, want Lakekeeper stuurt bij remote signing alleen het adres van de ondertekenaar mee.
 - Zet remote signing uit in een warehouse dat met eigen sleutels werkt, zoals polder al doet.
   Met remote signing aan kiest Lakekeeper via `py-io-impl` de ondertekende route, ook als het profiel een sleutel noemt.
-  Dat bleek in een losse controle buiten de laatste run.
+  PyIceberg opende de tabel toen met `FsspecFileIO`, en zonder remote signing met `PyArrowFileIO`.
 - Met remote signing kan PyIceberg geen objecten verwijderen.
   Lakekeeper antwoordt met `Delete requests require a body`, omdat PyIceberg de inhoud van het verzoek niet meestuurt.
 - Onderhoud met Floe verwijdert via PyIceberg en heeft dus een eigen of een tijdelijke sleutel nodig.
@@ -146,7 +158,7 @@ De instellingen van het warehouse bepalen dus wat er gebeurt.
 | Stap | Uitkomst |
 |---|---|
 | `maintain_table` met 0 dagen en 1 snapshot | geweigerd met `snapshot expiry below the retention floor`, minimaal 7 dagen en 10 snapshots |
-| `maintain_table` met de standaardwaarden | 0 snapshots verlopen en 0 objecten verwijderd, want alles was jonger dan 7 dagen |
+| `maintain_table` met de standaardwaarden | 0 snapshots verlopen, want alle waren jonger dan 7 dagen, en 0 objecten verwijderd, want de 16 wezen waren jonger dan de wachttijd van 3 dagen |
 | `expire_snapshots` met 0 dagen | 40 snapshots verlopen en 0 objecten verwijderd |
 | `remove_orphans` met 0 dagen | 114 objecten verwijderd, en alle 114 zijn uit de opslag weg |
 
@@ -158,9 +170,10 @@ De functies `expire_snapshots` en `remove_orphans` hebben zelf geen ondergrens.
 ### Overige bevindingen
 
 - `CREATE TABLE ... AS` op Lakekeeper faalt in DuckDB 1.5.6 met `Failed to create directory "data"`, en werkt in 2.0.0.
-  DuckDB 1.5.6 stuurde in een losse controle geen verzoek om de tabel te maken voordat het ging schrijven.
+  Dat laatste mat ook [de probe](iceberg-probe.md#vraag-2-snapshots-per-overschrijving).
+  In een losse controle, bewaard als `probe-create-table-as.log`, stuurde DuckDB 1.5.6 geen verzoek om de tabel te maken voordat het ging schrijven.
   De oorzaak in de extensie is niet uitgezocht.
-  Het scenario gebruikt daarom `CREATE TABLE` en `INSERT`.
+  `killed-delete-insert` gebruikt daarom `CREATE TABLE` en `INSERT`.
 - De macro van OpenLakeForge eist een map per product, zodat het schema hier `spike_gold` heet.
 
 ### Login
