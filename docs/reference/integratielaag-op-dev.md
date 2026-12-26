@@ -44,6 +44,13 @@ Op de managed Postgres krijgt het wel de leesrol `ods_reader` voor de database `
 | Het image van `gravitee-setup` bevat het OpenAPI-document van de API uit dezelfde build. | Op pad C staat `/openapi.json` achter de login, en een openbaar document toont ook de paden van het platform. |
 | `padc-secrets` maakt de demo-secrets, en `padd-secrets` kopieert ze naar het domein van de integratielaag. De keystores van WS-Security maakt `padd-secrets` één keer en vervangt hij nooit. | Demo-secrets staan zo buiten git. Na een nieuw wachtwoord moet je de keystores zelf verwijderen, zie [het runbook](../06-deployment.md#after-a-change-of-the-soap-password). |
 
+### De eerste start van Gravitee
+
+De management-API van Gravitee maakt bij de eerste start het databaseschema met Liquibase.
+Stopt Kubernetes de pod in die tijd, dan kan de lock van Liquibase in de database achterblijven, en wacht een volgende start op `DATABASECHANGELOGLOCK`.
+Dit risico komt uit het ontwerp en is niet gemeten.
+Meld een wachtende lock eerst in een issue, en haal hem daarna pas weg.
+
 ## Publieke ingang van de gateway
 
 Dev heeft een publiek adres voor de gateway en de developer portal (#444).
@@ -154,10 +161,6 @@ Een tweede node kost € 37,38 per maand.
 
 - Flux probeerde de HelmRelease `gravitee` vier keer en gaf op, omdat zijn Secrets nog niet op het cluster stonden.
   Eén geforceerde reconcile was daarna genoeg.
-- De management-API van Gravitee maakt bij de eerste start het databaseschema met Liquibase.
-  Stopt de pod in die tijd, dan kan de lock van Liquibase in de database achterblijven.
-  Een volgende start wacht dan op `DATABASECHANGELOGLOCK`.
-  In deze test gebeurde dat niet.
 - De webserver van Dagster toonde na de herstart van `hr` nog de oude lijst met sensoren.
   [Het runbook](../06-deployment.md#turn-on-kafka) beschrijft de reload.
 

@@ -34,6 +34,9 @@ Een login op de portal via Zitadel en de beheerconsole achter SSO zijn niet gebo
 Gravitee heeft in Compose een eigen PostgreSQL, zodat `srdp-setup` en de gedeelde database buiten pad D blijven.
 De container `gravitee-db` houdt zijn capabilities, omdat de entrypoint van `postgres` met `gosu` van gebruiker wisselt.
 De images van Gravitee schrijven in hun eigen mappen onder `/opt`, en krijgen daarom geen `read_only`.
+De node-API van de gateway op poort 18082 heeft standaard de gebruiker `admin` met een bekend standaardwachtwoord, en luistert alleen op `localhost`.
+Prometheus moet die poort vanuit een andere container bereiken, dus Compose laat haar op alle adressen luisteren.
+Daarom vervangen Compose en de HelmRelease van Gravitee het standaardwachtwoord door een eigen secret, `GRAVITEE_NODE_PASSWORD` en `node-password`.
 
 ## Starten
 
@@ -108,6 +111,8 @@ De metrics hebben de labels `code` en `local`, en `local` is het adres met de po
 De drie panels kiezen poort 8082, zodat de scrape op poort 18082 niet meetelt.
 Het dashboard splitst niet per API-versie, want de gateway heeft geen label voor de API.
 Een label met het pad of de methode geeft een nieuwe reeks voor elke waarde die een bezoeker verzint (#567).
+Een filter op onbekende paden in Traefik lost dat niet op.
+Op 2026-12-25 gaven 20 verzonnen paden onder `/v2/oeapi/persons/` op Gravitee 4.14.17 ook 20 extra reeksen met het padlabel.
 Aanroepen naar een onbekend pad tellen dus mee, met statuscode 404.
 
 Zo wek je fouten op voor het panel `API errors per status code`.

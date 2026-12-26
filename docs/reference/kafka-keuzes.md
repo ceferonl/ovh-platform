@@ -100,8 +100,9 @@ Een nieuwe opbouw geeft nieuwe certificaten en lege topics.
 - De API kan `READY` op de nieuwe versie melden terwijl de brokers nog de oude draaien.
   Dat gebeurde op 2026-12-25, en `tofu apply` stopte toen na 41 s.
   `just kafka-spike-settle` wacht daarom tot ook een broker de nieuwe versie meldt.
-- Tijdens de upgrade op 2026-12-23 gaf Kafka Connect tien waarschuwingen met `NOT_LEADER_OR_FOLLOWER`.
-  Ze horen bij de verhuizing van een partitieleider, en Connect herstelde zonder herstart.
+- Tijdens de upgrade op 2026-12-23 gaf onze eigen, lokale Kafka Connect met clients van Kafka 4.4.0 tien waarschuwingen met `NOT_LEADER_OR_FOLLOWER`.
+  Ze horen bij de verhuizing van een partitieleider, en deze Connect herstelde zonder herstart.
+  De managed Connect had toen geen connector en is hierop niet gemeten.
 - Of OVHcloud de extra nodes tijdens een upgrade rekent, is niet bekend.
 - Kafka 4.1 stond op `END_OF_SALE`, terwijl 3.9, 4.2 en 4.3 te bestellen waren.
   Daaruit is afgeleid, uit één lijst, dat een kleine versie elke paar maanden omhoog moet.
@@ -227,6 +228,8 @@ Op dev komen de certificaten via Secret Manager van OVHcloud bij de clients.
 librdkafka leest de PEM-bestanden van OVHcloud direct.
 Voor Java werkte in de meting een PKCS#12-keystore die met `openssl` van de sleutel is gemaakt.
 Camel, en Kafka Connect uit de image, krijgen nu PEM.
+Een Java-client heeft daarvoor een sleutel in PKCS#8 nodig, en Kafka accepteert een PKCS#1-sleutel niet als PEM (niet getest).
+De sleutels van OVHcloud waren [in de proef op dev](../06-deployment.md#measured-results) al PKCS#8.
 
 ### ACL's en consumer groups
 
