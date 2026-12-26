@@ -77,6 +77,7 @@ Er zijn drie manieren waarop een engine bij de bestanden komt.
 
 [Spike #164](https://github.com/ceferonl/polder/issues/164) vond daarna dat OVHcloud geen STS heeft ([ovh/public-cloud-roadmap#1328](https://github.com/ovh/public-cloud-roadmap/issues/1328)).
 Op een lokale S3-store met STS werken de tijdelijke sleutels wel.
+[Toegang tot S3 op OVHcloud](ovhcloud-s3-toegang.md) geeft de metingen van die spike.
 
 DuckDB doet geen remote signing, omdat de extensie `iceberg` in 2.0.1 alleen de delegatiemodi `vended_credentials` en `none` kent.
 De PR die dit toevoegde (duckdb/duckdb-iceberg#1318) is op 9 december 2026 zonder merge gesloten.
@@ -121,31 +122,16 @@ Als datacatalogus voor data stewards voldoet het niet, omdat glossary, tags en l
 ## Rechten in Lakekeeper
 
 Deze metingen zijn van 24 december 2026, met Lakekeeper v0.15.3 en OpenFGA v1.14.0 (#389).
+[Login en rechten in Lakekeeper](lakekeeper-rechten.md) beschrijft ze per actie, met de login, de rollen en wat niet is getest.
 
-Een lezer met `select` op één tabel leest in DuckDB en PyIceberg alleen die tabel.
-Een andere tabel geeft HTTP 404, alsof die niet bestaat.
-INSERT, DELETE, CREATE TABLE en DROP TABLE geven HTTP 403.
-UPDATE, MERGE, ALTER TABLE en hernoemen zijn als lezer niet getest.
-Het auditlog van Lakekeeper onderscheidt `cannot_see_resource` van `resource_not_found`, en noemt de gebruiker als `oidc~<sub>`.
-Een gebruiker zonder enig recht krijgt al bij `GET /catalog/v1/config` HTTP 404.
-De rechten staan na een herstart van OpenFGA en Lakekeeper nog.
+Voor de keuze van een catalogus tellen deze uitkomsten:
 
-De rol uit het token van Zitadel geeft geen recht.
-De documentatie van Lakekeeper zegt dat de OpenFGA-backend rollen uit het token niet gebruikt.
-De rolclaim van Zitadel is bovendien een object, terwijl Lakekeeper een tekst of lijst verwacht.
-De meting scheidt deze twee oorzaken niet.
-Een rol staat daarom in Zitadel en in Lakekeeper.
-Een synchronisatie van rollen tussen die twee ontbreekt, en het platform bouwt die niet.
-Zonder synchronisatie houdt een gebruiker zijn leesrecht in Lakekeeper na het intrekken in Zitadel, wat niet apart is getest.
-Cedar gebruikt rollen uit het token wel, vraagt Lakekeeper Plus en is niet getest.
-
-Een weigering in de catalogus schermt de bucket niet af.
-In de spike hadden lezer en schrijver dezelfde S3-sleutel, en de geweigerde acties lieten per ronde 7 losse objecten achter.
-Het platform geeft de lezer een eigen sleutel die alleen leest, zie [Lakekeeper and OpenFGA](../04-architecture.md#lakekeeper-and-openfga).
-
-Na een herstart gebruiken Lakekeeper en OpenFGA samen 94 tot 97 MiB.
-In rust, in twee runs vlak na de toetsen, gebruikte Lakekeeper hooguit 50,70 MiB en OpenFGA hooguit 59,45 MiB.
-Een verlies van de database van OpenFGA betekent dat alle rechten opnieuw gezet moeten worden.
+- Rechten per tabel werken in DuckDB en PyIceberg, en ze blijven staan na een herstart.
+- De rol uit het token van Zitadel geeft geen recht, en een synchronisatie van rollen ontbreekt.
+- Een weigering in de catalogus schermt de bucket niet af.
+  Het platform geeft de lezer daarom een eigen sleutel die alleen leest, zie [Lakekeeper and OpenFGA](../04-architecture.md#lakekeeper-and-openfga).
+- Na een herstart gebruiken Lakekeeper en OpenFGA samen 94 tot 97 MiB.
+  In rust gebruikte Lakekeeper hooguit 50,70 MiB en OpenFGA hooguit 59,45 MiB.
 
 ## Wat het advies zou veranderen
 

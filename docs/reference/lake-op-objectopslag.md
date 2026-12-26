@@ -195,9 +195,7 @@ Een gewijzigde policy werkt niet altijd direct, en GET, HEAD en LIST veranderen 
 Wacht na een wijziging tot GET, HEAD en LIST een tijd lukken, en de spike wachtte op 180 seconden zonder weigering.
 Of een ingetrokken recht direct stopt, is niet getest.
 Ga ervan uit dat een sleutel na het beperken van zijn policy nog een tijd kan lezen.
-In [spike #164](https://github.com/ceferonl/polder/issues/164) las een ingetrokken credential nog ongeveer 1540 seconden.
-Het verwijderen van de hele gebruiker gaf daar na 34 en 177 seconden een weigering, met één meting per sleutel.
-In de oefening van [het runbook](../12-leaked-s3-key.md#do-not-only-revoke-the-credential) op 25 december 2026 kwam de eerste `refused key` pas na 993 seconden.
+[Een sleutel intrekken](ovhcloud-s3-toegang.md#een-sleutel-intrekken) geeft de gemeten tijden na het intrekken van een credential en na het verwijderen van een gebruiker.
 Verwijder bij een gelekte sleutel daarom de hele gebruiker, zoals dat runbook beschrijft.
 
 ## Checksums per client

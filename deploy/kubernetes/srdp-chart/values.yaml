@@ -876,7 +876,7 @@ lake:
 # srdp-iceberg-s3-{writer,reader}, see deploy/secrets.toml.
 lakekeeper:
   enabled: false
-  # At rest each server used at most 60 MiB, see docs/reference/tabelformaten.md. The migration uses the values of its server.
+  # At rest each server used at most 60 MiB, see docs/reference/lakekeeper-rechten.md. The migration uses the values of its server.
   resources:
     requests:
       cpu: 50m
