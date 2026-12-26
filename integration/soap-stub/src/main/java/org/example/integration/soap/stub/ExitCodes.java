@@ -16,7 +16,7 @@ import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
 import org.xml.sax.helpers.DefaultHandler;
 
-/** Maps a SOAP 1.1 response to the exit code of the sender (spec section 6.3). */
+/** Maps a SOAP 1.1 response to the exit code of the sender. */
 public final class ExitCodes {
 
     public static final int CONFIRMED = 0;

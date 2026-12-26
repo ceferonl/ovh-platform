@@ -31,7 +31,7 @@ Elke bewering heeft een bron.
 | D8-11 | #104 verifieert dev live. Stage en prod krijgen in #104 alleen de offline controles, en hun live-verificatie gaat mee in #134 (C-rollout) (besluit) | Stage en prod van pad C bestaan pas met Atlantis (#133), en gaan na hun verificatie weer weg (pad C:73, :232). Zo komt #105 eerder vrij |
 | D8-12 | De netwerkwaarden komen via Secret Manager, ESO en Flux `postBuild.substituteFrom` in de NetworkPolicies, en niet als IP in git *(eigen keuze na builder-check)* | `AGENTS.md` verbiedt hardgecodeerde IP-adressen. Een NetworkPolicy leest zelf geen Secret |
 | D8-13 | `just padd-secrets <env>` kopieert de wachtwoorden van de lezersrol van `ods` en van de rol `uc3` naar het pad van de integratielaag in Secret Manager *(eigen keuze na builder-check)* | `srdp-setup` kent één lezersrol per database (code, `src/srdp/setup/bootstrap.py:52`). Een kopie houdt #96 gelijk, en het wachtwoord komt niet in de state van OpenTofu |
-| D8-14 | Camel bewaart zijn watermerk, leveringen en idempotentie in een eigen database `uc3`, met een eigen eigenaarsrol op de gedeelde managed Postgres. `srdp-setup` maakt hem via `setup.databases` van de leaf van pad C *(eigen keuze na spec-review, r1-f1)* | De spec van #98 gebruikt de database `uc3` voor schrijfwerk (code, `docs/specs/2026-12-22-issue-98-uc3-camel-design.md:111`, `:208`, `:215`). Zo geldt dezelfde grens als bij `ods` (D8-3): de rol `uc3` verbindt alleen met `uc3`, en niet met `ducklake` (code, `src/srdp/setup/bootstrap.py:180-185`). Pad C laat `srdp-setup` alle databases maken (pad C:76) |
+| D8-14 | Camel bewaart zijn watermerk, leveringen en idempotentie in een eigen database `uc3`, met een eigen eigenaarsrol op de gedeelde managed Postgres. `srdp-setup` maakt hem via `setup.databases` van de leaf van pad C *(eigen keuze na spec-review, r1-f1)* | De spec van #98 gebruikt de database `uc3` voor schrijfwerk (code, #98). Zo geldt dezelfde grens als bij `ods` (D8-3): de rol `uc3` verbindt alleen met `uc3`, en niet met `ducklake` (code, `src/srdp/setup/bootstrap.py:180-185`). Pad C laat `srdp-setup` alle databases maken (pad C:76) |
 
 ## 2. Wat er al is
 
@@ -57,7 +57,7 @@ Elke bewering heeft een bron.
 
 ### 2.3 Pad D
 
-- De gateway draait in productie op het integratiecluster, via Flux (code, `docs/specs/2026-12-22-issue-97-api-gateway-design.md:221`, en issue #105).
+- De gateway draait in productie op het integratiecluster, via Flux (code, #97, en issue #105).
 - De Gold-ODS is een eigen database `ods`, met een schrijversrol voor Dagster en een lezersrol voor de router en Camel (issue #96, aanpak punt 1).
 - Kafka en Kafka Connect zijn managed diensten van OVHcloud (milestone Pad D, Solution). #105 maakt ze.
 
@@ -65,7 +65,7 @@ Elke bewering heeft een bron.
 
 De spec van #98 meldde een levering met `POST /report_asset_materialization` aan de Dagster-webserver.
 Dat botst met criterium 3 van #104, omdat de webserver ook de Dagster-UI serveert.
-De spec van #98 publiceert nu een leverevent op `srdp.uc3.delivered`, en een sensor in Dagster maakt er een materialisatie van (code, `docs/specs/2026-12-22-issue-98-uc3-camel-design.md`, §10.2).
+De spec van #98 publiceert nu een leverevent op `srdp.uc3.delivered`, en een sensor in Dagster maakt er een materialisatie van (code, #98).
 De tekst van issue #98 is daarop aangepast, en PR #137 heeft de spec bijgewerkt.
 
 ## 3. Netwerk

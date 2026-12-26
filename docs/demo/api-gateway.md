@@ -3,7 +3,7 @@
 Pad D zet Gravitee APIM CE vóór de OEAPI-router.
 De gateway valideert het JWT van Zitadel en past rate limiting toe.
 De portal toont de OEAPI-specificatie van de router.
-Het ontwerp en de proef staan in `docs/specs/2026-12-22-issue-97-api-gateway-design.md`.
+De werking staat in [Integratie](../architecture/integration.md#gravitee).
 
 ## Hosts
 
@@ -19,10 +19,25 @@ Het commando `just --evaluate domain` toont het domein.
 Voor dev is `<domein>` de waarde van `global.domain` in `deploy/gitops/clusters/ovhcloud/dev/apps/srdp-values.yaml`.
 Daar zijn `https://gateway.<domein>` en `https://portal.<domein>` ingesteld als adressen van de gateway en de portal.
 Beide adressen werkten op 25 december 2026 in een test op dev, met een geldig certificaat.
-De [notitie van die test](../research/2026-12-25-issue-444-publieke-ingang-dev.md) noemt de metingen en wat niet getest is.
+De [resultaten van die test](../reference/integratielaag-op-dev.md#test-van-de-publieke-ingang-op-25-december-2026) noemen de metingen.
+De lijst [Niet getest](../reference/integratielaag-op-dev.md#niet-getest) noemt wat niet getest is.
 De router staat daar op `https://api.<domein>`.
 Inloggen op de portal kan daar niet van buiten.
 De sectie [Public entry of the gateway on dev](../06-deployment.md#public-entry-of-the-gateway-on-dev) beschrijft de ingang en het beheer ervan.
+
+## Keuzes voor de portal en Gravitee
+
+De portal staat niet achter forwardAuth.
+Dat zou extra OIDC-redirects in oauth2-proxy vragen.
+De portal is openbaar en alleen-lezen.
+Een login op de portal via Zitadel en de beheerconsole achter SSO zijn niet gebouwd.
+
+Gravitee heeft in Compose een eigen PostgreSQL, zodat `srdp-setup` en de gedeelde database buiten pad D blijven.
+De container `gravitee-db` houdt zijn capabilities, omdat de entrypoint van `postgres` met `gosu` van gebruiker wisselt.
+De images van Gravitee schrijven in hun eigen mappen onder `/opt`, en krijgen daarom geen `read_only`.
+De node-API van de gateway op poort 18082 heeft standaard de gebruiker `admin` met een bekend standaardwachtwoord, en luistert alleen op `localhost`.
+Prometheus moet die poort vanuit een andere container bereiken, dus Compose laat haar op alle adressen luisteren.
+Daarom vervangen Compose en de HelmRelease van Gravitee het standaardwachtwoord door een eigen secret, `GRAVITEE_NODE_PASSWORD` en `node-password`.
 
 ## Starten
 
@@ -97,6 +112,9 @@ De metrics hebben de labels `code` en `local`, en `local` is het adres met de po
 De drie panels kiezen poort 8082, zodat de scrape op poort 18082 niet meetelt.
 Het dashboard splitst niet per API-versie, want de gateway heeft geen label voor de API.
 Een label met het pad of de methode geeft een nieuwe reeks voor elke waarde die een bezoeker verzint (#567).
+Een filter op onbekende paden in Traefik lost dat niet op.
+Op 2026-12-25 gaven 20 verzonnen paden onder `/v2/oeapi/persons/` op Gravitee 4.14.17 ook 20 extra reeksen met het padlabel.
+De metrics hebben daarom geen label met het pad, en het dashboard kan onbekende paden niet weglaten.
 Aanroepen naar een onbekend pad tellen dus mee, met statuscode 404.
 
 Zo wek je fouten op voor het panel `API errors per status code`.

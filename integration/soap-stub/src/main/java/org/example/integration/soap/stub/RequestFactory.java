@@ -35,7 +35,7 @@ import org.w3c.dom.Document;
 import org.xml.sax.SAXException;
 
 /**
- * Builds the SOAP 1.1 requests of the sender test cases (spec section 10).
+ * Builds the SOAP 1.1 requests of the sender test cases.
  *
  * <p>The only I/O is reading the keystores from the settings.
  */

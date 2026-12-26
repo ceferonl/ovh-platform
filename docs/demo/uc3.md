@@ -7,7 +7,8 @@ De dienst `uc3-camel` leest het goudevent `gold/hr_employee` op `srdp.gold.mater
 Daarna meldt `uc3-camel` de levering op `srdp.uc3.delivered`.
 Dagster maakt van die melding een materialisatie van `uc3/hr_csv_delivery`, en Marquez toont het pad van Gold naar de levering.
 Een levering die na vijf pogingen faalt, komt op de dead-letter-topic `srdp.uc3.dlt`.
-Het ontwerp staat in `docs/specs/2026-12-22-issue-98-uc3-camel-design.md`.
+De werking staat in [Integratie](../architecture/integration.md#goud-events-en-leveringen).
+De details staan in [Aflevering met Camel en Kafka](../reference/camel-aflevering.md).
 
 ## Voorwaarden
 
