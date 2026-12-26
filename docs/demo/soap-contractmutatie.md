@@ -140,6 +140,9 @@ De faultcode is de SOAP-faultcode die de afzender krijgt.
 De code van WSS4J is een algemene melding, zodat de afzender niets over de controle leert.
 De echte oorzaak staat alleen op de dead-letter-topic.
 
+Een fout binnen de route geeft de afzender ook een vaste melding, via `doCatch` en `RouteFaultProcessor`.
+Haal die niet weg, want Camel 4.22 geeft anders de melding van een onverwachte exception als `faultstring` terug, en `muteException` verbergt die pas vanaf 4.23 standaard.
+
 Een record heeft een lege key, en de value is het verzoek zoals het binnenkwam.
 Bij `message_too_large` bevat de value alleen de eerste 256 KiB en één byte.
 Het record heeft deze headers.

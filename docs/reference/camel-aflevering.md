@@ -50,7 +50,9 @@ Kafka eist dat `deliveryTimeoutMs` minstens `lingerMs` plus `requestTimeoutMs` i
 
 De metingen zijn van 2026-12-22 op `demo-host`, met Apache Camel 4.22.3 (`kafka-clients` 4.3.2) en een Kafka-broker 4.4.0 met één node.
 Een stub-ontvanger telde de geslaagde leveringen, en weigerde tijdens een storing elke aanvraag.
-De standaardinstelling was die van de tabel hierboven, met vijf retries en 2 seconden ertussen.
+De standaardinstelling van de spike was een idempotente consumer met `eager=false` en `completionEager=true`, met de handmatige commit erna in een `doTry`.
+De consumer had `breakOnFirstError=true`, `maxPollRecords=1` en `autoOffsetReset=earliest`, en de route probeerde vijf keer opnieuw met 2 seconden ertussen.
+`pollOnError=RECONNECT` en de expliciete `kafkaManualCommitFactory` uit de tabel hierboven kwamen met UC3, en zijn in deze metingen niet gemeten.
 De route en de test staan in [`spikes/camel-kafka`](../../spikes/camel-kafka) en [`tests/spikes/test_camel_kafka.py`](../../tests/spikes/test_camel_kafka.py), en `just spike-camel-test` draait ze.
 
 | Nr | Testgeval | Instelling | Leveringen | DLT | Na herstart of rebalance |
@@ -143,8 +145,9 @@ Daar kunnen een replay en een nieuw goud-event dus hetzelfde watermerk lezen en 
 
 De replay stopt als er 15 seconden geen bericht komt.
 Haar consumer heeft `sessionTimeoutMs=6000` en `heartbeatIntervalMs=2000`.
-Een JVM die hard stopt, verlaat de groep niet, en de volgende replay krijgt de partitie pas na de session timeout.
-Met de standaard van 45 seconden zou die replay eerder stoppen zonder iets te lezen.
+De reden voor deze waarden is afgeleid en niet gemeten.
+Een JVM die hard stopt, verlaat de groep waarschijnlijk niet, zodat de volgende replay de partitie pas na de session timeout krijgt.
+Met de standaard van 45 seconden zou die replay dan al na 15 seconden stoppen zonder iets te lezen.
 
 Een replay die na vijf pogingen faalt, legt de offset niet vast, schrijft niets naar de dead-letter-topic en eindigt met een exitcode ongelijk aan nul.
 De volgende replay begint bij hetzelfde bericht, zodat een blijvend falend bericht elke latere replay tegenhoudt.
