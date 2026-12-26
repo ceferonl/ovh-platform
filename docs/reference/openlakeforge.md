@@ -987,6 +987,7 @@ Het bewijs staat in `restarts/` in de map met logs.
 
 - De overige stappen staan in `spikes/openlakeforge/spike.sh`.
   Eindigt een stap met exit 75, herhaal dan dezelfde stap.
+  Wacht na exit 75 van `run` of `abort` eerst met de stap `pipeline <job>`, want die afgebroken meting telt niet.
 - De promotie heeft geen recept, en [de omwegen](#omwegen-bij-de-promotie) beschrijven hoe zij is gedaan.
 - `down` verwijdert het cluster, het Compose-project, de werkmap, het secretbestand, de kubeconfig en de images die `olf` vastlegde.
   De image van de kind-node blijft staan.
