@@ -5,7 +5,7 @@ paths:
   - path: integration
     summary: Bevat de Java-code voor de SOAP-ontvangst, het SOAP-contract, een testzender en de levering van UC3.
   - path: src/srdp/events
-    summary: Publiceert goud-events op Kafka en bevat de listener en de toegangscontrole van het topic.
+    summary: Publiceert goud-events op Kafka en bevat de listener en een controle die nagaat of Kafka ongewenste toegang tot het topic weigert.
   - path: src/srdp/delivery
     summary: Volgt een levering aan een ontvanger met sensors, lineage en een controle.
   - path: src/srdp/cdc.py
@@ -30,7 +30,7 @@ paths:
 | Unit | Description |
 |---|---|
 | [integration](../../integration) | Bevat de Java-code voor de SOAP-ontvangst, het SOAP-contract, een testzender en de levering van UC3. |
-| [src/srdp/events](../../src/srdp/events) | Publiceert goud-events op Kafka en bevat de listener en de toegangscontrole van het topic. |
+| [src/srdp/events](../../src/srdp/events) | Publiceert goud-events op Kafka en bevat de listener en een controle die nagaat of Kafka ongewenste toegang tot het topic weigert. |
 | [src/srdp/delivery](../../src/srdp/delivery) | Volgt een levering aan een ontvanger met sensors, lineage en een controle. |
 | [src/srdp/cdc.py](../../src/srdp/cdc.py) | Leest Debezium-wijzigingen van een brondatabase uit Kafka en bouwt daarvan brons- en zilverassets. |
 | [src/srdp/kafka_auth.py](../../src/srdp/kafka_auth.py) | Levert de aanmeldinstellingen van de Kafka-clients, voor SASL/PLAIN en mTLS. |

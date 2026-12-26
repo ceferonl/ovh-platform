@@ -29,7 +29,7 @@ paths:
   - path: config/dagster
     summary: Stelt de Dagster-instantie en de lijst met code locations in.
   - path: services/duckdb-ui
-    summary: Koppelt de DuckLake-catalogus en serveert daarop de UI van DuckDB.
+    summary: Koppelt de catalogus van het lake (DuckLake of Iceberg) en serveert daarop de UI van DuckDB.
   - path: services/quarto
     summary: Bouwt met Quarto een statische voorbeeldsite en serveert die met Nginx.
 ---
@@ -52,7 +52,7 @@ paths:
 | [src/srdp/quarantine.py](../../src/srdp/quarantine.py) | Houdt de afgekeurde nieuwste versies apart in een quarantainetabel, met een waarschuwende controle. |
 | [src/srdp/maintenance.py](../../src/srdp/maintenance.py) | Definieert de onderhoudsjob van het lake met zijn schedule en instellingen. |
 | [config/dagster](../../config/dagster) | Stelt de Dagster-instantie en de lijst met code locations in. |
-| [services/duckdb-ui](../../services/duckdb-ui) | Koppelt de DuckLake-catalogus en serveert daarop de UI van DuckDB. |
+| [services/duckdb-ui](../../services/duckdb-ui) | Koppelt de catalogus van het lake (DuckLake of Iceberg) en serveert daarop de UI van DuckDB. |
 | [services/quarto](../../services/quarto) | Bouwt met Quarto een statische voorbeeldsite en serveert die met Nginx. |
 <!-- lighthouse:end architecture -->
 
