@@ -175,6 +175,19 @@ Een code location kan van een tabel ook na die termijn een vast aantal nieuwste 
 - [Pseudonimisering](../reference/pseudonimisering.md#afgewezen-plekken) wijst pseudonimiseren in dlt vóór brons af, omdat de ODS dan de echte nummers verliest.
   Bij de route met Debezium blijven dan ook de Kafka-topics leesbaar.
 
+### Een ander platform als geheel
+
+Deze vergelijking komt uit #446, met 24 december 2026 als peildatum, en geen van de platforms is geïnstalleerd.
+
+- Een ander open source platform in plaats van dit platform valt af, omdat geen enkel platform uit de vergelijking het hele platform vervangt.
+- OpenLakeForge was als enige een serieus alternatief als geheel, en was toen bèta.
+  Het valt af omdat het Compose, streaming, een integratielaag en de OEAPI mist en vooral aan één ontwikkelaar hangt.
+  Versie 1.0 is het moment om opnieuw te kijken.
+- Afhankelijk worden van datavloot valt af, omdat het project jong en klein is en zich op een kleiner team richt.
+  Samenwerken past beter in SRDP, waar beide op bouwen.
+
+[De roadmap](../reference/roadmap.md#6-er-komt-een-nieuwe-manier-om-het-lake-te-lezen-of-te-beheren) noemt twee producten die wel een spike verdienen, met het moment waarop die zinvol wordt.
+
 ### Formaten en catalogi
 
 - Delta Lake valt af, omdat DuckDB daarop geen `MERGE` en `DELETE` doet en het platform dan een tweede engine nodig heeft, zoals [de vergelijking per formaat](../reference/tabelformaten.md#duckdb-per-formaat) toont.
