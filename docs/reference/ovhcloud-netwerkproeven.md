@@ -19,6 +19,7 @@ Dev en demo delen daarom één subnet `/20` met gescheiden adrespools.
 | Resources in demo | VM `d2-2`, load balancer `SMALL`, gateway `S`, VLAN 10 | VM `d2-2`, gateway `S`, VLAN 10 |
 
 In beide proeven had de VM geen publiek IP-adres en stond SSH uit.
+De proefresources bleven privé, omdat het account een eigen security group weigert (zie `security_groups_enabled` in `lakehouse/hub/mesh.tf`).
 De VM schreef regels `NETPROEF` met de testuitkomsten naar zijn seriële console, en `just netproef-log` las die.
 `just netproef-watch` vergeleek na elke stap de nodes, pods, instances, load balancers en gateway van dev met een nulmeting.
 Na beide proeven waren de nodes van dev `Ready` met hetzelfde adres en waren alle proefresources verwijderd.
@@ -63,8 +64,8 @@ De proefclient had geen recht op een vRack en kon toch het netwerk op VLAN 10 ma
 | Extra poort van de demo-gateway in het subnet van dev | update ter plekke van de gateway, nog steeds geen antwoord |
 
 De Traefik van dev was in geen enkele stap bereikbaar, ook niet met de extra poort.
-De router van demo kent met die poort het subnet van dev.
-De node van dev stuurt zijn antwoord naar zijn eigen gateway, en die kent het tweede subnet niet.
+De verwachte oorzaak is dat de node van dev zijn antwoord naar zijn eigen gateway stuurt, die het tweede subnet niet kent.
+Dat is niet gemeten.
 
 De meting naar Postgres zegt niets over de route, want de toelating voor het tweede subnet ontbrak op de Postgres van dat moment.
 Een ontbrekende toelating en een ontbrekende route geven hetzelfde beeld.
@@ -98,7 +99,8 @@ Het [runbook van pad D](../06-deployment.md#pad-d-integration-cluster-per-enviro
 
 Een eigen subnet vraagt nog drie dingen:
 
-- Dev heeft een route naar dat subnet nodig. `ovh_cloud_gateway` in provider 2.27 heeft geen argument voor een route op de router.
+- Dev heeft naar verwachting een route naar dat subnet nodig.
+  `ovh_cloud_gateway` in provider 2.27 heeft geen argument voor een route op de router.
   Een route in `host_routes` bereikt de instances via DHCP, dus de nodes krijgen haar pas bij een nieuwe lease en de managed Postgres waarschijnlijk nooit.
 - De Postgres van dev moet het tweede subnet toelaten.
 - Een meting moet de heenweg en de terugweg apart tonen.
@@ -116,13 +118,15 @@ Of twee subnetten binnen één project wel routeren, staat open in [ADR 0022](..
   De managed Postgres stond niet in de lijst en zijn adres kwam uit de DNS in een pod van dev.
 - DHCP-poorten, de SNAT-poort van de gateway en de load balancer nemen zelf adressen uit de pool.
   Een vast adres voor een VM kan daardoor al bezet zijn.
-- Een ping vanuit demo naar de poort van de demo-gateway beantwoordt de router van demo zelf, dus die ping meet de weg over het VLAN niet.
+- Een ping vanuit demo naar de poort van de demo-gateway zou de router van demo zelf beantwoorden, dus die ping meet de weg over het VLAN niet.
 - De IP-restrictie van de Postgres van dev stond bij twee lezingen op `CREATING`, terwijl dev de Postgres wel bereikte.
   De oorzaak is niet onderzocht.
 - De code van de tweede proef staat nog in `deploy/opentofu/ovhcloud/netproef/`.
   Stage 3 zet daar een poort en een pool in het bereik dat nu van het integratiecluster is.
   Pas het adresplan aan voordat je de proef opnieuw draait.
   De recepten die in de eerste proef de vRack verhuisden, bestaan niet meer.
+- Een project naar een andere vRack verhuizen vraagt de rechten `cloudProject/detach` op de oude en `cloudProject/attach` op de nieuwe vRack.
+  De weg terug voor demo ([#277](https://github.com/ceferonl/polder/issues/277)) vraagt daarom tijdelijke rechten op beide vRacks.
 
 ## Niet gemeten
 
