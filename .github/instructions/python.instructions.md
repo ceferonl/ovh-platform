@@ -130,3 +130,5 @@ Example: `S3StorageSettings` in `src/srdp/io/storage.py`.
 - Put a stub on `PATH` for each host tool that a `just` recipe under test calls, such as `docker` or `tofu`.
 - A test fails when its recipe calls a guarded tool of the host. `tests/host_tools.py` lists the guarded tools.
 - Use `@pytest.mark.host_tools("docker")` only for a test that needs the real tool and changes nothing of another session.
+- Start a throwaway container only with `docker("run", ...)` or `docker("create", ...)` from `tests/containers.py`.
+- That function labels the container with its test process. The next test session removes the container when that process ended.

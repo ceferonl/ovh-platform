@@ -1,8 +1,6 @@
 import fcntl
 import os
-import shutil
 import socket
-import subprocess
 import tempfile
 import time
 import uuid
@@ -16,6 +14,7 @@ import dagster as dg
 import polars as pl
 import pytest
 from dagster import DagsterInstance, DagsterRun, RepositoryDefinition
+from tests.containers import docker, remove_orphans
 from tests.host_tools import MARKER, HostToolGuard, blocked_message
 
 from srdp.io.ducklake import DuckLakeSettings
@@ -30,7 +29,6 @@ if TYPE_CHECKING:
 
     from srdp.events.model import GoldEventSettings
 
-DOCKER = shutil.which("docker")
 MAX_AUTO_WORKERS = 8
 WAIT_LINE = "Another pytest run with workers is active in this worktree. Waiting for it to finish."
 GUARD = pytest.StashKey[HostToolGuard]()
@@ -100,8 +98,11 @@ def _try_lock(descriptor: int) -> bool:
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_sessionstart(session: pytest.Session) -> None:
-    """Let a run with pytest-xdist workers wait for the active one in the same worktree."""
+    """Remove the containers of killed runs, and let a run with workers wait for the active one in its worktree."""
     config = session.config
+    # The workers of pytest-xdist leave the cleanup to their controller.
+    if not hasattr(config, "workerinput"):
+        remove_orphans()
     # Only the controller of a run with workers has this plugin.
     if not config.pluginmanager.hasplugin("dsession"):
         return
@@ -123,13 +124,6 @@ def _clean_lake_env(monkeypatch, tmp_path):
     for name in list(os.environ):
         if name.startswith(("DUCKLAKE_", "ICEBERG_")):
             monkeypatch.delenv(name)
-
-
-def docker(*args: str) -> subprocess.CompletedProcess[bytes]:
-    """Run the docker CLI with fixed arguments and capture its output."""
-    if DOCKER is None:
-        pytest.skip("needs Docker for a throwaway container")
-    return subprocess.run([DOCKER, *args], capture_output=True, check=False)  # noqa: S603
 
 
 def _free_port() -> int:
