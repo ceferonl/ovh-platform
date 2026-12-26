@@ -144,4 +144,4 @@ Acceptatiecriterium 1 van #50 wordt: "Een `just`-recept start de stack op de Bee
 
 - Loopback-poort 443 kan op de Beelink bezet zijn door een andere stack. Dan valt de keuze uit §2 om en is een hoge poort met aanpassingen in de OIDC-keten nodig.
 - Of `mkcert -install` zonder sudo slaagt als de CA al geïnstalleerd is, is niet gemeten (§3).
-- De volledige compose is nog nooit gestart (`docs/specs/2026-12-19-pad-a-srdp-hhs-hr-design.md:192`). Een dienst die op de Beelink niet gezond wordt, is een bevinding voor de PR-body en mogelijk een eigen issue.
+- De volledige compose is nog nooit gestart (het ontwerp van pad A). Een dienst die op de Beelink niet gezond wordt, is een bevinding voor de PR-body en mogelijk een eigen issue.

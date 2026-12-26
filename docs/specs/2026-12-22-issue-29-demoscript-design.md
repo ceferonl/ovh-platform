@@ -2,7 +2,7 @@
 
 Datum: 22 december 2026.
 Issue: #29.
-Hoort bij: [pad A](2026-12-19-pad-a-srdp-hhs-hr-design.md), §4 Componenten (`e2e/`), §5 Foutafhandeling en §6 Testen.
+Hoort bij: het ontwerp van pad A, §4 Componenten (`e2e/`), §5 Foutafhandeling en §6 Testen.
 Blockers: #64 (service accounts en rol `hr-reader`), #25 (lineage), #26 (OEAPI-router) en #27 (freshness checks).
 Die vier issues zijn gebouwd en gesloten, net als #72 (gedeelde Beelink-stack) en #39 (contracttests).
 §10 noemt wat deze spec van hun resultaat gebruikt, met de plek in de code.

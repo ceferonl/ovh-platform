@@ -1,7 +1,7 @@
 # Pad B: Scaleway-deployment vervangen door Kubernetes op OVHcloud (ontwerp)
 
 *Ontwerp voor #55, 21 december 2026.
-Bouwt voort op pad B in `docs/specs/2026-12-19-pad-a-srdp-hhs-hr-design.md:188`.
+Bouwt voort op pad B in het ontwerp van pad A.
 Pad C (de volle productie-landing zone) staat in milestone 1, "Pad C: productie-landing zone op OVHcloud".*
 
 *Sinds #127 heet de leaf van pad B `clusters/ovhcloud/demo`, zodat pad C de leaf `prod` kan gebruiken.*
@@ -22,7 +22,7 @@ Pad C (de volle productie-landing zone) staat in milestone 1, "Pad C: productie-
 | O1 | MKS, geen eigen cluster op instances | MKS houdt het contract van de huidige stack: `tofu apply` levert een kubeconfig (`deploy/opentofu/scaleway/main.tf:141-145`), en de Justfile leest die (`Justfile:186-188`). SecNumCloud geldt niet voor een demo met synthetische data. MKS valt volgens één bron buiten SecNumCloud (`docs/research/2026-12-20-eu-soevereiniteit-srdp-tooling.md:333`); die vraag gaat naar pad C |
 | O2 | Geen vRack en geen privénetwerk | Een privénetwerk bij OVHcloud vraagt een vRack en een gateway, en dat is een extra bestelstap. De oude Scaleway-stack gaf de nodes ook publieke IP's (`docs/adr/0019-scaleway-reference-deployment.md:12`). Privé-nodes horen bij pad C |
 | O3 | Flux via `helm_release`, overgenomen uit de upstream-module, met één leaf `deploy/gitops/clusters/ovhcloud/demo` | De upstream-module installeert Flux alleen met Helm en noemt geen cloud (`deploy/scaleway/modules/flux/main.tf:1-12`). De repo is publiek, dus Flux leest hem zonder deploy-key (`deploy/scaleway/modules/flux/main.tf:32-37`). De GitOps-boom deployt nu alleen ESO, en SRDP zelf zit er nog niet in (`deploy/gitops/README.md:41-43`) |
-| O4 | Twee stacks: `deploy/opentofu/ovhcloud/bootstrap/` met lokale state, en `deploy/opentofu/ovhcloud/` met een S3-backend | De state-bucket kan niet in zijn eigen state staan. Spec §8 vraagt een bucket voor de state (`docs/specs/2026-12-19-pad-a-srdp-hhs-hr-design.md:188`) |
+| O4 | Twee stacks: `deploy/opentofu/ovhcloud/bootstrap/` met lokale state, en `deploy/opentofu/ovhcloud/` met een S3-backend | De state-bucket kan niet in zijn eigen state staan. Spec §8 vraagt een bucket voor de state (het ontwerp van pad A) |
 | O5 | OAuth2-serviceaccount (`OVH_CLIENT_ID`, `OVH_CLIENT_SECRET`) met een IAM-policy op één project | De OVH-provider ondersteunt OAuth2 met serviceaccounts die passen bij OVHcloud IAM, naast de oudere application key en consumer key (Context7, `/ovh/terraform-provider-ovh`, `docs/index.md`) |
 | O6 | Echte secrets in `~/.config/srdp-hhs/ovhcloud.secrets` (mode 600). `deploy/opentofu/ovhcloud/secrets.sh` is een symlink daarheen | `AGENTS.md` zet demo-secrets buiten de repo. De Justfile houdt het contract `source ./secrets.sh` (`Justfile:179`), en `secrets.sh` staat al in `.gitignore:11` |
 | O7 | De Helm-chart en de images blijven ongewijzigd. Images komen uit `ghcr.io/srdp-hub` | `srdp.toml:8` zet de registry. De Scaleway-stack las een eigen registry (`deploy/opentofu/scaleway/main.tf:45-47`); die is niet nodig |
