@@ -315,7 +315,9 @@ De testcode staat in `spikes/entra-groepen/`, en de test in `tests/spikes/test_e
 
 Zitadel kan de rol `hr-reader` afleiden uit een groep in Entra ID, maar heeft daar een eigen webhook voor nodig.
 Een webhook is een eigen HTTP-dienst die Zitadel bij een gebeurtenis aanroept.
-Zitadel bewaart bij een login het ID-token van Entra, het token dat de gebruiker en diens groepen beschrijft.
+De provider *Microsoft* van Zitadel leest het profiel uit Microsoft Graph en neemt de groepen niet over.
+Zitadel bewaart bij een login wel het ID-token van Entra, zolang de provider een vast tenant-ID heeft.
+Het ID-token is het token dat de gebruiker en diens groepen beschrijft.
 Zitadel zet zelf geen rol op grond van dat token.
 
 ### Opzet
