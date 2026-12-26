@@ -2,6 +2,7 @@
 
 import io
 import json
+import logging
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -16,6 +17,7 @@ from srdp.setup.padc_env import (
     HELM_RELEASE,
     HELM_REPOSITORY,
     KUSTOMIZATION,
+    MADE_BY_LABEL,
     Cluster,
     DnsZone,
     Waiter,
@@ -203,16 +205,60 @@ def test_sync_waits_for_new_secret() -> None:
     assert not [e for e in kubectl.events if "release" in e]
 
 
-def test_sync_skips_secret_of_oidc_recipe() -> None:
-    """The first build goes on without the OIDC client, because padc-oidc makes it after the sync."""
+def unmade_secret(name: str, recipe: str | None) -> dict:
+    """Return an ExternalSecret whose path does not exist, with the label of the recipe that makes the path."""
+    secret = resource("srdp", name)
+    secret["status"]["conditions"][0] |= {"status": "False", "message": "path not found"}
+    if recipe:
+        secret["metadata"]["labels"] = {MADE_BY_LABEL: recipe}
+    return secret
+
+
+@pytest.mark.parametrize(
+    ("name", "recipe"),
+    [
+        ("srdp-oauth2-proxy", "padc-oidc"),
+        ("integration-gateway-entry", "padd-apply"),
+        ("kafka-publisher", "padd-kafka-up"),
+    ],
+)
+def test_sync_skips_secret_of_later_recipe(name: str, recipe: str, caplog: pytest.LogCaptureFixture) -> None:
+    """The first build goes on without a path that a later recipe makes, and the output names both."""
     objects = full_cluster()
-    proxy = resource("srdp", "srdp-oauth2-proxy")
-    proxy["status"]["conditions"][0] |= {"status": "False", "message": "client-id not found"}
-    objects[EXTERNAL_SECRET].append(proxy)
-    kubectl = FakeKubectl(objects, stuck=frozenset({"secret srdp-oauth2-proxy"}))
-    run_sync(kubectl)
-    assert "refresh secret srdp-oauth2-proxy" in kubectl.events
+    objects[EXTERNAL_SECRET].append(unmade_secret(name, recipe))
+    kubectl = FakeKubectl(objects, stuck=frozenset({f"secret {name}"}))
+    with caplog.at_level(logging.INFO):
+        run_sync(kubectl)
+    assert f"refresh secret {name}" in kubectl.events
     assert kubectl.events[-1] == "rollout deployment/srdp-zitadel"
+    (line,) = [r.getMessage() for r in caplog.records if name in r.getMessage()]
+    assert f"just {recipe}" in line
+    assert "path not found" in line
+
+
+def test_sync_keeps_quiet_on_ready_skipped_secret(caplog: pytest.LogCaptureFixture) -> None:
+    """A skipped secret that is Ready gives no line."""
+    objects = full_cluster()
+    ready = resource("srdp", "kafka-publisher")
+    ready["metadata"]["labels"] = {MADE_BY_LABEL: "padd-kafka-up"}
+    objects[EXTERNAL_SECRET].append(ready)
+    with caplog.at_level(logging.INFO):
+        run_sync(FakeKubectl(objects))
+    assert "kafka-publisher" not in caplog.text
+
+
+def test_sync_fails_on_unmade_secret_of_path_c() -> None:
+    """An unlabelled secret that is not Ready stops the sync, and only that secret is named."""
+    objects = full_cluster()
+    objects[EXTERNAL_SECRET] += [
+        unmade_secret("srdp-dagster", None),
+        unmade_secret("kafka-publisher", "padd-kafka-up"),
+    ]
+    kubectl = FakeKubectl(objects, stuck=frozenset({"secret srdp-dagster", "secret kafka-publisher"}))
+    with pytest.raises(TimeoutError, match="srdp/srdp-dagster: path not found") as err:
+        run_sync(kubectl)
+    assert "kafka-publisher" not in str(err.value)
+    assert not [e for e in kubectl.events if "release" in e]
 
 
 def test_sync_reports_the_failure_message() -> None:
