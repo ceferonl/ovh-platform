@@ -16,7 +16,7 @@ Support ticket CS17440251 asks for a higher quota, and [#264](https://github.com
 The date of that answer is unknown.
 
 The project `srdp-hhs-demo` is empty and has its own quota.
-The [network trial](../research/2026-12-23-netwerkproef-vrack.md) of #265 attached it to the vRack of dev, `pn-1407403`.
+The [network trial](../reference/ovhcloud-netwerkproeven.md) of #265 attached it to the vRack of dev, `pn-1407403`.
 From demo, a VM reached the managed Postgres and the nodes of dev, through a gateway of demo with its own outgoing IP.
 The nodes of dev kept their addresses and stayed `Ready` during the trial.
 
@@ -54,7 +54,7 @@ Waiting stops path D for an unknown time.
 - The single load balancer of demo goes to the second Traefik of dev ([#236](https://github.com/ceferonl/srdp-hhs-demo/issues/236)).
   [#444](https://github.com/ceferonl/polder/issues/444) designed the public entry of the API gateway, which goes through the public Traefik of dev and uses no load balancer of demo ([spec](../specs/2026-12-25-issue-444-publieke-ingang-gateway-design.md)).
 - The integration cluster gets an address range that dev does not hand out.
-  The [subnet trial](../research/2026-12-23-subnetproef.md) ([#274](https://github.com/ceferonl/srdp-hhs-demo/issues/274)) chose one shared subnet `10.10.0.0/20` with separate pools.
+  The [subnet trial](../reference/ovhcloud-netwerkproeven.md) ([#274](https://github.com/ceferonl/srdp-hhs-demo/issues/274)) chose one shared subnet `10.10.0.0/20` with separate pools.
   Dev gets the smaller pool `10.10.0.2` to `10.10.11.254`, and demo gets addresses from `10.10.12.0` to `10.10.15.253`.
   Dev still hands out the whole `/20`, so its smaller pool must be live before the integration cluster uses an address.
   [#275](https://github.com/ceferonl/srdp-hhs-demo/issues/275) builds this layout, and [#246](https://github.com/ceferonl/srdp-hhs-demo/issues/246) applies it in that order.
@@ -111,7 +111,7 @@ The client of the recovery test used this exception, with the root `restore-test
 - The network trial is live evidence for Postgres, a load balancer, a gateway and DHCP on the shared network.
 - No Managed Kubernetes cluster has run in demo on this network yet.
   [#246](https://github.com/ceferonl/srdp-hhs-demo/issues/246) proves that.
-- A separate subnet for demo does not reach the Traefik of dev, also not with an extra gateway port in demo ([subnet trial](../research/2026-12-23-subnetproef.md)).
+- A separate subnet for demo does not reach the Traefik of dev, also not with an extra gateway port in demo ([subnet trial](../reference/ovhcloud-netwerkproeven.md)).
   The smaller pool of dev is an in-place update in `tofu plan`, and no apply has confirmed it yet.
 
 ## More Information

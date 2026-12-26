@@ -117,7 +117,7 @@ A namespace on the data cluster shares the control plane, the upgrades and the n
   The NodePort check was skipped (#132).
   The live check in stage and prod (#134) is still open.
 
-The [subnet trial](../research/2026-12-23-subnetproef.md) (#274) shows that OVHcloud allows a second subnet with its own gateway on the same VLAN, from a second project in the vRack.
+The [subnet trial](../reference/ovhcloud-netwerkproeven.md) (#274) shows that OVHcloud allows a second subnet with its own gateway on the same VLAN, from a second project in the vRack.
 A VM in that subnet did not reach the Traefik of dev, also not with an extra gateway port in the subnet of dev.
 The trial did not test the path to the Postgres, because the live Postgres did not allow the second subnet.
 
