@@ -50,7 +50,7 @@ De catalogus `werk` met Brons, Silver en quarantaine bevat alle waarden leesbaar
 | Personeelsnummer | Een pseudoniem in domein `persnr`. Het echte nummer staat in een afgeschermde koppeltabel | Pseudoniem in `gold`, nummer in `identity` |
 | Leidinggevende | Het pseudoniem van die persoon, als `manager_person_key` | `gold` |
 | Contractnummer | Een eigen pseudoniem in domein `contract`, omdat het nummer het personeelsnummer bevat. Het echte nummer staat in de koppeltabel | Pseudoniem in `gold`, nummer in `identity` |
-| Naam en BSN | Onveranderd, en alleen in de koppeltabel | `identity` |
+| Naam en BSN | Onveranderd, en buiten `werk` en de ODS alleen in de koppeltabel | `identity` |
 | Schaal en salaris | Onveranderd, in een aparte tabel met een eigen leesrecht | `sensitive` |
 | Verzuim, met datums en reden | Onveranderd, in een aparte tabel met een eigen leesrecht. Het verzuimnummer krijgt een pseudoniem in domein `verzuim` | `sensitive`, met het echte verzuimnummer in `identity` |
 | Afdeling, fte, status en contractdatums | Onveranderd | `gold` |
@@ -78,8 +78,9 @@ In productie geven ze verkeerde cijfers.
 
 Het advies voor batch en CDC is gelijk.
 Maak de sleutels in Silver, en splits daarna Gold over catalogi met elk een eigen leesrecht.
-Een analist leest dan pseudoniemen, en alleen de ODS-taak koppelt de echte nummers terug.
-De spike testte dit voor beide routes, met nagemaakte berichten voor CDC.
+In dit ontwerp leest een analist pseudoniemen, en koppelt alleen de ODS-taak de echte nummers terug.
+De spike testte de splitsing en de inhoud van de ODS voor beide routes, met nagemaakte berichten voor CDC.
+Van de lezers is alleen de analist getest, en de verdeling over de andere lezers is het ontwerp.
 
 ```text
 Brons -> Silver -> sleuteltabellen (HMAC)
@@ -116,6 +117,7 @@ Deze regels houden de splitsing veilig:
 - De splitsing komt na het rekenen, omdat de keuze van hoofdafdeling en leidinggevende de echte nummers gebruikt.
 - De ongesplitste Gold staat alleen in het geheugen.
 - Een onbekende kolom of een nummer zonder sleutel stopt de run. De melding noemt tabel, kolom en aantal, en geen waarde.
+- Een actuele verzuimrij met een andere BSN dan de medewerker stopt de run. Corrigeert de bron de BSN van een medewerker, dan stopt dus elke bouwbeurt tot de verzuimrijen volgen.
 - Elke tabel met een eigen sleutel is daarop gesorteerd, omdat de volgorde van personeelsnummers anders verraadt welke rij bij wie hoort.
 - De geldigheid van personen, contracten en verzuim is buiten `identity` afgerond op een datum. Een afdeling houdt de exacte geldigheid.
 
@@ -135,13 +137,13 @@ De percentages en tijden komen van een kleine synthetische set en kunnen bij een
 |---|---|
 | Bronwaarden in de gesplitste Gold | 0, in tabellen, databestanden en catalogus, voor batch en CDC |
 | ODS uit de gesplitste Gold, vergeleken met de ongesplitste | Gelijk, voor batch en CDC |
-| Actieve medewerkers die Gold plus ODS één op één koppelt | 98,9 procent met afdeling, fte en eerste startdatum |
+| Actieve medewerkers die Gold plus ODS één op één koppelt | 98,9 procent met afdeling, fte en eerste startdatum. Met de datums waarop contracten geldig werden erbij is dat 100 procent bij batch en 98,9 procent bij CDC |
 | Actieve medewerkers die een afdeling leiden | 11,3 procent |
 | Alle geldige BSN's proberen met het HMAC-recht | 28 tot 29 minuten met één client, berekend uit 52.229 tot 53.795 HMAC's per seconde |
 | Alle personeelsnummers van zes cijfers proberen | Ongeveer 17 seconden, berekend uit dezelfde snelheid |
 | Volledige laadbeurt, met en zonder bewerking in dlt | Mediaan 2,0 tot 2,6 seconden in de eerste twee runs |
 | Extra tijd door de splitsing | Ongeveer 1,2 tot 1,8 seconden per bouwbeurt, geschat |
-| Rotatie bij batch | 200 personen en 212 contracten kregen een nieuwe sleutel zonder nieuwe laadbeurt, en 412 oude stonden nog in snapshots tot het opruimen |
+| Rotatie bij batch | 200 personen en 212 contracten kregen een nieuw pseudoniem zonder nieuwe laadbeurt, en 412 oude pseudoniemen stonden nog in snapshots tot het opruimen |
 
 De snelheid van 52.229 tot 53.795 geldt bij 5.000 waarden per aanroep, met een verhoogde grens in OpenBao.
 Met 100 waarden per aanroep past een aanvaller onder de standaardgrens, en dan kosten alle BSN's 42 tot 47 minuten.
@@ -162,14 +164,14 @@ Deze voorwaarden gelden voor de bouw en voor het gebruik daarna.
 
 1. **Niemand leest zowel Gold als de ODS.** Leg dit vast bij het toekennen van rollen en controleer het periodiek, want de techniek dwingt het niet af.
 2. **Elke catalogus heeft eigen rechten, ook in de opslag.** Een leesrol per database is te weinig als één S3-sleutel alle bestanden opent.
-3. **De gepseudonimiseerde tabellen houden toegangsbeheer.** Een functionaris gegevensbescherming beoordeelt de BIV per tabel.
+3. **De gepseudonimiseerde tabellen houden toegangsbeheer.** Een functionaris gegevensbescherming beoordeelt per tabel de BIV, de indeling op beschikbaarheid, integriteit en vertrouwelijkheid.
 4. **Alleen de taak die de sleuteltabellen vult, mag HMAC's laten berekenen.** Dat recht is even gevoelig als de sleutel, en gaat nooit naar een lezer van Gold.
 5. **De instelling kan een herstart van de kluis afdwingen.** Leg vast wie de herstart uitvoert, binnen welke tijd, en hoe de instelling dat controleert.
 6. **Het beheer van de kluis is een aparte rol.** De auditlog staat buiten het bereik van de beheerder, en een wijziging of export van de sleutel geeft een melding.
 7. **Alle verkeer met de kluizen loopt via TLS.** De pipeline stuurt leesbare waarden naar OpenBao.
 8. **De kluis heeft een herstartbeleid en bewaking.**
 9. **Elke omgeving heeft een eigen sleutel.** Met een gedeelde sleutel zijn omgevingen aan elkaar te koppelen.
-10. **De Kafka-topics zijn afgeschermd en hebben een bewaartermijn.** Brons is dan niet meer volledig uit de topics te herbouwen en heeft een back-up nodig.
+10. **De Kafka-topics zijn afgeschermd en hebben een bewaartermijn.** Alleen de connector en de lezer die Brons vult, kunnen erbij. Met een termijn is Brons niet meer volledig uit de topics te herbouwen en heeft een back-up nodig.
 11. **Oude snapshots verlopen en hun bestanden zijn gewist.** Pas daarna is een rotatie klaar. Verhoog dan ook de laagste toegestane sleutelversie.
 
 Twee voorwaarden gelden alleen bij pseudonimiseren in dlt:
@@ -180,12 +182,13 @@ Twee voorwaarden gelden alleen bij pseudonimiseren in dlt:
 ## Valkuilen
 
 - De catalogus van DuckLake bewaart per kolom de laagste en hoogste waarde. Een splitsing binnen één catalogus lekt daardoor bronwaarden.
-- dlt bewaart met de standaardinstelling een hash zonder sleutel van bronrijen. Daaruit kwam in 1,0 seconde een echt personeelsnummer terug. `range_start="open"` voorkomt de hash. De nieuwste echte `mutatiedatum` blijft in de toestand staan.
-- Direct na het intrekken van het token gaf de kluis nog HMAC's. Pas na een herstart stopte dat.
+- dlt bewaart met de standaardinstelling een hash zonder sleutel van bronrijen. Daaruit kwam in 1,0 seconde een echt personeelsnummer terug. `range_start="open"` voorkomt de hash. De nieuwste echte `mutatiedatum` blijft in de toestand staan. Verzuim schuift in die variant hele weken op, en met die datum waren in de spike de echte verzuimdatums van één persoon terug te rekenen.
+- Direct na het intrekken van het token waarmee de kluis zich bij de klantkluis ontsluit, gaf de kluis nog HMAC's. Pas na een herstart stopte dat.
 - De beheerder van de kluis kan de sleutel exporteerbaar maken, en dat is niet terug te draaien.
 - De kluis stopt als hij start terwijl de klantkluis nog verzegeld is. Zonder herstartbeleid blijft hij dan gestopt.
 - De topics `hr-cdc.public.*` hebben `retention.ms=-1` en bewaren leesbare waarden (`deploy/docker/kafka-init.sh`).
 - Het exacte `modified_at` is een verborgen sleutel, want het was in de demobron uniek per medewerker en per contract. Dat geldt ook voor `max_modified_at` in een goud-event.
+- De exacte `mutatiedatum` van verzuim staat in `hr_absence_identity`. In een echte bron ligt die vaak op de dag van de ziekmelding, en dan verraadt ze de begindatum. Wie ook `sensitive` leest, vindt daar het pseudoniem van de persoon.
 - De naam van een afdeling staat naast het pseudoniem van de leidinggevende. Wie weet wie een afdeling leidt, kent daarmee het pseudoniem van die persoon.
 - Een run die tussen twee catalogi stopt, kan delen uit verschillende runs koppelen. De bouw heeft een gedeeld run-id nodig.
 
@@ -196,6 +199,8 @@ Twee voorwaarden gelden alleen bij pseudonimiseren in dlt:
 - TLS tussen de pipeline en de kluizen.
 - Hoge beschikbaarheid, back-up en herstel van OpenBao.
 - Kafka zelf, met de rechten op de topics en de connector.
+- De scheiding tussen de lezers van `identity` en `sensitive`, want hun leesrollen deelden een wachtwoord.
+- Een HMAC-recht dat alleen de sleuteltaak heeft, want één runner deed al het werk.
 - Rechten op S3, want de databestanden stonden in lokale mappen.
 - Rotatie bij CDC.
 - De splitsing op Iceberg.
