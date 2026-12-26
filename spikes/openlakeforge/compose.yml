@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: MPL-2.0
+# OpenLakeForge spike (#602): Lakekeeper with its catalog in Postgres, a local S3 store
+# and a runner with the library versions of OpenLakeForge. It shares nothing with the SRDP stack.
+# Start it through `just spike-openlakeforge-run lakekeeper`, which passes the secret file
+# ~/.config/platform/openlakeforge-spike.secrets and clones the pinned source.
+name: srdp-openlakeforge-spike
+
+x-lakekeeper-env: &lakekeeper-env
+  LAKEKEEPER__PG_ENCRYPTION_KEY: ${OPENLAKEFORGE_SPIKE_LAKEKEEPER_ENCRYPTION_KEY:?}
+  LAKEKEEPER__PG_DATABASE_URL_READ: postgresql://${OPENLAKEFORGE_SPIKE_PG_USER:?}:${OPENLAKEFORGE_SPIKE_PG_PASSWORD:?}@db:5432/lakekeeper
+  LAKEKEEPER__PG_DATABASE_URL_WRITE: postgresql://${OPENLAKEFORGE_SPIKE_PG_USER:?}:${OPENLAKEFORGE_SPIKE_PG_PASSWORD:?}@db:5432/lakekeeper
+  RUST_LOG: info
+
+services:
+  db:
+    image: docker.io/library/postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
+    environment:
+      POSTGRES_USER: ${OPENLAKEFORGE_SPIKE_PG_USER:?}
+      POSTGRES_PASSWORD: ${OPENLAKEFORGE_SPIKE_PG_PASSWORD:?}
+      POSTGRES_DB: lakekeeper
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d lakekeeper"]
+      interval: 2s
+      retries: 15
+
+  migrate:
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    environment: *lakekeeper-env
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  lakekeeper:
+    image: quay.io/lakekeeper/catalog:v0.15.3@sha256:44c71546537d905e6b0a4c4e0b754998e0f8c65b6eab0b7b3c40849082dfb628
+    environment: *lakekeeper-env
+    command: ["serve"]
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 2s
+      retries: 15
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  silo:
+    image: docker.io/pgsty/silo:RELEASE.2026-09-03T13-18-01Z@sha256:885275e0f42acfdf80304c577d2e46c2c3978a276619d60b9eedd7486f104b30
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: ${OPENLAKEFORGE_SPIKE_S3_ACCESS_KEY_ID:?}
+      MINIO_ROOT_PASSWORD: ${OPENLAKEFORGE_SPIKE_S3_SECRET_ACCESS_KEY:?}
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      retries: 15
+
+  runner:
+    image: ghcr.io/astral-sh/uv:0.9-python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca
+    profiles: ["run"]
+    working_dir: /spike
+    mem_limit: 6g
+    volumes:
+      - .:/spike:ro,z
+      - ../../.data/openlakeforge-spike/src:/olf:ro,z
+      - uv-cache:/root/.cache/uv
+    environment:
+      LAKEKEEPER_URL: http://lakekeeper:8181
+      SPIKE_S3_ENDPOINT: http://silo:9000
+      SPIKE_S3_ACCESS_KEY_ID: ${OPENLAKEFORGE_SPIKE_S3_ACCESS_KEY_ID:?}
+      SPIKE_S3_SECRET_ACCESS_KEY: ${OPENLAKEFORGE_SPIKE_S3_SECRET_ACCESS_KEY:?}
+      SPIKE_S3_BUCKET: openlakeforge-spike
+      PYTHONPATH: /olf/packages/runtime:/olf/packages/core:/spike
+      OPENLAKEFORGE_DBT_PACKAGES_DIR: /olf/packages/runtime/openlakeforge_runtime/dbt
+    # duckdb is the version in /olf/images/project-code/requirements.lock at the pinned commit.
+    entrypoint:
+      - uv
+      - run
+      - --no-project
+      - --python=3.12
+      - --with=duckdb==1.5.6
+      - --with=dbt-core==1.11.17
+      - --with=dbt-duckdb==1.12.0
+      - --with=pyiceberg[s3fs,pyarrow]==0.12.0
+      - --with=floe-python==1.7.0
+      - python
+    command: ["lakekeeper_spike.py"]
+    depends_on:
+      lakekeeper:
+        condition: service_healthy
+      silo:
+        condition: service_healthy
+
+volumes:
+  uv-cache:

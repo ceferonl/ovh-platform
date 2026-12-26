@@ -1415,6 +1415,91 @@ spike-stackable-down:
 	rm -f {{quote(spike_stackable_secrets)}} {{quote(spike_stackable_kubeconfig)}}
 	exit "$rc"
 
+# ─── Spike OpenLakeForge (#602, own Compose project and kind cluster) ────────
+
+# Commit of github.com/openlakeforge/openlakeforge under test. v0.8.0 has no DuckDB or Polars profile for Gold.
+spike_openlakeforge_commit := "6f96d68a3e0afe935805f47f24fb13b6bc18748f"
+
+# Secret file of the spike, for its own containers and pods only.
+spike_openlakeforge_secrets := home_directory() / ".config" / "platform" / "openlakeforge-spike.secrets"
+
+# Kubeconfig of the spike cluster. Mode 600, removed by spike-openlakeforge-down.
+spike_openlakeforge_kubeconfig := home_directory() / ".config" / "platform" / "openlakeforge-spike.kubeconfig"
+
+# The project name is explicit, so COMPOSE_PROJECT_NAME of the caller cannot point the spike at another stack.
+_spike_openlakeforge_compose := "docker compose -p srdp-openlakeforge-spike -f spikes/openlakeforge/compose.yml"
+
+# Create the spike secret file with mode 600 when it is missing.
+_spike-openlakeforge-secret:
+	f={{quote(spike_openlakeforge_secrets)}}; if [ ! -f "$f" ]; then mkdir -p "$(dirname "$f")" && (umask 077 && printf 'OPENLAKEFORGE_SPIKE_PG_USER=spike\nOPENLAKEFORGE_SPIKE_PG_PASSWORD=%s\nOPENLAKEFORGE_SPIKE_LAKEKEEPER_ENCRYPTION_KEY=%s\nOPENLAKEFORGE_SPIKE_S3_ACCESS_KEY_ID=%s\nOPENLAKEFORGE_SPIKE_S3_SECRET_ACCESS_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" "$(openssl rand -hex 10)" "$(openssl rand -hex 24)" > "$f"); fi
+
+# Clone OpenLakeForge and check out the pinned commit. The test on .git keeps git away from this repository.
+_spike-openlakeforge-src:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	src=.data/openlakeforge-spike/src
+	[ -d "$src/.git" ] || git clone --quiet https://github.com/openlakeforge/openlakeforge "$src"
+	git -C "$src" checkout --quiet --detach {{spike_openlakeforge_commit}}
+	head=$(git -C "$src" rev-parse HEAD)
+	if [ "$head" != {{spike_openlakeforge_commit}} ]; then
+	    echo "$src is at $head, not at {{spike_openlakeforge_commit}}" >&2
+	    exit 1
+	fi
+
+# Run the OpenLakeForge spike. Give step names (lakekeeper up load engines abort maintenance costs); engine names and numbers belong to the step before them.
+spike-openlakeforge-run *steps='lakekeeper up load engines abort maintenance costs': _spike-openlakeforge-src _spike-openlakeforge-secret
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	export DOCKER_BUILDKIT=0 COMPOSE_BAKE=false
+	set -a; . {{quote(spike_openlakeforge_secrets)}}; set +a
+	export OPENLAKEFORGE_SPIKE_KUBECONFIG={{quote(spike_openlakeforge_kubeconfig)}} OPENLAKEFORGE_SPIKE_SECRETS={{quote(spike_openlakeforge_secrets)}}
+	mkdir -p .data/openlakeforge-spike-logs
+	set -- {{steps}}
+	while [ "$#" -gt 0 ]; do
+	    step=("$1")
+	    shift
+	    while [[ "${1:-}" =~ ^([0-9]+|trino|duckdb|polars)$ ]]; do
+	        step+=("$1")
+	        shift
+	    done
+	    if [ "${step[0]}" = lakekeeper ]; then
+	        {{_spike_openlakeforge_compose}} --profile run down -v --remove-orphans
+	        {{_spike_openlakeforge_compose}} up -d --wait lakekeeper silo
+	        {{_spike_openlakeforge_compose}} --profile run run --rm -T runner
+	    else
+	        bash spikes/openlakeforge/spike.sh "${step[@]}"
+	    fi
+	done
+
+# Delete the spike cluster, the Compose project, the host images olf recorded, the work directory, the secret file and the kubeconfig. The logs stay.
+spike-openlakeforge-down:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{_spike_cube_docker}}
+	f={{quote(spike_openlakeforge_secrets)}}
+	if [ -f "$f" ]; then set -a; . "$f"; set +a; fi
+	# Compose reads every variable of the file, also to remove a project of which the secret file is gone.
+	for name in PG_USER PG_PASSWORD LAKEKEEPER_ENCRYPTION_KEY S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY; do
+	    var="OPENLAKEFORGE_SPIKE_$name"
+	    export "$var=${!var:-unused}"
+	done
+	if [ -f spikes/openlakeforge/spike.sh ]; then
+	    OPENLAKEFORGE_SPIKE_KUBECONFIG={{quote(spike_openlakeforge_kubeconfig)}} OPENLAKEFORGE_SPIKE_SECRETS="$f" bash spikes/openlakeforge/spike.sh down
+	fi
+	{{_spike_openlakeforge_compose}} --profile run down -v --remove-orphans
+	work=.data/openlakeforge-spike
+	if [ -d "$work" ]; then
+	    # olf records each host image that it built, pulled or tagged. Without --force an image in use stays.
+	    find "$work" -name olf-host-images.txt -exec cat {} + | sort -u | while read -r image; do
+	        docker rmi "$image" || echo "Kept host image $image" >&2
+	    done
+	    # Go module caches are read-only.
+	    chmod -R u+w "$work"
+	    rm -rf "$work"
+	fi
+	rm -f "$f" {{quote(spike_openlakeforge_kubeconfig)}}
+
 # ─── Spike storage access (#164, separate Compose project) ───────────────────
 
 # Secret file of the spike: the keys of the bucket recipe and the Lakekeeper secrets of the Compose project.
