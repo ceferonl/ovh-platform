@@ -161,6 +161,9 @@ Bij Lakekeeper (#389) veranderen deze uitkomsten het advies:
 - Een upgrade of een herstel van een back-up laat rechten verloren gaan.
 - Lezen van precies één tabel, de weigeringen of het behoud van rechten na een herstart faalt in een latere versie.
 
+Draai #94 opnieuw zodra een release van DuckDB remote signing ondersteunt ([duckdb/duckdb-iceberg#670](https://github.com/duckdb/duckdb-iceberg/issues/670)).
+Lakekeeper en OVHcloud ondersteunen remote signing al.
+
 Lukt tijdelijke toegang op OVHcloud alsnog, dan zijn de spikes #163 en #249 opnieuw te draaien.
 
 ## Opnieuw meten
@@ -174,3 +177,6 @@ Lukt tijdelijke toegang op OVHcloud alsnog, dan zijn de spikes #163 en #249 opni
 | #389 | `just spike-lakekeeper-authz-run` | `spikes/lakekeeper-authz/` |
 
 De runs met `ovh` gebruiken de bucket van #94, die `just iceberg-spike-bucket` maakt.
+`just iceberg-spike-destroy` verwijdert die bucket en zijn S3-gebruiker.
+De spikes #163, #164, #226, #248 en #249 gebruiken de bucket ook.
+Draai het recept daarom alleen als geen spike de bucket nodig heeft.

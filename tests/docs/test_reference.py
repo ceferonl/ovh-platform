@@ -15,6 +15,10 @@ REFERENCE_POINTERS = (
     "srdp.md",
     "ontsluitingslaag.md",
     "pseudonimisering.md",
+    "tabelformaten.md",
+    "lake-op-objectopslag.md",
+    "semantische-laag.md",
+    "datacatalogus.md",
 )
 REFERENCE_FILES = (
     "oeapi-v6/README.md",
@@ -23,6 +27,10 @@ REFERENCE_FILES = (
     "srdp.md",
     "ontsluitingslaag.md",
     "pseudonimisering.md",
+    "tabelformaten.md",
+    "lake-op-objectopslag.md",
+    "semantische-laag.md",
+    "datacatalogus.md",
 )
 ENTRA_DOC = REFERENCE_DIR / "zitadel-entra.md"
 ENTRA_API_SECTION = "## Controleren met de API"

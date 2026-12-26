@@ -51,17 +51,22 @@ Die route is afgewezen om drie redenen.
 - De catalogusversie van het hele platform moet daarna vast blijven op wat de driver van Cube leest.
 - Cube bepaalt zelf wanneer zijn driver een nieuwere DuckDB krijgt.
 
+Een eigen build van Cube met een nieuwere DuckDB-driver is ook afgewezen.
+Die build vraagt een eigen image, en Cube ondersteunt de combinatie niet.
+
 Het verzoek om DuckLake te ondersteunen staat sinds juni 2025 open ([cube-js/cube#9703](https://github.com/cube-js/cube/issues/9703)).
 In de 27 releases van v1.8.20 tot en met v1.8.46 ging de driver van `@duckdb/node-api` 1.5.5-r.5 naar 1.5.6-r.2.
 De LTS-lijn 1.6 gebruikt in v1.6.79 nog het oudere pakket `duckdb` `^1.4.1`.
 
-Deze route heeft nog twee valkuilen.
+Deze route heeft nog drie valkuilen.
 
 - Cube verbergt een mislukte `ATTACH`.
   De driver logt `DuckDB - error on init sql (skipping)` en start door, en `/readyz` blijft gezond.
   Pas de eerste query faalt.
 - De `initSql` installeert de extensies `ducklake` en `postgres` bij elke start opnieuw.
   Dat vraagt uitgaand internet en kostte ongeveer 5 seconden per start.
+- De driver opent voor een stream een tweede verbinding, en een `USE` geldt per verbinding.
+  Het datamodel moet daarom altijd de volledige naam gebruiken, zoals `ducklake.gold.<tabel>`.
 
 De driver heeft geen omgevingsvariabele voor `initSql`, dus de instelling loopt via `driverFactory` in `cube.js`.
 
@@ -161,7 +166,8 @@ Drie valkuilen horen hierbij.
 
 - Zonder filter op `as_of` maakt `FILTER_PARAMS` er `(1 = 1)` van, en Trino weigert de SQL met een onduidelijke melding.
 - DuckDB schrijft een overschrijving als een `DELETE` en een `INSERT`, met een lege snapshot ertussen.
-- `expire_snapshots` wist oude snapshots, met standaard minstens 7 dagen retentie, en dat is niet getest.
+- `expire_snapshots` wist oude snapshots, met standaard minstens 7 dagen retentie, en dat is in deze spike niet getest.
+  [#369](lake-op-objectopslag.md#opruimen-op-iceberg) heeft het wel op Trino gemeten.
 
 ### Upgrades
 
@@ -249,4 +255,4 @@ Ze maken de secrets van de spike zelf aan in `~/.config/platform/`.
 Twee onderdelen moeten vooraf bestaan.
 
 - Het target `ovh` gebruikt de bucket van #94, en leest de sleutels uit `iceberg-spike.secrets` of uit `ovhcloud-iceberg-spike.tfstate` in die map.
-- `just spike-qlik-open` vraagt het compose-bestand dat u uit het beheer van de Qlik-tenant downloadt, zoals [het draaiboek](../demo/draaiboek.md#qlik-opnieuw-koppelen) beschrijft.
+- `just spike-qlik-open` vraagt het compose-bestand uit het beheer van de Qlik-tenant, zoals [het draaiboek](../demo/draaiboek.md#qlik-opnieuw-koppelen) beschrijft.

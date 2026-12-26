@@ -39,6 +39,7 @@ Zij legt ook zelf de lijnen van elke brontabel naar `bronze.hr_<tabel>`, omdat O
 Die lijnen passen alleen bij de route zonder CDC.
 De CDC-route schrijft brons als `bronze.hr_cdc_<tabel>`.
 Ontbreken de tabellen `bronze.hr_<tabel>`, dan meldt de setup ze met `MISSING:`, legt zij geen enkele lijn en eindigt zij met code 1.
+Deze fout op de CDC-route staat in [#606](https://github.com/ceferonl/polder/issues/606).
 
 De bridge schrijft `eventTime` met het achtervoegsel `Z`.
 Een spike op 19 december 2026 liet zien dat OpenMetadata 2.1.2 dezelfde tijd met `+00:00` weigert met HTTP 400.

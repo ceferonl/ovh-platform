@@ -602,6 +602,9 @@ Verwijder voor RS-4 deze onderdelen in de Qlik-tenant, in deze volgorde.
 4. Verwijder de space `spike317`.
 5. Verwijder `~/.config/platform/qlik-tenant.conf` op de machine van de presentator.
 
+Is Qlik daarna opnieuw gekoppeld, verwijder dan ook de nieuwe gateway en de nieuwe verbinding.
+Die stappen staan onder [Qlik opnieuw koppelen](#qlik-opnieuw-koppelen).
+
 ## Bouwblokken per usecase
 
 Deze tabel noemt de bouwblokken per usecase en hun licentie.
@@ -835,6 +838,7 @@ Laad de cijfers met deze stappen.
 5. Vergelijk de cijfers met de tabel onder "Geladen cijfers".
 
 Gebruik de wizard "Add data" niet, en tel een geladen aantal medewerkers nooit op.
+Tel ook de medewerkers en de FTE niet op over alle onderdelen, want een bovenliggend onderdeel telt zijn onderliggende onderdelen mee.
 
 Ontbreekt de app, maak dan de app `cubetest` met het werkblad "Medewerkers en FTE uit Cube".
 Zet daarop de twee totalen en een tabel van de 21 onderdelen, met de geladen velden als dimensies.

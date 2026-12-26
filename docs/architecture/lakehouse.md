@@ -70,7 +70,8 @@ Beide formaten voeren dezelfde basisklasse `LakeCatalog` uit, en DuckDB koppelt 
 [Lake catalog and table format](../04-architecture.md#lake-catalog-and-table-format) beschrijft de modules en de grenzen van Iceberg.
 
 Op DuckLake hoort een snapshot bij de hele catalogus, en op Iceberg heeft elke tabel eigen snapshots.
-Een versie op Iceberg is de laatste snapshot van één schrijfactie, en het technische schema `_lake` houdt per tabel een register van die versies bij.
+Een versie op Iceberg is de laatste snapshot van één schrijfactie, en het technische schema `_lake` houdt een register van die versies bij voor elke tabel die `LakeIOManager` schrijft.
+dlt schrijft brons via een eigen destination, dus die tabellen hebben geen register.
 [Versions and resets on Iceberg](../04-architecture.md#versions-and-resets-on-iceberg) beschrijft hoe dat werkt.
 
 ### Lagen
@@ -153,7 +154,7 @@ Een code location kan van een tabel ook na die termijn een vast aantal nieuwste 
 - Zonder de instelling `LAKE_FORMAT` is het tabelformaat DuckLake: `tests/io/test_lake.py:test_lake_format_defaults_to_ducklake`.
 - Elke onderhoudsmethode weigert op Iceberg met een fout die naar de documentatie wijst: `tests/io/test_iceberg.py:test_maintenance_is_refused`.
 - De controle op het antwoord van OpenMetadata, waarmee de sensor zijn tick afsluit, geeft een fout bij een mislukt event: `tests/openmetadata/test_sensor.py:test_failed_events_fail_the_tick`.
-- De setup van OpenMetadata probeert het standaardwachtwoord één keer en stopt daarna: `tests/openmetadata/test_setup.py:test_wrong_default_stops_after_one_try`.
+- De setup van OpenMetadata probeert het standaardwachtwoord één keer, en stopt als ook die login faalt: `tests/openmetadata/test_setup.py:test_wrong_default_stops_after_one_try`.
 - De setup van OpenMetadata registreert geen tabellen waarvan de naam met `_dlt_` begint: `tests/openmetadata/test_setup.py:test_dlt_tables_are_skipped`.
 
 ## Waar je begint met lezen
@@ -179,6 +180,7 @@ Een code location kan van een tabel ook na die termijn een vast aantal nieuwste 
 - Delta Lake valt af, omdat DuckDB daarop geen `MERGE` en `DELETE` doet en het platform dan een tweede engine nodig heeft, zoals [de vergelijking per formaat](../reference/tabelformaten.md#duckdb-per-formaat) toont.
 - Apache Polaris werkt ook, maar Lakekeeper kreeg de voorkeur.
   Polaris gebruikte in de spike meer geheugen, vraagt een aparte bootstrap-tool en komt van een Amerikaanse stichting, terwijl Lakekeeper een Duitse leverancier heeft.
+  Het geheugen is niet onder gelijke omstandigheden gemeten.
   Polaris blijft de terugvaloptie, en [Catalogi](../reference/tabelformaten.md#catalogi) geeft de metingen.
 - Unity Catalog valt af, omdat zijn voordeel van tijdelijke sleutels per tabel op OVHcloud wegvalt, zoals [Catalogi](../reference/tabelformaten.md#catalogi) beschrijft.
 - SQLite als catalogus van DuckLake valt af, omdat het niet past bij meerdere diensten naast elkaar.
@@ -201,7 +203,7 @@ Deze aanpakken vielen af in #382.
 ### Engine, transformatie en onderhoud
 
 - Trino of Spark als vaste engine valt af, omdat verdeeld rekenen op deze schaal niet nodig is.
-  Trino gebruikte in een spike 4,5 tot 5,4 GiB na belasting, zoals [Cube op Trino op Iceberg](../reference/semantische-laag.md#cube-op-trino-op-iceberg) beschrijft.
+  De coordinator en de worker van Trino 484 gebruikten op 24 december 2026 samen 4,5 tot 5,4 GiB na belasting, zoals [Cube op Trino op Iceberg](../reference/semantische-laag.md#cube-op-trino-op-iceberg) beschrijft.
 - dbt voor de HR-keten valt af, omdat SRDP met Polars-assets werkt en alleen die assets hier lineage per kolom krijgen.
   Voor een team dat vooral SQL kent, blijft dbt op DuckLake een tweede route.
 - Het dbt-pakket van datavloot valt af, omdat het geen historie met geldigheidsperioden (SCD2) heeft en goud die wel nodig heeft (#446).
@@ -222,7 +224,7 @@ Deze aanpakken vielen af in #382.
 
 ### Schrijven
 
-- Valt op DuckLake het antwoord op een `COMMIT` weg, dan wist DuckLake de databestanden en is de tabel onleesbaar.
+- Valt op DuckLake het antwoord op een `COMMIT` weg, dan wist DuckLake de databestanden van die transactie en is de tabel onleesbaar.
   Bij een load van dlt naar brons kan de run in Dagster dan toch slagen.
   De fout ([duckdb/ducklake#1985](https://github.com/duckdb/ducklake/issues/1985)) treft DuckDB 2.0.0 uit `uv.lock` en ook 2.0.1, en [#449](https://github.com/ceferonl/polder/issues/449) staat er nog voor open.
   `tests/io/test_commit_reply_lost.py` speelt de fout na en staat op `xfail`.
@@ -252,8 +254,10 @@ Deze aanpakken vielen af in #382.
 
 - Een wissel van formaat verplaatst geen data, en [Turn on Iceberg](../04-architecture.md#turn-on-iceberg) beschrijft wat je daarna met de lokale staat van dlt doet.
 - De rechten in Lakekeeper schermen alleen de catalogus af, en de S3-sleutel van een dienst bepaalt of die bij de bestanden in de bucket kan.
+- In Compose heeft Iceberg een eigen bucket, los van die van DuckLake.
+  Garage geeft rechten alleen per bucket, dus een prefix scheidt de formaten daar niet.
 - OpenMetadata werkt de kolommen van een bestaande tabel niet bij uit een event.
-  Draai `just openmetadata-setup` daarom opnieuw na een wijziging in kolommen.
+  Draai daarom na een wijziging in kolommen de setup opnieuw, met `just openmetadata-setup` in Compose of `just padc-openmetadata-setup <env>` op pad C.
 - dbt werkt alleen op DuckLake, en de dbt-plugin stopt op Iceberg met een foutmelding.
 - Op Iceberg kan DuckDB geen nieuwe of gewijzigde geneste kolom toevoegen aan een bestaande tabel, dus zo'n asset faalt.
 - De parameter `writer` van `LakeCatalog.connect` beperkt geen toegang, want de inloggegevens bepalen wat een verbinding mag.

@@ -20,7 +20,7 @@ SKIPPED_FILES: tuple[str, ...] = (
 )
 # Lighthouse manages these folders.
 SKIPPED_DIRS: tuple[str, ...] = (".agents/", ".claude/")
-# A design in another repository. Remove this when issue #595 removes the two files that name it.
+# A design in another repository. Remove this when issue #598 removes the report that names it.
 NAME_ELSEWHERE = "2026-12-18-onderwijsdata-schema-design.md"
 
 

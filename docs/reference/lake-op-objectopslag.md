@@ -122,6 +122,8 @@ Gebruik daarom één schrijver per tabel.
 Een concurrency-pool per tabel in Dagster kan dat afdwingen, en een retry-policy geeft een geweigerde commit een nieuwe poging.
 Twee runs van Dagster zijn niet gemeten.
 Voor Iceberg zijn twee schrijvers in #369 niet gemeten.
+De probe op Garage heeft het op 24 december 2026 wel gemeten met DuckDB 2.0.0, zie [tegelijk committen](iceberg-probe.md#vraag-4-tegelijk-committen).
+Daar slaagde het toevoegen aan één tabel, en gaf het overschrijven van één tabel conflicten.
 
 ## Afgebroken uploads
 
@@ -195,7 +197,7 @@ Of een ingetrokken recht direct stopt, is niet getest.
 Ga ervan uit dat een sleutel na het beperken van zijn policy nog een tijd kan lezen.
 In [spike #164](https://github.com/ceferonl/polder/issues/164) las een ingetrokken credential nog ongeveer 1540 seconden.
 Het verwijderen van de hele gebruiker gaf daar na 34 en 177 seconden een weigering, met één meting per sleutel.
-In de oefening van [het runbook](../12-leaked-s3-key.md#do-not-only-revoke-the-credential) kwam de eerste `refused key` pas na 993 seconden.
+In de oefening van [het runbook](../12-leaked-s3-key.md#do-not-only-revoke-the-credential) op 25 december 2026 kwam de eerste `refused key` pas na 993 seconden.
 Verwijder bij een gelekte sleutel daarom de hele gebruiker, zoals dat runbook beschrijft.
 
 ## Checksums per client
@@ -222,6 +224,8 @@ Een deploy zonder dat bestand die met PyArrow 27 van OVHcloud leest, moet haar z
 Geef de variabelen nooit een lege waarde, want de AWS SDK voor Java weigert die.
 
 In #368 schreef elke client een klein bestand in één PUT, dus een multipart upload met de standaardchecksums van boto3 is niet gemeten.
-Houd daarom beide variabelen op `when_required` zolang die upload niet getest is.
+Houd daarom voor boto3 beide variabelen op `when_required` zolang die upload niet getest is.
+Zet `AWS_REQUEST_CHECKSUM_CALCULATION` alleen als een client hem nodig heeft, want Flink en fsspec sturen dan geen CRC32 meer mee.
+De chart zet alleen de response-variabele.
 dlt zet bij een eigen endpoint zelf `when_required` voor het schrijven.
 Polars vraagt met virtual-hosted style, dus zet de bucket als eerste hostlabel in het endpoint.
