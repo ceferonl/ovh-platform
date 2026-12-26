@@ -10,7 +10,8 @@ Het doel op dev is dezelfde keten als op Compose.
 Een wijziging in de HR-bron gaat via Debezium en Kafka naar Bronze, Dagster maakt Gold, en UC3 levert een CSV-bestand op een SFTP-ontvanger.
 Het integratiecluster koppelt aan het dataplatform via Kafka, de publieke API en de managed Postgres.
 De monitoring-agent van het integratiecluster schrijft zijn metrics ook naar de ops-load-balancer van het dataplatform, zie [monitoring op dev](../06-deployment.md#pad-c-monitoring-on-dev).
-De DuckLake-catalogus en Dagster blijven voor dit cluster buiten bereik.
+Als ontwerpgrens krijgt dit cluster geen account voor de database `ducklake` met de DuckLake-catalogus, en geen login voor Dagster.
+Op de managed Postgres krijgt het wel de leesrol `ods_reader` voor de database `ods`.
 
 ## Ontwerpkeuzes
 
