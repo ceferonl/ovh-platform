@@ -1,7 +1,6 @@
 # Ontsluitingslaag tussen bron en platform
 
 Deze pagina beschrijft hoe data van een bron het platform bereikt, en welk onderdeel de bron daarvoor uitleest of haar berichten ontvangt.
-Het ontwerp staat in `docs/specs/2026-12-23-issue-157-ontsluitingslaag-design.md`.
 Een verwijzing naar code noemt een pad vanaf de root van de repo en de naam van een functie, test of route.
 Code die alleen in een open pull request staat, krijgt het nummer van die pull request en geen pad.
 
@@ -204,7 +203,7 @@ Geen dienst leest `srdp.hr.contract.changed` als afnemer, en alleen `camel-soap`
 Een ontvangende route voor een webhook bestaat niet.
 Het ontwerp voor de weg naar Bronze is een landing-topic per bron, waar Camel het ontvangen bericht op schrijft.
 Dagster laadt dat topic naar Bronze en blijft zo de enige schrijver.
-Het topic `srdp.hr.contract.changed` past daar niet voor, omdat het de vertaalde vorm bevat en berichten hooguit zeven dagen bewaart.
+Het topic `srdp.hr.contract.changed` past daar niet voor, omdat het de vertaalde vorm bevat en een bewaartijd van zeven dagen heeft.
 De afnemer, de webhook en het landing-topic zijn niet gebouwd.
 
 Status: deels gebouwd
@@ -348,7 +347,7 @@ Het ontwerp voor inkomende berichten van Camel is een landing-topic per bron.
 Camel schrijft daar het ontvangen bericht, en Dagster laadt het naar Bronze.
 Zo blijft Dagster de enige schrijver.
 De milestone verbiedt schrijfrechten op Bronze voor wat zij de integratielaag noemt, en noemt het landing-topic als nog niet vastgelegd.
-Het topic `srdp.hr.contract.changed` is daar niet geschikt voor, omdat het de vertaalde vorm bevat en berichten hooguit zeven dagen bewaart (`deploy/docker/kafka-init.sh`).
+Het topic `srdp.hr.contract.changed` is daar niet geschikt voor, omdat het de vertaalde vorm bevat en een bewaartijd van zeven dagen heeft (`deploy/docker/kafka-init.sh`).
 
 Een CDC-topic bevat de tabelvorm van de bron.
 Een afnemer van de servicebus hoort een canoniek bericht te krijgen, zodat een wijziging in de brontabel hem niet raakt.

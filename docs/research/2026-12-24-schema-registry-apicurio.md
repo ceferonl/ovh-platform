@@ -321,7 +321,7 @@ Een ongewenste wijziging terugdraaien in de bron helpt niet voor de events die a
 ## Vraag 3: CloudEvents en Camel
 
 Deze vraag is niet getest.
-De antwoorden volgen uit `docs/specs/2026-12-22-issue-30-kafka-eventing-design.md` en de routes in `spikes/camel-kafka/`.
+De antwoorden volgen uit [Integratie](../architecture/integration.md) en de routes in `spikes/camel-kafka/`.
 
 De events van #30 volgen de Kafka-binding van CloudEvents in binary mode.
 De attributen staan in headers met het prefix `ce_`, de header `content-type` is `application/json`, en de value is het `data`-deel met zes velden.

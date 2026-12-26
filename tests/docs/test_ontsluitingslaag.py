@@ -166,7 +166,7 @@ def test_checker_accepts_valid_block() -> None:
 
 @pytest.mark.parametrize("line", INVALID_LINES.values(), ids=INVALID_LINES.keys())
 def test_checker_rejects_bad_line(line: str) -> None:
-    """Each built-in bad example from spec §5.3 gives a violation."""
+    """Each built-in bad example of #157 gives a violation."""
     assert _violations(f"flowchart LR\n  {line}\n") != []
 
 
@@ -285,17 +285,17 @@ def test_diagram_follows_rules(page_text: str, index: int) -> None:
 
 
 def test_overview_has_all_groups(overview: str) -> None:
-    """P1 has a node of every group of spec §5.3."""
+    """P1 has a node of every group of #157."""
     assert {node_id.split("_")[0] for node_id in _ids(overview)} >= OVERVIEW_GROUPS
 
 
 def test_overview_has_required_edges(overview: str) -> None:
-    """P1 draws every arrow of spec §5.1 with the right line style."""
+    """P1 draws every arrow of #157 with the right line style."""
     assert REQUIRED_OVERVIEW_EDGES - {(e.source, e.target, e.dashed) for e in _edges(overview)} == set()
 
 
 def test_overview_has_edge_labels(overview: str) -> None:
-    """P1 labels the pad A, CDC and gold-event arrows as spec §5.1 says."""
+    """P1 labels the pad A, CDC and gold-event arrows as #157 says."""
     labels = {(edge.source, edge.target): edge.label for edge in _edges(overview)}
     assert {pair: labels.get(pair) for pair in OVERVIEW_LABELS} == OVERVIEW_LABELS
 
@@ -389,7 +389,7 @@ def test_question_has_status_and_path(page_text: str, heading: str) -> None:
 
 
 def test_decision_table_shape(page_text: str) -> None:
-    """The decision table has the five columns of spec §6, 11+ rows, no empty cell."""
+    """The decision table has the five columns of #157, 11+ rows, no empty cell."""
     header, *rows = _first_table(_section(page_text, DECISION_HEADING))
     assert header == DECISION_COLUMNS
     assert len(rows) >= MIN_DECISION_ROWS

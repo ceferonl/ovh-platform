@@ -35,11 +35,14 @@ OpenMetadata slaat zo'n event over.
 Brons moet daarom al in de catalogus staan voordat zilver ernaar kan verwijzen.
 De setup registreert om die reden de tabellen en views van het lake.
 Zij slaat de tabellen die met `_dlt_` beginnen over, net als het schema `_lake` en views die niet meer werken.
-Zij legt ook zelf de lijnen van elke brontabel naar `bronze.hr_<tabel>`, omdat OpenLineage die niet levert.
-Die lijnen passen alleen bij de route zonder CDC.
-De CDC-route schrijft brons als `bronze.hr_cdc_<tabel>`.
-Ontbreken de tabellen `bronze.hr_<tabel>`, dan meldt de setup ze met `MISSING:`, legt zij geen enkele lijn en eindigt zij met code 1.
-Deze fout op de CDC-route staat in [#606](https://github.com/ceferonl/polder/issues/606).
+Zij legt ook zelf de lijnen van elke brontabel naar haar bronstabel, omdat OpenLineage die niet levert.
+De setup kiest de bronstabel met dezelfde instelling als de keten, `HR_CDC_BOOTSTRAP_SERVERS`:
+
+- Zonder de instelling gaan de lijnen naar `bronze.hr_<tabel>`.
+- Met de instelling gaan de lijnen naar `bronze.hr_cdc_<tabel>`.
+
+Ontbreekt een bronstabel van de gekozen route, dan meldt de setup haar met `MISSING:`, legt zij geen enkele lijn en eindigt zij met code 1.
+Draai de setup daarom na de eerste run van de keten op die route.
 
 De bridge schrijft `eventTime` met het achtervoegsel `Z`.
 Een spike op 19 december 2026 liet zien dat OpenMetadata 2.1.2 dezelfde tijd met `+00:00` weigert met HTTP 400.

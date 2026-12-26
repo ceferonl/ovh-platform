@@ -17,7 +17,7 @@ import psycopg2
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from etl.catalog import HR_CATALOG
+from etl.catalog import hr_catalog
 from seed.settings import SourceSettings
 from srdp.io.lake import LakeSettings, get_lake_catalog, lineage_namespace
 from srdp.openmetadata.client import OpenMetadataClient, OpenMetadataError
@@ -37,6 +37,8 @@ from srdp.openmetadata.setup import (
 )
 
 logger = logging.getLogger(__name__)
+
+HR_CATALOG = hr_catalog(cdc=False)
 
 OUT_DIR = Path("/out")
 OUT_FILE = "om-ingest.json"

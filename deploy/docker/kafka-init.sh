@@ -31,7 +31,7 @@ for name in configs offsets status; do
   topic --topic "hr-cdc.connect-$name" --config cleanup.policy=compact
 done
 
-# Pad A: one CloudEvent per gold materialization, spec of #30 §4.
+# Pad A: one CloudEvent per gold materialization, see docs/architecture/integration.md.
 topic --topic srdp.gold.materialized --config cleanup.policy=delete \
   --config retention.ms=604800000 --config retention.bytes=67108864 \
   --config segment.ms=86400000 --config segment.bytes=16777216
