@@ -128,7 +128,7 @@ Elke ronde begint daarom met een `tofu plan` die dit bevestigt.
 ### 5.4 Lakehouse-bucket
 
 #388 doet de wissel van deze bucket, nadat ronde 1 klaar is.
-De stappen, de terugweg en het bewijs staan in `docs/specs/2026-12-24-issue-388-s3-gebruiker-per-dienst-design.md`, onder "Uitrol op dev".
+De wissel is klaar en staat in `docs/06-deployment.md`, onder "Pad C: one S3 key per service".
 
 In ronde 1 houdt `module.storage` op dev het voorvoegsel `srdp-hhs-dev` als vaste waarde, zodat de bucket en zijn S3-gebruikers niet meegaan.
 De bewaking op het adres `module.storage.` blijft in deze ronde gelijk.

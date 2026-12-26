@@ -11,7 +11,10 @@
   - `docs/reference/integratielaag-op-dev.md`: ontwerpkeuzes en testresultaten van de integratielaag op dev, met de publieke ingang van de gateway
   - `docs/reference/kafka-keuzes.md`: keuzes en metingen rond de broker, Debezium, de rechten, een schema registry en Flink
   - `docs/reference/keuzes-nu-en-later.md`: per onderwerp wat de demo nu doet en wat beter past bij een platform in productie
+  - `docs/reference/lakekeeper-rechten.md`: login via Zitadel, rollen en rechten per tabel in Lakekeeper met OpenFGA
   - `docs/reference/ovhcloud-programmas.md`: Startup Program en Partner Program van OVHcloud, met tegoed, niveaus, supportprijzen en open vragen
+  - `docs/reference/ovhcloud-s3-toegang.md`: welke S3-toegang op OVHcloud werkt, en hoe snel een ingetrokken sleutel stopt
   - `docs/reference/ontsluitingslaag.md`: platen en tekst van de stromen tussen bron en platform, met beslistabel
+  - `docs/reference/pseudonimisering.md`: techniek, metingen, advies en voorwaarden voor pseudonimisering van HR-gegevens, die niet gebouwd is
   - `docs/reference/roadmap.md`: later werk per moment waarop het nodig wordt, met het gesloten issue
   - `docs/reference/srdp.md`: vastgepinde commit, uitbreidpunten, valkuilen, DuckDB-versie per omgeving
