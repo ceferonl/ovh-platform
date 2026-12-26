@@ -5,6 +5,7 @@
 - Referenties die Context7 niet heeft, in `docs/reference/`:
   - `docs/reference/oeapi-v6/`: OEAPI-schema's, tag `v6.0-rc.3`, vastgepind
   - `docs/reference/oeapi-mapping.md`: HR-model naar OEAPI `Person`, `Organisation` en `x-ceda-hr`
+  - `docs/reference/datacatalogus.md`: OpenMetadata als opt-in catalogus, met keuzes, beveiliging, de vergelijking met DataHub en wat ontbreekt
   - `docs/reference/hr-model.md`: lagen, entiteiten en HR2Day uit het HR-gold-model
   - `docs/reference/iceberg-probe.md`: wat DuckDB, dlt en Lakekeeper doen op Iceberg met Garage, met login, rechten en foutmeldingen
   - `docs/reference/keuzes-nu-en-later.md`: per onderwerp wat de demo nu doet en wat beter past bij een platform in productie
