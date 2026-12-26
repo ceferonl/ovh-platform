@@ -845,7 +845,7 @@ def fake_trino(answers: dict[str, list[dict[str, object]]]) -> Callable[[str], l
     return query
 
 
-LAKE = {
+LAKE: dict[str, list[dict[str, object]]] = {
     "information_schema": [
         {"table_schema": "x_gold", "table_name": "t", "width": 2},
         {"table_schema": "y_gold", "table_name": "u", "width": 1},
@@ -879,7 +879,7 @@ def test_table_of_an_earlier_build_is_stale() -> None:
 
 def test_incomplete_answer_is_an_error() -> None:
     """Rows of one table must not move to the next table."""
-    answers = LAKE | {"DESCRIBE lakehouse_dev.x_gold.t": []}
+    answers = {**LAKE, "DESCRIBE lakehouse_dev.x_gold.t": []}
     with pytest.raises(gold_compare.ReadError, match="gave 1 rows, not 3"):
         gold_compare.read_layer(fake_trino(answers), "gold")
 
