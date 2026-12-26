@@ -93,9 +93,11 @@ Met Iceberg krijgen Dagster en de apps ook elk een eigen account in Lakekeeper.
 Op pad C heeft elk van de zes diensten een eigen S3-gebruiker met rechten op de bestanden van alleen zijn eigen lagen.
 [De tabel in het runbook](../12-leaked-s3-key.md#find-the-service) noemt de lagen per dienst.
 De sleutel van `hr` opent alle zes lagen, omdat één proces de hele HR-keten schrijft en ook het onderhoud van het lake draait.
+De sleutel van `duckdb-ui` leest ook alle zes lagen, omdat het een hulpmiddel voor beheerders is.
 Een zevende gebruiker is eigenaar van de bucket, want volgens OVHcloud geldt een impliciete weigering niet voor de eigenaar.
 Zijn sleutel gaat niet naar Secret Manager en staat alleen in de state en de outputs van OpenTofu.
 De twee databaserollen van de catalogus blijven op pad C gedeeld.
+Elke dienst met een login op de catalogus ziet daarom de namen, de kolommen en de statistieken van alle tabellen.
 
 ### Rechten voor de uitrol op OVHcloud
 
@@ -210,6 +212,7 @@ Deze paden met `ovh_okms_secret` staan in het domein van het dataplatform:
   De paden door `just padc-down` laten verwijderen helpt niet als de state een pad kwijt is.
 - Een S3-sleutel per laag en per dienst viel af, omdat een gelekte pod van `hr` dan nog steeds alle sleutels geeft.
 - Een code location per laag geeft de sterkste scheiding, maar viel af omdat de HR-keten dan in vijf processen moet.
+- Een eigen S3-gebruiker voor het onderhoud van het lake viel af, omdat die job met de omgeving van `hr` draait en de scheiding dan niets extra beschermt.
 - Tijdelijke S3-sleutels kunnen niet, omdat OVHcloud geen STS heeft.
   Remote signing viel af, omdat DuckDB 2.0.1 dat niet kent, zoals [Toegang tot S3 op OVHcloud](../reference/ovhcloud-s3-toegang.md#uitkomst-per-route) laat zien.
 - De controle van de Entra-login als pytest-test in `e2e/` viel af, omdat de demotest dan van de Entra-tenant afhangt.
@@ -229,6 +232,11 @@ Deze paden met `ovh_okms_secret` staan in het domein van het dataplatform:
 - Elke dienstsleutel van pad C kan de bestandsnamen van alle lagen opvragen.
   De policy staat een list op de map van de omgeving toe, omdat de wachtcontainer die map leest.
 - DuckLake bewaart kleine tabellen als rijen in de catalogus, en [daar geldt het S3-beleid niet voor](../12-leaked-s3-key.md#what-an-s3-key-does-not-open).
+- Op pad C kan de S3-sleutel van `api` de bestanden van `bronze`, `silver` en `quarantine` niet lezen.
+  Een preview in de API van een tabel met bestanden in die lagen hoort daarom te falen, en die fout is niet getest.
+  Een kleine tabel blijft leesbaar, want haar rijen staan in de catalogus.
+- Flux past `deploy/gitops/srdp/ovhcloud/externalsecrets.yaml` na een merge toe, en de chart van een omgeving verandert pas met een nieuwe pin.
+  Haal een ExternalSecret daarom pas weg als de chart van elke omgeving zijn Secret niet meer leest, want anders start een pod zonder sleutel.
 - Een nieuwe eigenaar vervangt de hele bucket.
   Bij een lek van [de sleutel van de eigenaar](../12-leaked-s3-key.md#replace-the-owner-key) bouw je daarom de omgeving opnieuw op.
 - Een apply met `-target` werkt een output niet bij die ook van een andere module afhangt, bleek in een lokale proef met OpenTofu 1.13.13.

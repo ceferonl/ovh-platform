@@ -11,6 +11,18 @@ De demo heeft een andere opzet, en [de probe met Garage](iceberg-probe.md) besch
 
 Het advies van de spike is Lakekeeper met OpenFGA te houden, met Apache Polaris als terugvaloptie.
 Geef lezers daarbij naast de rechten een eigen S3-sleutel die alleen leest.
+Zet de rechten op rollen, zodat een synchronisatie alleen lidmaatschappen hoeft bij te houden.
+De login en de weigeringen van Lakekeeper doen in de toetsen niet onder voor die van Polaris 1.9.1 uit spike #163.
+Na een herstart gebruikten Lakekeeper en OpenFGA samen 94 tot 97 MiB, en Polaris 674 tot 714 MiB zonder geheugenlimiet.
+Het zwaarste nadeel is dat een rol twee keer geregistreerd staat, in Zitadel en in Lakekeeper.
+Het tweede nadeel is de extra dienst OpenFGA, met een eigen database, migratie en secret.
+
+Deze uitkomsten zouden het advies veranderen:
+
+- Polaris geeft rechten op alleen de rol uit een Zitadel-token, en de synchronisatie voor Lakekeeper is te duur om te bouwen of te bewaken.
+- Het platform neemt Lakekeeper Plus af, want dan is Cedar de eerste optie om te testen.
+- Een upgrade of een herstel van een back-up laat rechten verloren gaan.
+- In een latere versie leest de lezer meer dan de ene tabel, slaagt een geweigerde actie of verdwijnen rechten bij een herstart.
 
 ## Login en gebruiker
 
@@ -43,6 +55,7 @@ Er zijn twee mogelijke oorzaken, en de meting scheidt ze niet.
 
 - De [documentatie](https://github.com/lakekeeper/lakekeeper/blob/v0.15.3/docs/docs/configuration.md) van Lakekeeper zegt: "The default OpenFGA implementation does not use token roles."
 - De rolclaim van Zitadel is een object met de rolnaam als sleutel, en Lakekeeper verwacht een tekst of een lijst van teksten.
+  Volgens de documentatie helpt een andere vorm van de claim niet zolang OpenFGA de backend is.
 
 Een synchronisatie van Zitadel naar Lakekeeper is niet gebouwd.
 Zo'n synchronisatie moet ook leden verwijderen, omdat een vergeten lidmaatschap leesrecht laat staan.
@@ -75,6 +88,8 @@ Rechten in Lakekeeper schermen de catalogus af en de bestanden in de bucket niet
 In de spike had de lezer dezelfde S3-sleutel als de schrijver.
 De engine schreef de bestanden daarom eerst, en Lakekeeper weigerde daarna de commit.
 De geweigerde schrijfacties lieten per ronde, vóór en na de herstart, 7 losse objecten in de bucket achter.
+De ingebouwde opruimtaak voor zulke objecten [hoort bij Lakekeeper Plus](https://github.com/lakekeeper/lakekeeper/blob/v0.15.3/docs/docs/table-maintenance.md).
+Een S3-beleid op een prefix kan grover zijn dan een recht op één tabel, dus een sleutel per rol vervangt dat recht niet.
 
 ## Na een herstart
 

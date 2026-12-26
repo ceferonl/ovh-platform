@@ -304,6 +304,7 @@ Exitcode 2 betekent dat een instelling ontbreekt of niet klopt.
 Dat geldt ook voor een secretsbestand zonder mode 600, een bestand van de CA dat ontbreekt en een gezette variabele `DEBUG` of `PWDEBUG`.
 Via `beelink-run` geven 1 en 2 ook een weigering van de stack, dus lees de laatste regel van de uitvoer.
 Het recept vult *Complete your data* niet in, dus log de eerste keer zelf in volgens [Inloggen met Entra](#inloggen-met-entra).
+Het recept kan ook geen MFA-vraag beantwoorden, dus gebruik een testaccount zonder MFA.
 
 ## Rollen uit groepen in Entra
 
@@ -358,11 +359,14 @@ De webhook geeft dan geen rol, ook niet aan een echt lid, en de gebruiker ziet a
 ### Hoe lang toegang blijft
 
 Intrekken werkt alleen bij een nieuwe login via Entra.
+Na verwijdering uit de groep verdwijnt de rol bij de eerstvolgende login via Entra.
+In de meting zat tussen de laatste login met de rol en de eerste zonder hooguit 40 seconden.
 Een bestaand token werkt tot zijn `exp`, het vervalmoment in het token, standaard 12 uur na uitgifte.
 De HR-API controleert het token zelf en vraagt Zitadel niet of het nog geldig is.
 Een lopende sessie van Zitadel geeft ook na uitschakelen nieuwe tokens met de rol.
 De sessie gaat standaard 10 dagen mee, volgens de instelling `externalLoginCheckLifetime`.
 Die 10 dagen komen uit de instellingen en zijn niet uitgezeten.
+Met de instelling op 8 seconden weigerde Zitadel na 10 seconden een stille login.
 
 ### Voorwaarden voor pad C
 
@@ -385,6 +389,9 @@ Volgens Microsoft volstaat daarvoor `User.Read`, en die scope vraagt Zitadel al.
 
 ### Aandachtspunten
 
+- Entra stuurde in de meting geen voor- en achternaam mee, dus Login V2 vraagt die bij de eerste login.
+  Een groepslid krijgt de rol dus zonder handwerk van een beheerder, maar vult zelf het formulier *Complete your data* in.
+  Laat daarom ook hier [*Automatic creation* uit](#de-idp-in-zitadel-toevoegen).
 - De header met de handtekening van de webhook heet `ZITADEL-Signature`, zonder `X-`.
 - Bij een fout van de webhook heeft Zitadel de gebruiker al aangemaakt, en in de test gaf een nieuwe poging `User already exists`.
   Test in pad C hoe een gebruiker na zo'n storing weer kan inloggen.

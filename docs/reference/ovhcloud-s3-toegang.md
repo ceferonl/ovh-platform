@@ -27,6 +27,8 @@ De HTTP 400 komt van het S3-endpoint, met de melding `incorrect service "sts". T
 Het endpoint accepteert alleen de dienst `s3`, en OVHcloud heeft geen STS-endpoint.
 Een medewerker van OVHcloud bevestigde dit op 14 december 2026 in [ovh/public-cloud-roadmap#1328](https://github.com/ovh/public-cloud-roadmap/issues/1328), zonder planning voor STS.
 Remote signing voor DuckDB wacht op [duckdb/duckdb-iceberg#670](https://github.com/duckdb/duckdb-iceberg/issues/670).
+Voor Iceberg noemt de spike remote signing de veiligere route, omdat de sleutel dan bij Lakekeeper blijft.
+Een S3-proxy met STS naast Lakekeeper, zoals [lakekeeper/lakekeeper#2145](https://github.com/lakekeeper/lakekeeper/issues/2145) voorstelt, is niet getest en voegt een dienst toe om te beveiligen.
 
 ## Een sleutel per laag
 
