@@ -3,6 +3,7 @@
 
 import csv
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -775,13 +776,60 @@ def test_gold_reads_since_the_engine_started(sandbox: Sandbox, args: tuple[str, 
     prepare_engine(sandbox, deployed="duckdb")
     logs = sandbox.data / "openlakeforge-spike-logs"
     logs.mkdir()
-    (logs / "engine.started").write_text("2026-12-26T12:00:00Z\n")
+    (logs / "engine.started").write_text("duckdb 2026-12-26T12:00:00Z\n")
 
     result = run_script(sandbox, "gold", *args)
 
     assert result.returncode == 0, result.stdout + result.stderr
     call = next(call for call in sandbox.calls() if call.startswith("uv "))
     assert f"read {logs / name} 2026-12-26T12:00:00Z -- " in call
+
+
+@pytest.mark.parametrize("record", [None, "", "trino\n", "2026-12-26T12:00:00Z\n", "duckdb 2026-12-26T12:00:00Z\n"])
+def test_gold_needs_the_start_of_this_engine(sandbox: Sandbox, record: str | None) -> None:
+    """The record is missing, empty, incomplete, or of the engine before `up-artifacts` put Trino back."""
+    prepare_engine(sandbox, deployed="trino")
+    logs = sandbox.data / "openlakeforge-spike-logs"
+    logs.mkdir()
+    if record is not None:
+        (logs / "engine.started").write_text(record)
+
+    result = run_script(sandbox, "gold", "trino")
+
+    assert result.returncode == 1
+    assert "run the step engine trino first" in result.stdout
+    assert not [call for call in sandbox.calls() if call.startswith("uv ")]
+
+
+def test_gold_needs_the_deployed_engine(sandbox: Sandbox) -> None:
+    prepare_engine(sandbox, deployed="trino")
+    logs = sandbox.data / "openlakeforge-spike-logs"
+    logs.mkdir()
+    (logs / "engine.started").write_text("duckdb 2026-12-26T12:00:00Z\n")
+
+    result = run_script(sandbox, "gold", "duckdb")
+
+    assert result.returncode == 1
+    assert "runs on trino, not on duckdb" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("step", "code", "record"), [("engine", 0, True), ("engine", 1, False), ("up-foundation", 1, False)]
+)
+def test_engine_start_is_recorded_after_success(sandbox: Sandbox, step: str, code: int, *, record: bool) -> None:
+    """A switch that fails, and a new foundation, leave no record of the engine before it."""
+    prepare_engine(sandbox, deployed="polars")
+    sandbox.stub("uv", f"exit {code}")
+    started = sandbox.data / "openlakeforge-spike-logs" / "engine.started"
+    started.parent.mkdir()
+    started.write_text("trino 2026-12-26T12:00:00Z\n")
+
+    result = run_script(sandbox, step, *(["polars"] if step == "engine" else []))
+
+    assert result.returncode == code
+    assert started.exists() is record
+    if record:
+        assert re.fullmatch(r"polars \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n", started.read_text())
 
 
 gold_compare = load_module("gold_compare")
@@ -854,8 +902,8 @@ LAKE: dict[str, list[dict[str, object]]] = {
     "DESCRIBE lakehouse_dev.y_gold.u": [{"Column": "day", "Type": "date"}],
     "FROM lakehouse_dev.x_gold.t": [{"_col0": 3, "_col1": "AA", "_col2": "BB"}],
     "FROM lakehouse_dev.y_gold.u": [{"_col0": 0, "_col1": None}],
-    'x_gold."t$snapshots"': [{"committed": "2026-12-26T12:00:05Z"}],
-    'y_gold."u$snapshots"': [{"committed": "2026-12-26T12:00:06Z"}],
+    'x_gold."t$snapshots"': [{"snapshot_id": 11, "committed": "2026-12-26T12:00:05Z"}],
+    'y_gold."u$snapshots"': [{"snapshot_id": 12, "committed": "2026-12-26T12:00:06Z"}],
 }
 
 
@@ -871,10 +919,45 @@ def test_layer_without_tables_is_an_error() -> None:
         gold_compare.read_layer(fake_trino({"information_schema": []}), "gold")
 
 
+def test_last_commit_is_read_per_table() -> None:
+    """A table without snapshots has no commit."""
+    no_commit: list[dict[str, object]] = [{"snapshot_id": None, "committed": None}]
+    answers = {**LAKE, 'y_gold."u$snapshots"': no_commit}
+    assert gold_compare.last_commits(fake_trino(answers), ["x_gold.t", "y_gold.u"]) == {
+        "x_gold.t": gold_compare.Commit(11, "2026-12-26T12:00:05Z"),
+        "y_gold.u": None,
+    }
+
+
 def test_table_of_an_earlier_build_is_stale() -> None:
     """A table that an engine did not write still holds the rows of the engine before it."""
-    query = fake_trino(LAKE)
-    assert gold_compare.stale_tables(query, ["x_gold.t", "y_gold.u"], since="2026-12-26T12:00:06Z") == ["x_gold.t"]
+    commits = {
+        "s.old": gold_compare.Commit(1, "2026-12-26T12:00:05Z"),
+        "s.new": gold_compare.Commit(2, "2026-12-26T12:00:06Z"),
+        "s.never": None,
+    }
+    assert gold_compare.stale_tables(commits, since="2026-12-26T12:00:06Z") == ["s.old", "s.never"]
+
+
+@pytest.mark.parametrize("since", ["", "trino", "2026-12-26"])
+def test_reading_needs_a_start_time(tmp_path: Path, since: str) -> None:
+    """Every commit would count as fresh after an empty time."""
+    with pytest.raises(ValueError, match="does not match format"):
+        gold_compare.run_read(tmp_path / "gold-trino.json", since, ["false"])
+
+
+def test_reading_saves_the_commits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The proof of the rebuild stays when the cluster is gone."""
+    # The fake takes the first key that fits, so the longer statement goes first.
+    lake: dict[str, list[dict[str, object]]] = {"SELECT *": [{"id": "1"}] * 3, **LAKE}
+    monkeypatch.setattr(gold_compare, "trino_query", lambda _command: fake_trino(lake))
+    output = tmp_path / "gold-duckdb.json"
+
+    assert gold_compare.run_read(output, "2026-12-26T12:00:00Z", ["trino"])
+    assert json.loads((tmp_path / "gold-duckdb.commits.json").read_text()) == {
+        "x_gold.t": {"snapshot_id": 11, "committed": "2026-12-26T12:00:05Z"},
+        "y_gold.u": {"snapshot_id": 12, "committed": "2026-12-26T12:00:06Z"},
+    }
 
 
 def test_incomplete_answer_is_an_error() -> None:
@@ -899,16 +982,19 @@ def test_table_shows_what_differs() -> None:
     assert len(set(re.findall(r"`([0-9a-f]{8})`", row))) == 2
 
 
-@pytest.mark.parametrize(("other", "code"), [(DECIMAL_2, 0), (DECIMAL_4, 1)])
+@pytest.mark.parametrize(
+    ("gold", "silver", "equal"), [(DECIMAL_2, A, True), (DECIMAL_4, A, False), (DECIMAL_2, EMPTY, False)]
+)
 def test_comparison_fails_on_a_difference(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, other: object, code: int
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, gold: object, silver: object, *, equal: bool
 ) -> None:
+    """A difference in Silver alone also counts, because the builds then had another input."""
     caplog.set_level("INFO")
     paths = [tmp_path / "gold-trino.json", tmp_path / "gold-duckdb.json"]
-    for path, table in zip(paths, (DECIMAL_2, other), strict=True):
-        gold_compare.save(gold_compare.Reading(gold={"t": table}, silver={"dim_a": A}), path)
+    for path, tables in zip(paths, ((DECIMAL_2, A), (gold, silver)), strict=True):
+        gold_compare.save(gold_compare.Reading(gold={"t": tables[0]}, silver={"t": tables[1]}), path)
 
-    assert gold_compare.run_compare(paths) is (code == 0)
+    assert gold_compare.run_compare(paths) is equal
     assert "| trino | duckdb |" in caplog.text
 
 

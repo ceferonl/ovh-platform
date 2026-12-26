@@ -13,7 +13,11 @@ De vraag is of hetzelfde dbt-project op Trino, DuckDB en Polars dezelfde Gold-ta
 Alle 24 Gold-tabellen hadden op de drie engines dezelfde kolommen, dezelfde typen, evenveel rijen en dezelfde checksum per kolom.
 Dat zijn 169 kolommen en 2.755 rijen, waarvan 2.557 in `dim_date`.
 Het dbt-project bleef daarbij ongewijzigd ten opzichte van de vastgezette commit.
-De voorbeelddata raakt geen afronding, en daar verschillen de engines wel, zie [Waar de engines kunnen verschillen](#waar-de-engines-kunnen-verschillen).
+De uitkomst geldt niet voor elke invoer.
+Drie modellen berekenen een percentage met een gemiddelde dat Trino op één decimaal afrondt en de andere twee engines niet.
+Bij twee van de drie tickets op tijd geeft Trino 0,7, en DuckDB en Polars geven 0,667.
+Dat kan een account in een andere klasse van `churn_risk` zetten.
+De voorbeelddata bevat zo'n geval niet, zie [Waar de engines kunnen verschillen](#waar-de-engines-kunnen-verschillen).
 
 ### Opstelling van de vergelijking
 
@@ -32,8 +36,12 @@ De volgorde was Trino, DuckDB, Polars en nogmaals Trino, met per engine de vier 
 - De stap `engine <naam>` zet alleen `spec.compute.engine` in `openlakeforge.yaml` en draait de fase `artifacts`.
   Een wijziging in Terraform was niet nodig.
 - Elke run telt alleen als elke dbt-opdracht in de log de gekozen adapter noemt, zoals `Registered adapter: duckdb=1.12.0`.
+  Vier van de 16 logs missen de slotregel van dbt met het aantal geslaagde tests, en de oorzaak is niet uitgezocht.
+  Voor die vier runs telt de status `SUCCESS` van Dagster, samen met de commit per tabel hieronder.
 - Na elke engine las dezelfde Trino alle tabellen, met `DESCRIBE` en `checksum()` per kolom.
   Elke Gold-tabel moest een commit hebben van na de wissel, zodat een tabel van de vorige engine niet meetelt.
+  De snapshots bevestigen dat: elke build schreef alle 24 tabellen opnieuw.
+  Ze staan in `gold-snapshots.jsonl` en geteld per build in `gold-snapshots-per-build.txt`.
 - Silver is de invoer, en de 15 Silver-tabellen waren bij alle vier de builds gelijk.
 - De tweede run op Trino gaf dezelfde uitkomst als de eerste.
   Geen enkel Gold-model gebruikt een laadtijd, run-id of `current_timestamp`, dus er is geen kolom overgeslagen.
@@ -90,8 +98,29 @@ De tijden zijn seconden per Dagster-run, op een host die ook ander werk deed, du
 ### Waar de engines kunnen verschillen
 
 In de builds was geen verschil, dus er is geen verschil tot op rij en kolom te verklaren.
-Een losse proef met dezelfde versies, bewaard als `probe-expressions.log`, vond wel verschillen bij het afronden op `decimal(18, 2)`.
-De proef gaf de SQL rechtstreeks aan elke engine, buiten dbt om.
+Twee losse proeven met dezelfde versies vonden wel verschillen.
+Ze gaven de SQL rechtstreeks aan elke engine, buiten dbt om, en staan in `probe-averages.log` en `probe-expressions.log`.
+
+#### Gemiddelde van 1,0 en 0,0
+
+De uitdrukking `cast(avg(case when … then 1.0 else 0.0 end) as double)` is het grootste verschil.
+De proef gebruikte de waarden waar, waar en onwaar.
+
+| Uitdrukking | Trino 484 | DuckDB 1.5.6 | Polars 2.1.0 |
+|---|---|---|---|
+| Het gemiddelde zelf | 0,7 | 0,6666666666666666 | 0,6666666666666667 |
+| `health_score` met drie tickets en de scores 5, 6 en 6 | 75,0 | 74,33333333333333 | 74,33333333333334 |
+| `churn_risk` bij die score | `low` | `medium` | `medium` |
+
+- In Trino heeft het gemiddelde het type `decimal(2,1)`, dus één decimaal, en de cast naar `double` komt daarna.
+- Drie modellen gebruiken de uitdrukking: `mart_customer_health_score` en `mart_support_sla_by_customer` voor `sla_rate`, en `mart_supplier_delivery_reliability` voor `on_time_rate`.
+- `health_score` telt `sla_rate` twintig keer, en `mart_churn_risk_by_segment` leidt daar `churn_risk` uit af.
+- In de voorbeelddata zijn alle drie de kolommen 0, 0,5 of 1, dus daar valt het verschil weg.
+- DuckDB en Polars verschillen onderling in het laatste cijfer, en ook dat geeft een andere checksum.
+- Met een cast naar `double` binnen het gemiddelde geeft Trino 0,6666666666666666, gelijk aan DuckDB.
+  Polars wijkt dan nog af in het laatste cijfer.
+
+#### Afronden op twee decimalen
 
 | Waarde | Type | Trino | DuckDB | Polars |
 |---|---|---|---|---|
@@ -106,27 +135,44 @@ De proef gaf de SQL rechtstreeks aan elke engine, buiten dbt om.
 - `fct_order_lines` rondt zo af in `gross_amount`, `net_amount` en `cost_amount`.
   Bedragen in de voorbeelddata hebben hoogstens twee decimalen, dus daar valt niets af te ronden.
   Met prijzen van drie of vier decimalen kunnen deze kolommen op Polars dus een cent afwijken (niet gemeten in een build).
-- Silver levert bedragen als `double`, en de modellen zetten ze om naar `decimal`.
-- Een som van `double` hangt af van de volgorde van optellen, zoals in `mart_churn_risk_by_segment`.
+- `fct_order_lines`, `dim_account` en `fct_subscriptions` zetten bedragen uit Silver, die `double` zijn, om naar `decimal(18, 2)`.
+
+#### Overige uitdrukkingen
+
+Alle gemiddelden, delingen, sommen en afrondingen in de 24 modellen zijn nagelopen.
+
+| Uitdrukking | Waar | Uitkomst van de proef |
+|---|---|---|
+| `avg` van gehele getallen | `avg_nps`, `avg_resolution_hours`, `avg_days_late` | gelijk, 1,6666666666666667 bij 1, 2 en 2 |
+| `avg` van `double` | `avg_health_score` | gelijk bij dezelfde drie waarden |
+| `sum` van `decimal(18, 2)`, daarna naar `double` | de bedragen in de vier tabellen van `order_revenue` | gelijk |
+| `sum` van `double` | `monthly_recurring_revenue` | gelijk bij drie waarden |
+| Deling door 3 met `floor()` | `fiscal_quarter` in `dim_date` | gelijk in de builds, over alle 2.557 dagen |
+
+- Een som of gemiddelde van `double` hangt af van de volgorde van optellen, zoals `arr_at_risk` en `avg_health_score`.
   Bij dit kleine aantal rijen gaf dat geen verschil, en grotere aantallen zijn hier niet gemeten.
+- `mart_inventory_position` kiest de laatste stand met `row_number()` op alleen de datum.
+  Bij twee standen op dezelfde dag ligt de keuze niet vast, ook niet op één engine (gelezen, niet gedraaid).
 
 ### Wat het dbt-project ervoor nodig had
 
 Tussen `v0.8.0` en de vastgezette commit wijzigden zeven bestanden in `lakehouse_code/gold`, volgens `git diff v0.8.0 6f96d68a -- lakehouse_code/gold`.
-De kolom "Bewijs" zegt of de noodzaak in de proef is gezien of alleen is gelezen in de commit van OpenLakeForge.
+De kolom "Bewijs" zegt of de noodzaak in de proef is gezien.
+Bij "gelezen, niet gedraaid" komt de noodzaak uit de commit van OpenLakeForge.
 
 | Wijziging | Nodig voor | Bewijs |
 |---|---|---|
 | `dim_date`: `dbt.generate_series` en `dbt.dateadd` in plaats van `sequence` | DuckDB en Polars | proef: `Scalar Function with name sequence does not exist!` in DuckDB en een `SQLSyntaxError` in Polars |
 | `dim_date`: `floor()` rond de deling voor het kwartaal | DuckDB | proef: zonder `floor()` krijgen 861 van de 2.557 dagen een ander kwartaal in DuckDB, en 0 in Polars |
-| `dim_date`: `dbt.type_string()` in plaats van `varchar` | Spark | gelezen in commit `6027c916`; in de proef werkte `varchar` in DuckDB en Polars |
+| `dim_date`: `dbt.type_string()` in plaats van `varchar` | Spark | gelezen, niet gedraaid: commit `6027c916`; in de proef werkte `varchar` in DuckDB en Polars |
 | `mart_customer_health_score`: `dbt.bool_or` in plaats van `bool_or` | Polars | proef: `unsupported function 'bool_or'` in Polars, en DuckDB kent de functie |
 | `mart_supplier_delivery_reliability`: `dbt.datediff` in plaats van `date_diff` | Polars | proef: `unsupported function 'date_diff'` in Polars, en DuckDB kent de functie |
-| Nieuwe macro `materialization_table_duckdb.sql` | DuckDB | gelezen in commit `58aec5ae`: de Iceberg-schrijver van DuckDB kan een tabel niet in één commit vervangen |
-| `dbt_project.yml`: `+file_format` | Spark, met een uitzondering voor Polars | gelezen in commits `6027c916` en `1a67f87f`: Spark schrijft alleen Iceberg als dat gevraagd is, en Polars weigert elke waarde |
-| `dbt_project.yml` en twee bestanden in `_sources`: geen `database` op Spark | Spark | gelezen in commit `6027c916` |
+| Nieuwe macro `materialization_table_duckdb.sql` | DuckDB | de macro draaide in de builds op DuckDB; alleen de noodzaak is gelezen, niet gedraaid: commit `58aec5ae` zegt dat de Iceberg-schrijver van DuckDB een tabel niet in één commit kan vervangen |
+| `dbt_project.yml`: `+file_format` | Spark, met een uitzondering voor Polars | gelezen, niet gedraaid: commits `6027c916` en `1a67f87f`; Spark schrijft alleen Iceberg als dat gevraagd is, en Polars weigert elke waarde |
+| `dbt_project.yml` en twee bestanden in `_sources`: geen `database` op Spark | Spark | gelezen, niet gedraaid: commit `6027c916` |
 
 - De fout met het kwartaal is de gevaarlijkste soort, want DuckDB geeft dan geen foutmelding en wel andere cijfers.
+  Het gemiddelde van 1,0 en 0,0 is een fout van dezelfde soort, en die staat nog in de vastgezette commit.
 - Drie modellen gebruikten SQL die niet op elke engine werkt, en de macro's van dbt lossen dat op zonder aparte versie per engine.
 - Buiten het dbt-project horen bij elke engine ook een profiel in `openlakeforge_runtime/dbt/profiles` en, bij DuckDB, de plugin uit vraag 2.
 

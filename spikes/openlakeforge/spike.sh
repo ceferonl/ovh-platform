@@ -134,6 +134,8 @@ cmd_up_cluster() {
 }
 
 cmd_up_foundation() {
+	# The profile of the spike puts the engine back on Trino.
+	rm -f "$LOGS/engine.started"
 	cp "$SPIKE/openlakeforge.yaml" "$SRC/openlakeforge.yaml"
 	git -C "$SRC" diff >"$LOGS/source-changes.diff"
 	olf_deploy foundation
@@ -207,6 +209,7 @@ require_deployed_engine() {
 # cmd_engine <trino|duckdb|polars>: build Gold on this engine from now on. Nothing but the profile of the source changes.
 cmd_engine() {
 	require_engine_name "$@"
+	rm -f "$LOGS/engine.started"
 	{
 		cat "$SPIKE/openlakeforge.yaml"
 		printf '  compute:\n    engine: %s\n' "$1"
@@ -214,15 +217,22 @@ cmd_engine() {
 	git -C "$SRC" diff >"$LOGS/source-changes.diff"
 	olf_deploy artifacts
 	require_deployed_engine "$1"
-	date -u +%Y-%m-%dT%H:%M:%SZ >"$LOGS/engine.started"
+	echo "$1 $(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$LOGS/engine.started"
 }
 
 # cmd_gold <trino|duckdb|polars> [number]: save what Trino reads after the pipelines ran on this engine. The number keeps
 # a second build on the same engine apart.
 cmd_gold() {
+	local record="" engine since
 	require_engine_name "$@"
 	require_deployed_engine "$1"
-	uv run python "$SPIKE/gold_compare.py" read "$LOGS/gold-$1${2:+-$2}.json" "$(cat "$LOGS/engine.started")" -- \
+	[ ! -f "$LOGS/engine.started" ] || record=$(cat "$LOGS/engine.started")
+	read -r engine since <<<"$record"
+	if [ "$engine" != "$1" ] || [ -z "$since" ]; then
+		echo "$LOGS/engine.started has no start of $1 but '$record', run the step engine $1 first" >&2
+		return 1
+	fi
+	uv run python "$SPIKE/gold_compare.py" read "$LOGS/gold-$1${2:+-$2}.json" "$since" -- \
 		"$(managed_tool kubectl)" --kubeconfig "$KUBECONFIG_PATH" --context "kind-$CLUSTER" -n "$STAGE_NAMESPACE" \
 		exec deploy/trino-coordinator -- trino --user spike
 }

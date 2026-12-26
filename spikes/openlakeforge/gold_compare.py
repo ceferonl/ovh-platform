@@ -13,6 +13,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypedDict
 
@@ -25,6 +26,7 @@ Query = Callable[[str], list[Row]]
 # A larger table is compared by its checksums only.
 MAX_ROWS_KEPT = 5_000
 SHORT_HASH = 8
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
 class ReadError(RuntimeError):
@@ -50,6 +52,14 @@ class Difference:
     kind: Literal["missing", "rows", "type", "checksum"]
     base: str
     other: str
+
+
+@dataclass(frozen=True)
+class Commit:
+    """The current snapshot of a table and the UTC time of its last commit."""
+
+    snapshot_id: int
+    committed: str
 
 
 @dataclass(frozen=True)
@@ -152,17 +162,26 @@ def _split(rows: list[Row], sizes: Mapping[str, int]) -> dict[str, list[Row]]:
     return {name: [next(remaining) for _ in range(size)] for name, size in sizes.items()}
 
 
-def stale_tables(query: Query, tables: Sequence[str], since: str) -> list[str]:
-    """Return the tables without a commit since the given UTC time, such as ``2026-12-26T12:00:00Z``."""
+def last_commits(query: Query, tables: Sequence[str]) -> dict[str, Commit | None]:
+    """Return the current snapshot of every table and the time of its last commit, or None without a snapshot."""
     commits = query(
         "; ".join(
-            "SELECT date_format(max(committed_at) AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%i:%sZ') AS committed "  # noqa: S608 - names come from the catalog
+            f"SELECT (SELECT snapshot_id FROM {CATALOG}.{schema}.\"{table}$refs\" WHERE name = 'main') AS snapshot_id, "  # noqa: S608 - names come from the catalog
+            "date_format(max(committed_at) AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%i:%sZ') AS committed "
             f'FROM {CATALOG}.{schema}."{table}$snapshots"'
             for schema, table in (name.split(".") for name in tables)
         )
     )
-    latest = _split(commits, dict.fromkeys(tables, 1))
-    return [name for name, row in latest.items() if str(row[0]["committed"]) < since]
+    found: dict[str, Commit | None] = {}
+    for name, (row,) in _split(commits, dict.fromkeys(tables, 1)).items():
+        snapshot, committed = row["snapshot_id"], row["committed"]
+        found[name] = None if snapshot is None or committed is None else Commit(int(str(snapshot)), str(committed))
+    return found
+
+
+def stale_tables(commits: Mapping[str, Commit | None], since: str) -> list[str]:
+    """Return the tables without a commit since the given UTC time, such as ``2026-12-26T12:00:00Z``."""
+    return [name for name, commit in commits.items() if commit is None or commit.committed < since]
 
 
 def read_rows(query: Query, tables: Mapping[str, GoldTable]) -> dict[str, list[str]]:
@@ -234,15 +253,23 @@ def trino_query(command: Sequence[str]) -> Query:
 
 
 def run_read(output: Path, since: str, command: Sequence[str]) -> bool:
-    """Save one build next to its rows. Return whether every Gold table is of this build."""
+    """Save one build with its rows and its commits. Return whether every Gold table is of this build.
+
+    Raises:
+        ValueError: `since` is no UTC time, so it cannot tell which tables are of this build.
+    """
+    datetime.strptime(since, TIME_FORMAT).replace(tzinfo=UTC)
     query = trino_query(command)
     reading = Reading(gold=read_layer(query, "gold"), silver=read_layer(query, "silver"))
-    stale = stale_tables(query, list(reading.gold), since)
+    commits = last_commits(query, list(reading.gold))
+    stale = stale_tables(commits, since)
     if stale:
         logger.error("No commit since %s, so not of this build: %s", since, ", ".join(stale))
         return False
     rows = read_rows(query, reading.gold | reading.silver)
     output.with_suffix(".rows.json").write_text(json.dumps(rows, indent=1, ensure_ascii=False) + "\n")
+    proof = {name: asdict(commit) for name, commit in commits.items() if commit}
+    output.with_suffix(".commits.json").write_text(json.dumps(proof, indent=1) + "\n")
     save(reading, output)
     logger.info("RESULT gold %s tables=%d silver=%d", output.stem, len(reading.gold), len(reading.silver))
     return True
