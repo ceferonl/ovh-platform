@@ -12,6 +12,7 @@ NOTE_DIRS: tuple[str, ...] = ("docs/specs", "docs/research")
 NOTE_NAME = r"(\d{4}-\d\d-\d\d-[\w-]+\.md)"
 PATH_REFERENCE = re.compile(rf"(?:specs|research)/{NOTE_NAME}")
 SIBLING_LINK = re.compile(rf"\]\({NOTE_NAME}")
+LINE_CITATION = re.compile(r"\bspec:(?:\d+|<regel>)")
 SKIPPED_FILES: tuple[str, ...] = (
     # The log of changes. Issue #598 replaces its old paths.
     "DEMO-CHANGES.md",
@@ -93,4 +94,16 @@ def test_no_reference_to_a_removed_note() -> None:
         except UnicodeDecodeError:
             continue
         found += dangling(path, text, known)
+    assert found == []
+
+
+def test_no_line_citation_of_a_spec() -> None:
+    """No reference document cites a line of a spec, because the specs are removed."""
+    found = [
+        f"{path}:{number}"
+        for path in tracked_files("docs/reference", "docs/architecture")
+        if path.endswith(".md")
+        for number, line in enumerate((REPO_ROOT / path).read_text(encoding="utf-8").splitlines(), start=1)
+        if LINE_CITATION.search(line)
+    ]
     assert found == []

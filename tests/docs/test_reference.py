@@ -53,7 +53,7 @@ OEAPI_CITED_FILES = (
 
 @pytest.mark.parametrize("name", REFERENCE_FILES)
 def test_reference_file_exists(name: str) -> None:
-    """Each reference file from spec section 2 is in docs/reference."""
+    """Each reference file is in docs/reference."""
     assert (REFERENCE_DIR / name).is_file()
 
 
@@ -66,12 +66,12 @@ def test_claude_md_points_to_reference(pointer: str) -> None:
 
 @pytest.mark.parametrize("path", OEAPI_CITED_FILES)
 def test_oeapi_cited_file_is_pinned(path: str) -> None:
-    """Every OEAPI file that the spec cites is in the pinned copy."""
+    """Every OEAPI file in OEAPI_CITED_FILES is in the pinned copy."""
     assert (OEAPI_DIR / path).is_file()
 
 
 def test_oeapi_readme_names_tag() -> None:
-    """The pin README names the tag that the spec pins."""
+    """The pin README names the pinned tag."""
     assert OEAPI_TAG in (OEAPI_DIR / "README.md").read_text(encoding="utf-8")
 
 
