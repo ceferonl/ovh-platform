@@ -95,7 +95,7 @@ OpenMetadata is een optionele datacatalogus, die in `hr` alleen meedoet met `OPE
 
 ### Een run van de keten
 
-1. Het schedule `chain_schedule` vraagt elke tien minuten een run van `chain_job` aan, en slaat over zolang er nog een run van die code location actief is.
+1. Het schedule `chain_schedule` vraagt elke tien minuten een run van `chain_job` aan, en slaat over zolang er in dezelfde code location nog een run van `chain_job` actief is.
 2. De job draait alle uitvoerbare assets en de controles van de code location, behalve de versheidscontroles.
 3. `LakeIOManager` vervangt de tabel van een asset die hem gebruikt, en meldt het schema en het aantal rijen aan Dagster.
 4. Een sensor controleert of de assets die de code location aanwijst in de laatste dertig minuten zijn bijgewerkt.
