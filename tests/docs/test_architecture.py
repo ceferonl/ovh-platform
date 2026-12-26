@@ -37,6 +37,9 @@ NOT_CODE: tuple[str, ...] = (
     ".github/ISSUE_TEMPLATE",
     ".github/CODEOWNERS",
 )
+NAMES_FILE = ".github/instructions/names.instructions.md"
+# The kinds of the replacement table, section 6.1 of the design in issue #464.
+KINDS = ("customer", "machine", "IP address", "domain", "Email", "cloud account", "weakness")
 
 
 class AreaPath(BaseModel):
@@ -133,3 +136,32 @@ def test_loose_module_is_reported() -> None:
 def test_readme_names_exceptions(path: str) -> None:
     """The README names each exception, so a reader knows it has no area."""
     assert f"`{path}/`" in (ARCHITECTURE_DIR / "README.md").read_text(encoding="utf-8")
+
+
+def test_agents_md_imports_the_names() -> None:
+    """AGENTS.md imports the names file, so Claude Code loads it."""
+    assert f"\n@{NAMES_FILE}\n" in (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+
+
+def test_agents_md_points_to_the_readme() -> None:
+    """AGENTS.md names the system document as the starting point."""
+    assert "docs/architecture/README.md" in (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+
+
+def test_claude_md_names_no_old_spec() -> None:
+    """CLAUDE.md does not refer to docs/specs."""
+    assert "docs/specs" not in (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_names_table_has_kind(kind: str) -> None:
+    """The replacement table has a row for each kind of sensitive name."""
+    rows = [row for row in (REPO_ROOT / NAMES_FILE).read_text(encoding="utf-8").splitlines() if row.startswith("|")]
+    assert any(kind in row.split("|")[1] for row in rows)
+
+
+def test_architecture_docs_in_nav() -> None:
+    """The site menu lists every document in docs/architecture."""
+    nav = (REPO_ROOT / "zensical.toml").read_text(encoding="utf-8")
+    missing = [p.name for p in ARCHITECTURE_DIR.glob("*.md") if f'"architecture/{p.name}"' not in nav]
+    assert missing == []

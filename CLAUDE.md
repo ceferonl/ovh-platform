@@ -1,7 +1,6 @@
 @AGENTS.md
 
 ## Demo
-- Spec: `docs/specs/2026-12-19-pad-a-srdp-hhs-hr-design.md`
 - Wijzigingen ten opzichte van SRDP: `DEMO-CHANGES.md`
 - Referenties die Context7 niet heeft, in `docs/reference/`:
   - `docs/reference/oeapi-v6/`: OEAPI-schema's, tag `v6.0-rc.3`, vastgepind
