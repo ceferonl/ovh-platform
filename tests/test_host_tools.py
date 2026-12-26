@@ -101,15 +101,15 @@ class Host:
 
 @pytest.fixture
 def host(tmp_path: Path) -> Host:
-    """A host where docker only logs its calls."""
+    """A host where docker only logs its calls, without the ``docker ps`` with which each session starts."""
     docker = tmp_path / "bin/docker"
     docker.parent.mkdir()
-    docker.write_text(f'#!/bin/sh\necho "$*" >> "{tmp_path}/host-docker.log"\n')
+    docker.write_text(f'#!/bin/sh\n[ "$1" = ps ] || echo "$*" >> "{tmp_path}/host-docker.log"\n')
     docker.chmod(0o755)
     (tmp_path / "Justfile").write_text(JUSTFILE)
     (tmp_path / "tests").mkdir()
     shutil.copy(PYPROJECT, tmp_path)
-    for name in ("conftest.py", "host_tools.py"):
+    for name in ("conftest.py", "containers.py", "host_tools.py"):
         shutil.copy(TESTS / name, tmp_path / "tests")
     return Host(tmp_path)
 

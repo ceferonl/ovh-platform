@@ -14,9 +14,8 @@ Path C is the production landing zone.
 The institution needs it as soon as it wants real data or a public URL.
 The intent comes from [ADR 0019](./0019-scaleway-reference-deployment.md), and path C builds it on OVHcloud.
 
-The design is in the [path C spec](../specs/2026-12-22-pad-c-ovhcloud-productie-design.md).
+The design is in the [deployment architecture](../architecture/deploy.md).
 This ADR records its decisions C1 to C19, the SecNumCloud status of the services that path C uses, and a DICTU assessment of those services.
-The decision numbers match the table in section 2 of the spec.
 
 ## Decision Drivers
 
@@ -38,7 +37,6 @@ The decision numbers match the table in section 2 of the spec.
 Chosen option: "MKS standard with private nodes", because a qualified cluster layer is possible today only with a self-managed Kubernetes distribution on SNC Cloud Platform instances or on Bare Metal Pod.
 That route adds etcd management, upgrades and a sales process, and it breaks the rule that the platform has no self-managed Kubernetes distribution.
 SecNumCloud is a French framework, and path C runs synthetic data.
-The decision numbers C1 to C19 refer to the table of decisions in the spec.
 
 ### Cluster and network
 
@@ -51,9 +49,9 @@ The decision numbers C1 to C19 refer to the table of decisions in the spec.
   One project per environment gives the boundary of ADR 0006 for IAM, network and billing.
   One project with three VLANs would let a dev key change prod.
   [ADR 0023](./0023-dev-integration-cluster-in-demo-project.md) makes a temporary exception for dev, which shares its vRack with the project `platform-demo`.
-- The Kubernetes API stays on its public endpoint, because MKS documents no private API endpoint (spec section 3.3).
+- The Kubernetes API stays on its public endpoint, because MKS documents no private API endpoint.
   `ovh_cloud_project_kube_iprestrictions` limits it to the gateway IP of the environment, the public IP of the Atlantis VM and one break-glass `/32`.
-  Atlantis reaches the API from its public IP, and an environment reaches Headscale and Atlantis on their public addresses (spec section 3.1).
+  Atlantis reaches the API from its public IP, and an environment reaches Headscale and Atlantis on their public addresses.
   The section "Kubernetes API exposure" gives the verified outcome.
 - C9. A second Traefik serves the operator routes.
   A route stays private unless it wants to be public, and the public Traefik does not know the operator routes.
@@ -162,7 +160,7 @@ It also changes every other service in the table that is unqualified today, such
 - Bad, because the chart changes (C16).
   The external Postgres option of the chart is finished, `srdp-setup` gets an admin user, and the chart is published as OCI.
 - Bad, because the platform has no egress allowlist yet.
-  It is the next step and it is outside path C (spec section 10).
+  It is the next step and it is outside path C.
 - Bad, because public sources do not show SEAL-2, so the platform is recorded at SEAL-1 below.
   SEAL-1 is a floor and no finding of non-EU control.
   That level is acceptable for synthetic data and not for real data.
@@ -231,7 +229,7 @@ Path B is the public demo environment that [ADR 0020](./0020-ovhcloud-reference-
 OVHcloud has three qualified offers.
 Bare Metal Pod is qualified by ANSSI in Gravelines, Roubaix and Strasbourg ([Bare Metal Pod](https://www.ovhcloud.com/en/bare-metal/secnumcloud/)).
 OVHcloud states that SNC Cloud Platform is SecNumCloud-qualified and generally available since September 2026 ([OVHcloud Q3 FY26](https://www.ovhcloud.com/en-gb/lp/quarterly-product-update-q3-fy26/)).
-A third-party comparison by Qovery from 22 October 2026 lists Hosted Private Cloud (VMware) as qualified until 29 December 2026 (linked in the [spec](../specs/2026-12-22-pad-c-ovhcloud-productie-design.md)).
+A third-party comparison by Qovery from 22 October 2026 lists Hosted Private Cloud (VMware) as qualified until 29 December 2026 ([Qovery comparison](https://www.qovery.com/blog/numspot-ovhcloud-scaleway-secnumcloud-sovereign-cloud-comparison)).
 
 The sources contradict each other on SNC Cloud Platform.
 OVHcloud calls it qualified in its quarterly update.
@@ -366,7 +364,8 @@ Each line names a DICTU criterion, the services whose cells have no direct sourc
 - The strategic objective (SOV-1), the security and compliance objective (SOV-7) and the environmental objective (SOV-8) were not assessed.
   Any of them could still lower the level.
 
-The following points from the spec stay open.
+The following points stay open.
+Later measurements are in [Metingen op dev](../reference/ovhcloud-lakehouse.md#metingen-op-dev).
 
 - The OKMS endpoint per region and the shape of the `ovh` provider in ESO 2.3.
 - Whether the managed Postgres of OVHcloud gives the role `CREATEROLE` to the admin, so that `srdp-setup` can create the roles.
@@ -379,4 +378,4 @@ The following points from the spec stay open.
 
 This ADR builds on [ADR 0005](./0005-authorization-and-data-access.md) (authorization and data access), [ADR 0006](./0006-deployment-and-project-isolation-model.md) (deployment and project isolation model), [ADR 0008](./0008-identity-propagation-and-data-contracts.md) (identity propagation and data contracts), [ADR 0009](./0009-data-plane-credential-materialization.md) (data-plane credential materialization), [ADR 0013](./0013-platform-state-and-network-needs.md) (platform state and network needs), [ADR 0019](./0019-scaleway-reference-deployment.md) (the intent of the production landing zone) and [ADR 0020](./0020-ovhcloud-reference-deployment.md) (path B).
 [ADR 0020](./0020-ovhcloud-reference-deployment.md) stays valid for path B.
-The design is in the [path C spec](../specs/2026-12-22-pad-c-ovhcloud-productie-design.md).
+The design is in the [deployment architecture](../architecture/deploy.md).

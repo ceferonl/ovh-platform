@@ -74,7 +74,7 @@ De set draait eerst de stappen 0 tot en met 5 van het demoscript (`e2e/test_demo
 | OEAPI met 401, 403 en de v6-schema's | `test_step_5_access` | `just testset <domein> lakehouse` | ja |
 
 Op target `kubernetes` bereikt de set de containers via `kubectl` in plaats van `docker`.
-Die weg is live getest op Azure ([notitie](../research/2026-12-24-testrun-azure-lakehouse.md)).
+Die weg is live getest op Azure ([uitkomst](testrun-azure.md#uitkomst-van-de-testrun-van-24-december-2026)).
 De chart zet `CHECK_GRAPHQL_URL` voor `hr` op de Dagster-webserver in de eigen namespace, zodat de set de GraphQL-API van Dagster bereikt.
 Dat geldt voor een Helm-installatie zonder de NetworkPolicy van pad C (`deploy/gitops/srdp/ovhcloud/traefik-private/networkpolicy.yaml`).
 Die NetworkPolicy laat alleen de privé-Traefik bij de webserver.
@@ -86,7 +86,7 @@ De standaardwaarden van regio en groottes staan in `deploy/opentofu/azure/variab
 Weigert Azure een regio of een grootte, zet dan `TF_VAR_location`, `TF_VAR_node_vm_size` of `TF_VAR_postgres_sku_name` in het bestand met instellingen.
 Op Scaleway draait `just scaleway-testset` het profiel `lakehouse`.
 Dat recept is alleen offline getest.
-De set zelf was daar op 24 december 2026 groen met het recept `testset` ([notitie](../research/2026-12-24-testrun-scaleway-lakehouse.md)).
+De set zelf was daar op 24 december 2026 groen met het recept `testset` ([uitkomst](testrun-scaleway.md#uitkomst-van-de-testrun-van-24-december-2026)).
 Het [draaiboek voor Scaleway](testrun-scaleway.md) beschrijft de hele run, ook met het profiel `integratie`.
 
 ## Profiel integratie

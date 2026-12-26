@@ -8,7 +8,7 @@ Daarna voegt hij de integratielaag toe aan hetzelfde Kapsule-cluster.
 De integratielaag bestaat uit Kafka met Strimzi, Kafka Connect met Debezium, UC3, de SOAP-koppeling en Gravitee.
 Voor een run met alleen het lakehouse sla je [Integratielaag toevoegen](#integratielaag-toevoegen) over.
 
-Het lakehouse draaide op 24 december 2026 live op Scaleway ([notitie](../research/2026-12-24-testrun-scaleway-lakehouse.md)).
+Het lakehouse draaide op 24 december 2026 live op Scaleway, zie [Uitkomst van de testrun](#uitkomst-van-de-testrun-van-24-december-2026).
 De integratielaag op Scaleway is alleen offline getest, met renders en stubs (#350).
 De live run staat in issue #541.
 Lees de stappen voor de integratielaag dus als nog niet bewezen op een echte omgeving.
@@ -112,7 +112,7 @@ Zet nooit een secret in de chat, een commit of een issue.
 ### Nodes en quotum
 
 Een nieuwe Organization heeft een quotum per type node.
-Zonder geverifieerde identiteit is het quotum 0 voor `PRO2-S` en 5 voor `DEV1-L`.
+Zonder geverifieerde identiteit is het quotum 0 voor de meeste types, ook voor `PRO2-S`, en 5 voor `DEV1-L`.
 De stack start daarom met drie nodes `DEV1-L` en schaalt tot vijf.
 Met de integratielaag vraagt de stack standaard vijf nodes.
 Vijf nodes `DEV1-L` gebruiken het hele quotum.
@@ -310,6 +310,128 @@ Verwijder het daar.
 
 Zet `IAMManager` vóór de volgende run terug op de policy.
 
+## Uitkomst van de testrun van 24 december 2026
+
+Op 24 december 2026 draaide het lakehouse voor het eerst live op Scaleway (#405).
+
+| Onderwerp | Waarde |
+|:---|:---|
+| Provider en regio | Scaleway, regio `nl-ams`, zone `nl-ams-1` |
+| Soort installatie | Verse installatie, geen upgrade |
+| Kubernetes | Kapsule 1.37.4 met Cilium |
+| Nodes | Drie keer `DEV1-L` (4 vCPU, 8 GiB), zonder publiek IP |
+| PostgreSQL | Managed Database for PostgreSQL 17, alleen op het Private Network |
+| Chart | `srdp-chart` 0.1.0-rc.7, met een geldige cosign-handtekening |
+| Commit die Flux las | `12b8f0ac` |
+| Testset | Profiel `lakehouse`, target `kubernetes`: 14 geslaagd, 0 mislukt, in 11 minuten |
+| Data | Alleen synthetisch |
+
+De omgeving kwam in vijf pogingen tot stand.
+
+| Poging | Stop | Aanpassing |
+|:---|:---|:---|
+| 1 | De sleutel mocht geen Private Network maken. | De permission set `PrivateNetworksFullAccess` staat nu in [Project en rechten](#project-en-rechten). |
+| 2 | Het quotum voor `PRO2-S` is 0 zonder geverifieerde identiteit. | Het quotum staat nu in [Nodes en quotum](#nodes-en-quotum). |
+| 3 | Het quotum voor `BASIC3-X8C-32G` is ook 0. | De stack gebruikt drie nodes `DEV1-L`, binnen het quotum van 5. |
+| 4 | De setup-job mocht geen database maken met een andere eigenaar. | De leaf zet `createrole_self_grant` voor de setup-job. |
+| 5 | De pods kregen HTTP 403 op de bucket, na een tweede `tofu apply`. | De stack negeert de einddatum die Scaleway zelf op een API-sleutel zet. |
+
+### PostgreSQL zonder superuser
+
+`srdp-setup` maakt per database een rol en daarna `CREATE DATABASE … OWNER <rol>`.
+Sinds PostgreSQL 16 mag de maker van een rol die rol niet vanzelf aannemen, tenzij hij superuser is.
+De job stopte daarom met `must be able to SET ROLE "zitadel"`.
+De leaf geeft de job `PGOPTIONS` met `createrole_self_grant=set,inherit`, via een `postRenderer` van Flux.
+Scaleway biedt deze instelling niet aan op de database zelf.
+De testrun op Azure (#401) liep op dezelfde fout, en de chart heeft daarvoor de waarde `setup.pgOptions`.
+De chart van de run, 0.1.0-rc.7, had die waarde nog niet.
+De nu gepinde chart 0.1.0-rc.14 heeft haar wel, en de leaf gebruikt nog de `postRenderer`.
+De extra stap van Azure voor het schema `public` was op Scaleway niet nodig.
+
+### API-sleutels met een einddatum
+
+Scaleway zet op elke nieuwe API-sleutel zonder datum een einddatum van een jaar.
+De stack geeft geen datum op, dus elke volgende `tofu apply` verving de drie sleutels.
+External Secrets ververst elk uur, dus het cluster gebruikte tot die tijd sleutels die niet meer bestonden.
+Scaleway antwoordt dan met `AccessDenied`, en dat lijkt op een fout in de bucket policy.
+De stack negeert de einddatum nu.
+Een omgeving die langer dan een jaar draait, moet de sleutels zelf op tijd vervangen.
+
+### ExternalSecrets bij de afbraak
+
+External Secrets zet een finalizer op elke ExternalSecret en haalt die bij het verwijderen zelf weg.
+`tofu destroy` verwijderde de controller terwijl de ExternalSecrets nog bestonden, in deze run vijf.
+De namespaces `srdp` en `external-secrets` bleven daardoor op `Terminating` staan.
+In de run is de finalizer van die vijf objecten met de hand verwijderd, waarna de afbraak vanzelf verderging.
+`just scaleway-down` verwijdert de ExternalSecrets nu zelf, vóór `tofu destroy`.
+Een test bewaakt die volgorde, maar deze versie van het recept had op 24 december 2026 nog niet op een echt cluster gedraaid.
+
+### Een ander IP-adres van de operator
+
+De ACL op de Kubernetes-API laat alleen het IP van de operator en van de gateway toe.
+Tijdens de run kreeg de Mac van de operator een ander publiek IP-adres.
+De API verbrak daarna elke verbinding met `connection reset by peer`, zonder melding over de ACL.
+De omgeving zelf draaide door.
+De stap die de ACL bijwerkt, zit in de recepten `scaleway-*`, en die stap herstelde de toegang.
+
+### Wat de run verder liet zien
+
+- Het certificaat was er binnen drie minuten na de start van Traefik.
+- `BASIC2` heeft wel quotum maar is arm64, en de image van Marquez bestaat alleen voor amd64.
+- De bucket vraagt een IAM-policy en een bucket policy die beide moeten toestaan.
+- De beheerdatabase heet `rdb` (op OVHcloud `defaultdb`), en de naam van de beheerrol kiest de stack zelf.
+- GitOps, images en apps in het cluster werken gelijk aan OVHcloud, met Flux, ghcr.io en de chart.
+- Scaleway bood op de dag van de run Kubernetes 1.37.4 en PostgreSQL 17 aan.
+- Alle gebruikte diensten waren beschikbaar in `nl-ams`.
+
+### Koppelingen van het lakehouse
+
+| Koppeling | Uitkomst in deze run |
+|:---|:---|
+| Internet naar Traefik | Werkt via de load balancer, met het gereserveerde IP |
+| Let's Encrypt naar Traefik | Werkt, zonder verschil met OVHcloud |
+| Nodes naar internet | Werkt via de Public Gateway |
+| Operator en nodes naar de Kubernetes-API | Werkt via de ACL |
+| Flux naar GitHub | Werkt, zonder verschil met OVHcloud |
+| External Secrets naar Secret Manager | Werkt met de provider `scaleway` en een verwijzing als `name:<naam>` |
+| `srdp-setup`, Dagster, Marquez en Zitadel naar PostgreSQL | Werkt met `verify-full`, na de aanpassing voor de rol zonder superuser |
+| Dagster naar de bucket (schrijven) | Werkt met de sleutel van de schrijfapplicatie |
+| Apps naar de bucket (lezen) | Werkt met de sleutel van de leesapplicatie, en schrijven is geweigerd volgens de testset |
+| Apps naar de catalogus | Werkt met de rol `ducklake_reader`, zonder verschil met OVHcloud |
+| Dagster naar Marquez, oauth2-proxy naar Zitadel | Werkt, zonder verschil met OVHcloud |
+
+### Testset, video en afbraak
+
+Alle 14 controles van het profiel `lakehouse` slaagden, zonder afwijking.
+
+| Controles | Uitslag |
+|:---|:---|
+| Stap 0 tot en met 5 van het demoscript, van reset tot en met de toegang | geslaagd |
+| Geldig certificaat op `api`, `auth`, `dagster` en `marquez` | geslaagd |
+| Login gaat naar Zitadel, en de issuer is de host van `auth` | geslaagd |
+| Een app kan niet schrijven naar de bucket en de catalogus | geslaagd |
+| Lineage staat in Marquez | geslaagd |
+
+De video heet `demo_final.mp4` en duurt 1 minuut en 49 seconden.
+De ondertitels staan los in `demo_final.srt`.
+Beide bestanden staan buiten git, op de machine van de maintainer.
+De video heeft geen stem, en de timing laat ruimte voor een stem die later komt.
+
+![Beelden uit het begin, het midden en het einde van de demo-video](images/testrun-scaleway.jpg)
+
+`just scaleway-down` eindigde met code 0.
+OpenTofu verwijderde 39 onderdelen van de stack en 3 van de bootstrap.
+De telling na afloop gaf 0 voor clusters, databases, netwerken, load balancers, volumes, gateways, IP-adressen en buckets.
+Een losse controle vond ook geen servers en geen secrets meer.
+In IAM stond alleen nog de applicatie `platform-tofu` met haar sleutel, voor de volgende run (#350).
+
+### Aandachtspunten voor een volgende run
+
+- Na de verificatie van de identiteit wordt het quotum voor `PRO2-S` 4.
+- De nodes gebruikten in rust rond 15% van hun geheugen.
+- Het ophalen van de grootste images duurde op `DEV1-L` tot twee minuten.
+- Een run van de HR-keten duurde rond tweeënhalve minuut.
+
 ## Verschillen met OVHcloud
 
 | Onderwerp | OVHcloud (pad C) | Scaleway (deze run) |
@@ -317,7 +439,9 @@ Zet `IAMManager` vóór de volgende run terug op de policy.
 | Ingang | NodePort met Floating IP | LoadBalancer van de cloud controller |
 | Domein | Gedelegeerde zone | `sslip.io` |
 | DNS | external-dns | Geen external-dns |
-| Traefik | Operator-Traefik | Geen operator-Traefik |
+| Netwerk | vRack | VPC met één Private Network en een Public Gateway voor uitgaand verkeer |
+| Operator-toegang | Mesh met een eigen operator-Traefik | Geen mesh en geen operator-Traefik, alleen de ACL op de Kubernetes-API |
+| Objectopslag | Een S3-policy per gebruiker | Een IAM-policy en een bucket policy die beide moeten toestaan |
 | Secrets | Alle secrets via ExternalSecrets, OKMS-token | Zeven ExternalSecrets, waarvan `srdp-ducklake-s3-cbs-example` en `srdp-ducklake-s3-hr` de schrijfsleutel lezen, en Secret Manager met een IAM-applicatie |
 | ClusterSecretStore | Voor alle namespaces | Alleen voor de namespace `srdp` |
 | Beheerrol van PostgreSQL | `avnadmin` | `srdp_admin` zonder superuser, met `createrole_self_grant` voor de setup-job |

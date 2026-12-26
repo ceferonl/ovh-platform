@@ -16,7 +16,7 @@ A support ticket asks for a higher quota, and [#264](https://github.com/ceferonl
 The date of that answer is unknown.
 
 The project `platform-demo` is empty and has its own quota.
-The [network trial](../research/2026-12-23-netwerkproef-vrack.md) of #265 attached it to the vRack of dev.
+The [network trial](../reference/ovhcloud-netwerkproeven.md) of #265 attached it to the vRack of dev.
 From demo, a VM reached the managed Postgres and the nodes of dev, through a gateway of demo with its own outgoing IP.
 The nodes of dev kept their addresses and stayed `Ready` during the trial.
 
@@ -54,7 +54,7 @@ Waiting stops path D for an unknown time.
 - The single load balancer of demo goes to the second Traefik of dev ([#236](https://github.com/ceferonl/polder/issues/236)).
   [#444](https://github.com/ceferonl/polder/issues/444) designed the public entry of the API gateway, which goes through the public Traefik of dev and uses no load balancer of demo ([design](../reference/integratielaag-op-dev.md#publieke-ingang-van-de-gateway)).
 - The integration cluster gets an address range that dev does not hand out.
-  The [subnet trial](../research/2026-12-23-subnetproef.md) ([#274](https://github.com/ceferonl/polder/issues/274)) chose one shared `/20` subnet, `subnet_cidr`, with separate pools.
+  The [subnet trial](../reference/ovhcloud-netwerkproeven.md) ([#274](https://github.com/ceferonl/polder/issues/274)) chose one shared `/20` subnet, `subnet_cidr`, with separate pools.
   Dev gets a smaller pool that ends below `integration_range`, the top `/22` of the subnet.
   Demo gets its gateway, `integration_gateway_ip`, and its pool, `integration_pool`, from that range.
   Dev still hands out the whole `/20`, so its smaller pool must be live before the integration cluster uses an address.
@@ -113,10 +113,10 @@ The client of the recovery test used this exception, with the root `restore-test
 - The network trial is live evidence for Postgres, a load balancer, a gateway and DHCP on the shared network.
 - No Managed Kubernetes cluster has run in demo on this network yet.
   [#246](https://github.com/ceferonl/polder/issues/246) proves that.
-- A separate subnet for demo does not reach the Traefik of dev, also not with an extra gateway port in demo ([subnet trial](../research/2026-12-23-subnetproef.md)).
+- A separate subnet for demo does not reach the Traefik of dev, also not with an extra gateway port in demo ([subnet trial](../reference/ovhcloud-netwerkproeven.md)).
   The smaller pool of dev is an in-place update in `tofu plan`, and no apply has confirmed it yet.
 
 ## More Information
 
 This ADR amends D8-1 of [ADR 0022](./0022-integratiecluster-per-omgeving.md) and C2 of [ADR 0021](./0021-ovhcloud-production-deployment.md), for dev only.
-The original design is in the [integration cluster spec](../specs/2026-12-22-issue-104-integratiecluster-design.md) and in section 3.1 of the [path C spec](../specs/2026-12-22-pad-c-ovhcloud-productie-design.md).
+The current setup is in the [deployment architecture](../architecture/deploy.md).

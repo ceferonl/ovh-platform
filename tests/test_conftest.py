@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from tests.containers import DOCKER, OWNER_LABEL, docker, remove_orphans
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -114,7 +115,7 @@ def worktree(tmp_path: Path) -> Path:
     root = tmp_path / "worktree"
     (root / "tests").mkdir(parents=True)
     shutil.copy(PYPROJECT, root)
-    for name in ("conftest.py", "host_tools.py"):
+    for name in ("conftest.py", "containers.py", "host_tools.py"):
         shutil.copy(Path(__file__).with_name(name), root / "tests")
     (root / "tests/test_hold.py").write_text(HOLD_TEST)
     (root / "tests/test_quick.py").write_text("def test_quick():\n    pass\n")
@@ -212,3 +213,113 @@ def test_killed_run_leaves_no_lock(
     output, _ = following.communicate(timeout=60)
     assert following.returncode == 0, output
     assert WAIT_LINE not in output
+
+
+IMAGE = "postgres:18-alpine"
+HOLD_CONTAINERS_TEST = """
+import time
+from pathlib import Path
+
+from tests.containers import docker
+
+ROOT = Path(__file__).parents[1]
+
+
+def test_hold(postgres):
+    created = docker("create", "postgres:18-alpine").stdout.decode().strip()
+    (ROOT / "names.part").write_text(f"{postgres.name} {created}")
+    (ROOT / "names.part").rename(ROOT / "names")
+    time.sleep(600)
+"""
+
+
+def _exists(container: str) -> bool:
+    """Report whether the container exists, also when it does not run."""
+    return docker("container", "inspect", container).returncode == 0
+
+
+@pytest.fixture
+def create_container(postgres: "Postgres") -> "Iterator[Callable[..., str]]":
+    """Create containers that never start, and remove them afterwards. Needs a working Docker, as ``postgres`` does."""
+    containers: list[str] = []
+
+    def create(*options: str) -> str:
+        created = docker("create", *options, IMAGE)
+        assert created.returncode == 0, created.stderr
+        containers.append(created.stdout.decode().strip())
+        return containers[-1]
+
+    yield create
+    for container in containers:
+        docker("rm", "-f", "-v", container)
+
+
+def _owner(container: str) -> str:
+    """Read the owner label of a container."""
+    template = f'{{{{index .Config.Labels "{OWNER_LABEL}"}}}}'
+    return docker("container", "inspect", "-f", template, container).stdout.decode().strip()
+
+
+@pytest.mark.usefixtures("postgres")
+def test_new_session_removes_orphans(start_run: "Callable[..., subprocess.Popen[bytes]]", worktree: Path) -> None:
+    """The containers of a killed run stay behind, and disappear at the start of the next run."""
+    (worktree / "tests/test_hold.py").write_text(HOLD_CONTAINERS_TEST)
+    killed = start_run("tests/test_hold.py")
+    deadline = time.monotonic() + 90
+    while not (worktree / "names").exists():
+        assert killed.poll() is None, killed.communicate(timeout=5)[0]
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    containers = (worktree / "names").read_text().split()
+    killed.kill()
+    killed.wait()
+    try:
+        assert [_exists(container) for container in containers] == [True, True]
+        following = start_run("tests/test_quick.py")
+        output, _ = following.communicate(timeout=60)
+        assert following.returncode == 0, output
+        assert [_exists(container) for container in containers] == [False, False]
+    finally:
+        docker("rm", "-f", "-v", *containers)
+
+
+def test_new_session_keeps_live_containers(
+    create_container: "Callable[..., str]", start_run: "Callable[..., subprocess.Popen[bytes]]"
+) -> None:
+    """A run in another worktree leaves the container of this live process alone."""
+    container = create_container()
+    other = start_run("tests/test_quick.py")
+    output, _ = other.communicate(timeout=60)
+    assert other.returncode == 0, output
+    assert _exists(container)
+
+
+def test_reused_pid_keeps_live_container(create_container: "Callable[..., str]") -> None:
+    """Of two owners with the same process number, only the container of the one that ended disappears."""
+    in_use = create_container()
+    host, pid, _start = _owner(in_use).rsplit("/", 2)
+    orphan = create_container("--label", f"{OWNER_LABEL}={host}/{pid}/1")
+    remove_orphans()
+    assert _exists(in_use)
+    assert not _exists(orphan)
+
+
+@pytest.mark.parametrize("label", ["other-host/1/1", "", "no-owner"])
+def test_unknown_owner_keeps_container(create_container: "Callable[..., str]", label: str) -> None:
+    """The owner on another host, or in another format, can still be alive."""
+    container = create_container("--label", f"{OWNER_LABEL}={label}")
+    remove_orphans()
+    assert _exists(container)
+
+
+@pytest.mark.usefixtures("postgres")
+def test_container_without_label_stays() -> None:
+    """A container that no test run labelled is not ours to remove."""
+    assert DOCKER is not None
+    created = subprocess.run([DOCKER, "create", IMAGE], capture_output=True, text=True, check=True)  # noqa: S603
+    container = created.stdout.strip()
+    try:
+        remove_orphans()
+        assert _exists(container)
+    finally:
+        docker("rm", "-f", "-v", container)

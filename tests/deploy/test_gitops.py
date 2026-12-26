@@ -49,7 +49,6 @@ PRIVATE_CLASS = "srdp-traefik-private"
 OKMS_SERVER = "https://eu-west-rbx.okms.ovh.net"
 PAD_C_PROD_FILES = {
     "deploy/opentofu/ovhcloud/lakehouse/envs/prod/main.tf",
-    "docs/specs/2026-12-22-pad-c-ovhcloud-productie-design.md",
     "tests/deploy/test_gitops.py",
 }
 

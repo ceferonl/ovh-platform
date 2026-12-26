@@ -12,7 +12,7 @@ import dagster as dg
 import pytest
 
 import etl.cli
-from etl.catalog import HR_CATALOG
+from etl.catalog import hr_catalog
 from etl.cli import main
 from srdp.openmetadata.check import CatalogState
 from srdp.orchestration.check import GraphQLResponse
@@ -99,12 +99,13 @@ def test_setup_passes_hr_source(monkeypatch: pytest.MonkeyPatch) -> None:
     passed: list[tuple[object, ...]] = []
     monkeypatch.setitem(sys.modules, "etl.definitions", None)
     monkeypatch.setattr("etl.cli.setup_openmetadata", lambda *args: passed.append(args))
+    monkeypatch.delenv("HR_CDC_BOOTSTRAP_SERVERS", raising=False)
     monkeypatch.setenv("HR_SOURCE_DSN", "postgresql://u:p@127.0.0.1:1/none")
     monkeypatch.setenv("DUCKLAKE_PG_PASSWORD", "pw")
     main(["openmetadata-setup"])
     ((_settings, catalog, source, dsn),) = passed
     assert catalog.lineage_namespace == "ducklake"
-    assert source == HR_CATALOG
+    assert source == hr_catalog(cdc=False)
     assert dsn.get_secret_value() == "postgresql://u:p@127.0.0.1:1/none"
 
 

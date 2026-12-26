@@ -96,7 +96,7 @@ module "postgres" {
     module.network.subnet_cidr,
     var.postgres_allow_integration_subnet ? module.network.integration_subnet_cidr : "",
   ])
-  # Remove after verification (spec 6.5, C14).
+  # Remove after verification (ADR 0021, C14).
   deletion_protection = false
 }
 

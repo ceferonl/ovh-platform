@@ -7,7 +7,7 @@ from functools import partial
 import dagster as dg
 from openlineage.client import OpenLineageClient
 
-from etl.cdc import HR_CDC, cdc_settings
+from etl.cdc import HR_CDC, cdc_enabled, cdc_settings
 from etl.gold import GOLD_ASSET_KEYS
 from etl.gold_ods import make_gold_ods_asset
 from etl.location import CODE_LOCATION_NAME, EVENT_SOURCE
@@ -53,7 +53,7 @@ def _build_definitions() -> dg.Definitions:
     openmetadata = OpenMetadataSettings()
     gold_events = GoldEventSettings() if os.environ.get("GOLD_EVENTS_BOOTSTRAP_SERVERS") else None
     ods = OdsSettings()
-    if os.environ.get("HR_CDC_BOOTSTRAP_SERVERS"):
+    if cdc_enabled():
         route = pad_d_assets(partial(kafka_consumer, cdc_settings(), HR_CDC.consumer_group), catalog)
     else:
         route = pad_a_assets(SourceSettings(), catalog)

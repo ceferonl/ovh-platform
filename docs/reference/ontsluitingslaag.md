@@ -42,8 +42,8 @@ Een instelling zonder integratieplatform kan beginnen met dlt in Dagster, en val
 
 De demo kent geen teams.
 Alle onderdelen staan in één repo en draaien in één Compose-stack, dus de demo bewijst deze verdeling niet.
-Het ontwerp van #104 noemt het integratieplatform de integratielaag.
-Dat ontwerp geeft het integratieplatform in productie een eigen cluster per omgeving, en dat past bij deze verdeling.
+[ADR-0022](../adr/0022-integratiecluster-per-omgeving.md) noemt het integratieplatform de integratielaag.
+Die ADR geeft het integratieplatform in productie een eigen cluster per omgeving, en dat past bij deze verdeling.
 Waar Debezium in productie draait, blijft open in #105.
 
 ## Overzicht

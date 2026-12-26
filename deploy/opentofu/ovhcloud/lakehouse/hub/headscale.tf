@@ -14,7 +14,7 @@ locals {
   policy_path        = "/etc/headscale/policy.hujson"
   extra_records_path = "/etc/headscale/extra-records.json"
 
-  # Operator hostnames under ops.<domain> that resolve only on the mesh (spec §5.1, §7).
+  # Operator hostnames under ops.<domain> that resolve only on the mesh.
   ops_hostnames = ["dagster", "openmetadata"]
 
   # Routes and the ops load balancer IP are addresses, not secrets.

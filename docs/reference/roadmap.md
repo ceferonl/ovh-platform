@@ -52,3 +52,12 @@ De uitwerking van deze drie onderwerpen staat in [de vergelijking met een gedeel
 | Onderwerp | Wat het oplevert | Uitwerking |
 |---|---|---|
 | `hr-seed reset` verwijdert alleen de tabellen en de dlt-state van HR | Een reset van HR laat de tabellen van het andere domein staan | #460 |
+
+## 6. Er komt een nieuwe manier om het lake te lezen of te beheren
+
+Beide onderwerpen zijn kandidaten voor een spike uit #446, en elk heeft een eigen moment.
+
+| Onderwerp | Wat het oplevert | Uitwerking |
+|---|---|---|
+| Spike met [Quack on Demand](https://github.com/starlake-ai/qod), zodra SQL-clients of BI-tools direct op DuckLake moeten lezen | Rechten per tabel, rij en kolom boven DuckLake, zonder eigen bouw | Nog geen issue |
+| Spike met het [beheerde Lakehouse van OVHcloud](https://docs.ovhcloud.com/en/guides/public-cloud/data-analytics/lakehouse/lakehouse-getting-started) op Iceberg, zodra het uit de alpha is | Duidelijkheid of een beheerde dienst past bij de keuze voor Iceberg uit #382. DuckDB kan op Iceberg geen `CREATE OR REPLACE`, dus neem dat mee in de test | Nog geen issue |

@@ -14,9 +14,8 @@ The layer holds Camel, the API gateway and later the Kafka clients.
 A fault or an upgrade in the integration layer must not touch the data platform, and the other way round.
 The integration layer needs the Gold ODS and a database of its own, and it must not reach the Dagster UI, the Dagster webserver or the DuckLake catalog.
 
-The design is in the [integration cluster spec](../specs/2026-12-22-issue-104-integratiecluster-design.md).
+The design is in the [deployment architecture](../architecture/deploy.md).
 This ADR records its decisions D8-1, D8-2, D8-3, D8-10 and D8-14, and a few decisions that follow from them.
-The decision numbers match the table in section 1 of the spec.
 
 ## Decision Drivers
 
@@ -92,7 +91,7 @@ A namespace on the data cluster shares the control plane, the upgrades and the n
   It also stops when it cannot read that state, and it counts a state that does not exist yet as empty.
   The runbook runs `padd-down` before any teardown of path C, and `padd-down` stops on an error.
 - The maintainer decided on 2026-12-23 that prod of path D asks only for `mergeable` in Atlantis.
-  `CODEOWNERS` gets no owner for the prod paths of path D, which replaces section 4.2 of the spec.
+  `CODEOWNERS` gets no owner for the prod paths of path D, which replaces that part of the original design.
   #178 brings the approval back.
 
 ### Consequences
@@ -103,7 +102,7 @@ A namespace on the data cluster shares the control plane, the upgrades and the n
 - Bad, because each environment pays for a second cluster, a second gateway and a second nodepool.
 - Bad, because the data cluster reaches the API of the integration cluster.
   The gateway IP of path C is in the API restriction of the integration cluster for the mesh.
-  Only a kubeconfig gives access there, and the restriction stays as a residual risk (spec section 3.2).
+  Only a kubeconfig gives access there, and the restriction stays as a residual risk.
 - Bad, because the netcheck pod uses an image from outside `dhi.io`.
 - Bad, because the public entry of the gateway in dev depends on the data cluster, and a node change on the integration cluster needs `just padd-apply dev`.
 
@@ -117,18 +116,18 @@ A namespace on the data cluster shares the control plane, the upgrades and the n
   The NodePort check was skipped (#132).
   The live check in stage and prod (#134) is still open.
 
-The [subnet trial](../research/2026-12-23-subnetproef.md) (#274) shows that OVHcloud allows a second subnet with its own gateway on the same VLAN, from a second project in the vRack.
+The [subnet trial](../reference/ovhcloud-netwerkproeven.md) (#274) shows that OVHcloud allows a second subnet with its own gateway on the same VLAN, from a second project in the vRack.
 A VM in that subnet did not reach the Traefik of dev, also not with an extra gateway port in the subnet of dev.
 The trial did not test the path to the Postgres, because the live Postgres did not allow the second subnet.
 
-The live check in dev (#246) answered two points from the spec.
+The live check in dev (#246) answered two points from the original design.
 
 - Cilium in MKS enforces a plain NetworkPolicy.
   A pod in `default` reached the kubelet port 10250, and the same pod in `integration` did not.
 - Flux `postBuild.substituteFrom` reads a Secret that External Secrets made in an earlier Kustomization.
   The Kustomization `network` was Ready.
 
-The following points from the spec stay open.
+The following points stay open.
 
 - Whether two gateways in the same private network also work inside one project, and which route connects their subnets. The trial used two projects.
 - Whether a pod behind the gateway NAT reaches the public load balancer of the same project. The run did not measure this.
@@ -136,4 +135,4 @@ The following points from the spec stay open.
 ## More Information
 
 This ADR builds on [ADR 0006](./0006-deployment-and-project-isolation-model.md) (deployment and project isolation model), [ADR 0013](./0013-platform-state-and-network-needs.md) (platform state and network needs) and [ADR 0021](./0021-ovhcloud-production-deployment.md) (path C).
-The design is in the [integration cluster spec](../specs/2026-12-22-issue-104-integratiecluster-design.md).
+The design is in the [deployment architecture](../architecture/deploy.md).

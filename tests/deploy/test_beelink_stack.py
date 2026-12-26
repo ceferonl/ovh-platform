@@ -186,7 +186,7 @@ def test_parse_lease_refuses_wrong_types(stack, tmp_path, field):
 
 
 def test_busy_message_names_holder(stack, tmp_path):
-    """The busy message follows the block of spec section 4.5."""
+    """The busy message names the holder, its times and the way to retry."""
     lines = stack.busy_message(lease_of(stack, tmp_path)).splitlines()
     assert lines[0] == "stack in use by issue-25-x"
     assert lines[1].split() == ["worktree", str(tmp_path)]
