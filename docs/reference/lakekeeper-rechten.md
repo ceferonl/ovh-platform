@@ -7,10 +7,11 @@ De metingen liepen op 24 december 2026 op de demo-host, met lokale S3-opslag en 
 Twee runs van de code in `spikes/lakekeeper-authz/`, elk met een verse installatie, gaven dezelfde uitkomsten.
 
 De versies waren Lakekeeper v0.15.3, OpenFGA v1.14.0, Zitadel v4.11.1, DuckDB 2.0.1 en PyIceberg 0.12.0.
+Lakekeeper [vraagt OpenFGA v1.11 of nieuwer](https://github.com/lakekeeper/lakekeeper/blob/v0.15.3/docs/docs/authorization-openfga.md) en test zelf tegen v1.14.
 De demo heeft een andere opzet, en [de probe met Garage](iceberg-probe.md) beschrijft wat daar is gemeten.
 
 Het advies van de spike is Lakekeeper met OpenFGA te houden, met Apache Polaris als terugvaloptie.
-Geef lezers daarbij naast de rechten een eigen S3-sleutel die alleen leest.
+Geef lezers daarbij naast de rechten een eigen S3-sleutel die alleen leest, en beperk per rol welke prefix de sleutel opent.
 Zet de rechten op rollen, zodat een synchronisatie alleen lidmaatschappen hoeft bij te houden.
 De login en de weigeringen van Lakekeeper doen in de toetsen niet onder voor die van Polaris 1.9.1 uit spike #163.
 Na een herstart gebruikten Lakekeeper en OpenFGA samen 94 tot 97 MiB, en Polaris 674 tot 714 MiB zonder geheugenlimiet.
@@ -21,6 +22,7 @@ Deze uitkomsten zouden het advies veranderen:
 
 - Polaris geeft rechten op alleen de rol uit een Zitadel-token, en de synchronisatie voor Lakekeeper is te duur om te bouwen of te bewaken.
 - Het platform neemt Lakekeeper Plus af, want dan is Cedar de eerste optie om te testen.
+  OpenFGA kan dan vervallen, en de synchronisatie ook als Zitadel de rollen als lijst in het token zet.
 - Een upgrade of een herstel van een back-up laat rechten verloren gaan.
 - In een latere versie leest de lezer meer dan de ene tabel, slaagt een geweigerde actie of verdwijnen rechten bij een herstart.
 
@@ -90,6 +92,7 @@ De engine schreef de bestanden daarom eerst, en Lakekeeper weigerde daarna de co
 De geweigerde schrijfacties lieten per ronde, vóór en na de herstart, 7 losse objecten in de bucket achter.
 De ingebouwde opruimtaak voor zulke objecten [hoort bij Lakekeeper Plus](https://github.com/lakekeeper/lakekeeper/blob/v0.15.3/docs/docs/table-maintenance.md).
 Een S3-beleid op een prefix kan grover zijn dan een recht op één tabel, dus een sleutel per rol vervangt dat recht niet.
+In de spike staan beide tabellen in dezelfde namespace, dus de scheiding vraagt mogelijk een eigen locatie per groep lezers.
 
 ## Na een herstart
 
