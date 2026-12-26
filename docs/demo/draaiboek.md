@@ -374,7 +374,7 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 | Scherm of commando | `<qlik>`, het werkblad "Medewerkers en FTE uit Cube" in de app `cubetest`, naast het HR-rapport van DP-6 |
 | Wat de kijker ziet | De rij `BEC` in Qlik en de rij "Business & Economie" in het rapport, beide met 36 medewerkers en 30,7 FTE<br>Bovenaan in Qlik staan 186 medewerkers en 143,2 FTE, het totaal van de laatste laadactie |
 | Wat de presentator zegt | Qlik rekent dit cijfer niet zelf uit. Cube levert de definitie, en Qlik geeft hetzelfde cijfer als het platform. Qlik toont de laatste laadactie, dus de wijziging van zojuist staat er nog niet in. |
-| Terugval | Het stapbeeld, en anders de tabel onder "Laadscript" in [de Qlik-notitie](../research/2026-12-24-qlik-cube-voorbereiding.md#laadscript) |
+| Terugval | Het stapbeeld, en anders de tabel met geladen cijfers onder [Qlik opnieuw koppelen](#qlik-opnieuw-koppelen) |
 
 De drie contracten falen op `fte_missing`, `end_before_start` en `cost_centre_unknown`.
 De check heeft severity `WARN` en stopt de keten niet.
@@ -390,7 +390,7 @@ Na een reset bouwt brons opnieuw op uit de volledige stroom.
 
 De demo toont in DP-7 de cijfers die al in de app staan, en laadt niet live.
 De route naar Cube is dicht, en `just spike-qlik-close` wist de sleutels van de gateway.
-Live laden vraagt een open route en een nieuwe registratie van de gateway (zie [de Qlik-notitie](../research/2026-12-24-qlik-cube-voorbereiding.md#gateway-registreren)).
+Live laden vraagt een open route en een nieuwe registratie van de gateway (zie [Qlik opnieuw koppelen](#qlik-opnieuw-koppelen)).
 
 De app staat in de space `spike317` van de Qlik Cloud-proeftenant van de maintainer, in regio `fr`.
 De licentie van de proeftenant loopt tot 2027-01-23.
@@ -640,7 +640,7 @@ Wat de demo niet dekt, per usecase:
   OpenMetadata is een opt-in catalogus en staat standaard uit.
   Zij komt in de demo niet in beeld (zie `docs/reference/srdp.md`).
   Qlik toont geladen cijfers en leest Cube niet live.
-  Direct Query werkt niet via de gateway van Qlik (zie `docs/research/2026-12-24-qlik-cube-voorbereiding.md`).
+  Direct Query werkt niet via de gateway van Qlik (zie `docs/reference/semantische-laag.md`).
 - **Usecase 2:** De demo heeft geen afnemer die zichzelf aanmeldt.
   De portal is alleen-lezen en de setup maakt het abonnement (zie [de API-gateway](api-gateway.md)).
   Het dashboard heeft geen alerting en bewaart 7 dagen aan metrics.
@@ -737,3 +737,124 @@ Leg per stap vast of de kijker zag wat de stap noemt, en of de terugval nodig wa
 - De geldigheidsduur van de tokens uit VB-8.
   Is die korter dan de demo, draai dan vlak voor GW-2 alleen de twee regels `TOKEN=` en `TOKEN_NOROLE=` opnieuw.
   Plak het hele blok niet opnieuw, want dat zet `$T0` opnieuw en GW-3 geeft dan een lege lijst.
+
+## Qlik opnieuw koppelen
+
+Volg deze sectie om Qlik Cloud weer op Cube te laden.
+DP-7 heeft deze stappen niet nodig, want de app toont de geladen cijfers ook met de route dicht.
+De redenen en beperkingen staan in [een semantische laag op het lake](../reference/semantische-laag.md#qlik).
+
+De route start een eigen Compose-project, `srdp-qlik-gateway`, met PostgreSQL, Cube en de gateway.
+Cube leest een eigen ODS met de actuele goudrijen van de seed, en niet de ODS van de demo-stack.
+De peildatum ligt vast op 2027-01-04.
+De gateway gebruikt alleen uitgaand verkeer (HTTPS en WSS naar de tenant), en geen service publiceert een poort naar buiten.
+De route is gemeten op 24 december 2026 met Cube 1.8.46, Qlik Data Gateway - Direct Access 1.8.3 en engine 12.3056.0.
+Op een Mac is de gateway niet gestart.
+
+### Nodig
+
+- Een Qlik Cloud-tenant met beheerrechten.
+  De proeftenant loopt tot 2027-01-23, en daarna is een andere tenant nodig.
+- Een login op `dhi.io`, zoals [de SRDP-referentie](../reference/srdp.md) beschrijft.
+- Het compose-bestand van de gateway.
+  Download het in het beheer van de tenant, en zet het in `~/.config/platform/qlik-gateway/` met de naam `docker-compose.qlik-data-gateway-direct-access.yml`.
+  De [Qlik-pagina over de gateway in een container](https://help.qlik.com/en-US/cloud-services/Subsystems/Hub/Content/Sense_Hub/Gateways/direct-access-gateway-setup-container.htm) beschrijft de download.
+
+Het gemeten bestand had `x-version` 1.8.3 en sha256 `ae8007b0ad95cb12a2f2b4ad5d7f4ad56b2f2488c143b83a4468ed5c9da9fc44`.
+Het noemt de services `direct-access-agent-1` en `dcaas-dg-1`.
+`spikes/qlik-gateway/gateway.override.yml` zet beide images op de digest van 1.8.3, ook als een nieuwer bestand andere tags noemt.
+De test `test_gateway_merged_config` in `tests/spikes/test_qlik_gateway.py` controleert de samenvoeging, en slaat over zonder het bestand.
+
+De override bevat twee aanpassingen voor rootless Podman met SELinux.
+
+- De optie `notmpcopyup` op de tmpfs voorkomt dat de agent stopt met `EACCES` op `/tmp/.dotnet`.
+- Beide services krijgen het vaste niveau `s0:c306,c317`, zodat een nieuwe container `configuration.properties` kan lezen.
+
+### De route openen
+
+1. Controleer de cijfers zonder gateway met `just spike-qlik-check`.
+   Het recept geeft exit 0 als alle cijfers gelijk zijn aan platinum.
+2. Start de route met `just spike-qlik-open`.
+
+### Gateway registreren
+
+Voer deze stappen uit nadat `just spike-qlik-open` klaar is.
+
+1. Zet het adres van de tenant met `docker exec direct-access-agent-1 dotnet ConnectorAgent.dll qcs set_config --tenant_url <tenant>.<regio>.qlikcloud.com`.
+2. Maak de sleutels met `docker exec direct-access-agent-1 dotnet ConnectorAgent.dll qcs generate_keys`.
+3. Toon de registratie met `docker exec direct-access-agent-1 dotnet ConnectorAgent.dll qcs get_registration`.
+4. Maak in het beheer van de tenant een gateway van het type Direct Access, en plak de registratie.
+5. Start de agent opnieuw met `docker restart direct-access-agent-1`.
+6. Maak in een gedeelde space een verbinding "PostgreSQL (via Direct Access gateway)" met de waarden onder "Leesaccount".
+
+De tenant toont de gateway daarna als "Connected", en de test van de verbinding geeft "Connection succeeded".
+
+### Leesaccount
+
+`just spike-qlik-open` maakt `~/.config/platform/qlik-cube.secrets` met mode 600 als het bestand ontbreekt.
+
+| Veld | Waarde |
+|---|---|
+| Host | `cube` |
+| Poort | 15432 |
+| Database | `db` |
+| Gebruiker | de key `CUBE_QLIK_SQL_USER` uit dat bestand |
+| Wachtwoord | de key `CUBE_QLIK_SQL_PASSWORD` uit dat bestand |
+
+Een nieuw bestand geeft een nieuw wachtwoord, dus werk dan ook de verbinding in Qlik bij.
+
+### Laadscript
+
+De namen `spike317` en `cube_gateway` zijn de space en de verbinding van de bestaande app.
+Pas ze aan als de verbinding anders heet.
+
+```text
+LIB CONNECT TO 'spike317:cube_gateway';
+units:
+SQL SELECT org_unit_id, MEASURE(active_employees) AS active_employees, MEASURE(total_fte) AS total_fte FROM workforce GROUP BY 1 ORDER BY 1;
+totals:
+SQL SELECT MEASURE(active_employees) AS all_employees, MEASURE(total_fte) AS all_fte FROM workforce;
+```
+
+Het script laadt 21 onderdelen en 1 totaal.
+Gebruik de wizard "Add data" niet, en tel een geladen aantal medewerkers nooit op.
+
+Ontbreekt de app, maak dan de app `cubetest` met het werkblad "Medewerkers en FTE uit Cube".
+Zet daarop de twee totalen en een tabel van de 21 onderdelen, met de geladen velden als dimensies.
+Zet voor een nieuwe tenant of app ook `QLIK_TENANT_URL` en `QLIK_SHEET_URL` in `~/.config/platform/qlik-tenant.conf`.
+
+### Geladen cijfers
+
+Deze cijfers laadde Qlik op 24 december 2026, gelijk aan platinum met de peildatum 2027-01-04.
+
+| Onderdeel | Medewerkers | FTE |
+|---|---:|---:|
+| `BDV` | 36 | 28,2 |
+| `BDV-FIN` | 12 | 8,9 |
+| `BDV-HRM` | 12 | 11 |
+| `BDV-INF` | 12 | 8,3 |
+| `BEC` | 36 | 30,7 |
+| `BEC-ACC` | 13 | 9,4 |
+| `BEC-BKO` | 13 | 10,9 |
+| `BEC-COM` | 13 | 10,4 |
+| `DH` | 186 | 143,2 |
+| `ONW` | 35 | 26,8 |
+| `ONW-LER` | 13 | 10 |
+| `ONW-PAB` | 12 | 9,3 |
+| `ONW-PED` | 12 | 7,5 |
+| `TEC` | 40 | 27,5 |
+| `TEC-BOU` | 13 | 8,3 |
+| `TEC-ICT` | 14 | 9,8 |
+| `TEC-WTB` | 13 | 9,4 |
+| `ZOR` | 39 | 30 |
+| `ZOR-FYS` | 13 | 10,2 |
+| `ZOR-VED` | 13 | 9,7 |
+| `ZOR-VPK` | 14 | 10,1 |
+| Totaal | 186 | 143,2 |
+
+### De route sluiten
+
+Sluit de route na het laden met `just spike-qlik-close`.
+Het recept eindigt met `qlik route: closed, 0 containers in project srdp-qlik-gateway`.
+Het wist ook de sleutels van de gateway, dus een volgende start vraagt een nieuwe registratie.
+De secret-bestanden blijven bestaan.

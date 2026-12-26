@@ -12,5 +12,6 @@
   - `docs/reference/ovhcloud-programmas.md`: Startup Program en Partner Program van OVHcloud, met tegoed, niveaus, supportprijzen en open vragen
   - `docs/reference/ontsluitingslaag.md`: platen en tekst van de stromen tussen bron en platform, met beslistabel
   - `docs/reference/roadmap.md`: later werk per moment waarop het nodig wordt, met het gesloten issue
+  - `docs/reference/semantische-laag.md`: Cube op DuckLake, de ODS en Trino, en Qlik op Cube, uit spikes; er draait geen semantische laag
   - `docs/reference/srdp.md`: vastgepinde commit, uitbreidpunten, valkuilen, DuckDB-versie per omgeving
   - `docs/reference/tabelformaten.md`: DuckLake, Iceberg en Delta met hun catalogi, rechten en toegang tot de opslag, uit spikes
