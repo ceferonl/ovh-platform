@@ -10,6 +10,7 @@
   - `docs/reference/iceberg-probe.md`: wat DuckDB, dlt en Lakekeeper doen op Iceberg met Garage, met login, rechten en foutmeldingen
   - `docs/reference/keuzes-nu-en-later.md`: per onderwerp wat de demo nu doet en wat beter past bij een platform in productie
   - `docs/reference/ovhcloud-programmas.md`: Startup Program en Partner Program van OVHcloud, met tegoed, niveaus, supportprijzen en open vragen
+  - `docs/reference/ovhcloud-lakehouse.md`: redenen, valkuilen en metingen van de productieopzet op OVHcloud, van netwerk en secrets tot Atlantis
   - `docs/reference/ovhcloud-netwerkproeven.md`: twee netwerkproeven met dev en demo in één vRack, met keuze, valkuilen en open metingen
   - `docs/reference/ontsluitingslaag.md`: platen en tekst van de stromen tussen bron en platform, met beslistabel
   - `docs/reference/roadmap.md`: later werk per moment waarop het nodig wordt, met het gesloten issue
