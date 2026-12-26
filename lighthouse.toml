@@ -10,7 +10,7 @@ status = "labels"
 
 [paths]
 labels = "docs/developer/labels.md"
-specs = "docs/specs"
+specs = ".lighthouse/work/specs"
 glossary = "docs/glossary.md"
 plans = ".lighthouse/work/plans"
 
