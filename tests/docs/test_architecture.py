@@ -42,6 +42,15 @@ NAMES_FILE = ".github/instructions/names.instructions.md"
 KINDS = ("customer", "machine", "IP address", "domain", "Email", "cloud account", "weakness")
 
 
+type NavEntry = str | dict[str, str | list[NavEntry]]
+
+
+class SiteProject(BaseModel):
+    """The `[project]` table of zensical.toml."""
+
+    nav: list[NavEntry]
+
+
 class AreaPath(BaseModel):
     """One entry of `paths` in the front matter of an area document."""
 
@@ -100,6 +109,18 @@ def uncovered(files: Iterable[str], covered: Iterable[str]) -> list[str]:
     )
 
 
+def nav_pages(entries: Iterable[NavEntry]) -> set[str]:
+    """Return the page paths of a site menu, also those in sections."""
+    pages: set[str] = set()
+    for entry in entries:
+        if isinstance(entry, str):
+            pages.add(entry)
+            continue
+        for value in entry.values():
+            pages.update(nav_pages([value] if isinstance(value, str) else value))
+    return pages
+
+
 def test_area_doc_per_area() -> None:
     """The folder holds the README and exactly one document per area."""
     assert {p.name for p in ARCHITECTURE_DIR.glob("*.md")} == {"README.md", *(f"{a}.md" for a in AREAS)}
@@ -145,7 +166,7 @@ def test_agents_md_imports_the_names() -> None:
 
 def test_agents_md_points_to_the_readme() -> None:
     """AGENTS.md names the system document as the starting point."""
-    assert "docs/architecture/README.md" in (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Start with `docs/architecture/README.md`" in (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
 
 
 def test_claude_md_names_no_old_spec() -> None:
@@ -157,11 +178,12 @@ def test_claude_md_names_no_old_spec() -> None:
 def test_names_table_has_kind(kind: str) -> None:
     """The replacement table has a row for each kind of sensitive name."""
     rows = [row for row in (REPO_ROOT / NAMES_FILE).read_text(encoding="utf-8").splitlines() if row.startswith("|")]
-    assert any(kind in row.split("|")[1] for row in rows)
+    assert any(kind in row.split("|")[1] and row.split("|")[2].strip() for row in rows)
 
 
 def test_architecture_docs_in_nav() -> None:
     """The site menu lists every document in docs/architecture."""
-    nav = (REPO_ROOT / "zensical.toml").read_text(encoding="utf-8")
-    missing = [p.name for p in ARCHITECTURE_DIR.glob("*.md") if f'"architecture/{p.name}"' not in nav]
+    config = tomllib.loads((REPO_ROOT / "zensical.toml").read_text(encoding="utf-8"))
+    pages = nav_pages(SiteProject.model_validate(config["project"]).nav)
+    missing = [p.name for p in ARCHITECTURE_DIR.glob("*.md") if f"architecture/{p.name}" not in pages]
     assert missing == []
