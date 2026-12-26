@@ -8,8 +8,22 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 REFERENCE_DIR = REPO_ROOT / "docs" / "reference"
 OEAPI_DIR = REFERENCE_DIR / "oeapi-v6"
 OEAPI_TAG = "v6.0-rc.3"
-REFERENCE_POINTERS = ("oeapi-v6/", "oeapi-mapping.md", "hr-model.md", "srdp.md", "ontsluitingslaag.md")
-REFERENCE_FILES = ("oeapi-v6/README.md", "oeapi-mapping.md", "hr-model.md", "srdp.md", "ontsluitingslaag.md")
+REFERENCE_POINTERS = (
+    "oeapi-v6/",
+    "oeapi-mapping.md",
+    "hr-model.md",
+    "srdp.md",
+    "ontsluitingslaag.md",
+    "pseudonimisering.md",
+)
+REFERENCE_FILES = (
+    "oeapi-v6/README.md",
+    "oeapi-mapping.md",
+    "hr-model.md",
+    "srdp.md",
+    "ontsluitingslaag.md",
+    "pseudonimisering.md",
+)
 ENTRA_DOC = REFERENCE_DIR / "zitadel-entra.md"
 ENTRA_API_SECTION = "## Controleren met de API"
 ENTRA_API_CALLS = ("demo-norole", "USER_TOKEN", "401", "403", "200")
