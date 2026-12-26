@@ -188,7 +188,7 @@ Voeg per omgeving twee eigen redirect-URI's toe.
 
 Een testrun op Azure gebruikt dezelfde app-registratie.
 Voeg de twee redirect-URI's voor `auth.<domein>` toe.
-De stappen staan in [Inloggen via Entra ID aanzetten](../research/2026-12-24-testrun-azure-lakehouse.md#inloggen-via-entra-id-aanzetten).
+De stappen staan in [Inloggen via Entra ID aanzetten](../demo/testrun-azure.md#inloggen-via-entra-id-aanzetten).
 
 Het recept `just local-oidc` op kind zet geen Entra-IdP.
 Login V2 stuurt de browser op `srdp.localhost` terug naar `http`.
