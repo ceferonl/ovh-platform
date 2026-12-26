@@ -2,6 +2,7 @@
 """OpenLakeForge spike (#602): read the lake after a Gold build and compare the builds of the engines.
 
 ``read`` saves the types, row counts and checksums that Trino gives for every Gold and Silver table.
+``table`` prints the rows and checksums of one table.
 ``compare`` prints a table and one line per difference with the first file. Exit 1 means that something differs.
 """
 
@@ -275,6 +276,14 @@ def run_read(output: Path, since: str, command: Sequence[str]) -> bool:
     return True
 
 
+def run_table(name: str, command: Sequence[str]) -> None:
+    """Print the rows and checksums of one table as JSON."""
+    query = trino_query(command)
+    columns = [str(row["Column"]) for row in query(f"DESCRIBE {CATALOG}.{name}")]
+    ((rows, *checksums),) = (row.values() for row in query(checksum_sql(f"{CATALOG}.{name}", columns)))
+    logger.info("%s", json.dumps({"rows": rows, "checksums": checksums}))
+
+
 def run_compare(paths: Sequence[Path]) -> bool:
     """Print the table and every difference with the first file. Return whether there is none."""
     readings = {path.stem.removeprefix("gold-"): load(path) for path in paths}
@@ -307,11 +316,17 @@ def main() -> int:
     read.add_argument("output", type=Path)
     read.add_argument("since", help="UTC time after which every Gold table must have a commit")
     read.add_argument("command", nargs="+", help="the command of the Trino CLI, after --")
+    one = modes.add_parser("table", help="print the rows and checksums of one table")
+    one.add_argument("name", help="schema and table")
+    one.add_argument("command", nargs="+", help="the command of the Trino CLI, after --")
     compared = modes.add_parser("compare", help="compare files with the first one")
     compared.add_argument("files", type=Path, nargs="+")
     args = parser.parse_args()
     if args.mode == "read":
         return 0 if run_read(args.output, args.since, args.command) else 1
+    if args.mode == "table":
+        run_table(args.name, args.command)
+        return 0
     return 0 if run_compare(args.files) else 1
 
 

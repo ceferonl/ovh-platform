@@ -42,6 +42,13 @@ k() {
 	"$kubectl" --kubeconfig "$KUBECONFIG_PATH" --context "kind-$CLUSTER" "$@"
 }
 
+# stage_kubectl: put the kubectl command for the stage in STAGE_KUBECTL, for a program that calls it.
+stage_kubectl() {
+	local kubectl
+	kubectl=$(managed_tool kubectl) || return 1
+	STAGE_KUBECTL=("$kubectl" --kubeconfig "$KUBECONFIG_PATH" --context "kind-$CLUSTER" -n "$STAGE_NAMESPACE")
+}
+
 # with_limit <seconds> <grace> <command...>: send SIGINT to the process group of a command that runs too long, exit 75.
 # After the grace period follows a second SIGINT, on which olf kills its Terraform, and then SIGKILL.
 # Perl does this on Linux and macOS. A background job of bash ignores SIGINT, so bash cannot.
@@ -137,7 +144,7 @@ cmd_up_foundation() {
 	# The profile of the spike puts the engine back on Trino.
 	rm -f "$LOGS/engine.started"
 	cp "$SPIKE/openlakeforge.yaml" "$SRC/openlakeforge.yaml"
-	git -C "$SRC" diff >"$LOGS/source-changes.diff"
+	git -C "$SRC" diff -- openlakeforge.yaml >"$LOGS/source-changes.diff"
 	olf_deploy foundation
 	chmod 600 "$KUBECONFIG_PATH"
 }
@@ -207,14 +214,18 @@ require_deployed_engine() {
 }
 
 # cmd_engine <trino|duckdb|polars>: build Gold on this engine from now on. Nothing but the profile of the source changes.
+# OPENLAKEFORGE_SPIKE_QUERY_SIZE (small, medium or large) also deploys Trino in that size. Without it Trino stays as it is.
 cmd_engine() {
+	local size=${OPENLAKEFORGE_SPIKE_QUERY_SIZE:-}
 	require_engine_name "$@"
 	rm -f "$LOGS/engine.started"
 	{
 		cat "$SPIKE/openlakeforge.yaml"
 		printf '  compute:\n    engine: %s\n' "$1"
+		[ -z "$size" ] || printf '  query:\n    size: %s\n' "$size"
 	} >"$SRC/openlakeforge.yaml"
-	git -C "$SRC" diff >"$LOGS/source-changes.diff"
+	git -C "$SRC" diff -- openlakeforge.yaml >"$LOGS/source-changes.diff"
+	[ -z "$size" ] || olf_deploy platform
 	olf_deploy artifacts
 	require_deployed_engine "$1"
 	echo "$1 $(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$LOGS/engine.started"
@@ -232,14 +243,18 @@ cmd_gold() {
 		echo "$LOGS/engine.started has no start of $1 but '$record', run the step engine $1 first" >&2
 		return 1
 	fi
+	stage_kubectl
 	uv run python "$SPIKE/gold_compare.py" read "$LOGS/gold-$1${2:+-$2}.json" "$since" -- \
-		"$(managed_tool kubectl)" --kubeconfig "$KUBECONFIG_PATH" --context "kind-$CLUSTER" -n "$STAGE_NAMESPACE" \
-		exec deploy/trino-coordinator -- trino --user spike
+		"${STAGE_KUBECTL[@]}" exec deploy/trino-coordinator -- trino --user spike
 }
 
-# cmd_gold_compare: compare the saved builds with the first one on Trino. Exit 1 means that something differs.
+# cmd_gold_compare [number]: compare the saved builds with the first one on Trino. Exit 1 means that something differs.
+# With a number it compares the builds that `gold <engine> <number>` saved.
 cmd_gold_compare() {
-	uv run python "$SPIKE/gold_compare.py" compare "$LOGS"/gold-{trino,duckdb,polars,trino-2}.json
+	local builds=(trino duckdb polars trino-2) build files=()
+	[ -z "${1:-}" ] || builds=("trino-$1" "duckdb-$1" "polars-$1")
+	for build in "${builds[@]}"; do files+=("$LOGS/gold-$build.json"); done
+	uv run python "$SPIKE/gold_compare.py" compare "${files[@]}"
 }
 
 # cmd_pipeline <job>: run a Dagster job and wait for it. The run goes on in the cluster after the limit, and a new call
@@ -290,6 +305,174 @@ cmd_pipeline() {
 		echo "dbt did not run on $engine according to $log, so this run does not count" >&2
 		return 1
 	fi
+}
+
+# cmd_load_data <lines>: write synthetic orders over the examples that the next image takes along, and size the dbt step.
+cmd_load_data() {
+	local lines=${1:?name the number of order lines} code=$SRC/lakehouse_code
+	rm -f "$LOGS/lines.requested" "$LOGS/lines.checked"
+	git -C "$SRC" checkout --quiet -- lakehouse_code/bronze
+	uv run python "$SPIKE/generate.py" --lines "$lines" --out "$code/bronze/crm/examples"
+	cat >"$code/jobs.yml" <<-'YAML'
+		apiVersion: openlakeforge.io/v1beta1
+		kind: JobProfiles
+		pipelines:
+		  order_revenue_pipeline:
+		    dbt: {memory_limit_mb: 6144}
+	YAML
+	echo "$lines" >"$LOGS/lines.requested"
+}
+
+cmd_load_activate() { olf_deploy artifacts; }
+
+# cmd_load_check: take the data to Silver and count it. No measurement counts before this step succeeds.
+# sales_core_pipeline loads the files. order_revenue_pipeline only runs dbt.
+cmd_load_check() {
+	local lines count
+	rm -f "$LOGS/lines.checked"
+	lines=$(cat "$LOGS/lines.requested")
+	cmd_pipeline sales_core_pipeline
+	count=$(k -n "$STAGE_NAMESPACE" exec deploy/trino-coordinator -- trino --user spike \
+		--execute "SELECT count(*) FROM lakehouse_dev.sales_silver.order_lines" | tr -d '"')
+	result load "order_lines=$count of $lines"
+	[ "$count" = "$lines" ]
+	echo "$lines" >"$LOGS/lines.checked"
+}
+
+# require_no_run: an unfinished run would spoil a measurement.
+require_no_run() {
+	local file
+	for file in "$LOGS"/*_pipeline.run; do
+		[ -e "$file" ] || continue
+		echo "$file names a run that did not end, repeat the step pipeline for it first" >&2
+		return 1
+	done
+}
+
+# host_load: print the load of the last minute.
+host_load() { LC_ALL=C uptime | sed -E 's/.*load averages?: *([0-9.]+).*/\1/'; }
+
+# cmd_run <engine> <number> [job]: measure one build of the job, on the data that load-check counted.
+# A run over the limit goes on without a sampler, so it gives no measurement.
+cmd_run() {
+	local engine=${1:-} number=${2:?name the number of the run} job=${3:-order_revenue_pipeline}
+	local output run step selector sampler code data before after trino=()
+	require_engine_name "$engine"
+	require_deployed_engine "$engine"
+	if [ ! -s "$LOGS/lines.checked" ]; then
+		echo "The rows in Silver are not counted, run load-check first" >&2
+		return 1
+	fi
+	output=$LOGS/measurements/$(cat "$LOGS/lines.checked")/$job-$engine-$number.json
+	if [ -e "$output" ]; then
+		echo "$output exists, use another number" >&2
+		return 1
+	fi
+	require_no_run
+	mkdir -p "$(dirname "$output")"
+	rm -f "${output%.json}".*.tsv
+	step=${job%_pipeline}_dbt_gold_assets
+	if [ "$engine" = trino ]; then
+		# The peak of a cgroup never falls, so every run gets a new pod.
+		k -n "$STAGE_NAMESPACE" delete pod -l app.kubernetes.io/name=trino
+		k -n "$STAGE_NAMESPACE" rollout status deploy/trino-coordinator --timeout=180s
+		trino=(--trino app.kubernetes.io/name=trino)
+	fi
+	stage_kubectl
+	before=$(host_load)
+	run=$(launch_run "$job")
+	echo "$run" >"$LOGS/$job.run"
+	selector="dagster/run-id=$run,dagster/op=$step"
+	# On Trino dbt has no pod of its own.
+	[ "$engine" != trino ] || selector="batch.kubernetes.io/job-name=dagster-run-$run"
+	uv run python "$SPIKE/measure.py" sample "$output" --dbt "$selector" ${trino[@]+"${trino[@]}"} -- "${STAGE_KUBECTL[@]}" &
+	sampler=$!
+	set +e
+	(
+		set -e
+		cmd_pipeline "$job"
+	)
+	code=$?
+	set -e
+	if [ "$code" -ne 0 ]; then
+		kill "$sampler" 2>/dev/null || true
+		wait "$sampler" || true
+		return "$code"
+	fi
+	wait "$sampler"
+	after=$(host_load)
+	data=$(dagster_query 'query($id: ID!) { runOrError(runId: $id) { ... on Run { startTime endTime stepStats { stepKey startTime endTime } } } }' "$(jq -n --arg id "$run" '{id: $id}')")
+	uv run python "$SPIKE/measure.py" summarize "$output" --engine "$engine" --run "$number" --run-id "$run" \
+		--build-seconds "$(jq -re --arg step "$step" '.runOrError.stepStats[] | select(.stepKey == $step) | .endTime - .startTime' <<<"$data")" \
+		--run-seconds "$(jq -re '.runOrError | .endTime - .startTime' <<<"$data")" --load-before "$before" --load-after "$after"
+}
+
+# cmd_measurements [job]: print the measurements of the job on the data that is loaded now.
+cmd_measurements() {
+	uv run python "$SPIKE/measure.py" table "$LOGS/measurements/$(cat "$LOGS/lines.checked")/${1:-order_revenue_pipeline}"-*.json
+}
+
+ABORT_TABLE=sales_core_gold.fct_order_lines
+ABORT_JOB=sales_core_pipeline
+
+# table_files <state|wait>: look at the files of ABORT_TABLE from the code server pod.
+table_files() {
+	k -n "$STAGE_NAMESPACE" exec -i deploy/openlakeforge-project-dagster-user-deployments-openlakeforge-dagster -- \
+		python - "$1" "$ABORT_TABLE" <"$SPIKE/table_files.py"
+}
+
+# table_state <file>: save the snapshot, the files, the rows and the checksums of ABORT_TABLE.
+table_state() {
+	local files rows
+	files=$(table_files state)
+	stage_kubectl
+	rows=$(uv run python "$SPIKE/gold_compare.py" table "$ABORT_TABLE" -- "${STAGE_KUBECTL[@]}" \
+		exec deploy/trino-coordinator -- trino --user spike)
+	jq -cs 'add' <<<"$files$rows" >"$1"
+	result state "$(basename "$1" .json)" "$(cat "$1")"
+}
+
+# cmd_abort: delete the pod of a DuckDB build after its first new data file. Exit 1 when the kill fell before a file
+# or after the commit, because that proves nothing. Then repeat the step.
+cmd_abort() {
+	local dir run code output
+	require_deployed_engine duckdb
+	require_no_run
+	dir=$LOGS/abort/$(date -u +%Y%m%dT%H%M%SZ)
+	mkdir -p "$dir"
+	table_state "$dir/before.json"
+	run=$(launch_run "$ABORT_JOB")
+	echo "$run" >"$LOGS/$ABORT_JOB.run"
+	table_files wait >"$dir/first-file.json"
+	k -n "$STAGE_NAMESPACE" delete pod -l "dagster/run-id=$run,dagster/op=${ABORT_JOB%_pipeline}_dbt_gold_assets" --grace-period=0 --force
+	table_files state >"$dir/deleted.json"
+	result state first-file "$(cat "$dir/first-file.json")"
+	result state deleted "$(cat "$dir/deleted.json")"
+	set +e
+	output=$(
+		set -e
+		cmd_pipeline "$ABORT_JOB"
+	)
+	code=$?
+	set -e
+	echo "$output"
+	[ "$code" -ne "$EXIT_REPEAT" ] || return "$EXIT_REPEAT"
+	table_state "$dir/after.json"
+	echo "$dir" >"$LOGS/abort/last"
+	if ! grep -q "status=FAILURE" <<<"$output" ||
+		! jq -es '.[0].snapshot_id == .[1].snapshot_id and .[0].snapshot_id == .[2].snapshot_id and .[1].data_files > .[0].data_files' \
+			"$dir/before.json" "$dir/deleted.json" "$dir/after.json"; then
+		echo "The build was not aborted between its first data file and its commit, repeat this step" >&2
+		return 1
+	fi
+}
+
+# cmd_abort_next: build the same table again after the abort, and save its state next to the others.
+cmd_abort_next() {
+	local dir
+	dir=$(cat "$LOGS/abort/last")
+	cmd_pipeline "$ABORT_JOB"
+	table_state "$dir/next.json"
 }
 
 # cmd_e2e: the core checks of upstream for the group data. The suite always starts from the beginning, so do not repeat it.
@@ -343,10 +526,16 @@ main() {
 	[ "$#" -eq 0 ] || shift
 	case "$step" in
 	up) cmd_up ;;
+	load)
+		run_step load-data cmd_load_data "$@"
+		run_step load-activate cmd_load_activate
+		run_step load-check cmd_load_check
+		;;
+	load-data | run | measurements | gold-compare) run_step "$step" "cmd_${step//-/_}" "$@" ;;
+	load-activate | load-check | abort | abort-next) run_step "$step" "cmd_${step//-/_}" ;;
 	up-toolchain | up-cluster | up-foundation | up-prefetch | up-platform | up-artifacts | e2e) run_step "$step" "cmd_${step//-/_}" ;;
 	pipeline) run_step "pipeline-${1:-}" cmd_pipeline "$@" ;;
 	engine | gold) run_step "$step-${1:-}" "cmd_$step" "$@" ;;
-	gold-compare) run_step "$step" cmd_gold_compare ;;
 	down) cmd_down ;;
 	*)
 		echo "unknown step '$step'" >&2

@@ -22,6 +22,8 @@ DAYS = 730
 MAX_QUANTITY = 12
 # The examples sell between 1.7 and 3.8 times the cost.
 MIN_MARKUP, MAX_MARKUP = 1.7, 3.8
+# Gold keeps four decimals of a price and rounds amounts to two, so an amount can end on exactly half a cent.
+PRICE_DECIMALS = 4
 # The examples give 0 to 10 percent discount.
 MAX_DISCOUNT_PERCENT = 10
 
@@ -49,11 +51,11 @@ def orders(rng: np.random.Generator, count: int, examples: Path) -> pl.DataFrame
 
 
 def order_lines(rng: np.random.Generator, count: int, order_count: int, examples: Path) -> pl.DataFrame:
-    """Return the lines, three per order. The last order takes the lines that are left."""
+    """Return the lines, three per order. The last order takes the lines that are left. Amounts can need rounding."""
     products = _pick(rng, pl.read_csv(examples / "products.csv"), count)
     order = np.minimum(np.arange(count) // LINES_PER_ORDER, order_count - 1) + 1
     quantity = rng.integers(1, MAX_QUANTITY + 1, count)
-    price = np.round(products["unit_cost"].to_numpy() * rng.uniform(MIN_MARKUP, MAX_MARKUP, count), 2)
+    price = np.round(products["unit_cost"].to_numpy() * rng.uniform(MIN_MARKUP, MAX_MARKUP, count), PRICE_DECIMALS)
     percent = rng.integers(0, MAX_DISCOUNT_PERCENT + 1, count)
     return pl.DataFrame({"order": order, "quantity": quantity, "unit_price": price, "percent": percent}).select(
         line_id=pl.format("OL-{}", pl.int_range(1, count + 1)),
@@ -61,7 +63,9 @@ def order_lines(rng: np.random.Generator, count: int, order_count: int, examples
         product_id=products["product_id"],
         quantity="quantity",
         unit_price="unit_price",
-        discount_amount=(pl.col("quantity") * pl.col("unit_price") * pl.col("percent") / 100).round(2),
+        discount_amount=(pl.col("quantity") * pl.col("unit_price") * pl.col("percent") / 100)
+        .round(2)
+        .cast(pl.Decimal(18, 2)),
     )
 
 
@@ -81,7 +85,9 @@ def generate(lines: int, directory: Path) -> None:
         raise ValueError(message)
     rng = np.random.default_rng(SEED)
     orders(rng, order_count, directory).write_csv(directory / "orders.csv")
-    order_lines(rng, lines, order_count, directory).write_csv(directory / "order_lines.csv", float_precision=2)
+    order_lines(rng, lines, order_count, directory).write_csv(
+        directory / "order_lines.csv", float_precision=PRICE_DECIMALS
+    )
     logger.info("RESULT generate lines=%d orders=%d", lines, order_count)
 
 

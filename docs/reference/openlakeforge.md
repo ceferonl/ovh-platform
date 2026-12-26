@@ -18,6 +18,8 @@ Drie modellen berekenen een percentage met een gemiddelde dat Trino op één dec
 Bij twee van de drie tickets op tijd geeft Trino 0,7, en DuckDB en Polars geven 0,667.
 Dat kan een account in een andere klasse van `churn_risk` zetten.
 De voorbeelddata bevat zo'n geval niet, zie [Waar de engines kunnen verschillen](#waar-de-engines-kunnen-verschillen).
+Op 14 miljoen gemaakte orderregels bouwden Trino en DuckDB dezelfde tabellen, en week Polars op 1 procent van de regels een cent af.
+Dat staat bij [Vergelijking op gemaakte data](#vergelijking-op-gemaakte-data).
 
 ### Opstelling van de vergelijking
 
@@ -134,7 +136,7 @@ De proef gebruikte de waarden waar, waar en onwaar.
 - De uitkomsten van Polars passen bij afronden naar het even cijfer, en die van Trino en DuckDB op `decimal` bij afronden van nul af.
 - `fct_order_lines` rondt zo af in `gross_amount`, `net_amount` en `cost_amount`.
   Bedragen in de voorbeelddata hebben hoogstens twee decimalen, dus daar valt niets af te ronden.
-  Met prijzen van drie of vier decimalen kunnen deze kolommen op Polars dus een cent afwijken (niet gemeten in een build).
+  Met prijzen van drie of vier decimalen kunnen deze kolommen op Polars dus een cent afwijken, en dat gebeurde ook in [een build](#vergelijking-op-gemaakte-data).
 - `fct_order_lines`, `dim_account` en `fct_subscriptions` zetten bedragen uit Silver, die `double` zijn, om naar `decimal(18, 2)`.
 
 #### Overige uitdrukkingen
@@ -153,6 +155,40 @@ Alle gemiddelden, delingen, sommen en afrondingen in de 24 modellen zijn nagelop
   Bij dit kleine aantal rijen gaf dat geen verschil, en grotere aantallen zijn hier niet gemeten.
 - `mart_inventory_position` kiest de laatste stand met `row_number()` op alleen de datum.
   Bij twee standen op dezelfde dag ligt de keuze niet vast, ook niet op één engine (gelezen, niet gedraaid).
+
+### Vergelijking op gemaakte data
+
+De voorbeelddata rondt nooit af, dus deze vergelijking gebruikt 14 miljoen gemaakte orderregels met prijzen van vier decimalen.
+Bij 2 procent van de regels is een bedrag vóór het afronden precies een halve cent.
+Elke engine bouwde alle 24 Gold-tabellen, en daarna las Trino elke rij van elke tabel voor de checksums.
+Trino draaide zijn eigen build in de maat `medium`, om de reden bij [vraag 3](#geheugen-en-bouwtijd-bij-14-miljoen-regels).
+De 15 Silver-tabellen waren bij de drie builds gelijk.
+
+- **Trino en DuckDB gaven 0 verschillen**, ook in `fct_order_lines` met 14 miljoen rijen.
+- **Polars gaf 8 afwijkende kolommen in 5 tabellen.**
+  De typen en de aantallen rijen waren overal gelijk.
+
+| Tabel | Kolom | Rijen die verschillen van Trino | Grootste verschil per rij |
+|---|---|---|---|
+| `fct_order_lines` | `gross_amount` | 139.942 van 14.000.000 | 0,01 |
+| `fct_order_lines` | `net_amount` | 140.341 van 14.000.000 | 0,01 |
+| `mart_order_revenue_by_account_segment` | `net_revenue` | 6 van 6 | 351,86 |
+| `mart_order_revenue_by_channel` | `net_revenue` | 36 van 36 | 44,84 |
+| `mart_order_revenue_by_day` | `gross_revenue` | 2.190 van 2.190 | 1,06 |
+| `mart_order_revenue_by_day` | `net_revenue` | 2.190 van 2.190 | 1,02 |
+| `mart_order_revenue_margin_by_product` | `net_revenue` | 8 van 8 | 177,89 |
+| `mart_order_revenue_margin_by_product` | `gross_margin` | 8 van 8 | 177,89 |
+
+- Alle afwijkende regels liggen precies op een halve cent, en van zulke regels wijkt de helft af.
+  Dat past bij afronden naar het even cijfer: 1 keer 94,9450 is 94,95 in Trino en 94,94 in Polars.
+- Polars rondt daarbij steeds naar beneden af ten opzichte van Trino, dus de verschillen tellen op in plaats van weg te vallen.
+  Op een netto omzet van 8,76 miljard is Polars in totaal 1.403,41 lager.
+- `cost_amount` verschilde niet, want de kostprijzen in de voorbeelddata hebben twee decimalen.
+- De documentatie van OpenLakeForge waarschuwt voor dit verschil van een cent bij Polars.
+- De tabellen van `customer_health` en `inventory_reliability` draaiden op de voorbeelddata.
+  Het verschil in het gemiddelde van 1,0 en 0,0 is dus nog steeds alleen in de losse proef gezien.
+
+De aantallen en bedragen staan in `diff-polars-14.log`.
 
 ### Wat het dbt-project ervoor nodig had
 
@@ -374,6 +410,162 @@ Dit punt is gelezen, niet gedraaid.
 De plugin roept die functie niet aan, dus een tabel van dbt krijgt geen versie in het register.
 `table_versions` geeft voor zo'n tabel een lege lijst.
 Een overstap vraagt daarom een extra stap na de commit van de plugin, die alleen het laatste snapshot registreert.
+
+## Vraag 3
+
+De vraag is of de verhoudingen in geheugen die de maker meldt ook op onze host gelden, en hoe lang een build per engine duurt.
+
+**De volgorde klopt, en de afstand is hier groter.**
+DuckDB had bij beide volumes en in beide pijplijnen een lagere geheugenpiek dan Polars, zoals de maker meldt.
+Op ongeveer het volume van de maker had Polars 1,4 keer de piek van DuckDB, en de maker komt uit op 1,1 tot 1,2 keer.
+Bij 14 miljoen orderregels raakte Polars de limiet van 6 GiB, en DuckDB bleef op 3,1 GiB.
+Trino kon de grootste tabel bij 14 miljoen regels niet bouwen in de standaardmaat `small`.
+
+### Opstelling van de meting
+
+De meting liep op 26 december 2026 op de Beelink, in hetzelfde kind-cluster en met dezelfde versies als bij vraag 1.
+De host heeft 32 CPU's.
+
+- De stap `load <regels>` maakt orders en orderregels, bouwt de image opnieuw en telt de regels daarna in Silver.
+  Zonder die telling weigert `run` een meting.
+- De drie volumes zijn 1 miljoen regels als rooktest, 2,1 miljoen en 14 miljoen regels.
+  Op elke drie regels is er één order, en de andere tabellen houden hun voorbeelddata van hoogstens 15 rijen.
+- `sales_core_pipeline` laadt de bestanden naar Bronze en Silver, en bouwt de dimensies en `fct_order_lines`.
+  `fct_order_lines` heeft evenveel rijen als er orderregels zijn, dus daar zit het schrijfwerk.
+- `order_revenue_pipeline` draait alleen dbt.
+  Die pijplijn leest `fct_order_lines` en schrijft vier tabellen van samen hoogstens 2.240 rijen.
+- `memory.peak` is de hoogste stand die de kernel voor de pod bijhield, inclusief page cache.
+  `anon` is het geheugen van de processen zelf, elke seconde gelezen.
+- De bouwtijd is de tijd van de dbt-stap volgens Dagster, inclusief ongeveer 20 seconden voorbereiding vóór dbt zelf start.
+- De limiet van de dbt-pod is 6 GiB.
+  Dat is ook de standaard, en `jobs.yml` legt die voor `order_revenue_pipeline` expliciet vast.
+- Bij Trino draait dbt in de run-pod, met de limiet van 2 GiB van het `run`-deel.
+  In `sales_core_pipeline` draait de Bronze-stap in diezelfde pod.
+  Het werk zit bij Trino in de Trino-pod, dus vergelijk Trino op die kolom.
+- De Trino-pod is vóór elke run vervangen, omdat `memory.peak` nooit daalt.
+  Een deel van dat geheugen is de heap van Java, die in de maat `small` hoogstens 2 GiB is, in een pod met een limiet van 4 GiB.
+
+De ruwe metingen staan per volume in `measurements/` in de map met logs, en `measurements` drukt de tabel opnieuw af.
+
+### Geheugen en bouwtijd bij 14 miljoen regels
+
+"Betrouwbaar" betekent dat de belasting voor en na de run onder 32 bleef en dat de langste bouwtijd van een engine hoogstens 1,25 keer de kortste is.
+
+`order_revenue_pipeline`:
+
+| Engine | Run | dbt-pod piek (MiB) | dbt-pod anon (MiB) | Trino-pod piek (MiB) | Bouwtijd (s) | Belasting voor / na | Oordeel |
+|---|---|---|---|---|---|---|---|
+| `duckdb` | 1 | 2156 | 2003 | geen | 26.6 | 8.5 / 6.6 | betrouwbaar |
+| `duckdb` | 2 | 2233 | 2118 | geen | 27.2 | 8.6 / 14.5 | betrouwbaar |
+| `duckdb` | 3 | 2259 | 2165 | geen | 28.8 | 29.4 / 28.0 | betrouwbaar |
+| `polars` | 1 | 3678 | 3427 | geen | 25.6 | 11.5 / 12.7 | betrouwbaar |
+| `polars` | 2 | 3571 | 3332 | geen | 25.1 | 7.5 / 7.7 | betrouwbaar |
+| `polars` | 3 | 3929 | 3090 | geen | 25.8 | 18.1 / 13.6 | betrouwbaar |
+| `trino` | 1 | 427 | 405 | 3204 | 45.8 | 14.0 / 13.3 | tijd onbetrouwbaar |
+| `trino` | 2 | 427 | 403 | 3307 | 52.3 | 13.2 / 10.9 | tijd onbetrouwbaar |
+| `trino` | 3 | 426 | 405 | 3020 | 34.8 | 10.9 / 14.6 | tijd onbetrouwbaar |
+| `trino` | 4 | 426 | 404 | 3067 | 33.6 | 12.2 / 11.7 | tijd onbetrouwbaar |
+| `trino` | 5 | 426 | 403 | 3049 | 34.3 | 20.2 / 18.6 | tijd onbetrouwbaar |
+
+- De langste bouwtijd van Trino is 1,6 keer de kortste, ook na de twee toegestane herhalingen.
+  Run 3 tot en met 5 liggen binnen 2 seconden van elkaar, en waarom run 1 en 2 langer duurden is niet uitgezocht.
+- Het geheugen van de Trino-pod verschilde in die vijf runs hoogstens 10 procent.
+
+`sales_core_pipeline`, met Trino in de maat `medium`:
+
+| Engine | Run | dbt-pod piek (MiB) | dbt-pod anon (MiB) | Trino-pod piek (MiB) | Bouwtijd (s) | Belasting voor / na | Oordeel |
+|---|---|---|---|---|---|---|---|
+| `duckdb` | 1 | 3205 | 2434 | geen | 32.9 | 8.3 / 8.5 | betrouwbaar |
+| `duckdb` | 2 | 3041 | 2435 | geen | 33.7 | 6.6 / 8.6 | betrouwbaar |
+| `duckdb` | 3 | 3170 | 2438 | geen | 34.5 | 14.5 / 29.4 | betrouwbaar |
+| `polars` | 1 | 6144 | 6094 | geen | 26.7 | 10.2 / 11.5 | betrouwbaar |
+| `polars` | 2 | 6144 | 6105 | geen | 26.9 | 12.7 / 7.5 | betrouwbaar |
+| `polars` | 3 | 6144 | 6086 | geen | 27.6 | 7.7 / 18.1 | betrouwbaar |
+| `trino` | 1 | 491 | 467 | 7106 | 40.0 | 12.2 / 9.1 | betrouwbaar |
+| `trino` | 2 | 490 | 465 | 7665 | 42.5 | 8.3 / 10.3 | betrouwbaar |
+| `trino` | 3 | 491 | 467 | 7232 | 39.0 | 9.1 / 11.2 | betrouwbaar |
+
+- In de maat `small` faalde `fct_order_lines` op Trino met `Query exceeded per-node memory limit of 1GB`.
+  Die maat is de standaard van de preset `slim`.
+- In de maat `medium` mag een query 5 GB gebruiken, is de heap 8 GiB en de limiet van de pod 12 GiB.
+  Het hoge cijfer van Trino hoort dus bij een grotere instelling, en zegt niet hoeveel Trino minimaal nodig heeft.
+- Polars kwam in alle drie de runs precies op de limiet van 6.144 MiB uit, en `anon` alleen was al 6.086 MiB of meer.
+  De runs slaagden, maar er was geen ruimte over.
+  De piek duurde enkele seconden, bij het schrijven van `fct_order_lines`.
+- DuckDB krijgt van OpenLakeForge de limiet van de pod min 1 GiB, dus hier 5 GiB, en kwam daar niet aan.
+
+### De tijd van dbt zelf
+
+De bouwtijd bestaat vooral uit vaste voorbereiding.
+Deze tabel geeft de som van de modellen die dbt meldt, in seconden, met de laagste en de hoogste run.
+
+| Pijplijn, 14 miljoen regels | DuckDB | Polars | Trino |
+|---|---|---|---|
+| `order_revenue_pipeline` | 1,9 tot 2,5 | 1,7 tot 1,9 | 8,4 tot 22,8 |
+| `sales_core_pipeline` | 8,9 tot 9,5 | 3,1 tot 3,7 | 11,3 tot 15,1, in de maat `medium` |
+
+De cijfers staan in `dbt-times.log`.
+
+### Naast de cijfers van de maker
+
+De maker noemt 1,32 GiB voor DuckDB en 1,48 GiB voor Polars, en geen cijfer voor Trino.
+De twee openbare benchmarkruns uit [OpenLakeForge #1944](https://github.com/OpenLakeForge/openlakeforge/issues/1944#issuecomment-7925701229) komen daar het dichtst bij, met 1,31 en 1,49 GiB.
+Of het bericht op LinkedIn precies deze runs gebruikte, is niet na te gaan.
+
+De resultaten van die runs laten zien dat "14 miljoen rijen" iets anders betekent dan in ons plan.
+Het zijn de rijen van alle vijftien bronbestanden samen, en `order_lines` telt er 2,1 miljoen.
+De meting met 2,1 miljoen regels is daarom de eerlijkste vergelijking.
+
+De maker meet de working set, dus `memory.current` min `inactive_file`, elke 2 seconden.
+De tabel geeft per engine de hoogste waarde over beide pijplijnen.
+
+| Engine | Maker, in het bericht | Maker, benchmark met 2,1 miljoen regels | Hier, 2,1 miljoen, working set | Hier, 2,1 miljoen, `memory.peak` | Hier, 14 miljoen, `memory.peak` |
+|---|---|---|---|---|---|
+| DuckDB | 1,32 GiB | 1,16 GiB | 1,17 GiB | 1,45 GiB | 3,13 GiB |
+| Polars | 1,48 GiB | 1,41 GiB | 1,86 GiB | 1,96 GiB | 6,00 GiB, de limiet |
+| Trino, Trino-pod | geen cijfer | geen cijfer | niet gemeten | niet gemeten | 3,23 GiB in `small`, 7,49 GiB in `medium` |
+
+- De 1,31 en 1,49 GiB van de maker horen bij de benchmark met 2,31 miljoen orderregels.
+- Bij DuckDB is de working set gelijk aan die van de maker.
+- Bij Polars is de working set hier hoger.
+  De piek van Polars duurt kort, dus een meting met tussenpozen kan hem missen: onze drie runs gaven 1,32, 1,83 en 1,86 GiB, terwijl `memory.peak` tussen 1,90 en 1,96 GiB lag.
+  Of dat ook het verschil met de maker verklaart, is niet gemeten.
+- Bij beide partijen kwam het hoogste cijfer uit `sales_core_pipeline`.
+
+De opstellingen verschillen op deze punten:
+
+| Punt | Maker | Hier |
+|---|---|---|
+| Host | runner van GitHub met 4 vCPU en 16 GB | Beelink met 32 CPU's, gedeeld met ander werk |
+| Data | alle vijftien bestanden 100.000 keer herhaald, dus ook 800.000 producten | alleen orders en orderregels groot, en 8 producten |
+| Pijplijnen | alle vier | `sales_core_pipeline` en `order_revenue_pipeline` |
+| Limiet van de dbt-pod | 2 GiB in deze twee runs, terwijl het bericht 6 GiB noemt | 6 GiB |
+| Geheugen voor DuckDB zelf | 1 GiB, afgeleid uit die limiet | 5 GiB |
+
+### Afgebroken DuckDB-build in de pod
+
+Deze proef herhaalt de kill van [vraag 2](#uitkomst-per-scenario) in het cluster, met Polaris als catalogus.
+`sales_core_pipeline` bouwde `fct_order_lines` met 14 miljoen rijen over een bestaande tabel heen.
+De stap `abort` verwijderde de dbt-pod met `--grace-period=0 --force` nadat het eerste nieuwe databestand in de Gold-bucket stond.
+
+| Moment | Tijd (UTC) | Snapshot | Snapshots | Rijen | Databestanden | Objecten | Wezen |
+|---|---|---|---|---|---|---|---|
+| Vóór de build | 13:52:25 | `6685232241896807670` | 85 | 14.000.000 | 79 | 343 | 5 |
+| Direct na de verwijdering | 13:53:33 | `6685232241896807670` | 85 | niet geteld | 84 | 360 | 22 |
+| Na het einde van de run | 13:53:40 | `6685232241896807670` | 85 | 14.000.000 | 85 | 363 | 25 |
+| Na een geslaagde volgende build | 13:55:09 | `7953613933240363610` | 103 | 14.000.000 | 102 | 417 | 25 |
+
+- **De tabel bleef heel.**
+  Het snapshot, het aantal rijen en de checksum van alle 15 kolommen waren na de kill gelijk aan daarvoor.
+- De build had toen al databestanden geschreven, dus de kill viel tussen het eerste bestand en de commit.
+  Na de verwijdering van de pod kwam er nog één databestand bij, want Kubernetes wacht bij `--force` niet tot het proces weg is.
+- Dagster meldde de run als `FAILURE`.
+- De afgebroken build liet 20 wezen achter, waarvan 6 databestanden.
+  De volgende build slaagde zonder ingreep en ruimde ze niet op.
+- De checksum na de volgende build is ook gelijk, omdat de invoer gelijk bleef.
+  Het nieuwe snapshot bewijst daar dat de tabel opnieuw gebouwd is.
+- De 5 wezen van vóór de proef zijn niet onderzocht.
+- De kill is één keer gedaan, vroeg in het schrijven, en andere momenten zijn hier niet gemeten.
 
 ## Omwegen op deze host
 

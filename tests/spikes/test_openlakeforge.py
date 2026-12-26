@@ -13,6 +13,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
 
@@ -753,6 +754,20 @@ def test_engine_changes_only_the_engine(sandbox: Sandbox) -> None:
     assert [call for call in sandbox.calls() if "--phase artifacts" in call]
 
 
+def test_engine_with_a_query_size_deploys_trino_again(sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The size of Trino belongs to the platform, so that phase goes first."""
+    profile = prepare_engine(sandbox, deployed="trino")
+    monkeypatch.setenv("OPENLAKEFORGE_SPIKE_QUERY_SIZE", "medium")
+
+    result = run_script(sandbox, "engine", "trino")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    spec = yaml.safe_load(profile.read_text())["spec"]
+    assert (spec["compute"], spec["query"]) == ({"engine": "trino"}, {"size": "medium"})
+    phases = [match[1] for call in sandbox.calls() if (match := re.search(r"--phase (\w+)", call))]
+    assert phases == ["platform", "artifacts"]
+
+
 def test_engine_that_is_not_deployed_is_an_error(sandbox: Sandbox) -> None:
     prepare_engine(sandbox, deployed="trino")
 
@@ -1071,3 +1086,389 @@ def test_too_few_lines_are_refused(tmp_path: Path) -> None:
     write_examples(tmp_path / "examples")
     with pytest.raises(ValueError, match="2"):
         generate.generate(2, tmp_path / "examples")
+
+
+def test_generated_amounts_need_rounding(tmp_path: Path) -> None:
+    """Some amounts end on exactly half a cent, where the engines round differently."""
+    write_examples(tmp_path / "examples")
+
+    _, lines = generated(tmp_path / "examples", 3000)
+
+    amounts = [Decimal(row["unit_price"]) * int(row["quantity"]) for row in lines]
+    assert any(amount % Decimal("0.01") == Decimal("0.005") for amount in amounts)
+    assert all(re.fullmatch(r"\d+\.\d{4}", row["unit_price"]) for row in lines)
+    assert all(re.fullmatch(r"\d+\.\d\d", row["discount_amount"]) for row in lines)
+
+
+measure = load_module("measure")
+MIB = 1024 * 1024
+
+
+def measurement(**changes: object) -> object:
+    """A quiet measurement on DuckDB with the given changes."""
+    fields: dict[str, object] = {
+        "engine": "duckdb",
+        "run": 1,
+        "dbt_peak_mib": 900,
+        "dbt_anon_mib": 700,
+        "trino_peak_mib": None,
+        "build_seconds": 40.0,
+        "load_before": 4.0,
+        "load_after": 5.0,
+    }
+    return measure.Measurement(**(fields | changes))
+
+
+def test_busy_host_marks_a_measurement(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(measure.os, "cpu_count", lambda: 32)
+    assert not measure.is_reliable(measurement(load_after=33.0), cpus=32)
+    assert "onbetrouwbaar" in measure.markdown_table([measurement(load_after=33.0)])
+
+
+@pytest.mark.parametrize(
+    ("changes", "reliable"),
+    [({}, True), ({"load_before": 32.0}, False), ({"load_after": 32.0}, False), ({"load_before": 31.9}, True)],
+)
+def test_both_loads_must_be_below_the_cpus(changes: dict[str, object], *, reliable: bool) -> None:
+    assert measure.is_reliable(measurement(**changes), cpus=32) is reliable
+    assert ("onbetrouwbaar" in measure.markdown_table([measurement(**changes)], cpus=32)) is not reliable
+
+
+def test_spread_above_a_quarter_needs_a_repeat() -> None:
+    assert measure.needs_repeat([measurement(build_seconds=100), measurement(build_seconds=126)])
+    assert not measure.needs_repeat([measurement(build_seconds=100), measurement(build_seconds=125)])
+
+
+def test_table_marks_the_time_of_a_wide_spread() -> None:
+    """The spread of one engine says nothing about another engine."""
+    table = measure.markdown_table(
+        [measurement(build_seconds=100), measurement(build_seconds=126), measurement(engine="polars")], cpus=32
+    )
+
+    assert [line.split(" | ")[-1] for line in table.splitlines()[2:]] == [
+        "tijd onbetrouwbaar |",
+        "tijd onbetrouwbaar |",
+        "betrouwbaar |",
+    ]
+
+
+def test_table_shows_every_measured_value() -> None:
+    """An engine without work in Trino has no figure for the Trino pod."""
+    table = measure.markdown_table(
+        [measurement(), measurement(engine="trino", run=2, trino_peak_mib=2100, build_seconds=12.34)], cpus=32
+    )
+
+    assert table.splitlines()[2:] == [
+        "| `duckdb` | 1 | 900 | 700 | geen | 40.0 | 4.0 / 5.0 | betrouwbaar |",
+        "| `trino` | 2 | 900 | 700 | 2100 | 12.3 | 4.0 / 5.0 | betrouwbaar |",
+    ]
+
+
+def write_samples(path: Path, rows: list[tuple[int, int, int, int, int]]) -> Path:
+    """Write samples of peak, current, anon and inactive_file in MiB, with the time in front."""
+    path.write_text("".join("\t".join([str(row[0]), *(str(v * MIB) for v in row[1:])]) + "\n" for row in rows))
+    return path
+
+
+def test_samples_give_the_peaks(tmp_path: Path) -> None:
+    """The last memory.peak counts, and the highest of the values that can fall."""
+    samples = write_samples(tmp_path / "s.tsv", [(1, 100, 90, 50, 10), (2, 400, 380, 300, 30), (3, 500, 200, 80, 150)])
+
+    peaks = measure.read_peaks(samples)
+
+    assert (peaks.peak_mib, peaks.anon_mib, peaks.working_set_mib) == (500, 300, 350)
+
+
+def test_no_samples_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(measure.MeasureError, match=r"s\.tsv"):
+        measure.read_peaks(write_samples(tmp_path / "s.tsv", []))
+
+
+def pod(uid: str, node: str | None = "node1", *, deleted: bool = False) -> dict[str, object]:
+    """A pod as kubectl prints it."""
+    metadata = {"uid": uid} | ({"deletionTimestamp": "2026-12-26T12:00:00Z"} if deleted else {})
+    return {"metadata": metadata, "spec": {"nodeName": node} if node else {}}
+
+
+def test_only_a_placed_living_pod_is_sampled() -> None:
+    """A restarted Trino has its old pod beside the new one for a while."""
+    assert measure.pick_pod([]) is None
+    assert measure.pick_pod([pod("a", node=None)]) is None
+    assert measure.pick_pod([pod("a", deleted=True), pod("b")]) == measure.Pod("b", "node1")
+    with pytest.raises(measure.MeasureError, match="2 pods"):
+        measure.pick_pod([pod("a"), pod("b")])
+
+
+def cgroup_sampler(root: Path) -> tuple[subprocess.Popen[str], Path]:
+    """Start the sampler of the node on a cgroup tree with one pod."""
+    group = root / "kubelet-kubepods-burstable.slice" / "kubelet-kubepods-burstable-podab_cd.slice"
+    group.mkdir(parents=True)
+    (group / "memory.stat").write_text("anon 30\nfile 9\nkernel_stack 1\ninactive_file 7\n")
+    (group / "memory.current").write_text("50\n")
+    (group / "memory.peak").write_text("60\n")
+    process = subprocess.Popen(  # noqa: S603
+        ["bash", "-c", measure.NODE_SAMPLER, "sampler", str(root), "ab-cd"],  # noqa: S607
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    return process, group
+
+
+def test_sampler_stops_when_the_pod_is_gone(tmp_path: Path) -> None:
+    """The first line holds the values of the cgroup, and the sampler ends by itself."""
+    process, group = cgroup_sampler(tmp_path)
+    with process:
+        assert process.stdout is not None
+        first = process.stdout.readline()
+        shutil.rmtree(group)
+        process.wait(timeout=10)
+
+    assert first.split("\t")[1:] == ["60", "50", "30", "7\n"]
+
+
+def test_sampler_stops_when_its_input_closes(tmp_path: Path) -> None:
+    """The Trino pod outlives the measurement, so the caller ends that sampler."""
+    process, _ = cgroup_sampler(tmp_path)
+
+    process.communicate(timeout=10)
+
+    assert process.returncode == 0
+
+
+def test_measurement_file_makes_the_table_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write_samples(tmp_path / "duckdb-1.dbt.tsv", [(1, 500, 400, 300, 100)])
+    monkeypatch.setattr(measure.os, "cpu_count", lambda: 32)
+
+    path = tmp_path / "duckdb-1.json"
+    measure.summarize(path, measure.RunFacts("duckdb", 1, "r-1", 41.26, 50.0, 3.0, 6.0))
+
+    saved = json.loads(path.read_text())
+    assert saved["measurement"]["dbt_peak_mib"] == 500
+    assert (saved["run_id"], saved["run_seconds"], saved["working_set_mib"]) == ("r-1", 50.0, 300)
+    assert measure.markdown_table([measure.load(path)]).endswith(
+        "| `duckdb` | 1 | 500 | 300 | geen | 41.3 | 3.0 / 6.0 | betrouwbaar |"
+    )
+
+
+def prepare_load(sandbox: Sandbox, count: int) -> Path:
+    """A cluster on duckdb whose Dagster succeeds and whose Trino counts the given rows. Return the logs."""
+    (sandbox.data / "openlakeforge-spike" / "src" / "lakehouse_code").mkdir(parents=True)
+    logs = sandbox.data / "openlakeforge-spike-logs"
+    logs.mkdir()
+    sandbox.stub("git")
+    sandbox.stub("uv")
+    sandbox.stub("uptime", 'echo " 14:24:34 up 5 days, 31 users,  load average: 10.80, 33.23, 42.84"')
+    dagster_stub(sandbox, "SUCCESS")
+    kubectl = next((sandbox.data / "openlakeforge-spike" / "olf-home").rglob("kubectl-abc"))
+    text = kubectl.read_text()
+    text = text.replace('case "$*" in\n', f'case "$*" in\n*order_lines*) echo \'"{count}"\'; exit ;;\n', 1)
+    for product in ("sales_core", "order_revenue"):
+        text = text.replace('"pipelines":[', f'"pipelines":[{{"name":"{product}_pipeline"}},')
+    text = text.replace(
+        '"endTime":52,',
+        '"endTime":52,"stepStats":[{"stepKey":"order_revenue_dbt_gold_assets","startTime":12.5,"endTime":50}],',
+    )
+    kubectl.write_text(text)
+    return logs
+
+
+def test_load_data_sets_the_dbt_limit(sandbox: Sandbox) -> None:
+    """A new load also takes back the approval of the data before it."""
+    logs = prepare_load(sandbox, count=0)
+    (logs / "lines.checked").write_text("1000\n")
+
+    result = run_script(sandbox, "load-data", "3000")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    source = sandbox.data / "openlakeforge-spike" / "src" / "lakehouse_code"
+    profiles = yaml.safe_load((source / "jobs.yml").read_text())
+    assert profiles["kind"] == "JobProfiles"
+    assert profiles["pipelines"] == {"order_revenue_pipeline": {"dbt": {"memory_limit_mb": 6144}}}
+    assert any(f"--lines 3000 --out {source}/bronze/crm/examples" in call for call in sandbox.calls())
+    assert (logs / "lines.requested").read_text() == "3000\n"
+    assert not (logs / "lines.checked").exists()
+
+
+@pytest.mark.parametrize(("count", "code"), [(3000, 0), (21, 1)])
+def test_load_counts_the_lines_in_silver(sandbox: Sandbox, count: int, code: int) -> None:
+    """The image may still hold the example data. Then no measurement counts."""
+    logs = prepare_load(sandbox, count)
+    (logs / "lines.requested").write_text("3000\n")
+
+    result = run_script(sandbox, "load-check")
+
+    assert result.returncode == code, result.stdout + result.stderr
+    assert (logs / "lines.checked").exists() is (code == 0)
+    assert f"{count} of 3000" in result.stdout
+
+
+def test_run_measures_one_build(sandbox: Sandbox) -> None:
+    """The step time of dbt, the load on both sides and the samples go to one place per data size."""
+    logs = prepare_load(sandbox, 3000)
+    (logs / "lines.checked").write_text("3000\n")
+
+    result = run_script(sandbox, "run", "duckdb", "2")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    output = logs / "measurements" / "3000" / "order_revenue_pipeline-duckdb-2.json"
+    sample, summary = [call for call in sandbox.calls() if "measure.py" in call]
+    assert f"sample {output}" in sample
+    assert "--dbt dagster/run-id=new,dagster/op=order_revenue_dbt_gold_assets" in sample
+    assert "--trino" not in sample
+    assert f"summarize {output} --engine duckdb --run 2 --run-id new" in summary
+    assert "--build-seconds 37.5 --run-seconds 42 --load-before 10.80 --load-after 10.80" in summary
+
+
+def test_run_on_trino_starts_with_a_fresh_pod(sandbox: Sandbox) -> None:
+    """memory.peak never falls, so the peak of an earlier run must not count. dbt runs in the run pod."""
+    logs = prepare_load(sandbox, 3000)
+    (logs / "lines.checked").write_text("3000\n")
+    kubectl = next((sandbox.data / "openlakeforge-spike" / "olf-home").rglob("kubectl-abc"))
+    text = kubectl.read_text().replace("echo duckdb;", "echo trino;").replace("adapter: duckdb", "adapter: trino")
+    kubectl.write_text(text)
+
+    result = run_script(sandbox, "run", "trino", "1")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = sandbox.calls()
+    deleted = next(i for i, call in enumerate(calls) if "delete pod -l app.kubernetes.io/name=trino" in call)
+    sampled = next(i for i, call in enumerate(calls) if "measure.py sample" in call)
+    assert deleted < sampled
+    assert "--dbt batch.kubernetes.io/job-name=dagster-run-new" in calls[sampled]
+    assert "--trino app.kubernetes.io/name=trino" in calls[sampled]
+
+
+@pytest.mark.parametrize("case", ["unchecked data", "existing measurement", "unfinished run", "other engine"])
+def test_run_refuses_a_false_measurement(sandbox: Sandbox, case: str) -> None:
+    logs = prepare_load(sandbox, 3000)
+    existing = logs / "measurements" / "3000" / "order_revenue_pipeline-duckdb-1.json"
+    if case != "unchecked data":
+        (logs / "lines.checked").write_text("3000\n")
+    if case == "existing measurement":
+        existing.parent.mkdir(parents=True)
+        existing.write_text("{}\n")
+    if case == "unfinished run":
+        (logs / "sales_core_pipeline.run").write_text("old\n")
+
+    result = run_script(sandbox, "run", "polars" if case == "other engine" else "duckdb", "1")
+
+    assert result.returncode == 1
+    message = {
+        "unchecked data": "run load-check first",
+        "existing measurement": f"{existing} exists",
+        "unfinished run": "sales_core_pipeline.run",
+        "other engine": "runs on duckdb, not on polars",
+    }[case]
+    assert message in result.stdout
+    assert "launchRun" not in sandbox.log.read_text()
+
+
+def test_failed_run_gives_no_measurement(sandbox: Sandbox) -> None:
+    logs = prepare_load(sandbox, 3000)
+    (logs / "lines.checked").write_text("3000\n")
+    kubectl = next((sandbox.data / "openlakeforge-spike" / "olf-home").rglob("kubectl-abc"))
+    kubectl.write_text(kubectl.read_text().replace("SUCCESS", "FAILURE"))
+
+    result = run_script(sandbox, "run", "duckdb", "1")
+
+    assert result.returncode == 1
+    assert not [call for call in sandbox.calls() if "measure.py summarize" in call]
+
+
+@pytest.mark.parametrize(
+    ("args", "files"),
+    [
+        ((), ["gold-trino.json", "gold-duckdb.json", "gold-polars.json", "gold-trino-2.json"]),
+        (("14",), ["gold-trino-14.json", "gold-duckdb-14.json", "gold-polars-14.json"]),
+    ],
+)
+def test_gold_compare_takes_a_set_of_builds(sandbox: Sandbox, args: tuple[str, ...], files: list[str]) -> None:
+    sandbox.stub("uv")
+
+    result = run_script(sandbox, "gold-compare", *args)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    logs = sandbox.root / ".data" / "openlakeforge-spike-logs"
+    (call,) = sandbox.calls()
+    assert call.endswith(" compare " + " ".join(str(logs / name) for name in files))
+
+
+def test_one_table_is_read_by_name(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The abort scenario needs the rows and checksums of one table only."""
+    answers: dict[str, list[dict[str, object]]] = {
+        "DESCRIBE": [{"Column": "id", "Type": "varchar"}],
+        "checksum": [{"_col0": 3, "_col1": "AA"}],
+    }
+    monkeypatch.setattr(gold_compare, "trino_query", lambda _command: fake_trino(answers))
+    caplog.set_level("INFO")
+
+    gold_compare.run_table("g.t", ["trino"])
+
+    assert json.loads(caplog.messages[0]) == {"rows": 3, "checksums": ["AA"]}
+
+
+def prepare_abort(sandbox: Sandbox, states: list[dict[str, int]], run_status: str) -> Path:
+    """A cluster on duckdb that gives the states of the table in order: before, at the delete, and after the run."""
+    logs = prepare_load(sandbox, 3000)
+    kubectl = next((sandbox.data / "openlakeforge-spike" / "olf-home").rglob("kubectl-abc"))
+    for number, state in enumerate(states):
+        (sandbox.root / f"state-{number}.json").write_text(json.dumps(state) + "\n")
+    counter = sandbox.root / "counter"
+    answer = f"""case "$*" in
+*"python - state "*) n=$(cat {counter} 2>/dev/null || echo 0); echo $((n + 1)) > {counter}; cat {sandbox.root}/state-$n.json; exit ;;
+*"python - wait "*) echo '{{"new_data_files":2}}'; exit ;;
+"""
+    text = (
+        kubectl.read_text()
+        .replace('case "$*" in\n', answer, 1)
+        .replace('"status":"SUCCESS"', f'"status":"{run_status}"')
+    )
+    kubectl.write_text(text)
+    sandbox.stub("uv", """echo '{"rows":9,"checksums":["AA"]}'""")
+    return logs
+
+
+def state(snapshot: int, files: int) -> dict[str, int]:
+    return {"snapshot_id": snapshot, "snapshots": 1, "data_files": files, "objects": files, "orphans": files - 4}
+
+
+@pytest.mark.parametrize(
+    ("states", "run_status", "code"),
+    [
+        ([state(1, 4), state(1, 6), state(1, 6)], "FAILURE", 0),
+        ([state(1, 4), state(1, 6), state(2, 6)], "FAILURE", 1),
+        ([state(1, 4), state(1, 4), state(1, 4)], "FAILURE", 1),
+        ([state(1, 4), state(1, 6), state(1, 6)], "SUCCESS", 1),
+    ],
+    ids=["aborted", "committed", "nothing written", "run went on"],
+)
+def test_abort_counts_only_between_write_and_commit(
+    sandbox: Sandbox, states: list[dict[str, int]], run_status: str, code: int
+) -> None:
+    """A kill before the first file or after the commit proves nothing."""
+    logs = prepare_abort(sandbox, states, run_status)
+
+    result = run_script(sandbox, "abort")
+
+    assert result.returncode == code, result.stdout + result.stderr
+    assert any(
+        "delete pod -l dagster/run-id=new,dagster/op=sales_core_dbt_gold_assets --grace-period=0 --force" in call
+        for call in sandbox.calls()
+    )
+    (after,) = logs.glob("abort/*/after.json")
+    assert json.loads(after.read_text())["rows"] == 9
+
+
+table_files = load_module("table_files")
+
+
+def test_orphan_is_an_object_no_snapshot_names() -> None:
+    """Directories do not count, and only Parquet files are data files."""
+    objects = {"b/t/data/1.parquet", "b/t/data/2.parquet", "b/t/metadata/1.metadata.json", "b/t/metadata/x.avro"}
+
+    assert table_files.count(objects, {"b/t/data/1.parquet", "b/t/metadata/1.metadata.json"}) == {
+        "data_files": 2,
+        "objects": 4,
+        "orphans": 2,
+    }
