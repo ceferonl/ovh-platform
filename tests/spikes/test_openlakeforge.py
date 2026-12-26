@@ -2,7 +2,6 @@
 """Spike #602: the Compose stack and the recipes of the OpenLakeForge spike."""
 
 import os
-import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -10,27 +9,15 @@ from pathlib import Path
 
 import pytest
 import yaml
+from tests.recipes import JUSTFILE, recipe_body
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SPIKE = REPO_ROOT / "spikes" / "openlakeforge"
 COMPOSE = SPIKE / "compose.yml"
-JUSTFILE = REPO_ROOT / "Justfile"
 PIN = "6f96d68a3e0afe935805f47f24fb13b6bc18748f"
 PROJECT = "srdp-openlakeforge-spike"
 # Every tool that could reach a container, a cluster or a volume of the host.
 HOST_TOOLS = ("docker", "podman", "kubectl", "helm", "kind", "tofu", "systemctl", "systemd-run")
-
-
-def recipe_body(name: str) -> str:
-    """Return the lines after `<name>:` in the Justfile up to the first empty line."""
-    lines = JUSTFILE.read_text().splitlines()
-    start = next(i for i, line in enumerate(lines) if re.match(rf"^{re.escape(name)}\b[^:]*:(?!=)", line))
-    body: list[str] = []
-    for line in lines[start + 1 :]:
-        if not line.strip():
-            break
-        body.append(line)
-    return "\n".join(body)
 
 
 @dataclass(frozen=True)
