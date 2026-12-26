@@ -13,14 +13,14 @@ NOTE_NAME = r"(\d{4}-\d\d-\d\d-[\w-]+\.md)"
 PATH_REFERENCE = re.compile(rf"(?:specs|research)/{NOTE_NAME}")
 SIBLING_LINK = re.compile(rf"\]\({NOTE_NAME}")
 SKIPPED_FILES: tuple[str, ...] = (
-    # The log of changes, which the last task of issue #591 updates.
+    # The log of changes. Issue #598 replaces its old paths.
     "DEMO-CHANGES.md",
     # The examples in this module name notes that do not exist.
     "tests/docs/test_research.py",
 )
 # Lighthouse manages these folders.
 SKIPPED_DIRS: tuple[str, ...] = (".agents/", ".claude/")
-# Two files of issue #595 name this design of another repository. It never was in NOTE_DIRS.
+# A design in another repository. Remove this when issue #595 removes the two files that name it.
 NAME_ELSEWHERE = "2026-12-18-onderwijsdata-schema-design.md"
 
 
