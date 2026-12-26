@@ -33,12 +33,12 @@ FIELDS = {
 
 @pytest.fixture
 def event() -> GoldMaterializedEvent:
-    """The synthetic gold event of the spec example."""
+    """The synthetic gold event of the example in #30."""
     return GoldMaterializedEvent(**FIELDS)
 
 
 def test_headers_are_exactly_seven(event):
-    """The headers are the seven CloudEvents attributes in spec order."""
+    """The headers are the seven CloudEvents attributes in the order of #30."""
     headers = event_headers(event, MATERIALIZED_AT, SOURCE)
     assert [name for name, _ in headers] == [
         "ce_specversion",
@@ -66,7 +66,7 @@ def test_headers_carry_given_source(event):
 
 
 def test_value_has_exactly_six_fields(event):
-    """The value is the six-field JSON of the spec."""
+    """The value is the six-field JSON of #30."""
     assert json.loads(encode_value(event)) == {
         "asset_key": ["gold", "hr_employee"],
         "table": "ducklake.gold.hr_employee",
@@ -131,7 +131,7 @@ def test_parse_message_rejects_no_headers(event):
 
 
 def test_format_event_line(event):
-    """The log line matches spec section 9."""
+    """The log line matches the format of #30."""
     received = parse_message(event_headers(event, MATERIALIZED_AT, SOURCE), encode_value(event))
     assert format_event_line(received) == (
         f"2026-12-22T08:10:03Z gold/hr_employee rows=200 max_modified_at=2026-12-22T08:09:41.123456Z run={RUN_ID}"

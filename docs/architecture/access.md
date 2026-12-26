@@ -230,6 +230,11 @@ Deze paden met `ovh_okms_secret` staan in het domein van het dataplatform:
 - Een nieuwe rol staat pas in het token nadat de gebruiker opnieuw inlogt.
 - Een Entra-gebruiker bestaat pas in Zitadel na de eerste aanmelding, en kan pas daarna de rol krijgen.
 - Draaide `srdp-setup` niet, dan meldt een app [`permission denied for table ducklake_metadata`](../07-troubleshooting.md#an-app-fails-with-permission-denied-for-table-ducklake_metadata).
+- Mist de tijdelijke beheerderspolicy extra leesrechten, dan leest de refresh in `deploy/opentofu/ovhcloud/lakehouse/access` de OKMS-domeinen als verwijderd.
+  Een 403 in dat plan betekent dat je niet weet of er een wijziging is.
+  Stop dan en vraag de maintainer wat de volgende stap is, want ruimere rechten in die policy vragen een nieuw akkoord.
+  Pas zo'n plan nooit toe, ook niet met een los `tofu apply`, want dat mist de plancontrole van `just padc-access`.
+  Een ander ontbrekend recht in deze policy geeft een [tainted OKMS-domein](../06-deployment.md#repair-a-tainted-okms-domain).
 - Een geldige, nieuwe S3-sleutel kan tijdelijk [`SignatureDoesNotMatch`](../07-troubleshooting.md#new-s3-keys-fail-with-signaturedoesnotmatch) geven, ook een tijd na het aanmaken.
 - Alleen het credential van een gelekte S3-sleutel intrekken is geen noodrem.
   Op 23 december 2026 las een ingetrokken sleutel na ongeveer 1540 s nog steeds.

@@ -35,7 +35,7 @@ Het draaiboek krijgt daarvoor invulpunten (§3).
 | CDC met Debezium tot en met zilver | werkt, ook na een reset sinds #184, en het vervolg naar goud is #150 | `docs/demo/beelink-runbook.md:118` |
 | Lineage in Marquez | werkt | `Justfile:232` |
 | SOAP-koppeling in Camel, met een eigen dead-letter-topic | werkt, getest op de Beelink (PR #182) | `docs/demo/soap-contractmutatie.md:1` |
-| CSV-levering met dead-letter en replay (usecase 3) | niet gebouwd, het plan van #98 is in review op 23 december 2026 | `docs/specs/2026-12-22-issue-98-uc3-camel-design.md:15` |
+| CSV-levering met dead-letter en replay (usecase 3) | niet gebouwd, het plan van #98 is in review op 23 december 2026 | #98 |
 | HR-rapport op platinum in Streamlit | werkt, de cijfers zijn op de Beelink getoond via de CLI en nog niet in een browser (PR #200) | `projects/hhs-hr/src/report/app.py:49` |
 | Monitoring van de gateway met Prometheus en Grafana | gebouwd, de live controle loopt in #202 | `docs/demo/api-gateway.md:51` |
 | Monitoring van de servicebus | open in #203, dat op #98 wacht | |
@@ -223,7 +223,7 @@ FROM ducklake.bronze.hr_cdc_contract WHERE contract_id = '100042-1' ORDER BY _ka
 ```
 
 Q7 toont alleen de laatste twee events.
-De CDC-topics bewaren ook de events van eerdere repetities, en na een reset bouwt brons opnieuw op uit de volledige stroom (`docs/specs/2026-12-22-issue-102-debezium-cdc-design.md:267`).
+De CDC-topics bewaren ook de events van eerdere repetities, en na een reset bouwt brons opnieuw op uit de volledige stroom (#102).
 
 **Zodra #150 gemerget is**, veranderen deze stappen op de Beelink, die de overlay van pad D altijd laadt.
 De inhoud komt uit het ontwerp van #150 op de branch `issue-150-cdc-doortrekken-van-silver-naar-gold-ods`, commit `ff4ca28`.

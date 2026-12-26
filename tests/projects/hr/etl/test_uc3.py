@@ -53,7 +53,7 @@ def test_uc3_sensors_keep_their_names():
 
 
 def test_event_parses_spec_example():
-    """The JSON of spec 10.2 parses into DeliveryEvent."""
+    """The example JSON of #98 parses into DeliveryEvent."""
     event = DeliveryEvent.model_validate_json(EXAMPLE)
     assert (event.row_count, event.replay) == (1, False)
 
