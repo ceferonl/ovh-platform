@@ -120,6 +120,7 @@ Is `GOLD_EVENTS_BOOTSTRAP_SERVERS` gezet, dan voegt `projects/hr/src/etl/definit
 - `projects/hr/src/hr_model` bevat de regels en de mapping.
 - `projects/hr/src/etl/gold_ods.py` zet goud in de ODS en controleert het resultaat.
 - `projects/hr/contracts` bevat de datacontracten van de goudtabellen.
+- [Testresultaten van de HR-keten](../reference/hr-keten-testresultaten.md) leggen vast wat op 22 december 2026 op een draaiende stack is getest.
 
 ## Afgewezen aanpakken
 

@@ -8,6 +8,7 @@
   - `docs/reference/oeapi-mapping.md`: HR-model naar OEAPI `Person`, `Organisation` en `x-ceda-hr`
   - `docs/reference/datacatalogus.md`: OpenMetadata als opt-in catalogus, met keuzes, beveiliging, de vergelijking met DataHub en wat ontbreekt
   - `docs/reference/hr-model.md`: lagen, entiteiten en HR2Day uit het HR-gold-model
+  - `docs/reference/hr-keten-testresultaten.md`: wat op 22 december 2026 op de Compose-stack is getest aan orchestration, lineage en actualiteit van de HR-keten
   - `docs/reference/hersteltest.md`: tijden, dataverlies en geheimen van het herstel van het hele platform
   - `docs/reference/iceberg-probe.md`: wat DuckDB, dlt en Lakekeeper doen op Iceberg met Garage, met login, rechten en foutmeldingen
   - `docs/reference/integratielaag-op-dev.md`: ontwerpkeuzes en testresultaten van de integratielaag op dev, met de publieke ingang van de gateway

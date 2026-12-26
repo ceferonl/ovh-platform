@@ -2,17 +2,22 @@
 
 Dit bestand beschrijft de SRDP-basis waar deze demo een kopie van is.
 Het noemt de uitbreidpunten die de demo gebruikt, de bekende valkuilen en de DuckDB-versie per omgeving.
-Een spec-regel staat als `spec:<regel>` en verwijst naar `docs/specs/2026-12-19-pad-a-srdp-hhs-hr-design.md`.
 
 ## De basis
 
-De demo is een kopie van `srdp-hub/srdp` op commit `5512ad0` (spec:19).
-De tag `srdp-base-5512ad0` staat op die commit, zodat `git diff srdp-base-5512ad0` alle demowijzigingen toont (spec:39).
+De demo is een kopie van `srdp-hub/srdp` op commit `5512ad0`.
+De tag `srdp-base-5512ad0` staat op die commit, zodat `git diff srdp-base-5512ad0` alle demowijzigingen toont.
 De kopie is geen GitHub-fork.
-Er is geen upstream-sync tot de demo, omdat SRDP pre-1.0 is (spec:19).
-De remote `upstream` is alleen lezen (spec:38).
-Elke wijziging in een SRDP-bestand staat in `DEMO-CHANGES.md` (spec:25).
-Op 19 december 2026 is `5512ad0` vergeleken met alle branches van upstream en van drie forks, plus de open issues en PR's (spec:201).
+Er is geen upstream-sync tot de demo, omdat SRDP pre-1.0 is.
+De remote `upstream` is alleen lezen.
+Elke wijziging in een SRDP-bestand staat in `DEMO-CHANGES.md`.
+Op 19 december 2026 is `5512ad0` vergeleken met alle branches van upstream en van drie forks, plus de open issues en PR's.
+Geen branch of fork had toen iets voor HR, OEAPI, quarantaine of Entra.
+De forks liepen alleen voor op CI, images, documentatie en een portaalpagina.
+Vijf open punten bij SRDP raakten de demo: SRDP-issues 55, 80, 203 en 204, en SRDP-PR 208.
+Schrijf in een issue, PR, comment of commitbericht "SRDP-issue 204" of "SRDP-PR 208", zonder link.
+Een link of `srdp-hub/srdp#<n>` zet daar een melding in de tijdlijn bij SRDP.
+Een kaal `#204` verwijst naar een issue van deze repository.
 
 ## DuckDB-versie per omgeving
 
@@ -21,8 +26,8 @@ Op 19 december 2026 is `5512ad0` vergeleken met alle branches van upstream en va
 | Deze kopie | 2.0.0 | `uv.lock` (pakket `duckdb`, regel 716-717) |
 | Ondergrens | `duckdb>=2.0.0` | `pyproject.toml:30` |
 | Images | Volgt `uv.lock` via `uv sync`. Geen Dockerfile pint DuckDB. | `deploy/docker/srdp-setup.Dockerfile`, `projects/cbs-example/Dockerfile` |
-| Spike | 2.0.1 | spec:127 |
-| dlt-probe | dlt 1.33.0 met DuckDB 2.0.0 | spec:27 |
+| Spike | 2.0.1 | Geen code in deze repo, want de spike ging aan de kopie vooraf |
+| dlt-probe | dlt 1.33.0 met DuckDB 2.0.0 | `projects/hr/probes/dlt_ducklake.py` en `uv.lock` |
 | Spike #368 | 2.0.0, en 2.0.1 als nieuwste in de clientmatrix | `CLIENT_MATRIX` in `spikes/ducklake-s3/cases.py` (`duckdb` zonder pin) en het logboek van de run |
 
 De spike draaide dus op een andere patchversie dan de kopie.
@@ -30,25 +35,23 @@ Een gedrag dat alleen in de spike is gezien, staat bij de valkuil waar het hoort
 
 ## Uitbreidpunten
 
-Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als bron.
-
 - **API-router.**
-  `create_app(extra_routers=[router])` mount een router van de tenant naast de kernroutes (`src/srdp/api/main.py:302-320`, B4, spec:22).
+  `create_app(extra_routers=[router])` mount een router van de tenant naast de kernroutes (`src/srdp/api/main.py`).
   De SRDP-API blijft ongewijzigd.
 - **Compose en workspace.**
-  De compose en de Dagster-workspace staan vast op `cbs-example` (`config/dagster/workspace.yaml`, spec:20).
+  De compose en de Dagster-workspace staan vast op `cbs-example` (`config/dagster/workspace.yaml`).
   De demo laat die bestanden ongewijzigd.
-  De demo voegt de overlays `docker-compose.platform.yml` en `docker-compose.hr.yml` en de workspace `workspace.platform.yaml` toe (spec:60-62).
+  De demo voegt de overlays `docker-compose.platform.yml` en `docker-compose.hr.yml` en de workspace `workspace.platform.yaml` toe.
 - **Traefik-router voor OEAPI.**
   De API-router van SRDP gebruikt `zitadel-errors` (`config/traefik/dynamic/srdp.yml:58-63`).
-  De demo heeft een eigen router `oeapi.yml` zonder die middleware (B10, spec:28 en spec:64).
+  De demo heeft een eigen router `oeapi.yml` zonder die middleware.
   De uitleg staat in `oeapi-mapping.md`.
 - **IO-manager.**
   De IO-manager leidt de tabel af uit de asset key (`src/srdp/io/ducklake.py:489-510`).
   In de demo staat die regel nu in `table_ref` (`src/srdp/io/lake.py`), en de IO-manager is `LakeIOManager` (`src/srdp/io/io_manager.py`).
   Een key met één segment gaat naar het schema `main`.
   Een key met meer segmenten gebruikt het eerste segment als schema en voegt de rest samen met `_`.
-  De manager schrijft alleen `CREATE OR REPLACE TABLE` (`src/srdp/io/ducklake.py:565`, spec:21).
+  De manager schrijft alleen `CREATE OR REPLACE TABLE` (`DuckLakeIOManager.handle_output` in `src/srdp/io/ducklake.py` op `5512ad0`).
   In de demo doet `DuckLakeCatalog.replace_table` dat (`src/srdp/io/ducklake.py`).
   Append-only brons kan hij niet schrijven.
 - **Database zonder catalogus.**
@@ -56,7 +59,7 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
   Bij `false` maakt `srdp-setup` de database, de rollen en de rechten aan en slaat het de catalogustabellen over.
   De demo gebruikt dat voor de database `ods` in `srdp.toml` (#96).
 - **dlt-destination.**
-  Brons gebruikt de `ducklake`-destination van dlt met de catalogusinstellingen van SRDP (B9, spec:27).
+  Brons gebruikt de `ducklake`-destination van dlt met de catalogusinstellingen van SRDP.
   De functie `dlt_destination` (`src/srdp/io/lake_dlt.py`) bouwt die destination uit een `LakeCatalog`.
   Op Iceberg geeft dezelfde functie een eigen destination, die op `filesystem` van dlt voortbouwt (#382).
 - **Tabelformaat.**
@@ -64,7 +67,7 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
   De demo voegde deze interface toe (#382).
   De [architectuurpagina](../04-architecture.md#lake-catalog-and-table-format) beschrijft de varianten en wat nog niet werkt.
 - **Lineage.**
-  De run-status-sensor van `cbs-example` (`projects/cbs-example/src/etl/sensors.py`) stuurt de OpenLineage-events naar Marquez (spec:116).
+  De run-status-sensor van `cbs-example` (`projects/cbs-example/src/etl/sensors.py`) stuurt de OpenLineage-events naar Marquez.
   De code location `hr` heeft de sensor `openlineage_sensor` (`src/srdp/lineage/sensor.py`).
   De sensor reageert op elke geslaagde run van de code location `hr`.
   De sensor leest de Marquez-URL uit `MARQUEZ_URL`.
@@ -123,28 +126,28 @@ Daarmee controleer je dat de keten ook zonder OpenMetadata slaagt.
 ### Verbindingspool vol
 
 **Oorzaak.**
-Zonder fix zakt de API in vanaf ongeveer 16 gelijktijdige aanroepen (spec:125).
+Zonder fix zakt de API in vanaf ongeveer 16 gelijktijdige aanroepen.
 In de compose delen Zitadel, Dagster, Marquez en de catalogus één Postgres met de standaard `max_connections = 100` (upstream #204).
 
 **Oplossing.**
 Voer `SET pg_pool_max_connections = 64` uit vóór de `ATTACH`.
-De pool-fix staat in `src/srdp/io/ducklake.py` (spec:76).
-De demo legt hem vast in `DEMO-CHANGES.md` als SRDP-wijziging (spec:125).
-De compose-override zet `max_connections = 200` (`deploy/docker/docker-compose.platform.yml`, spec:125).
+De pool-fix staat in `src/srdp/io/ducklake.py`.
+De demo legt hem vast in `DEMO-CHANGES.md` als SRDP-wijziging.
+De compose-override zet `max_connections = 200` (`deploy/docker/docker-compose.platform.yml`).
 
 ### Wachtwoord in de ATTACH-string
 
 **Oorzaak.**
 Op `5512ad0` staat het Postgres-wachtwoord van de catalogus in de `ATTACH`.
-DuckDB toont het in `duckdb_databases()` en in catalogusfouten (spec:126).
+DuckDB toont het in `duckdb_databases()` en in catalogusfouten.
 
 **Oplossing.**
 Zet geen exceptiontekst in een API-response.
-Was SRDP-PR 208 vóór P11 gemerged, dan had de demo commit `8f928a0` overgenomen met een cherry-pick (spec:126).
+Was SRDP-PR 208 vóór de OEAPI-API gemerged, dan had de demo commit `8f928a0` overgenomen met een cherry-pick.
 Die voorwaarde is niet uitgekomen.
-Op 22 december 2026 is SRDP-PR 208 nog open en niet gemerged, en P11 is diezelfde dag gemerged.
+Op 22 december 2026 is SRDP-PR 208 nog open en niet gemerged, en de OEAPI-API is diezelfde dag gemerged.
 Commit `8f928a0` staat alleen op de upstream-branch `fix/ducklake-catalog-secret` en is niet toegepast in deze kopie.
-Een proef-cherry-pick op P11 botst alleen tekstueel met de constante van de pool-fix, en een 3-way-apply lost dat op.
+Een proef-cherry-pick op de OEAPI-API botst alleen tekstueel met de constante van de pool-fix, en een 3-way-apply lost dat op.
 Daarop zijn de tests onder `tests/io`, `tests/setup`, `tests/api` en `tests/projects/hr` groen.
 
 Sinds #427 lost de demo dit zelf op in `src/srdp/io/ducklake.py`.
@@ -240,7 +243,7 @@ De schrijver krijgt dan wel dezelfde foutmelding, dus een nieuwe poging voegt de
 
 **Oorzaak.**
 Een LazyFrame dat is afgeleid van een input van de IO-manager crasht met "connection is busy with another call".
-Dit is gezien met DuckDB 2.0.1 in de spike (spec:127).
+Dit is gezien met DuckDB 2.0.1 in de spike.
 
 **Oplossing.**
 Roep altijd eerst `.collect()` aan op de inputs van de IO-manager.
@@ -249,8 +252,7 @@ De kopie pint DuckDB 2.0.0, dus controleer dit gedrag opnieuw in de kopie.
 ### Verbinding zonder contextmanager
 
 **Oorzaak.**
-Een tenant-router die `get_connection()` zonder `with` aanroept, lekt per request een DuckDB-verbinding (upstream #203, spec:209).
-De spec schrijft de vorm met `with` voor de API-handlers voor (spec:106).
+Een tenant-router die `get_connection()` zonder `with` aanroept, lekt per request een DuckDB-verbinding (upstream #203).
 
 **Oplossing.**
 Elke handler gebruikt `with get_connection() as cur:`.
@@ -259,7 +261,7 @@ De functie `get_connection` staat in `src/srdp/api/main.py:40`.
 ### Bouwen vraagt een login
 
 **Oorzaak.**
-Elk Dockerfile begint met `FROM dhi.io/python` (spec:128).
+Elk Dockerfile gebruikt een basisimage van `dhi.io`.
 
 **Oplossing.**
 Voer `docker login dhi.io` uit voordat je uit broncode bouwt.
@@ -268,7 +270,7 @@ Vrijgegeven images van ghcr.io vragen geen login (`CHANGELOG.md:51`).
 ### JWKS over TLS
 
 **Oorzaak.**
-Het self-signed certificaat van de lokale Zitadel-URL breekt het ophalen van de sleutels (spec:129).
+Het self-signed certificaat van de lokale Zitadel-URL breekt het ophalen van de sleutels.
 
 **Oplossing.**
 De API haalt de sleutels op via `https://auth.<domein>/oauth/v2/keys`.
@@ -282,7 +284,7 @@ Het spreekt alleen TLS, `zitadel` staat niet in de SAN's en de instance kiest op
 ### Entra groups-claim
 
 **Oorzaak.**
-Zonder groups-claim in de app-registratie draagt het token geen groepen (spec:130).
+Zonder groups-claim in de app-registratie draagt het token geen groepen.
 
 **Oplossing.**
 Zet de groups-claim aan in de app-registratie.
@@ -292,18 +294,20 @@ De demo kent rollen met de hand toe, dus dit raakt alleen een latere automatisch
 
 **Oorzaak.**
 De API-router van SRDP gebruikt `zitadel-errors`.
-Die middleware zet 401 om in een 302 en vervangt de body van een 403 (`config/traefik/dynamic/srdp.yml:58-63` en `:160-167`, spec:28).
+Die middleware zet 401 om in een 302 en vervangt de body van een 403 (router `api` en middleware `zitadel-errors` in `config/traefik/dynamic/srdp.yml`).
 
 **Oplossing.**
-De OEAPI-paden krijgen een eigen router zonder `zitadel-errors` en zonder forwardAuth (B10).
+De OEAPI-paden krijgen een eigen router zonder `zitadel-errors` en zonder forwardAuth.
 De router valideert het token zelf.
 
 ### Rolclaim ontbreekt in het token
 
 **Oorzaak.**
-`_ensure_app` in `src/srdp/setup/local_secrets.py:351-366` zet geen role assertion (spec:108).
-De functie `_sync_app_config` (regel 372) laat handmatige instellingen staan.
+`_ensure_app` in `src/srdp/setup/local_secrets.py` zet geen role assertion.
+De functie `_sync_app_config` laat de bestaande instelling staan en zet de role assertion ook niet aan.
 
 **Oplossing.**
-Zet `accessTokenRoleAssertion` en de project role assertion voor de API-app met de hand in de Zitadel-console aan.
-Beschrijf de stappen in `docs/`.
+Draai `just demo-accounts` na `just docker-oidc`.
+Het recept zet met `_ensure_role_assertion` de instelling `projectRoleAssertion` op het project aan.
+Met `_ensure_roles_in_token` zet het `accessTokenRoleAssertion` op de app `oauth2-proxy` aan.
+[Automatisch instellen](zitadel-entra.md#automatisch-instellen) beschrijft het recept en de variant voor de Beelink.

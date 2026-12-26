@@ -214,7 +214,7 @@ class _Contract(NamedTuple):
 
 
 def _contracts_of(employee_id: int, rng: random.Random) -> list[_Contract]:
-    """Plan the contracts of one employee from the fixed groups of the spec."""
+    """Plan the contracts of one employee from the fixed employee groups."""
     department = _department(employee_id)
     if employee_id == _MUTATION_EMPLOYEE:
         return [_Contract(1, department, cost_centre_of(department), "V", 0.6, _MUTATION_START, None)]

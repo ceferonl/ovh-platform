@@ -12,7 +12,7 @@ def tables():
 
 
 def _active(contracts: pl.DataFrame, *, end_inclusive: bool = True) -> pl.DataFrame:
-    """Apply the active rule of pad A §3 on ``REFERENCE_DATE``."""
+    """Keep the contracts that have started, have not ended and have an fte above zero on ``REFERENCE_DATE``."""
     end_ok = pl.col("einddatum") >= REFERENCE_DATE if end_inclusive else pl.col("einddatum") > REFERENCE_DATE
     return contracts.filter(
         (pl.col("startdatum") <= REFERENCE_DATE) & (pl.col("einddatum").is_null() | end_ok) & (pl.col("fte") > 0)
