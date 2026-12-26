@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# ruff: noqa: INP001  # standalone script, not a package
+# standalone script, not a package
 """Kafka client of the managed Kafka spike.
 
 Runs in a container with ``KAFKA_SPIKE_BOOTSTRAP`` and ``KAFKA_SPIKE_RUN_ID`` set and the

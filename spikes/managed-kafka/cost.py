@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# ruff: noqa: INP001  # standalone script, not a package
+# standalone script, not a package
 """Cost estimate of the managed Kafka spike from creation times and catalogue prices.
 
 Reads a JSON list of resources from stdin and prints the cost per resource.

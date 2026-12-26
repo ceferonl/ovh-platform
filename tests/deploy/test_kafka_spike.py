@@ -18,7 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SPIKE_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "kafka-spike"
 ACCESS_DIR = SPIKE_DIR / "access"
 STATE_DIR = "$cfg"
-SPIKE_DOCS = REPO_ROOT / "docs" / "research" / "2026-12-23-managed-kafka-ovhcloud"
+SPIKE_DOCS = REPO_ROOT / "spikes" / "managed-kafka"
 COMPOSE = SPIKE_DOCS / "compose.yml"
 SECRETS_MOUNT = "${HOME}/.config/platform/kafka-spike:/secrets:ro,z"
 KAFKA_LINE_KEYS = ("brokers", "security-protocol", "sasl-mechanism", "sasl-jaas-config")
@@ -109,9 +109,7 @@ def test_kafka_spike_tofu_tests_pass() -> None:
 
 
 TFVARS_DEFAULT = 'kafka_version = "4.2"\nkafka_flavor  = "b3-8"\nphase3        = true\nfallback_vm   = false\nconnect_egress_extra = []\n'
-WORKER_TEMPLATE = (
-    REPO_ROOT / "docs" / "research" / "2026-12-23-managed-kafka-ovhcloud" / "connect-worker.properties.tmpl"
-)
+WORKER_TEMPLATE = REPO_ROOT / "spikes" / "managed-kafka" / "connect-worker.properties.tmpl"
 
 
 def home_env(home: Path) -> dict[str, str]:
