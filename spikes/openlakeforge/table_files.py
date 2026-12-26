@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
-"""OpenLakeForge spike (#602): look at the files of one Iceberg table. Runs in the code server pod of OpenLakeForge.
+"""OpenLakeForge spike (#602): look at the files of Iceberg tables. Runs in the code server pod of OpenLakeForge.
 
 ``state`` prints the snapshot and the objects of the table. ``wait`` returns as soon as a new data file appears.
+``layer`` prints one state per table of the layer gold or silver.
 That pod has PyIceberg, the login of Polaris and the key of the store. It has no other file of the spike.
 """
 
@@ -12,19 +13,19 @@ import time
 from datetime import UTC, datetime
 
 from pyarrow import fs
-from pyiceberg.catalog import load_catalog
+from pyiceberg.catalog import Catalog, load_catalog
 from pyiceberg.table import Table
 
 POLL_SECONDS = 0.5
 WAIT_SECONDS = 480
 
 
-def load_table(name: str) -> Table:
-    """Load the table with a new token, because a token of Polaris is short-lived."""
+def open_catalog() -> Catalog:
+    """Open the catalog with a new token, because a token of Polaris is short-lived."""
     # The package exists in the pod only.
     from openlakeforge_runtime.polaris_token import mint_token  # noqa: PLC0415  # ty: ignore[import-not-found]
 
-    catalog = load_catalog(
+    return load_catalog(
         "spike",
         type="rest",
         uri=os.environ["OPENLAKEFORGE_CATALOG_REST_URI"],
@@ -32,7 +33,17 @@ def load_table(name: str) -> Table:
         token=mint_token(),
         **{"header.X-Iceberg-Access-Delegation": "vended-credentials"},
     )
-    return catalog.load_table(name)
+
+
+def load_table(name: str) -> Table:
+    """Load the table from a catalog that was just opened."""
+    return open_catalog().load_table(name)
+
+
+def layer_tables(catalog: Catalog, layer: str) -> list[str]:
+    """Return the tables of every namespace that ends in the name of the layer."""
+    namespaces = [name for name in catalog.list_namespaces() if name[0].endswith(f"_{layer}")]
+    return sorted(".".join(table) for namespace in namespaces for table in catalog.list_tables(namespace))
 
 
 def list_objects(location: str) -> set[str]:
@@ -51,6 +62,7 @@ def referenced_objects(table: Table) -> set[str]:
     paths = {table.metadata_location}
     paths |= {entry.metadata_file for entry in metadata.metadata_log}
     paths |= {snapshot.manifest_list for snapshot in metadata.snapshots}
+    paths |= {file.statistics_path for file in [*metadata.statistics, *metadata.partition_statistics]}
     paths |= set(table.inspect.all_manifests()["path"].to_pylist())
     paths |= set(table.inspect.all_files()["file_path"].to_pylist())
     return {path.removeprefix("s3://") for path in paths}
@@ -67,7 +79,11 @@ def count(objects: set[str], referenced: set[str]) -> dict[str, int]:
 
 
 def state(name: str) -> dict[str, str | int]:
-    """Return the current snapshot of the table and the count of its objects."""
+    """Return the current snapshot of the table and the count of its objects.
+
+    Raises:
+        RuntimeError: The table has no snapshot.
+    """
     table = load_table(name)
     snapshot = table.current_snapshot()
     if snapshot is None:
@@ -102,5 +118,9 @@ def wait(name: str) -> dict[str, str | int]:
 
 
 if __name__ == "__main__":
-    mode, table_name = sys.argv[1:]
-    sys.stdout.write(json.dumps({"state": state, "wait": wait}[mode](table_name)) + "\n")
+    mode, subject = sys.argv[1:]
+    if mode == "layer":
+        for table_name in layer_tables(open_catalog(), subject):
+            sys.stdout.write(json.dumps({"table": table_name, **state(table_name)}) + "\n")
+    else:
+        sys.stdout.write(json.dumps({"state": state, "wait": wait}[mode](subject)) + "\n")

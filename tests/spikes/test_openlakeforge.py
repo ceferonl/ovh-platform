@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import duckdb
 import pytest
@@ -33,6 +33,7 @@ KIND_CONFIG = SPIKE / "kind-config.yaml"
 PIN = "6f96d68a3e0afe935805f47f24fb13b6bc18748f"
 PROJECT = "srdp-openlakeforge-spike"
 LIST_NODES = f"docker ps -aq --filter label=io.x-k8s.kind.cluster={PROJECT}"
+LIST_REGISTRY = f"docker ps -aq --filter name=^{PROJECT}-registry$"
 LIST_IMAGES = "docker images --filter reference=olf.local/project-code --format {{.Repository}}:{{.Tag}}"
 # Every tool that could reach a container, a cluster or a volume of the host.
 HOST_TOOLS = ("docker", "podman", "kubectl", "helm", "kind", "tofu", "systemctl", "systemd-run")
@@ -125,7 +126,7 @@ def test_down_twice_without_a_run(sandbox: Sandbox) -> None:
     compose_down = (
         f"docker compose -p {PROJECT} -f spikes/openlakeforge/compose.yml --profile run down -v --remove-orphans"
     )
-    assert sandbox.calls() == [LIST_NODES, LIST_IMAGES, compose_down] * 2
+    assert sandbox.calls() == [LIST_NODES, LIST_REGISTRY, LIST_IMAGES, compose_down] * 2
 
 
 def test_down_removes_only_what_the_spike_owns(sandbox: Sandbox) -> None:
@@ -151,7 +152,7 @@ def test_down_removes_only_what_the_spike_owns(sandbox: Sandbox) -> None:
     assert [path for path in owned if path.exists()] == []
     assert not (sandbox.data / "openlakeforge-spike").exists()
     assert [path for path in kept if path.exists()] == kept
-    assert sandbox.calls()[3:] == ["docker rmi local/project-code:abc", "docker rmi local/superset:def"]
+    assert sandbox.calls()[4:] == ["docker rmi local/project-code:abc", "docker rmi local/superset:def"]
 
 
 def test_down_keeps_state_when_compose_fails(sandbox: Sandbox) -> None:
@@ -207,6 +208,40 @@ def test_run_dispatches_steps(sandbox: Sandbox, args: tuple[str, ...], steps: li
 
     assert result.returncode == 0, result.stderr
     assert steps_of(sandbox) == steps
+
+
+def test_default_steps_exist(sandbox: Sandbox) -> None:
+    """The recipe without arguments sends spike.sh only steps that it knows, with the arguments that they need."""
+    script = sandbox.root / "spikes" / "openlakeforge" / "spike.sh"
+    # The real dispatch of spike.sh. Every step function is replaced by one that demands its required arguments.
+    text = script.read_text()
+    known = "\n".join(
+        f'{name}() {{ {": " + chr(34) + "${1:?argument missing}" + chr(34) + "; " if needs else ""}echo "ran {name}" "$@" >> "{sandbox.log}"; }}'
+        for name, needs in step_functions(text)
+    )
+    prepare_run(sandbox)
+    script.write_text(text.replace('\nmain "$@"\n', f'\n{known}\nmain "$@"\n'))
+
+    result = sandbox.just("spike-openlakeforge-run")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    ran = [call.removeprefix("ran ") for call in sandbox.calls() if call.startswith("ran ")]
+    assert ran == [
+        "cmd_up",
+        "cmd_costs",
+        "cmd_pipeline sales_core_pipeline",
+        "cmd_pipeline order_revenue_pipeline",
+        "cmd_maintenance_layer gold",
+        "cmd_maintenance_layer silver",
+    ]
+
+
+def step_functions(text: str) -> list[tuple[str, bool]]:
+    """Return every step function of spike.sh, and whether it refuses to run without an argument."""
+    return [
+        (name, bool(re.search(r"\$\{1:\?|require_engine_name \"\$@\"", body)))
+        for name, body in re.findall(r"^(cmd_\w+)\(\) \{(.*?)(?:^\}| \}$)", text, re.MULTILINE | re.DOTALL)
+    ]
 
 
 def test_run_lakekeeper_starts_fresh(sandbox: Sandbox) -> None:
@@ -492,12 +527,22 @@ def managed_stub(sandbox: Sandbox, tool: str, body: str) -> None:
 
 def test_down_removes_nodes_that_kind_left(sandbox: Sandbox) -> None:
     """The toolchain is gone, but the node containers still go."""
-    sandbox.stub("docker", 'case "$1" in ps) echo node1; echo node2 ;; esac')
+    sandbox.stub("docker", 'case "$*" in ps*kind.cluster*) echo node1; echo node2 ;; esac')
 
     result = run_script(sandbox, "down")
 
     assert result.returncode == 0, result.stderr
-    assert sandbox.calls() == [LIST_NODES, "docker rm -f -v node1 node2", LIST_IMAGES]
+    assert sandbox.calls() == [LIST_NODES, "docker rm -f -v node1 node2", LIST_REGISTRY, LIST_IMAGES]
+
+
+def test_down_removes_the_registry_of_the_promotion(sandbox: Sandbox) -> None:
+    """The container goes with its volume, also when no node is left."""
+    sandbox.stub("docker", 'case "$*" in ps*-registry*) echo reg1 ;; esac')
+
+    result = run_script(sandbox, "down")
+
+    assert result.returncode == 0, result.stderr
+    assert sandbox.calls() == [LIST_NODES, LIST_REGISTRY, "docker rm -f -v reg1", LIST_IMAGES]
 
 
 def test_down_removes_images_that_olf_does_not_record(sandbox: Sandbox) -> None:
@@ -508,7 +553,7 @@ def test_down_removes_images_that_olf_does_not_record(sandbox: Sandbox) -> None:
     result = run_script(sandbox, "down")
 
     assert result.returncode == 0, result.stderr
-    assert sandbox.calls() == [LIST_NODES, LIST_IMAGES, "docker rmi olf.local/project-code:sha256-abc"]
+    assert sandbox.calls() == [LIST_NODES, LIST_REGISTRY, LIST_IMAGES, "docker rmi olf.local/project-code:sha256-abc"]
 
 
 @pytest.mark.parametrize("failing", ["ps", "rm"])
@@ -1533,4 +1578,137 @@ def test_orphan_is_an_object_no_snapshot_names() -> None:
         "data_files": 2,
         "objects": 4,
         "orphans": 2,
+    }
+
+
+KUBELET = {
+    "node": {"nodeName": "node1", "memory": {"workingSetBytes": 300 * MIB, "rssBytes": 200 * MIB}},
+    "pods": [
+        {"podRef": {"namespace": "olf-dev", "name": "a"}, "memory": {"workingSetBytes": 100 * MIB}},
+        {"podRef": {"namespace": "olf-dev", "name": "b"}, "memory": {"workingSetBytes": 50 * MIB}},
+        {"podRef": {"namespace": "olf-system", "name": "c"}, "memory": {"workingSetBytes": 20 * MIB}},
+        {"podRef": {"namespace": "olf-system", "name": "completed"}},
+    ],
+}
+
+
+def prepare_costs(sandbox: Sandbox, summary: str) -> None:
+    """One node, one image under two names, and directories of a known size."""
+    managed_stub(
+        sandbox, "kubectl", f"""case "$*" in *"get nodes"*) echo node/node1 ;; *stats/summary*) {summary} ;; esac"""
+    )
+    sandbox.stub("du", 'for last; do :; done; printf "2048\\t%s\\n" "$last"')
+    record = sandbox.data / "openlakeforge-spike" / "src" / ".tmp" / "olf-host-images.txt"
+    record.parent.mkdir(parents=True)
+    record.write_text("ghcr.io/x/code:local\nghcr.io/x/code:local\nghcr.io/x/gone:1\n")
+    sandbox.stub(
+        "docker",
+        """case "$*" in
+images*) echo olf.local/project-code:sha256-1 ;;
+exec*) printf '4096\\t/var\\n3072\\t/var/lib/containerd\\n1024\\t/var/local-path-provisioner\\n' ;;
+*gone*) exit 1 ;;
+"image inspect"*) echo "sha256:1 5242880" ;;
+esac""",
+    )
+
+
+def test_costs_add_memory_per_namespace(sandbox: Sandbox) -> None:
+    """A pod that ended has no memory. One image with two names counts once."""
+    (sandbox.root / "summary.json").write_text(json.dumps(KUBELET))
+    prepare_costs(sandbox, f"cat {sandbox.root}/summary.json")
+
+    result = run_script(sandbox, "costs")
+
+    assert result.returncode == 0, result.stderr
+    results = [line for line in result.stdout.splitlines() if line.startswith("RESULT")]
+    assert results == [
+        "RESULT memory node=node1 working_set_mib=300 rss_mib=200",
+        "RESULT memory namespace=olf-dev working_set_mib=150 pods=2",
+        "RESULT memory namespace=olf-system working_set_mib=20 pods=1",
+        "RESULT disk node=node1 var_mib=4 containerd_mib=3 volumes_mib=1",
+        "RESULT disk host_image=ghcr.io/x/code:local mib=5",
+        "RESULT disk olf_home_mib=2",
+        "RESULT disk source_mib=2",
+    ]
+
+
+def test_costs_fail_without_the_kubelet(sandbox: Sandbox) -> None:
+    prepare_costs(sandbox, "exit 1")
+
+    assert run_script(sandbox, "costs").returncode != 0
+
+
+def table(snapshots: int, objects: int, orphans: int) -> str:
+    return json.dumps({"table": "a_gold.t", "snapshots": snapshots, "objects": objects, "orphans": orphans})
+
+
+@pytest.mark.parametrize(("error", "code"), [("null", 0), ('"refused"', 1)])
+def test_maintenance_runs_dry_first(sandbox: Sandbox, error: str, code: int) -> None:
+    """The step reads the tables before the dry run and after the real run, and a table with an error fails it."""
+    counter = sandbox.root / "counter"
+    managed_stub(
+        sandbox,
+        "kubectl",
+        f"""cat >/dev/null; if [ -e {counter} ]; then echo '{table(2, 7, 0)}'; else touch {counter}; echo '{table(5, 9, 3)}'; fi""",
+    )
+    (sandbox.data / "openlakeforge-spike" / "src").mkdir(parents=True)
+    sandbox.stub(
+        "uv",
+        f"""echo '{{"dry_run":false,"tables":[{{"table":"a_gold.t","snapshots_expired":3,"orphan_files":2,"error":{error}}}]}}'""",
+    )
+
+    result = run_script(sandbox, "maintenance-gold")
+
+    assert result.returncode == code, result.stdout + result.stderr
+    calls = [call.split(" olf ", 1)[1] for call in sandbox.calls() if call.startswith("uv ")]
+    assert calls == [
+        "infra maintenance run --layer gold --json --dry-run",
+        "infra maintenance run --layer gold --json",
+    ]
+    assert "RESULT maintenance gold before tables=1 snapshots=5 objects=9 orphans=3" in result.stdout
+    assert "RESULT maintenance gold after tables=1 snapshots=2 objects=7 orphans=0" in result.stdout
+    assert "RESULT maintenance gold applied tables=1 expired=3 orphan_files=2 errors=" in result.stdout
+
+
+def test_table_names_of_a_layer() -> None:
+    """The namespaces of a layer end in its name. Other namespaces do not count."""
+
+    class Catalog:
+        def list_namespaces(self) -> list[tuple[str, ...]]:
+            return [("sales_gold",), ("sales_silver",), ("golden",)]
+
+        def list_tables(self, namespace: tuple[str, ...]) -> list[tuple[str, ...]]:
+            return [(*namespace, "b"), (*namespace, "a")]
+
+    assert table_files.layer_tables(Catalog(), "gold") == ["sales_gold.a", "sales_gold.b"]
+
+
+def test_statistics_of_a_table_are_no_orphans() -> None:
+    """Trino writes a statistics file per build, and only the table metadata names it."""
+
+    class Column:
+        def to_pylist(self) -> list[str]:
+            return []
+
+    class Inspect:
+        def all_manifests(self) -> dict[str, Column]:
+            return {"path": Column()}
+
+        def all_files(self) -> dict[str, Column]:
+            return {"file_path": Column()}
+
+    metadata = SimpleNamespace(
+        metadata_log=[SimpleNamespace(metadata_file="s3://b/t/1.metadata.json")],
+        snapshots=[SimpleNamespace(manifest_list="s3://b/t/snap.avro")],
+        statistics=[SimpleNamespace(statistics_path="s3://b/t/a.stats")],
+        partition_statistics=[SimpleNamespace(statistics_path="s3://b/t/p.stats")],
+    )
+    table = SimpleNamespace(metadata=metadata, metadata_location="s3://b/t/2.metadata.json", inspect=Inspect())
+
+    assert table_files.referenced_objects(table) == {
+        "b/t/1.metadata.json",
+        "b/t/2.metadata.json",
+        "b/t/snap.avro",
+        "b/t/a.stats",
+        "b/t/p.stats",
     }

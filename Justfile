@@ -1446,8 +1446,8 @@ _spike-openlakeforge-src:
 	    exit 1
 	fi
 
-# Run the OpenLakeForge spike. Give step names (lakekeeper up load engines abort maintenance costs); engine names, pipeline names and numbers belong to the step before them.
-spike-openlakeforge-run *steps='lakekeeper up load engines abort maintenance costs': _spike-openlakeforge-src _spike-openlakeforge-secret
+# Run the OpenLakeForge spike. The default repeats the core, and the steps for the engines and the measurements are in spike.sh. Engine names, pipeline names and numbers belong to the step before them.
+spike-openlakeforge-run *steps='lakekeeper up costs pipeline sales_core_pipeline pipeline order_revenue_pipeline maintenance': _spike-openlakeforge-src _spike-openlakeforge-secret
 	#!/usr/bin/env bash
 	set -euo pipefail
 	{{_spike_cube_docker}}

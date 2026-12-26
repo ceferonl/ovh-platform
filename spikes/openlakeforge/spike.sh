@@ -293,7 +293,7 @@ cmd_pipeline() {
 		SUCCESS | FAILURE | CANCELED) break ;;
 		esac
 		if [ "$SECONDS" -ge "$deadline" ]; then
-			echo "Run $run of $job is $status. Repeat this step to wait on." >&2
+			echo "Run $run of $job is $status. Wait on it with the step pipeline $job." >&2
 			return "$EXIT_REPEAT"
 		fi
 		sleep "$POLL_SECONDS"
@@ -421,16 +421,16 @@ cmd_measurements() {
 ABORT_TABLE=sales_core_gold.fct_order_lines
 ABORT_JOB=sales_core_pipeline
 
-# table_files <state|wait>: look at the files of ABORT_TABLE from the code server pod.
+# table_files <state|wait|layer> <table|gold|silver>: look at the files of tables from the code server pod.
 table_files() {
 	k -n "$STAGE_NAMESPACE" exec -i deploy/openlakeforge-project-dagster-user-deployments-openlakeforge-dagster -- \
-		python - "$1" "$ABORT_TABLE" <"$SPIKE/table_files.py"
+		python - "$1" "$2" <"$SPIKE/table_files.py"
 }
 
 # table_state <file>: save the snapshot, the files, the rows and the checksums of ABORT_TABLE.
 table_state() {
 	local files rows
-	files=$(table_files state)
+	files=$(table_files state "$ABORT_TABLE")
 	trino_cli
 	rows=$(uv run python "$SPIKE/gold_compare.py" table "$ABORT_TABLE" -- "${TRINO_CLI[@]}")
 	jq -cs 'add' <<<"$files$rows" >"$1"
@@ -450,9 +450,9 @@ cmd_abort() {
 	table_state "$dir/before.json"
 	run=$(launch_run "$ABORT_JOB")
 	echo "$run" >"$LOGS/$ABORT_JOB.run"
-	table_files wait >"$dir/first-file.json"
+	table_files wait "$ABORT_TABLE" >"$dir/first-file.json"
 	k -n "$STAGE_NAMESPACE" delete pod -l "dagster/run-id=$run,dagster/op=${ABORT_JOB%_pipeline}_dbt_gold_assets" --grace-period=0 --force
-	table_files state >"$dir/deleted.json"
+	table_files state "$ABORT_TABLE" >"$dir/deleted.json"
 	result state first-file "$(cat "$dir/first-file.json")"
 	result state deleted "$(cat "$dir/deleted.json")"
 	set +e
@@ -482,15 +482,86 @@ cmd_abort_next() {
 	table_state "$dir/next.json"
 }
 
+# cmd_maintenance_layer <gold|silver>: a dry run and a real run of upstream maintenance, with the files of the tables before
+# and after. Upstream keeps its floor of 7 days and 10 snapshots, so on a new cluster nothing may be removed.
+cmd_maintenance_layer() {
+	local layer=${1:?name gold or silver} dir
+	dir=$LOGS/maintenance/$(date -u +%Y%m%dT%H%M%SZ)-$1
+	mkdir -p "$dir"
+	table_files layer "$layer" >"$dir/before.jsonl"
+	olf_run infra maintenance run --layer "$layer" --json --dry-run >"$dir/dry-run.json"
+	olf_run infra maintenance run --layer "$layer" --json >"$dir/applied.json"
+	table_files layer "$layer" >"$dir/after.jsonl"
+	maintenance_result "$layer" "$dir"
+}
+
+# maintenance_result <layer> <directory>: print the totals. A table with an error fails the step.
+maintenance_result() {
+	local moment
+	for moment in before after; do
+		result maintenance "$1" "$moment" "$(jq -rs '"tables=\(length) snapshots=\(map(.snapshots) | add) objects=\(map(.objects) | add) orphans=\(map(.orphans) | add)"' "$2/$moment.jsonl")"
+	done
+	for moment in dry-run applied; do
+		result maintenance "$1" "$moment" "$(jq -r '.tables | "tables=\(length) expired=\(map(.snapshots_expired // 0) | add) orphan_files=\(map(.orphan_files // 0) | add) errors=\(map(select(.error)) | length)"' "$2/$moment.json")"
+	done
+	jq -es 'all(.[].tables; length > 0 and all(.[]; .error == null))' "$2/dry-run.json" "$2/applied.json" >/dev/null
+}
+
+# cmd_costs: the memory and the disk that the spike uses now. Run it while no pipeline runs.
+# The kubelet gives the memory. The size of an image includes layers that it shares with other images.
+cmd_costs() {
+	local dir node nodes images image id size seen=""
+	dir=$LOGS/costs/$(date -u +%Y%m%dT%H%M%SZ)
+	mkdir -p "$dir"
+	host_load >"$dir/load.txt"
+	nodes=$(k get nodes -o name)
+	for node in $nodes; do
+		node=${node#node/}
+		k get --raw "/api/v1/nodes/$node/proxy/stats/summary" >"$dir/$node.json"
+	done
+	jq -rs '.[].node | "RESULT memory node=\(.nodeName) working_set_mib=\(.memory.workingSetBytes / 1048576 | round) rss_mib=\(.memory.rssBytes / 1048576 | round)"' "$dir"/*.json
+	jq -rs '[.[].pods[] | select(.memory.workingSetBytes)] | group_by(.podRef.namespace)[] |
+		"RESULT memory namespace=\(.[0].podRef.namespace) working_set_mib=\(map(.memory.workingSetBytes) | add / 1048576 | round) pods=\(length)"' "$dir"/*.json
+	for node in $nodes; do
+		node=${node#node/}
+		# The control plane has no volumes. Each directory is counted apart, because du counts a file once per call.
+		docker exec "$node" sh -c 'for dir in /var /var/lib/containerd /var/local-path-provisioner; do [ ! -d "$dir" ] || du -skx "$dir"; done' >"$dir/$node.du"
+		result disk "node=$node" "$(awk '{ mib[$2] = $1 / 1024 } END { printf "var_mib=%.0f containerd_mib=%.0f volumes_mib=%.0f", mib["/var"], mib["/var/lib/containerd"], mib["/var/local-path-provisioner"] }' "$dir/$node.du")"
+	done
+	images=$(
+		find "$WORK" -name olf-host-images.txt -exec cat {} +
+		own_images
+	)
+	while read -r image; do
+		# An image that a later build replaced is gone.
+		size=$(docker image inspect --format '{{.Id}} {{.Size}}' "$image") || continue
+		read -r id size <<<"$size"
+		case "$seen" in *"$id"*) continue ;; esac
+		seen="$seen $id"
+		result disk "host_image=$image" "mib=$((size / 1048576))"
+	done <<<"$(sort -u <<<"$images")"
+	result disk "olf_home_mib=$(directory_mib "$OLF_HOME")"
+	result disk "source_mib=$(directory_mib "$SRC")"
+}
+
+# directory_mib <path>: print the size of the directory.
+directory_mib() { du -sk "$1" | awk '{ printf "%.0f", $1 / 1024 }'; }
+
 # cmd_e2e: the core checks of upstream for the group data. The suite always starts from the beginning, so do not repeat it.
 cmd_e2e() {
 	olf_run infra e2e run --env local --suite full --checks core --group data
 }
 
-# cmd_down: delete the cluster and the images that olf tags without recording them. kind disappears with the work
+# own_images: print the images that olf tags without recording them.
+# Podman lists every name of a matching image, also the name that olf does record.
+own_images() {
+	docker images --filter reference=olf.local/project-code --format '{{.Repository}}:{{.Tag}}' | awk '/^olf[.]local[/]project-code:/'
+}
+
+# cmd_down: delete the cluster, the registry of the promotion and the images that olf tags without recording them. kind disappears with the work
 # directory, so the node containers decide what is left.
 cmd_down() {
-	local kind nodes images
+	local kind nodes registry images
 	if kind=$(managed_tool kind 2>/dev/null); then
 		PATH="$SPIKE/bin:$PATH" "$kind" delete cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG_PATH" || true
 	fi
@@ -499,10 +570,13 @@ cmd_down() {
 		# shellcheck disable=SC2086  # one argument per container
 		docker rm -f -v $nodes
 	fi
+	registry=$(docker ps -aq --filter "name=^$CLUSTER-registry$")
+	if [ -n "$registry" ]; then
+		docker rm -f -v "$registry"
+	fi
 	# Dagster disappears with the cluster, and with it every run that a later call could wait on.
 	rm -f "$LOGS"/*.run
-	# Podman lists every name of a matching image, also the name that olf does record.
-	images=$(docker images --filter reference=olf.local/project-code --format '{{.Repository}}:{{.Tag}}' | awk '/^olf[.]local[/]project-code:/')
+	images=$(own_images)
 	if [ -n "$images" ]; then
 		# shellcheck disable=SC2086  # one argument per image
 		docker rmi $images
@@ -538,6 +612,12 @@ main() {
 		run_step load-activate cmd_load_activate
 		run_step load-check cmd_load_check
 		;;
+	maintenance)
+		run_step maintenance-gold cmd_maintenance_layer gold
+		run_step maintenance-silver cmd_maintenance_layer silver
+		;;
+	maintenance-gold | maintenance-silver) run_step "$step" cmd_maintenance_layer "${step#maintenance-}" ;;
+	costs) run_step costs cmd_costs ;;
 	load-data | run | measurements | gold-compare) run_step "$step" "cmd_${step//-/_}" "$@" ;;
 	load-activate | load-check | abort | abort-next) run_step "$step" "cmd_${step//-/_}" ;;
 	up-toolchain | up-cluster | up-foundation | up-prefetch | up-platform | up-artifacts | e2e) run_step "$step" "cmd_${step//-/_}" ;;
