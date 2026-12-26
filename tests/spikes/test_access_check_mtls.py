@@ -12,7 +12,7 @@ from srdp.events import access_check as eac
 from srdp.events import model as events
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "docs" / "research" / "2026-12-24-strimzi-profiel-ovhcloud" / "access_check_mtls.py"
+SCRIPT = REPO_ROOT / "spikes" / "strimzi-profiel" / "access_check_mtls.py"
 
 
 @pytest.fixture(scope="module")

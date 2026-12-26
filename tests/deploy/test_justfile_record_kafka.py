@@ -13,7 +13,7 @@ from kafka_plan import producer_stop
 REPO_ROOT = Path(__file__).resolve().parents[2]
 JUST = shutil.which("just")
 TIMEOUT_SECONDS = 60
-COMPOSE = "docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml"
+COMPOSE = "spikes/managed-kafka/compose.yml"
 QUERY = "SELECT probe_seq FROM employee WHERE id = 1"
 
 pytestmark = pytest.mark.skipif(JUST is None, reason="just is not installed")

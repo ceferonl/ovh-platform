@@ -19,7 +19,7 @@ services:
     networks: [spike]
 
   connect:
-    build: ../../../deploy/docker/kafka-connect
+    build: ../../deploy/docker/kafka-connect
     image: kafka-spike/connect:dev
     user: "0:0"
     entrypoint: ["/opt/kafka/bin/connect-distributed.sh", "/secrets/connect-worker.properties"]

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# ruff: noqa: INP001  # standalone script, not a package
+# standalone script, not a package
 """Access check of the gold event topic with mTLS, run in a container with the Kafka user files in ``/secrets``.
 
 Runs the three checks of ``etl.event_access_check`` with ``security.protocol=SSL``.
