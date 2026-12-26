@@ -112,8 +112,7 @@ Zet nooit een secret in de chat, een commit of een issue.
 ### Nodes en quotum
 
 Een nieuwe Organization heeft een quotum per type node.
-Tot de identiteit geverifieerd is, is dat quotum 0 voor de meeste types.
-Zonder geverifieerde identiteit is het quotum 0 voor `PRO2-S` en 5 voor `DEV1-L`.
+Zonder geverifieerde identiteit is het quotum 0 voor de meeste types, ook voor `PRO2-S`, en 5 voor `DEV1-L`.
 De stack start daarom met drie nodes `DEV1-L` en schaalt tot vijf.
 Met de integratielaag vraagt de stack standaard vijf nodes.
 Vijf nodes `DEV1-L` gebruiken het hele quotum.

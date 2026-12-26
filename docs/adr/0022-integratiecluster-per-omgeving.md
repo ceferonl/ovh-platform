@@ -91,7 +91,7 @@ A namespace on the data cluster shares the control plane, the upgrades and the n
   It also stops when it cannot read that state, and it counts a state that does not exist yet as empty.
   The runbook runs `padd-down` before any teardown of path C, and `padd-down` stops on an error.
 - The maintainer decided on 2026-12-23 that prod of path D asks only for `mergeable` in Atlantis.
-  `CODEOWNERS` gets no owner for the prod paths of path D, which replaces the original design.
+  `CODEOWNERS` gets no owner for the prod paths of path D, which replaces that part of the original design.
   #178 brings the approval back.
 
 ### Consequences
