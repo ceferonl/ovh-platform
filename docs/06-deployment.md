@@ -504,7 +504,9 @@ The Atlantis UI on port 4141 is reachable only over the mesh.
 The VM joins the mesh as `atlantis-<server>`, and the firewall opens port 4141 on `tailscale0` only.
 Users in `TF_VAR_operators` open `http://atlantis-<server>.nodes.mesh.internal:4141`.
 See [Reach the Atlantis UI](11-operator-mesh.md#reach-the-atlantis-ui).
-The public name `atlantis.<zone>` still passes only `POST /events`, and every other path answers 404.
+The public name `atlantis.<domain>` still passes only `POST /events`, and every other path answers 404.
+In this section, `<domain>` is the domain of `dev` for the server `nonprod` and the domain of `prod` for the server `prod`.
+Each of these is the value of `global.domain` in `deploy/gitops/clusters/ovhcloud/<env>/apps/srdp-values.yaml`.
 The links to the UI in the comments of Atlantis on a pull request point to the public name, so they give 404.
 Open the UI through the mesh name instead.
 
@@ -575,7 +577,7 @@ Subscribe each App to these webhook events.
 
 The manifest also asks for Check run, Create, Delete, Issues, Pull request review, Pull request review comment and Push.
 The events handler of Atlantis v0.50.0 ignores these events, so this demo does not subscribe to them.
-Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own server.
+Set the webhook URL of each App to `https://atlantis.<domain>/events` of its own server.
 
 ### Secrets that come later
 
@@ -2963,7 +2965,7 @@ The chart fails the render when it does.
 
 Follow these steps once, when a cluster upgrades to the first release with the job `chain_job`.
 Older releases have the schedule `hr_chain_schedule`, and the oldest releases have a schedule name that ends in `_hr_chain_schedule`.
-The sensor names of an older release have the same prefix as the schedule of that release.
+On the oldest releases, the sensor names in the steps below have the same extra text in front of `hr_` as the schedule.
 These steps matter because a new run-status sensor starts at the latest event, and `chain_schedule` does not see a run of the old job.
 
 1. Write down which sensors are on and which are off in the Dagster UI.

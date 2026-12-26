@@ -11,7 +11,37 @@ logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONFIG = REPO_ROOT / ".gitleaks-docs.toml"
+NO_IGNORE_FILE = ".no-gitleaksignore"
 SCANNED_PATHS = ("docs", "AGENTS.md", "CLAUDE.md", "README.md", "DEMO-CHANGES.md")
+SKIPPED_DIRECTORIES = ("docs/specs", "docs/research")
+# gitleaks gets the second path as its ignore file, so that no ignore file of the root applies.
+REFUSED_FILES = ("docs/.gitleaksignore", NO_IGNORE_FILE)
+
+
+def find_path_errors(root: Path) -> list[str]:
+    """Find paths that make gitleaks miss a hit and still exit with 0.
+
+    Args:
+        root: The repository root that holds the scanned paths.
+
+    Returns:
+        One message per path.
+    """
+    errors = []
+    for path in SCANNED_PATHS:
+        target = root / path
+        if target.is_symlink():
+            errors.append(f"{path} is a symlink, which gitleaks does not follow.")
+        elif path == "docs" and not target.is_dir():
+            errors.append(f"{path} is not a directory.")
+        elif path != "docs" and not target.is_file():
+            errors.append(f"{path} is not a regular file.")
+    for target in sorted((root / "docs").rglob("*")):
+        relative = target.relative_to(root)
+        if target.is_symlink() and not any(relative.is_relative_to(skipped) for skipped in SKIPPED_DIRECTORIES):
+            errors.append(f"{relative} is a symlink, which gitleaks does not follow.")
+    errors.extend(f"remove {path}, because it hides hits." for path in REFUSED_FILES if (root / path).exists())
+    return errors
 
 
 def scan(root: Path) -> int:
@@ -23,16 +53,10 @@ def scan(root: Path) -> int:
     Returns:
         0 when all paths are clean, 1 on a hit or an error.
     """
-    failed = False
-    for path in SCANNED_PATHS:
-        # gitleaks exits with 0 for a path that does not exist.
-        if not (root / path).exists():
-            logger.error("Error: %s does not exist.", path)
-            failed = True
-    # gitleaks applies an ignore file in the scanned directory, whatever its flags say.
-    if (root / "docs" / ".gitleaksignore").exists():
-        logger.error("Error: remove docs/.gitleaksignore, because it hides hits.")
-        failed = True
+    errors = find_path_errors(root)
+    for error in errors:
+        logger.error("Error: %s", error)
+    failed = bool(errors)
     for path in SCANNED_PATHS:
         command = [
             "gitleaks",
@@ -40,9 +64,8 @@ def scan(root: Path) -> int:
             path,
             "--config",
             str(CONFIG),
-            # A path without a file, so that no ignore file of the root applies.
             "--gitleaks-ignore-path",
-            str(root / ".no-gitleaksignore"),
+            str(root / NO_IGNORE_FILE),
             "--redact",
             "--ignore-gitleaks-allow",
             "--no-banner",

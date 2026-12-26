@@ -18,21 +18,36 @@ ADDRESS = "10.99.98.97"
 
 # All values are made up.
 REJECTED = {
-    "docs-ipv4-address": [ADDRESS, "8.8.4.4"],
+    "docs-ipv4-address": [ADDRESS, "8.8.4.4", f"_{ADDRESS}_", f"host_{ADDRESS}", f"{ADDRESS}_host"],
     "docs-home-path": ["/home/somebody/file", "/Users/somebody", "/var/home/somebody"],
     "docs-email-address": ["somebody@company.test", "x@example.com.company.test"],
     "docs-cloud-account-id": [
         "0123456789abcdef" * 2,
         "01234567-89ab-cdef-0123-456789abcdef",
+        "_01234567-89ab-cdef-0123-456789abcdef_",
+        "x_01234567-89ab-cdef-0123-456789abcdef",
+        "pn-0000000_x",
         "pn-0000000",
         "CS00000000",
     ],
 }
 ALLOWED = {
-    "docs-ipv4-address": ["127.0.0.1", "0.0.0.0", "192.0.2.10", "198.51.100.9", "203.0.113.7"],  # noqa: S104
+    "docs-ipv4-address": [
+        "127.0.0.1",
+        "0.0.0.0",  # noqa: S104
+        "192.0.2.10",
+        "198.51.100.9",
+        "203.0.113.7",
+        "_192.0.2.10_",
+        "host_192.0.2.10",
+    ],
     "docs-home-path": ["/home/nonroot", "/home/$USER"],
     "docs-email-address": ["somebody@example.com", "git@github.com"],
-    "docs-cloud-account-id": ["<project-id>", "123e4567-e89b-12d3-a456-426614174000"],
+    "docs-cloud-account-id": [
+        "<project-id>",
+        "123e4567-e89b-12d3-a456-426614174000",
+        "_123e4567-e89b-12d3-a456-426614174000_",
+    ],
 }
 
 
@@ -136,16 +151,78 @@ def test_ignore_file_in_docs_fails(check, root, caplog):
 
 
 @pytest.mark.usefixtures("gitleaks")
-@pytest.mark.parametrize("path", SCANNED_PATHS)
-def test_missing_path_fails(check, root, caplog, path):
-    """A scanned path that does not exist fails the scan."""
+def test_no_ignore_file_fails(check, root, caplog):
+    """A file at the path that must stay free of an ignore file fails the scan, also without a hit."""
+    write(root, ".no-gitleaksignore", "")
+
+    assert check.scan(root) == 1
+    assert "remove .no-gitleaksignore" in caplog.text
+
+
+def remove(root: Path, path: str) -> None:
+    """Remove a scanned path below the root."""
     if path == "docs":
         shutil.rmtree(root / path)
     else:
         (root / path).unlink()
 
+
+@pytest.mark.usefixtures("gitleaks")
+@pytest.mark.parametrize("path", SCANNED_PATHS)
+def test_missing_path_fails(check, root, caplog, path):
+    """A scanned path that does not exist fails the scan."""
+    remove(root, path)
+
     assert check.scan(root) == 1
-    assert f"{path} does not exist" in caplog.text
+    assert f"{path} is not a" in caplog.text
+
+
+@pytest.mark.usefixtures("gitleaks")
+@pytest.mark.parametrize("path", SCANNED_PATHS)
+def test_wrong_type_fails(check, root, caplog, path):
+    """A file in the place of docs, or a directory in the place of a file, fails the scan."""
+    remove(root, path)
+    if path == "docs":
+        write(root, path, "Clean text.")
+    else:
+        (root / path).mkdir()
+
+    assert check.scan(root) == 1
+    assert f"{path} is not a" in caplog.text
+
+
+@pytest.mark.usefixtures("gitleaks")
+@pytest.mark.parametrize("path", SCANNED_PATHS)
+def test_symlinked_path_fails(check, root, caplog, path):
+    """A symlink in the place of a scanned path fails the scan, also when its target has the right type."""
+    (root / path).rename(root / "target")
+    (root / path).symlink_to(root / "target")
+
+    assert check.scan(root) == 1
+    assert f"{path} is a symlink" in caplog.text
+
+
+@pytest.mark.usefixtures("gitleaks")
+@pytest.mark.parametrize("target", ["elsewhere.md", "elsewhere", "missing"])
+def test_symlink_below_docs_fails(check, root, caplog, target):
+    """A symlink below docs to a file, a directory or nothing fails the scan."""
+    write(root, "elsewhere.md", "Clean text.")
+    (root / "elsewhere").mkdir()
+    (root / "docs/sub").mkdir()
+    (root / "docs/sub/link").symlink_to(root / target)
+
+    assert check.scan(root) == 1
+    assert "docs/sub/link is a symlink" in caplog.text
+
+
+@pytest.mark.usefixtures("gitleaks")
+@pytest.mark.parametrize("directory", ["specs", "research"])
+def test_symlink_in_old_reports_passes(check, root, directory):
+    """A symlink in an old report directory passes, because the scan skips that directory."""
+    write(root, f"docs/{directory}/x.md", "Clean text.")
+    (root / f"docs/{directory}/link").symlink_to(root / "README.md")
+
+    assert check.scan(root) == 0
 
 
 @pytest.mark.usefixtures("gitleaks")
@@ -214,9 +291,14 @@ def test_docs_hold_no_sensitive_pattern(check):
     assert check.scan(REPO_ROOT) == 0
 
 
+def pre_commit_config() -> dict:
+    """Return the parsed pre-commit configuration."""
+    return yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text())
+
+
 def docs_hook() -> dict:
     """Return the local pre-commit hook docs-patterns."""
-    config = yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text())
+    config = pre_commit_config()
     (hook,) = [
         hook
         for repo in config["repos"]
@@ -246,6 +328,9 @@ def test_hook_covers_scanned_paths(check):
     assert hook["pass_filenames"] is False
     assert [name for name in names if not re.search(hook["files"], name)] == []
     assert not re.search(hook["files"], "src/srdp/x.py")
+    # Each of these keys can narrow the files or the git stages of the hook.
+    assert hook.keys().isdisjoint({"exclude", "exclude_types", "stages", "types", "types_or"})
+    assert pre_commit_config().keys().isdisjoint({"default_stages", "exclude", "files"})
 
 
 def test_ci_runs_hook():
@@ -260,7 +345,10 @@ def test_ci_runs_hook():
     assert workflow[True] == {"pull_request": None, "push": {"branches": ["main"]}}
     assert "if" not in job
     assert "if" not in step
-    assert "pre-commit run --all-files" in step["run"]
+    assert "continue-on-error" not in job
+    assert "continue-on-error" not in step
+    # The whole command, because a suffix such as `|| true` hides a failure.
+    assert step["run"] == "uv run pre-commit run --all-files --show-diff-on-failure"
     assert hook_id not in skipped
 
 

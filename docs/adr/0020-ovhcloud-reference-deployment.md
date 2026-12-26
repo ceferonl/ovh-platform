@@ -128,7 +128,7 @@ The state was empty before the apply.
 The cluster ran in region `GRA11` (S3 region `gra`) with Kubernetes 1.36.6, provider `ovh/ovh` 2.27.0 and OpenTofu 1.13.13.
 `just prod-apply` took about 6 minutes and 50 seconds for 12 resources.
 The install used chart `0.1.0-rc.6` from `oci://ghcr.io/ceferonl/charts/srdp-chart` with the project images of the same version, and DuckLake on S3 without the `ducklake-data` volume.
-The list below uses the current names of the job, the recipes and the setup image, which had older names in that release.
+The list below uses current names; in that release the job, the setup image and the recipes `prod-hr-chain` and `prod-full-platform` had older names.
 
 - The job `chain_job` ended with `SUCCESS`, with 12 steps that ended in `STEP_SUCCESS`.
   The recipe `prod-hr-chain` failed at that commit, because the hardened image has no `env`.

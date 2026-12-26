@@ -7,7 +7,8 @@ paths = ['''^docs/(specs|research)/''']
 [[rules]]
 id = "docs-ipv4-address"
 description = "IPv4 address"
-regex = '''\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b'''
+# `\b` sees `_` as a word character. The group holds the bare value for the exceptions.
+regex = '''(?:\b|_)((?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d))(?:\b|_)'''
 [[rules.allowlists]]
 description = "Loopback and the any address point to no machine."
 regexes = ['''^127\.0\.0\.1$''', '''^0\.0\.0\.0$''']
@@ -58,7 +59,7 @@ regexes = [
 [[rules]]
 id = "docs-cloud-account-id"
 description = "Project, tenant, network or ticket number of a cloud account"
-regex = '''\b(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|pn-\d{5,}|CS\d{6,})\b'''
+regex = '''(?:\b|_)([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|pn-\d{5,}|CS\d{6,})(?:\b|_)'''
 [[rules.allowlists]]
 description = "Example UUIDs in the pinned copy of the OEAPI specification."
 regexes = [
@@ -72,3 +73,6 @@ regexes = [
   '''^223e4567-e89b-12d3-a456-426614174000$''',
   '''^452c1a86-a0af-475b-b03f-724878b0f387$''',
 ]
+[[rules.allowlists]]
+description = "The id of a public document in a download URL of the European Commission, not an account number."
+regexes = ['''^2ad80a48-166f-4c77-a513-80c53ca2a128$''']
