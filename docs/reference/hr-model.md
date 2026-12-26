@@ -236,6 +236,7 @@ Een contractversie van vóór de DELETE van haar medewerker of eenheid blijft al
 Tegelijk staat het contract in `quarantine.hr_employment`, omdat de bron het nog steeds levert.
 Een contractversie van na die DELETE komt niet in Gold.
 Komt de medewerker of eenheid terug, dan verlaat het contract de quarantaine.
+Een DELETE van de eenheid achter een afwijkende kostenplaats sluit het contract niet.
 
 ## Validatie en quarantaine
 
@@ -489,6 +490,7 @@ Alle getallen in dit onderdeel gelden alleen met die waarden.
 | Kostenplaats van een contract | Bij 90 procent gelijk aan die van de afdeling, bij 10 procent een andere bestaande kostenplaats. | HR-gold-model §6.3 |
 | Quarantainerijen | `100017-9` (lege `fte`), `100063-9` (einddatum 1 maart 2026 vóór startdatum 1 september 2026) en `100121-9` (kostenplaats `9999`). | HR-gold-model §6.3 |
 | Toekomstige medewerkers | De vijf medewerkers met status `T` starten op 1 februari 2027. | HR-gold-model §6.2, §6.3 |
+| `mutatiedatum` | Tussen 1 januari 2025 en 30 november 2026 in UTC, zodat een wijziging tijdens de demo altijd later is en de incrementele laadbeurt haar vindt. | `projects/hr/src/seed/generate.py` |
 
 De stand op de referentiedatum hangt van die datum af (HR-gold-model §6.3).
 Er zijn dan 186 actieve medewerkers en ongeveer 150 fte.
@@ -509,15 +511,32 @@ Over de schaal.
 Het HR-gold-model noemt 200 medewerkers.
 De spec noemt 2.000 medewerkers alleen bij de herberekening, als opmerking dat die goedkoop is (spec:90).
 Dat getal is geen standaard voor de seed.
-`seed init` heeft geen parameter voor het aantal, omdat de vaste getallen hierboven alleen bij 200 medewerkers gelden (seed-spec S5).
+`seed init` heeft geen parameter voor het aantal, omdat de vaste getallen hierboven alleen bij 200 medewerkers gelden.
 Een grotere set krijgt een eigen issue als hij nodig is.
 
 De seed-generator staat in `projects/hr/src/seed/`.
 Start de stack op de Mac met `just platform-up` en draai daarna `just hr-seed <command>`.
 Start de stack op de Beelink met `just beelink-up` en draai daarna `just beelink-run hr-seed <command>`.
-De commando's zijn `reset`, `init`, `mutate-fte`, `inject-bad` en `fix-bad`.
-De seed-spec beschrijft wat elk commando doet en wanneer het faalt (`docs/specs/2026-12-21-issue-18-seed-generator-design.md` §5).
 De drie quarantainerijen staan in `seed/bad_rows.py`.
+
+| Commando | Doet | Faalt als |
+|:---|:---|:---|
+| `reset` | wist de dlt-state, de vijf lakeschema's en de drie brontabellen, in die volgorde | nooit door de toestand van de bron |
+| `init` | maakt de tabellen en laadt 21, 200 en 212 rijen in één transactie | een brontabel al rijen heeft |
+| `init-if-empty` | doet `init` alleen op een lege bron | nooit door de toestand van de bron |
+| `mutate-fte` | zet `100042-1` van 0,6 op 1,0 fte | het contract ontbreekt of de fte geen 0,6 is |
+| `inject-bad` | voegt de drie foute contracten toe | een van de drie al bestaat |
+| `fix-bad` | herstelt de drie contracten | een van de drie niet meer in de foute staat is |
+| `cdc-demo` | voegt een medewerker toe, wijzigt en verwijdert die | `init` niet gedraaid heeft of medewerker `999001` al bestaat |
+| `cdc-update` | wijzigt de achternaam van `100050` in `Verbeek` en laat `mutatiedatum` staan | de medewerker ontbreekt of die naam al heeft |
+| `cdc-toggle` | wisselt die achternaam tussen `Hofstra` en `Postma` en laat `mutatiedatum` staan | de medewerker ontbreekt |
+| `cdc-delete` | verwijdert `100050` en laat contract `100050-1` staan | de medewerker of het contract ontbreekt |
+| `cdc-reset` | verwijdert de tabellen `bronze.hr_cdc_*` van de route met Debezium en hun dlt-state, zonder de bron te raken, zodat de volgende run bij de eerste offset begint | nooit door de toestand van de bron |
+| `cdc-publication` | geeft de CDC-rol leesrecht en publiceert de drie tabellen | de rol of een brontabel ontbreekt |
+
+`reset` wist eerst het lake en dan de bron, zodat een halve reset nooit een lege bron naast een gevuld brons laat staan.
+De commando's `mutate-fte`, `inject-bad` en `fix-bad` zetten `mutatiedatum` op `now()`.
+Een commando dat een brontabel nodig heeft, faalt ook als `init` die tabel niet heeft gemaakt.
 
 ## Open punten
 
