@@ -64,7 +64,8 @@ Een fout in een OEAPI-route komt terug als `application/problem+json`, zonder de
 
 ## Invarianten
 
-- Een andere applicatie leest alleen uit goud of platinum, via een vastgelegd contract. Voor losse opvragingen is dat een API op de ODS: OEAPI waar het past, en anders een eigen endpoint. (no test yet)
+- Een andere applicatie leest alleen uit goud of platinum, via een vastgelegd contract.
+  Voor losse opvragingen is dat een API op de ODS: OEAPI waar het past, en anders een eigen endpoint. (no test yet)
 - Een token zonder de vereiste rol krijgt 403 van de OEAPI-API: `tests/oeapi/test_auth.py:test_token_without_role_is_403`.
 - Een token met `alg: none` krijgt 401: `tests/oeapi/test_auth.py:test_alg_none_is_401`.
 - De tekst van een fout in de bron staat niet in het antwoord en niet in de log: `tests/oeapi/test_router.py:test_source_error_text_stays_hidden`.

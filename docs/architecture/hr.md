@@ -37,6 +37,7 @@ Het bevat ook de mapping naar `Person` en `Organisation` van OEAPI, met de eigen
 
 `projects/hr/src/report` is een Streamlit-app die `platinum.fte_per_ou` toont.
 De app vergelijkt de huidige stand met een eerdere stand uit de geschiedenis van het lake.
+Voor die vergelijking bewaart het [onderhoud](lakehouse.md#onderhoud) van deze tabel ook na de bewaartermijn de nieuwste 145 versies.
 Een gebruiker kan de cijfers downloaden als CSV of Parquet.
 
 ## Hoofdstromen
@@ -51,12 +52,24 @@ De lagen zelf staan in [Lakehouse](lakehouse.md#lagen).
 4. Platinum telt medewerkers en fte per organisatie-eenheid, met de onderliggende eenheden erbij.
 5. De [ODS](lakehouse.md#ods) krijgt de actuele stand van de drie goudtabellen, en de OEAPI-API leest die.
 
+[Een run van de keten](lakehouse.md#een-run-van-de-keten) beschrijft wanneer deze stappen draaien.
+dlt schrijft de bronrijen zelf naar brons, buiten de IO-manager om.
+De assets van zilver, quarantaine, goud en platinum schrijven hun tabel via `LakeIOManager`.
+De versheidscontroles gelden voor goud en platinum.
+
 ### Twee routes naar brons
 
 De instelling `HR_CDC_BOOTSTRAP_SERVERS` bepaalt de route.
 
 - Zonder de instelling leest dlt de rijen met een nieuwere `mutatiedatum` dan de vorige keer.
 - Met de instelling leest de keten de wijzigingen van Debezium, zoals [Integratie](integration.md#wijzigingen-uit-een-bron) beschrijft.
+
+Op de route met Debezium gebruikt goud de zilverassets uit `projects/hr/src/etl/cdc_silver.py`, die zelf versies opbouwen uit brons.
+Een afgekeurde rij verdwijnt op die route ook uit quarantaine als de bron de rij daarna verwijdert.
+
+### Goud-events
+
+Is `GOLD_EVENTS_BOOTSTRAP_SERVERS` gezet, dan voegt `projects/hr/src/etl/definitions.py` de sensor voor [goud-events](integration.md#goud-events-en-leveringen) toe.
 
 ## Invarianten
 

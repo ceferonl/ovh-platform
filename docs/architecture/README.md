@@ -37,10 +37,11 @@ Deze mappen horen bewust bij geen gebied.
 
 - `tests/` en `e2e/` hebben geen gebied, omdat de code die ze testen het gebied al aanwijst.
 - `spikes/` heeft geen gebied, omdat een spike geen deel van het platform is.
-- `demo/` en `docs/demo/` hebben geen gebied, omdat ze de presentatie beschrijven.
+- `demo/` heeft geen gebied, omdat het alleen de presentatie van de demo bevat.
+- `docs/demo/` heeft geen gebied, omdat het beschrijft hoe je de demo draait, test en opneemt.
 - `projects/cbs-example/` heeft geen gebied, omdat het het voorbeeldproject van SRDP is.
 - `architecture/` bevat het LikeC4-model en heeft een eigen CI-job.
-- `.lighthouse/`, `.claude/` en `.agents/` worden door Lighthouse beheerd.
+- `.lighthouse/`, `.claude/` en `.agents/` worden grotendeels door Lighthouse beheerd.
 
 ## Verder lezen
 

@@ -31,6 +31,8 @@ Name the variable in the text of the runbook.
 - Use `lakehouse` for the data platform without integration: Dagster, DuckLake, the API, the dashboard and OpenMetadata.
 - Use `integration` for the integration layer: Kafka Connect with Debezium, Camel SOAP and Gravitee.
 - Use `platform` for `lakehouse` and `integration` together: the full stack and the release.
+- In this list, `lakehouse` and `platform` are names in code and files.
+- The areas in `docs/architecture/` divide the platform in another way.
 - Use `hr` only for code with HR logic.
 - Examples of HR logic are the HR model, the HR assets, the mapping to OEAPI and the HR dashboard.
 - Use a neutral code for the institution in synthetic data.

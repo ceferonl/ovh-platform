@@ -1,5 +1,6 @@
 """Tests for the architecture documents per area under docs/architecture/."""
 
+import re
 import shutil
 import subprocess
 import tomllib
@@ -32,7 +33,6 @@ NOT_CODE: tuple[str, ...] = (
     "docs/images",
     "docs/stylesheets",
     "docs/reference/oeapi-v6",
-    "docs/specs",
     "docs/research",
     ".github/ISSUE_TEMPLATE",
     ".github/CODEOWNERS",
@@ -137,6 +137,13 @@ def test_code_has_an_area_or_exception() -> None:
     assert uncovered(tracked_files(), area_paths()) == []
 
 
+def test_area_paths_are_tracked() -> None:
+    """Each area path is a tracked file or a folder with a tracked file."""
+    files = tracked_files()
+    gone = [path for path in area_paths() if path not in files and not any(f.startswith(f"{path}/") for f in files)]
+    assert gone == []
+
+
 def test_unknown_dir_is_reported() -> None:
     """A code folder outside every area is reported, also under docs."""
     files = ["services/new/app.py", "docs/tools/run.py", "docs/tools/README.md"]
@@ -153,10 +160,11 @@ def test_loose_module_is_reported() -> None:
     assert uncovered(["src/srdp/cdc.py", "src/srdp/x.py"], {"src/srdp/cdc.py"}) == ["src/srdp/x.py"]
 
 
-@pytest.mark.parametrize("path", EXCEPTIONS)
-def test_readme_names_exceptions(path: str) -> None:
-    """The README names each exception, so a reader knows it has no area."""
-    assert f"`{path}/`" in (ARCHITECTURE_DIR / "README.md").read_text(encoding="utf-8")
+def test_readme_names_exceptions() -> None:
+    """The README section on code without an area names exactly the exceptions."""
+    text = (ARCHITECTURE_DIR / "README.md").read_text(encoding="utf-8")
+    section = text.split("\n## Zonder gebied\n")[1].split("\n## ")[0]
+    assert set(re.findall(r"`([^`\n]+)/`", section)) == set(EXCEPTIONS)
 
 
 def test_agents_md_imports_the_names() -> None:

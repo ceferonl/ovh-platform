@@ -79,7 +79,6 @@ Een sleutel van één deel komt in het schema `main`.
 ### Quarantaine
 
 De quarantainetabel bevat de afgekeurde rijen uit zilver die niet door een nieuwere versie zijn vervangen, met het id van de run.
-Op de CDC-route van `hr` verdwijnt een afgekeurde rij ook uit quarantaine als de bron de rij daarna verwijdert.
 De controle `no_rejected_rows` waarschuwt als er rijen in staan, en houdt de keten niet tegen.
 
 ### ODS
@@ -94,12 +93,14 @@ OpenMetadata is een optionele datacatalogus, die in `hr` alleen meedoet met `OPE
 
 ## Hoofdstromen
 
-### Van bron naar platinum in `hr`
+### Een run van de keten
 
-1. Het schedule `chain_schedule` vraagt elke tien minuten een run van `chain_job` aan, en slaat over zolang er nog een run actief is.
-2. dlt schrijft de bronrijen zelf naar brons, buiten de IO-manager om.
-3. De assets van zilver, quarantaine, goud en platinum schrijven hun tabel via `LakeIOManager`.
-4. Een sensor controleert of goud en platinum in de laatste dertig minuten zijn bijgewerkt.
+1. Het schedule `chain_schedule` vraagt elke tien minuten een run van `chain_job` aan, en slaat over zolang er nog een run van die code location actief is.
+2. De job draait alle uitvoerbare assets en de controles van de code location, behalve de versheidscontroles.
+3. `LakeIOManager` vervangt de tabel van een asset die hem gebruikt, en meldt het schema en het aantal rijen aan Dagster.
+4. Een sensor controleert of de assets die de code location aanwijst in de laatste dertig minuten zijn bijgewerkt.
+
+[HR](hr.md#van-bron-tot-dashboard) beschrijft de stappen van de keten in dat domein.
 
 ### Van goud naar de ODS
 
@@ -118,7 +119,7 @@ OpenMetadata is een optionele datacatalogus, die in `hr` alleen meedoet met `OPE
 Het schedule `lake_maintenance_schedule` start elke dag om 04:30 een onderhoudsrun.
 De run voegt kleine bestanden samen, laat oude snapshots verlopen en verwijdert daarna oude en verweesde bestanden.
 Snapshots blijven standaard zeven dagen bewaard, en de nieuwste snapshot blijft altijd staan.
-Van `platinum.fte_per_ou` bewaart `hr` ook na die termijn de nieuwste 145 versies.
+Een code location kan van een tabel ook na die termijn een vast aantal nieuwste versies bewaren, zoals [HR](hr.md#het-dashboard) doet.
 
 ## Invarianten
 

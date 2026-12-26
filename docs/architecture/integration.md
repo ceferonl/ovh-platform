@@ -3,7 +3,7 @@ area: integration
 summary: Brengt wijzigingen uit bronnen binnen en levert events en berichten aan andere systemen.
 paths:
   - path: integration
-    summary: Bevat de Java-code voor de SOAP-ontvangst, het SOAP-contract, een testzender en de levering van UC3.
+    summary: Bevat de Java-code voor de SOAP-ontvangst, het SOAP-contract, een testzender en UC3, de levering van gewijzigde medewerkers als CSV-bestand.
   - path: src/srdp/events
     summary: Publiceert goud-events op Kafka en bevat de listener en een controle die nagaat of Kafka ongewenste toegang tot het topic weigert.
   - path: src/srdp/delivery
@@ -29,7 +29,7 @@ paths:
 <!-- lighthouse:begin architecture -->
 | Unit | Description |
 |---|---|
-| [integration](../../integration) | Bevat de Java-code voor de SOAP-ontvangst, het SOAP-contract, een testzender en de levering van UC3. |
+| [integration](../../integration) | Bevat de Java-code voor de SOAP-ontvangst, het SOAP-contract, een testzender en UC3, de levering van gewijzigde medewerkers als CSV-bestand. |
 | [src/srdp/events](../../src/srdp/events) | Publiceert goud-events op Kafka en bevat de listener en een controle die nagaat of Kafka ongewenste toegang tot het topic weigert. |
 | [src/srdp/delivery](../../src/srdp/delivery) | Volgt een levering aan een ontvanger met sensors, lineage en een controle. |
 | [src/srdp/cdc.py](../../src/srdp/cdc.py) | Leest Debezium-wijzigingen van een brondatabase uit Kafka en bouwt daarvan brons- en zilverassets. |
@@ -64,9 +64,11 @@ De module `integration/soap-stub` is de testzender.
 
 ### Goud-events en leveringen
 
-Is `GOLD_EVENTS_BOOTSTRAP_SERVERS` gezet, dan publiceert `hr` na een geslaagde run per goudtabel één CloudEvent op `srdp.gold.materialized`.
+De sensor in `src/srdp/events` publiceert na een geslaagde run per goudtabel één CloudEvent op `srdp.gold.materialized`.
+Een code location zet die sensor zelf aan, zoals [HR](hr.md#goud-events) doet.
 Het event bevat onder meer het aantal rijen en de hoogste wijzigingstijd, en geen rijen uit de tabel.
-De Camel-routes in `integration/uc3` leveren na zo'n event gewijzigde medewerkers als CSV-bestand via SFTP.
+UC3 is de levering van gewijzigde medewerkers als CSV-bestand.
+De Camel-routes in `integration/uc3` voeren die levering na zo'n event uit via SFTP.
 `src/srdp/delivery` maakt van elke levering een materialisatie in Dagster en lineage in Marquez.
 
 ### Gravitee
@@ -83,7 +85,8 @@ De gateway controleert het token van Zitadel en begrenst het aantal aanroepen pe
 2. De bronsasset leest elk topic tot het einde dat bij de start van het lezen gold.
 3. dlt voegt de wijzigingen toe aan brons en bewaart de volgende offset in zijn eigen state.
 4. De zilverasset leidt per sleutel de laatste stand af en markeert verwijderde rijen met `is_deleted`.
-   Goud in `hr` gebruikt op deze route andere zilverassets, uit `projects/hr/src/etl/cdc_silver.py`, die zelf versies opbouwen uit brons.
+
+Een domein kan ook eigen zilverassets op brons bouwen, zoals [HR](hr.md#twee-routes-naar-brons) doet.
 
 ### Van goud naar een CSV-bestand
 

@@ -67,6 +67,9 @@ Beide gebruiken dezelfde platformimages en dezelfde setupstap.
 
 `deploy/docker/docker-compose.yml` is de basis, en overlays voegen er onderdelen aan toe.
 `just docker-up` bouwt en start de basis, `just platform-up` voegt de platformlaag en HR toe, en `just integration-up` ook de integratielaag.
+De platformlaag staat in `deploy/docker/docker-compose.platform.yml`.
+Zij vervangt het image van de API door dat met de OEAPI-API, en regelt de login via het publieke loginadres.
+Zij verhoogt ook het maximum aantal verbindingen van Postgres, en bevat OpenMetadata achter het profiel `openmetadata`.
 De profielen `s3`, `iceberg` en `monitoring` zetten optionele diensten aan.
 De demo-host draait dezelfde stack onder rootless Podman, met een eigen overlay als laatste.
 
@@ -74,6 +77,7 @@ De demo-host draait dezelfde stack onder rootless Podman, met een eigen overlay 
 
 `deploy/kubernetes/srdp-chart` is de Helm-chart van het platform.
 Lagen van values-bestanden bepalen wat er aanstaat, bijvoorbeeld `values-platform.yaml` voor de platformlaag en `values-hr.yaml` voor HR.
+In de chart voegt de platformlaag alleen het image en de instellingen van de OEAPI-API toe.
 `just kind-up` en `just local-deploy` zetten de chart op een lokaal cluster.
 De integratielaag heeft eigen charts, en [Integratie](integration.md) beschrijft wat die doen.
 
@@ -119,7 +123,7 @@ Het herstel is handwerk en staat in [Restore in an empty environment](../06-depl
 
 1. `srdp-setup` controleert eerst de hele configuratie.
 2. De stap maakt de databases en rollen, en zet de wachtwoorden op de ingestelde waarde.
-3. Daarna zet hij de rechten op de catalogus, en maakt hij met DuckLake de catalogustabellen.
+3. Daarna zet hij de rechten op de catalogus, en maakt hij bij het formaat DuckLake de catalogustabellen.
 4. Staat de Garage-stap aan, dan richt hij als laatste Garage in.
 
 De stap draait bij elke uitrol en is herhaalbaar.
