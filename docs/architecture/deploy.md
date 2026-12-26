@@ -203,6 +203,7 @@ Een map zonder manifest is geen bruikbare back-up.
 - De operatorroutes van de chart staan in pad C alleen op de private Traefik: `tests/deploy/test_gitops.py:test_leaf_chart_ops_routes_private`.
 - Flux installeert de platformchart alleen met een geldige handtekening van de releaseworkflow: `tests/deploy/test_gitops.py:test_srdp_chart_verifies_cosign`.
 - Een tweede worktree krijgt exitcode 75 zolang een ander de demostack houdt: `tests/deploy/test_beelink_stack.py:test_second_worktree_gets_exit_75`.
+- De docs bevatten geen IPv4-adres, home-pad, e-mailadres of accountnummer, op benoemde uitzonderingen en `docs/specs` en `docs/research` na: `tests/docs/test_docs_patterns.py:test_docs_hold_no_sensitive_pattern`.
 
 ## Waar je begint met lezen
 
@@ -253,3 +254,4 @@ Een map zonder manifest is geen bruikbare back-up.
 - Een nieuwe naam kan een cloudresource [vervangen](../reference/ovhcloud-lakehouse.md#namen-wijzigen), zoals een bucket of een S3-gebruiker.
   Volg voor elke hernoeming het [runbook](../06-deployment.md#pad-c-rename-a-cloud-resource).
 - Na een nodewissel in pad C krijgt een nieuwe node pas verkeer na [een nieuwe apply](../06-deployment.md#pad-c-public-load-balancer).
+- `gitleaks dir` geeft exit 0 op een pad dat niet bestaat, dus `scripts/check_docs_patterns.py` controleert elk pad zelf.

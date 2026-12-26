@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-12-22
-decision-makers: Corneel den Hartogh
+decision-makers: the maintainer
 ---
 
 # OVHcloud production deployment
@@ -11,7 +11,7 @@ decision-makers: Corneel den Hartogh
 Path B is one public demo environment on OVHcloud, which [ADR 0020](./0020-ovhcloud-reference-deployment.md) describes.
 It holds synthetic data only and it has public nodes and a public Kubernetes API.
 Path C is the production landing zone.
-The HHs needs it as soon as it wants real data or a public URL.
+The institution needs it as soon as it wants real data or a public URL.
 The intent comes from [ADR 0019](./0019-scaleway-reference-deployment.md), and path C builds it on OVHcloud.
 
 The design is in the [deployment architecture](../architecture/deploy.md).
@@ -48,20 +48,21 @@ SecNumCloud is a French framework, and path C runs synthetic data.
   Each project has its own vRack, state bucket, service account and budget alert.
   One project per environment gives the boundary of ADR 0006 for IAM, network and billing.
   One project with three VLANs would let a dev key change prod.
-  [ADR 0023](./0023-dev-integration-cluster-in-demo-project.md) makes a temporary exception for dev, which shares its vRack with the project `srdp-hhs-demo`.
+  [ADR 0023](./0023-dev-integration-cluster-in-demo-project.md) makes a temporary exception for dev, which shares its vRack with the project `platform-demo`.
 - The Kubernetes API stays on its public endpoint, because MKS documents no private API endpoint.
   `ovh_cloud_project_kube_iprestrictions` limits it to the gateway IP of the environment, the public IP of the Atlantis VM and one break-glass `/32`.
   Atlantis reaches the API from its public IP, and an environment reaches Headscale and Atlantis on their public addresses.
   The section "Kubernetes API exposure" gives the verified outcome.
 - C9. A second Traefik serves the operator routes.
   A route stays private unless it wants to be public, and the public Traefik does not know the operator routes.
-- C12. The zone is `platform.cefero.nl`.
-  Until its delegation at Antagonist is in place, pad C uses the test domain `demo-platform.eu`, which OVHcloud both registers and hosts.
+- C12. The zone is the final domain of the platform.
+  Until its delegation at the registrar is in place, pad C uses the test domain, which OVHcloud both registers and hosts.
   The hub reads the domain from `padc_zone` in the `Justfile`, so a change of domain is one value there.
-  The maintainer delegates it with NS records at Antagonist to OVHcloud, and that zone delegates one zone per environment.
+  The maintainer delegates the final domain with NS records at the registrar to OVHcloud, and that zone delegates one zone per environment.
   The maintainer orders the zones in the OVHcloud console, and OpenTofu manages the delegation and the DNS keys.
-  Prod, stage and dev run next to each other on `prod.hhs.platform.cefero.nl`, `stage.hhs.platform.cefero.nl` and `dev.hhs.platform.cefero.nl`.
-  This keeps `platform.cefero.nl` free for another client or a landing page.
+  Prod, stage and dev run next to each other on `prod.<platform-zone>`, `stage.<platform-zone>` and `dev.<platform-zone>`.
+  `<platform-zone>` is one label for the institution under the final domain.
+  This keeps the final domain itself free for another client or a landing page.
   The DNS-01 challenge for the `ops.` names and a host name for Headscale do not work with nip.io.
 
 ### Kubernetes API exposure
@@ -87,9 +88,9 @@ The operator host inside the restriction gets HTTP 200 on `/version`.
 - C18. An operator applies the root `hub/` locally.
   Atlantis plans and applies only `envs/*`.
   Atlantis runs in the hub, and a failed apply of its own VM would remove the way to recover.
-- C19. The agent works in path C as the GitHub App `srdp-hhs-agent`.
+- C19. The agent works in path C as the GitHub App `platform-deploy-agent`.
   It opens pull requests and gives Atlantis commands with a short-lived app token.
-  The private key lives in `~/.config/srdp-hhs/github-app-srdp-hhs-agent.pem` with mode 600 and never leaves the machine of the operator.
+  The private key lives in `~/.config/platform/github-app-platform-deploy-agent.pem` with mode 600 and never leaves the machine of the operator.
   Each Atlantis server has its own GitHub App.
   With the token of the maintainer, every pull request would carry the maintainer as author, and GitHub does not let an author approve their own pull request.
   The review of prod could then never succeed.
@@ -118,9 +119,9 @@ The operator host inside the restriction gets HTTP 200 on `/version`.
   Path C uses `clusters/ovhcloud/{dev,stage,prod}`.
   Path B is a demo, and its name `prod` clashes with the prod environment of path C.
   The rename follows the merge of PR #118, and a running path B cluster needs a new `just prod-apply` afterwards.
-- C15. Path C also runs `hr-source`, the code location `hhs-hr` and the OEAPI API (`srdp-hhs-api`).
+- C15. Path C also runs `hr-source`, the code location `hr` and the OEAPI API (`srdp-oeapi-api`).
   The source `hr-source` becomes a database on the managed Postgres of the environment, with its own role and Secret.
-  These parts exist today only in `deploy/docker/docker-compose.hhs.yml`.
+  These parts exist today only in `deploy/docker/docker-compose.hr.yml`.
 - C16. This repository publishes the chart as OCI and its own images to `ghcr.io/ceferonl`, under one release tag.
   A leaf pins that tag.
   The repository has no releases, and `.github/workflows/images.yml` pushes to `ghcr.io/srdp-hub`, which this repository cannot reach.
@@ -145,7 +146,7 @@ The operator host inside the restriction gets HTTP 200 on `/version`.
 SecNumCloud is no requirement while path C runs synthetic data.
 The services that path C uses are outside the qualification today, as the section "SecNumCloud status" shows.
 The cluster layer is its own OpenTofu module.
-When managed Kubernetes on SNC Cloud Platform is qualified, or when the HHs decides on real data, a qualified route changes the cluster module and the region.
+When managed Kubernetes on SNC Cloud Platform is qualified, or when the institution decides on real data, a qualified route changes the cluster module and the region.
 It also changes every other service in the table that is unqualified today, such as Databases, network and Instances.
 
 ### Consequences
@@ -178,7 +179,7 @@ Until then, dev, stage and prod run on synthetic data only.
 6. The baseline audit passes.
 7. Egress filtering works.
 
-A decision of the HHs to use real data reopens the SecNumCloud choice and the DICTU assessment.
+A decision of the institution to use real data reopens the SecNumCloud choice and the DICTU assessment.
 
 ### Outcome #125
 

@@ -131,7 +131,7 @@ Zonder `entra.secrets` in `~/.config/platform/` voegt `azure-up` de IdP niet toe
     ```
 
 11. Open `https://auth.<domein>/ui/console` in een gewoon venster.
-12. Log in als `zitadel-admin@zitadel.auth.<domein>`.
+12. Log in als `zitadel-admin`, met `@zitadel.auth.<domein>` erachter.
     Deze loginnaam volgt het patroon van de lokale stack.
     Zie [Sign in](../03-configuration.md#sign-in).
     De loginnaam is nog niet op Azure getest.

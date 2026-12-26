@@ -234,7 +234,7 @@ The check sends one list request with the old key every 30 seconds.
 This is one measurement of one key.
 Assume that the leaked key could read until your own measurement shows a refusal.
 
-The measurements are in the notes of [spike #164](research/2026-12-23-toegang-opslag-ovhcloud.md) and [spike #369](research/2026-12-24-iceberg-s3-ovhcloud.md).
+The measurements are in the notes of [spike #164](reference/ovhcloud-s3-toegang.md) and [spike #369](research/2026-12-24-iceberg-s3-ovhcloud.md).
 
 ## What an S3 key does not open
 

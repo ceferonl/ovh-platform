@@ -86,6 +86,16 @@ De controle `no_rejected_rows` waarschuwt als er rijen in staan, en houdt de ket
 De ODS is een PostgreSQL-database met alleen de actuele goudrijen.
 De OEAPI-API leest daaruit, zoals [API](api.md) beschrijft.
 
+### Pseudonimisering
+
+Het platform pseudonimiseert nu niets, en de bouw staat in [#474](https://github.com/ceferonl/polder/issues/474).
+Het advies uit twee spikes is om in zilver pseudoniemen te berekenen met een HMAC in OpenBao.
+De canonieke laag is de laag met één opgeschoonde versie van elk gegeven, en in deze keten is dat goud.
+Het advies splitst die laag daarna over aparte catalogi, met een eigen leesrecht per gevoeligheid.
+In dat advies koppelt de ODS-taak de echte nummers terug, zodat koppelingen met andere systemen blijven werken.
+[Pseudonimisering](../reference/pseudonimisering.md) beschrijft de techniek, de metingen en de voorwaarden.
+Welke velden het betreft, staat in het document van het domein, zoals [HR](hr.md#gevoelige-velden).
+
 ### Lineage en datacatalogus
 
 Marquez krijgt na elke geslaagde run de lineage in het formaat OpenLineage.
@@ -145,6 +155,8 @@ Een code location kan van een tabel ook na die termijn een vast aantal nieuwste 
 - [ADR-0003](../adr/0003-data-catalog-lineage-and-observability.md) wees schrijven zonder verplichte catalogus af, omdat datawijzigingen dan ongezien blijven, tenzij elke dienst zelf bijhoudt wat hij wijzigt.
 - [ADR-0004](../adr/0004-data-organization-and-ingestion.md) wees één plat schema af, omdat het volledig op naamdiscipline leunt en de opbouw in lagen verliest.
 - [ADR-0012](../adr/0012-dlt-alongside-dagster.md) wees een export met dlt af, omdat die de autorisatie, de datacontracten en het auditspoor van de API omzeilt.
+- [Pseudonimisering](../reference/pseudonimisering.md#afgewezen-plekken) wijst pseudonimiseren in dlt vóór brons af, omdat de ODS dan de echte nummers verliest.
+  Bij de route met Debezium blijven dan ook de Kafka-topics leesbaar.
 
 ## Bekende valkuilen
 
@@ -157,3 +169,6 @@ Een code location kan van een tabel ook na die termijn een vast aantal nieuwste 
   Een asset die brons leest, zet daarom zelf `input_manager_key`, zoals `src/srdp/cdc.py` doet.
 - Een nieuwe installatie op Iceberg start eerst op DuckLake, zoals [Troubleshooting](../07-troubleshooting.md#a-fresh-install-on-iceberg) beschrijft.
 - De nachtelijke back-up en het onderhoud delen een bestandsslot, en de back-up kan daarop falen met [`LakeLockedError`](../07-troubleshooting.md#the-nightly-backup-fails-with-lakelockederror).
+- Op DuckLake leest de rol `ducklake_reader` elke laag, want `src/srdp/setup/catalog.py` geeft die rol `GRANT SELECT ON ALL TABLES` op de catalogus.
+  De catalogus bevat per kolom ook de laagste en hoogste waarde.
+  Een recht per laag vraagt dus een eigen catalogus.

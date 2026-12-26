@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-12-21
-decision-makers: Corneel den Hartogh
+decision-makers: the maintainer
 ---
 
 # OVHcloud reference deployment
@@ -44,12 +44,12 @@ A private network at OVHcloud needs a vRack and a gateway, which is an extra ord
 The stack in `deploy/opentofu/ovhcloud/` keeps its state in OVHcloud Object Storage through the `s3` backend.
 A small bootstrap stack in `deploy/opentofu/ovhcloud/bootstrap/` creates that bucket with local state, because a bucket cannot hold its own state.
 The bootstrap also creates an S3 user with a policy that only allows the state bucket.
-The bootstrap state lives outside the checkout in `~/.config/srdp-hhs/ovhcloud-bootstrap.tfstate`, which `just prod-bootstrap` passes to the `local` backend.
-The backend file `deploy/opentofu/ovhcloud/backend.hcl` is a symlink to `~/.config/srdp-hhs/ovhcloud-backend.hcl` with mode 600.
+The bootstrap state lives outside the checkout in `~/.config/platform/ovhcloud-bootstrap.tfstate`, which `just prod-bootstrap` passes to the `local` backend.
+The backend file `deploy/opentofu/ovhcloud/backend.hcl` is a symlink to `~/.config/platform/ovhcloud-backend.hcl` with mode 600.
 
 The OVH provider logs in with an OAuth2 service account.
 An IAM policy limits that account to one Public Cloud project.
-The real values live outside the repository in `~/.config/srdp-hhs/ovhcloud.secrets` with mode 600, and `deploy/opentofu/ovhcloud/secrets.sh` is a symlink to that file.
+The real values live outside the repository in `~/.config/platform/ovhcloud.secrets` with mode 600, and `deploy/opentofu/ovhcloud/secrets.sh` is a symlink to that file.
 The project ID is in `TF_VAR_service_name`, which differs from the `OVH_CLOUD_PROJECT_SERVICE` of the original design, because every resource reads the project from `var.service_name`.
 `secrets.sh.example` and `backend.hcl.example` only hold `CHANGE_ME_*` values.
 
@@ -78,7 +78,7 @@ The code stays in `deploy/opentofu/ovhcloud/`.
 - Good, because `just prod-destroy` stops the costs and the same recipes rebuild the cluster.
 - Good, because the state lives in a versioned bucket outside the operator's laptop.
 - Bad, because the nodes and the Kubernetes API are public.
-- Bad, because the bootstrap state with the S3 keys of the state user stays on the operator's laptop, in `~/.config/srdp-hhs/ovhcloud-bootstrap.tfstate`.
+- Bad, because the bootstrap state with the S3 keys of the state user stays on the operator's laptop, in `~/.config/platform/ovhcloud-bootstrap.tfstate`.
   The operator reads the bootstrap outputs with `tofu output` in `deploy/opentofu/ovhcloud/bootstrap`, after a `tofu init` with that path.
 - Bad, because the operator creates the Secrets by hand, since External Secrets Operator has no store yet.
 
@@ -123,25 +123,26 @@ The pull request of issue #66 holds the output.
 
 ### HR chain of path A on the cluster of path B
 
-A fresh install on 2026-12-23 ran the HR chain of the HHs demo on the OVHcloud cluster of path B (issue #149).
+A fresh install on 2026-12-23 ran the HR chain of the demo on the OVHcloud cluster of path B (issue #149).
 The state was empty before the apply.
 The cluster ran in region `GRA11` (S3 region `gra`) with Kubernetes 1.36.6, provider `ovh/ovh` 2.27.0 and OpenTofu 1.13.13.
 `just prod-apply` took about 6 minutes and 50 seconds for 12 resources.
-The install used chart `0.1.0-rc.6` from `oci://ghcr.io/ceferonl/charts/srdp-chart` with the HHs images of the same version, and DuckLake on S3 without the `ducklake-data` volume.
+The install used chart `0.1.0-rc.6` from `oci://ghcr.io/ceferonl/charts/srdp-chart` with the project images of the same version, and DuckLake on S3 without the `ducklake-data` volume.
+The list below uses current names; in that release the job, the setup image and the recipes `prod-hr-chain` and `prod-full-platform` had older names.
 
-- The job `hhs_hr_chain_job` ended with `SUCCESS` in run `7939fb77-6548-4305-ace8-b4fe3b10bd23`, with 12 steps that ended in `STEP_SUCCESS`.
-  The recipe `prod-hhs-chain` failed at that commit, because the hardened image has no `env`.
+- The job `chain_job` ended with `SUCCESS`, with 12 steps that ended in `STEP_SUCCESS`.
+  The recipe `prod-hr-chain` failed at that commit, because the hardened image has no `env`.
   A hand-run of the same `python -c` call that the fixed recipe now runs started this run.
-  After the fix, `just prod-hhs-chain` started a second run, `b3996f10-18d5-43b4-9273-791fbd1b23c6`, and exited with 0.
+  After the fix, `just prod-hr-chain` started a second run and exited with 0.
 - The OEAPI check returned `401` without a token, `403` without the role and `200` with the role.
 - The chart changes held on a fresh install.
-  `prod-traefik-only`, `prod-full-hhs` and `prod-uninstall` worked the first time.
+  `prod-traefik-only`, `prod-full-platform` and `prod-uninstall` worked the first time.
   `prod-auth-only` failed twice.
   The first failure was `BackoffLimitExceeded` of the Job `srdp-setup`, and the pod logs were gone.
   The log of the second failure showed `Invalid setup config (databases.4.ducklake_catalog): Extra inputs are not permitted`.
   The platform image `srdp-setup` of `ghcr.io/srdp-hub` produced that error, because it lacks the changes in `src/srdp/setup`.
-  Since #243 the HHs release publishes `srdp-hhs-setup`.
-  With `setup.image.tag` in `values-prod.yaml` set to the HHs release, `prod-auth-only` worked the first time.
+  Since #243 the platform release publishes `srdp-platform-setup`.
+  With `setup.image.tag` in `values-prod.yaml` set to the platform release, `prod-auth-only` worked the first time.
 - The cleanup emptied the bucket (22 objects), and `just prod-uninstall` worked.
   `tofu destroy` then removed 12 resources in 3 minutes and 18 seconds.
   MKS left a gateway and a private network again, and the operator deleted both by hand.

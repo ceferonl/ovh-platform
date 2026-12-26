@@ -2,7 +2,7 @@
 
 Status: ontwerp, 2026-12-23.
 Issue: #157, milestone Pad D.
-Bouwt voort op [#102](2026-12-22-issue-102-debezium-cdc-design.md), [#103](2026-12-22-issue-103-soap-koppeling-design.md) en [#150](2026-12-23-issue-150-cdc-silver-naar-gold-design.md).
+Bouwt voort op [#102](2026-12-22-issue-102-debezium-cdc-design.md), [#103](2026-12-22-issue-103-soap-koppeling-design.md) en [#150](https://github.com/ceferonl/polder/issues/150).
 Regelnummers gelden voor commit `9fb65dd`.
 Python-bestanden zonder map staan in `projects/hhs-hr/src/etl/`.
 "PR #216" verwijst naar de open pull request van #98 op commit `04f29d3`, en die code staat niet op `main`.
