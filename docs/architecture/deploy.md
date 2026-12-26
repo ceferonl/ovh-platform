@@ -195,7 +195,7 @@ Een map zonder manifest is geen bruikbare back-up.
 - De setupstap ontneemt `PUBLIC` het recht om met de catalogusdatabase te verbinden, en geeft dat recht aan de schrijfrol en de leesrol: `tests/setup/test_bootstrap.py:test_only_the_target_roles_may_connect`.
 - De back-up maakt eerst de dump, dan de kopie van het lake en als laatste het manifest: `tests/backup/test_job.py:test_order_is_dump_then_lake_then_manifest`.
 - Een plan in Atlantis laadt alleen het bestand met de sleutels van het plan-account: `tests/deploy/test_padc_scripts.py:test_padc_tofu_loads_own_account`.
-- De sleutelbestanden van plan en apply krijgen op de VM modus 600 en elk hun eigen gebruiker: `deploy/opentofu/ovhcloud/lakehouse/hub/tests/atlantis.tftest.hcl`, run `atlantis_env_files_per_server`.
+  De installatie geeft de sleutelbestanden van plan en apply modus 600 en elk een eigen gebruiker, volgens `deploy/opentofu/ovhcloud/lakehouse/hub/tests/atlantis.tftest.hcl`, run `atlantis_env_files_per_server`.
 - Zonder het markeerbestand `DESTROY` stopt Atlantis de apply van een plan dat opslag verwijdert: `tests/deploy/test_padc_scripts.py:test_padc_tofu_storage_guard_without_marker` en `tests/setup/test_plan_guard.py:test_storage_delete_stops`.
 - Atlantis stopt de apply van een destroy-plan dat een secret uit Secret Manager verwijdert: `tests/deploy/test_padc_scripts.py:test_padc_tofu_destroy_stops_secret_delete` en `tests/setup/test_plan_guard.py:test_destroy_stops_secret_delete`.
 - Een destroy van prod vraagt een goedkeurder uit de vaste lijst: `tests/deploy/test_padc_scripts.py:test_padc_run_prod_destroy_needs_approver`.
