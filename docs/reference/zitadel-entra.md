@@ -243,7 +243,7 @@ Deze stappen zijn niet als geheel getest.
 5. Start elke stilstaande stack met een bestaande Zitadel-database, want die houdt het oude secret.
    Doe daarna stap 6 tot en met 8 voor elke omgeving met een bestaande Zitadel-database.
 6. Open `https://auth.<domein>/ui/console` en log in als beheerder.
-   Voor pad C is `<domein>` gelijk aan `<env>.hhs.<padc_zone>`.
+   Voor pad C is `<domein>` de waarde van `global.domain` in `deploy/gitops/clusters/ovhcloud/<env>/apps/srdp-values.yaml`.
 7. Open daar *Default settings*, *Identity Providers*, `Microsoft`.
 8. Vervang het *Client Secret* door de nieuwe *Value* en sla de provider op.
    Geen recept doet dit, want `ensure_entra_idp` in `src/srdp/setup/local_secrets.py` wijzigt een bestaande IdP niet.
