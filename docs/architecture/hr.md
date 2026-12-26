@@ -84,6 +84,8 @@ De instelling `HR_CDC_BOOTSTRAP_SERVERS` bepaalt de route.
 - Zonder de instelling leest dlt de rijen met een nieuwere `mutatiedatum` dan de vorige keer.
 - Met de instelling leest de keten de wijzigingen van Debezium, zoals [Integratie](integration.md#wijzigingen-uit-een-bron) beschrijft.
 
+De setup van OpenMetadata volgt dezelfde instelling, zoals [OpenMetadata als datacatalogus](../reference/datacatalogus.md) beschrijft.
+
 Op de route met Debezium gebruikt goud de zilverassets uit `projects/hr/src/etl/cdc_silver.py`, die zelf versies opbouwen uit brons.
 Een afgekeurde rij verdwijnt op die route ook uit quarantaine als de bron de rij daarna verwijdert.
 Op die route is `modified_at` het tijdstip van de wijziging in de bron.

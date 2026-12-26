@@ -6,7 +6,8 @@ import logging
 import sys
 from collections.abc import Sequence
 
-from etl.catalog import HR_CATALOG, HR_EXPECTATION
+from etl.catalog import hr_catalog, hr_expectation
+from etl.cdc import cdc_enabled
 from etl.location import CODE_LOCATION_NAME
 from seed.settings import SourceSettings
 from srdp.delivery.check import check_delivery_path, delivery_node_id, print_delivery_count
@@ -69,11 +70,11 @@ def main(argv: Sequence[str]) -> None:
         check_lineage(LineageSettings(), defs, lineage_namespace(LakeSettings().format))
     elif command == ("openmetadata-setup",):
         catalog = get_lake_catalog(LakeSettings())
-        setup_openmetadata(OpenMetadataSettings(), catalog, HR_CATALOG, SourceSettings().dsn)
+        setup_openmetadata(OpenMetadataSettings(), catalog, hr_catalog(cdc=cdc_enabled()), SourceSettings().dsn)
     elif command == ("check-openmetadata",):
         settings = OpenMetadataSettings()
         defs = importlib.import_module("etl.definitions").defs
-        check_openmetadata(settings, get_lake_catalog(LakeSettings()), defs, HR_EXPECTATION)
+        check_openmetadata(settings, get_lake_catalog(LakeSettings()), defs, hr_expectation(cdc=cdc_enabled()))
     elif command == ("check-uc3",):
         _check_uc3_path()
     elif len(command) == DELIVERIES_ARGS and command[:2] == ("check-uc3", "deliveries"):
