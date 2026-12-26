@@ -3,7 +3,7 @@
 Deze pagina legt vast wat op 2026-12-22 op een draaiende stack is getest aan orchestration, lineage en actualiteit van de HR-keten.
 De tests liepen op de Compose-stack op `demo-host`, onder rootless Podman, met synthetische data.
 Elke test liep na een upgrade van een draaiende stack.
-De job, de schedule, de sensoren en de `just`-recepten hadden tijdens de tests een ander voorvoegsel, en deze pagina gebruikt de namen van nu.
+De job, de schedule, de sensoren en de `just`-recepten hadden tijdens de tests een voorvoegsel dat de namen van nu niet hebben, en deze pagina gebruikt de namen van nu.
 
 ## Orchestration
 

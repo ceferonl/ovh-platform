@@ -78,7 +78,7 @@ Een fout in een OEAPI-route komt terug als `application/problem+json`, zonder de
 - Een token zonder de vereiste rol krijgt 403 van de OEAPI-API: `tests/oeapi/test_auth.py:test_token_without_role_is_403`.
 - Een token met `alg: none` krijgt 401: `test_alg_none_is_401` in `tests/oeapi/test_auth.py`.
 - De OEAPI-router van Traefik gebruikt geen forwardAuth: `test_oeapi_router_runs_no_forward_auth` in `tests/deploy/test_compose_oeapi.py`.
-- Zijn de sleutels van Zitadel onbereikbaar of faalt de TLS-controle, dan laat de OEAPI-API niemand door en geeft zij 503: `test_unreachable_keys_is_503` en `test_tls_failure_is_503` in `tests/oeapi/test_auth.py`.
+- Moet de OEAPI-API een sleutel bij Zitadel ophalen en mislukt dat, ook door een mislukte TLS-controle, dan weigert zij de aanvraag met 503: `test_unreachable_keys_is_503` en `test_tls_failure_is_503` in `tests/oeapi/test_auth.py`.
 - Het adres van de sleutels begint met `https://`: `test_non_https_jwks_url_is_rejected` in `tests/oeapi/test_auth.py`.
 - De tekst van een fout in de bron staat niet in het antwoord en niet in de log: `tests/oeapi/test_router.py:test_source_error_text_stays_hidden`.
 - De lijsten van de catalogus-API tonen het technische schema `_lake` niet: `tests/api/test_main.py:test_catalog_lists_skip_technical_schema`.
@@ -99,7 +99,7 @@ Een fout in een OEAPI-route komt terug als `application/problem+json`, zonder de
   Na v1 kan gRPC terugkomen voor specifieke hot paths, als metingen daar aanleiding toe geven.
 - OIDC-discovery is afgewezen, omdat de uitgever en het adres van de sleutels vast in de instellingen staan en de API de uitgever in het token controleert.
 - Sleutels ophalen via het interne adres van Zitadel is afgewezen.
-  De naam `zitadel` staat niet in het certificaat, dus dat adres werkt alleen zonder TLS-controle.
+  De naam `zitadel` staat niet in het certificaat, dus de TLS-controle mislukt.
   Zitadel kiest bovendien de instance op de Host-header, en het interne adres geeft daar de verkeerde naam.
   [JWKS over TLS](../reference/srdp.md#jwks-over-tls) beschrijft het adres dat wel werkt.
 - `filter_query` van OEAPI in plaats van `changed_since` is afgewezen, omdat de datumvergelijking strikt groter-dan is en `Person` geen wijzigingsveld heeft.
@@ -111,7 +111,7 @@ Een fout in een OEAPI-route komt terug als `application/problem+json`, zonder de
   Dat geldt ook voor een `pageSize` buiten 10, 20, 50, 100 en 250.
 - Een `affiliations`-waarde die de bron niet heeft, geeft een lege pagina zonder foutmelding.
 - Een `changed_since` zonder tijdzone telt als UTC.
-- Zijn de sleutels van Zitadel onbereikbaar, dan geeft de OEAPI-API 503 en geen 401.
+- Moet de OEAPI-API een sleutel bij Zitadel ophalen en mislukt dat, dan geeft zij 503 en geen 401.
   Zo lijkt een geldig token tijdens een herstart van Zitadel niet ongeldig.
 - Zonder de verplichte `OEAPI_*`-instellingen start de app niet.
   Zonder bereikbare ODS start hij wel, want de verbindingen ontstaan pas bij de eerste opvraging.
