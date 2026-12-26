@@ -31,6 +31,7 @@ Dit gebied bevat twee API's op FastAPI.
 De catalogus-API toont wat er in het lake staat en wat Dagster heeft gedaan.
 Zij geeft de schema's, de tabellen, en per tabel de kolommen, het aantal rijen en een voorbeeld van de rijen.
 Zij geeft ook de laatste runs en de asset-sleutels van Dagster.
+De pagina `/token` toont een ingelogde gebruiker het eigen toegangstoken, voor aanroepen buiten de browser.
 De API werkt op het tabelformaat dat het lake gebruikt, zoals [Lakehouse](lakehouse.md#tabelformaat) beschrijft.
 Zij is bedoeld voor beheer en verkenning, en is geen leveringskanaal.
 
@@ -41,6 +42,14 @@ De vier routes zijn een lijst en een enkel item voor `/persons` en voor `/organi
 `src/srdp/oeapi` bevat de routes, de modellen en de tokencontrole, en kent geen domein.
 Een domein levert de gegevens via het protocol `OeapiSource`, en voor HR doet `HrOeapiSource` dat.
 [Mapping van het HR-model naar OEAPI](../reference/oeapi-mapping.md) legt vast welk veld uit welke goudkolom komt.
+De schema's van OEAPI zijn vastgepind op tag `v6.0-rc.3`, en [de README bij die schema's](../reference/oeapi-v6/README.md) noemt de reden.
+Een geslaagd antwoord heeft het media type `application/vnd.oeapi+json`.
+
+De OEAPI-paden hebben een eigen Traefik-router zonder forwardAuth, de inlogstap die Traefik vóór een app uitvoert.
+De gewone router van de API maakt van een 401 een doorverwijzing naar de inlogpagina en vervangt de body van een 403.
+Een OEAPI-client moet de foutbody zelf krijgen, dus de API controleert het token zelf.
+De doelgroep van het token is het project-id van Zitadel, en `projects/oeapi` eist de rol `hr-reader`.
+[Toegang](access.md#rollen) beschrijft hoe een gebruiker die rol krijgt.
 
 Andere systemen kunnen de OEAPI-API ook via de gateway aanroepen, zoals [Integratie](integration.md#gravitee) beschrijft.
 
@@ -68,6 +77,9 @@ Een fout in een OEAPI-route komt terug als `application/problem+json`, zonder de
   Voor losse opvragingen is dat een API op de ODS: OEAPI waar het past, en anders een eigen endpoint. (no test yet)
 - Een token zonder de vereiste rol krijgt 403 van de OEAPI-API: `tests/oeapi/test_auth.py:test_token_without_role_is_403`.
 - Een token met `alg: none` krijgt 401: `test_alg_none_is_401` in `tests/oeapi/test_auth.py`.
+- De OEAPI-router van Traefik gebruikt geen forwardAuth: `test_oeapi_router_runs_no_forward_auth` in `tests/deploy/test_compose_oeapi.py`.
+- Zijn de sleutels van Zitadel onbereikbaar of faalt de TLS-controle, dan laat de OEAPI-API niemand door en geeft zij 503: `test_unreachable_keys_is_503` en `test_tls_failure_is_503` in `tests/oeapi/test_auth.py`.
+- Het adres van de sleutels begint met `https://`: `test_non_https_jwks_url_is_rejected` in `tests/oeapi/test_auth.py`.
 - De tekst van een fout in de bron staat niet in het antwoord en niet in de log: `tests/oeapi/test_router.py:test_source_error_text_stays_hidden`.
 - De lijsten van de catalogus-API tonen het technische schema `_lake` niet: `tests/api/test_main.py:test_catalog_lists_skip_technical_schema`.
 
@@ -85,13 +97,22 @@ Een fout in een OEAPI-route komt terug als `application/problem+json`, zonder de
 - Dagster en DuckDB rechtstreeks openstellen is afgewezen, omdat dan de ene plek verdwijnt waar authenticatie, autorisatie en audit samenkomen.
 - gRPC is uitgesteld, omdat een externe partij dan een gegenereerde client of grpc-web nodig heeft en het platform de validatie en OpenAPI-documentatie van FastAPI kwijtraakt.
   Na v1 kan gRPC terugkomen voor specifieke hot paths, als metingen daar aanleiding toe geven.
+- OIDC-discovery is afgewezen, omdat de uitgever en het adres van de sleutels vast in de instellingen staan en de API de uitgever in het token controleert.
+- Sleutels ophalen via het interne adres van Zitadel is afgewezen.
+  De naam `zitadel` staat niet in het certificaat, dus dat adres werkt alleen zonder TLS-controle.
+  Zitadel kiest bovendien de instance op de Host-header, en het interne adres geeft daar de verkeerde naam.
+  [JWKS over TLS](../reference/srdp.md#jwks-over-tls) beschrijft het adres dat wel werkt.
+- `filter_query` van OEAPI in plaats van `changed_since` is afgewezen, omdat de datumvergelijking strikt groter-dan is en `Person` geen wijzigingsveld heeft.
+  [De mapping](../reference/oeapi-mapping.md#changed_since) beschrijft wat `changed_since` doet.
 
 ## Bekende valkuilen
 
-- Een `pageSize` buiten 10, 20, 50, 100 en 250 geeft 400.
+- Een ongeldige parameter geeft op de OEAPI-routes 400 met een `Problem`-body, terwijl FastAPI standaard 422 geeft.
+  Dat geldt ook voor een `pageSize` buiten 10, 20, 50, 100 en 250.
 - Een `affiliations`-waarde die de bron niet heeft, geeft een lege pagina zonder foutmelding.
 - Een `changed_since` zonder tijdzone telt als UTC.
-- Zijn de sleutels van Zitadel onbereikbaar, dan geeft de OEAPI-API 503.
+- Zijn de sleutels van Zitadel onbereikbaar, dan geeft de OEAPI-API 503 en geen 401.
+  Zo lijkt een geldig token tijdens een herstart van Zitadel niet ongeldig.
 - Zonder de verplichte `OEAPI_*`-instellingen start de app niet.
   Zonder bereikbare ODS start hij wel, want de verbindingen ontstaan pas bij de eerste opvraging.
 - De docstrings in `src/srdp/api/main.py` noemen alleen DuckLake, terwijl de code het ingestelde tabelformaat gebruikt.

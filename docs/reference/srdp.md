@@ -13,6 +13,8 @@ Er is geen upstream-sync tot de demo, omdat SRDP pre-1.0 is (spec:19).
 De remote `upstream` is alleen lezen (spec:38).
 Elke wijziging in een SRDP-bestand staat in `DEMO-CHANGES.md` (spec:25).
 Op 19 december 2026 is `5512ad0` vergeleken met alle branches van upstream en van drie forks, plus de open issues en PR's (spec:201).
+Schrijf in een issue, PR, comment of commitbericht "SRDP-issue 204" of "SRDP-PR 208", zonder link.
+Een link of `srdp-hub/srdp#<n>` zet daar een melding in de tijdlijn bij SRDP.
 
 ## DuckDB-versie per omgeving
 
