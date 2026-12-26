@@ -15,7 +15,7 @@ De beheerder van OpenBao kan de sleutel alsnog exporteerbaar maken, dus deze opz
 De gegevens blijven na de bewerking persoonsgegevens.
 
 Deze notitie hoort bij #380 en bij de rij "Pseudonimisering" in [keuzes nu en later](../reference/keuzes-nu-en-later.md).
-Het ontwerp staat in [de spec van de spike](../specs/2026-12-24-issue-380-pseudonimisering-openbao-design.md).
+De vraag en de acceptatiecriteria van de spike staan in [issue #380](https://github.com/ceferonl/polder/issues/380).
 De uitkomsten komen uit twee runs van `just spike-openbao-run` op 24 december 2026.
 Beide runs eindigden met exitcode 0 en gaven 118 regels `RESULT`, namelijk 100 keer `ok`, 18 keer `measured` en geen enkele keer `fails`.
 De regels van de runs verschillen alleen in de laadtijden, de snelheid van de HMAC's en het verschil in gemiddeld salaris.
