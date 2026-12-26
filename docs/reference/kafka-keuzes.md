@@ -77,6 +77,8 @@ Voor de overlays van die andere clouds gelden deze keuzes.
   Met twee nodes blijft de derde broker op `Pending` staan (afgeleid uit de `podAntiAffinity`).
 - De component `integration-layer` geeft de topic operator en de user operator elk een request van 50m CPU en 256Mi geheugen.
   Zonder request houdt de scheduler geen ruimte voor ze vrij, en in de meting op 2026-12-24 gebruikten ze 206 en 219 MiB.
+- De overlay `azure` noemt de StorageClass `managed-csi-premium` bij naam.
+  De standaardklasse van AKS gebruikt Standard SSD, en Microsoft raadt Premium SSD aan voor de meeste workloads.
 
 ### Plannen en prijzen
 
