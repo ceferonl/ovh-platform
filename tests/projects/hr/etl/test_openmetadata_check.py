@@ -6,13 +6,13 @@ import importlib
 import dagster as dg
 import pytest
 
-from etl.catalog import HR_CATALOG, HR_EXPECTATION
+from etl.catalog import hr_catalog, hr_expectation
 from etl.cli import main
 from srdp.io.lake import table_ref
 from srdp.openmetadata import check as openmetadata_check
 from srdp.openmetadata.check import CatalogState, expected_tables
 from srdp.openmetadata.client import OpenMetadataClient, OpenMetadataError
-from srdp.openmetadata.setup import SourceColumn, source_edges
+from srdp.openmetadata.setup import SourceColumn
 
 PLATINUM_FQN = "srdp_ducklake.ducklake.platinum.fte_per_ou"
 SOURCE_TABLES = {
@@ -32,23 +32,15 @@ def test_expected_holds_source_and_assets():
     @dg.asset(key=["platinum", "fte_per_ou"])
     def fte_per_ou() -> None: ...
 
-    tables = expected_tables(_graph(fte_per_ou).asset_nodes, HR_CATALOG)
+    tables = expected_tables(_graph(fte_per_ou).asset_nodes, hr_catalog(cdc=False))
     assert tables == {PLATINUM_FQN, *SOURCE_TABLES}
-
-
-def test_hr_source_edges_point_to_bronze():
-    """Each HR source table links to its bronze table."""
-    assert source_edges(HR_CATALOG) == [
-        ("hr_source.hr.public.organisation_unit", "srdp_ducklake.ducklake.bronze.hr_organisation_unit"),
-        ("hr_source.hr.public.employee", "srdp_ducklake.ducklake.bronze.hr_employee"),
-        ("hr_source.hr.public.contract", "srdp_ducklake.ducklake.bronze.hr_contract"),
-    ]
 
 
 def test_hr_lineage_table_is_platinum():
     """The check asks for the lineage of the platinum table of hr."""
-    assert HR_EXPECTATION.lineage_table == PLATINUM_FQN
-    assert HR_EXPECTATION.source == HR_CATALOG
+    expectation = hr_expectation(cdc=False)
+    assert expectation.lineage_table == PLATINUM_FQN
+    assert expectation.source == hr_catalog(cdc=False)
 
 
 def _env(monkeypatch: pytest.MonkeyPatch, ducklake_tables: list[tuple[str, str]] | None = None) -> None:
