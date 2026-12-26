@@ -25,7 +25,7 @@ De instellingen staan onder `deploy`, de inrichting staat in `src/srdp/setup`, e
 Zitadel beheert de accounts en geeft de tokens uit.
 Traefik vraagt oauth2-proxy bij elke aanroep van een app of er een geldige sessie is.
 Zonder sessie stuurt Traefik de gebruiker door naar het inlogscherm.
-De app krijgt daarna de naam en het e-mailadres in headers, en gebruikt die alleen om ze te tonen.
+De app krijgt daarna de identiteit en het e-mailadres van de gebruiker in headers, en die zijn alleen bedoeld om te tonen.
 [Security](../security.md#who-can-sign-in) beschrijft wie er mag inloggen.
 
 Entra ID is een optionele bron van identiteiten.
@@ -73,7 +73,7 @@ Elk domein heeft een eigen account waarmee External Secrets de waarden leest.
 ### Een dienst krijgt zijn sleutel
 
 1. `just docker-secrets` of `just local-secrets` maakt lokaal de ontbrekende waarden, en laat bestaande waarden staan.
-2. `srdp-setup` zet bij elke uitrol de wachtwoorden van de databaserollen op de ingestelde waarde.
+2. Met `manage_databases` aan zet `srdp-setup` bij elke uitrol de wachtwoorden van de databaserollen op de ingestelde waarde.
 3. Dezelfde stap geeft de leesrol alleen leesrechten op de catalogus.
 4. Elke dienst krijgt alleen de secrets die in zijn eigen definitie staan.
 
@@ -109,4 +109,4 @@ Elk domein heeft een eigen account waarmee External Secrets de waarden leest.
 - Een nieuwe rol staat pas in het token nadat de gebruiker opnieuw inlogt.
 - Een Entra-gebruiker bestaat pas in Zitadel na de eerste aanmelding, en kan pas daarna de rol krijgen.
 - Draaide `srdp-setup` niet, dan meldt een app [`permission denied for table ducklake_metadata`](../07-troubleshooting.md#an-app-fails-with-permission-denied-for-table-ducklake_metadata).
-- Een nieuwe S3-sleutel kan de eerste minuten [`SignatureDoesNotMatch`](../07-troubleshooting.md#new-s3-keys-fail-with-signaturedoesnotmatch) geven.
+- Een geldige, nieuwe S3-sleutel kan tijdelijk [`SignatureDoesNotMatch`](../07-troubleshooting.md#new-s3-keys-fail-with-signaturedoesnotmatch) geven, ook een tijd na het aanmaken.

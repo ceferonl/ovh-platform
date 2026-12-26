@@ -64,11 +64,11 @@ De instelling `HR_CDC_BOOTSTRAP_SERVERS` bepaalt de route.
 - Een CDC-bericht over een medewerker dat twee keer in brons staat, geeft één versie: `tests/projects/hr/etl/test_cdc_silver.py:test_duplicate_offset_is_one_version`.
 - `hr_model` importeert de keten, Dagster, de seed, het dashboard en de API niet: `tests/test_boundaries.py:test_hr_model_imports_no_etl`.
 - Een contract telt nog mee op zijn einddatum: `tests/projects/hr/hr_model/test_rules.py:test_end_on_reference_date_is_active`.
-- Een medewerker met gelijktijdige contracten in een eenheid telt daar één keer: `tests/projects/hr/etl/test_platinum.py:test_concurrent_employee_counts_once`.
+- Een medewerker met gelijktijdige contracten in twee afdelingen telt in de bovenliggende eenheid één keer: `tests/projects/hr/etl/test_platinum.py:test_concurrent_employee_counts_once`.
 
 ## Waar je begint met lezen
 
-- `projects/hr/src/etl/definitions.py` voegt de assets, checks en schema's samen.
+- `projects/hr/src/etl/definitions.py` voegt de assets, checks, jobs, sensoren en geplande runs van Dagster samen.
 - `projects/hr/src/hr_model` bevat de regels en de mapping.
 - `projects/hr/src/etl/gold_ods.py` zet goud in de ODS en controleert het resultaat.
 - `projects/hr/contracts` bevat de datacontracten van de goudtabellen.

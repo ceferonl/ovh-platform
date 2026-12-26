@@ -87,6 +87,7 @@ OpenTofu maakt de infrastructuur, met een eigen map per cloud onder `deploy/open
 | OVHcloud, pad C | Productieopzet met een project per omgeving, uit [ADR-0021](../adr/0021-ovhcloud-production-deployment.md). |
 | Scaleway | Stack voor testruns; [ADR-0019](../adr/0019-scaleway-reference-deployment.md) koos Scaleway eerder als referentie en is vervangen door ADR-0020. |
 | Azure | Stack voor testruns, zonder eigen ADR. |
+| Google Cloud | OpenTofu-code voor één virtuele machine met Docker Compose, zonder recept in de `Justfile`. Het startscript verwacht de Compose-bestanden nog in de map docker in de root, en past dus niet op de huidige indeling. |
 
 [ADR-0018](../adr/0018-deployment-target-support.md) is een voorstel over de doelen zelf.
 Compose is daarin geschikt voor ontwikkeling, evaluatie en productie op één vertrouwde host, en Kubernetes is de aanbeveling voor productie.
@@ -118,16 +119,20 @@ Het herstel is handwerk en staat in [Restore in an empty environment](../06-depl
 
 1. `srdp-setup` controleert eerst de hele configuratie.
 2. De stap maakt de databases en rollen, en zet de wachtwoorden op de ingestelde waarde.
-3. Daarna zet hij de rechten op de catalogus, en richt hij Garage in als dat aanstaat.
+3. Daarna zet hij de rechten op de catalogus, en maakt hij met DuckLake de catalogustabellen.
+4. Staat de Garage-stap aan, dan richt hij als laatste Garage in.
 
 De stap draait bij elke uitrol en is herhaalbaar.
-Met `manage_databases` uit controleert hij alleen of de databases bestaan.
+Met `manage_databases` uit maakt hij geen databases, rollen of rechten aan, en controleert hij of de databases bestaan.
+De catalogustabellen van DuckLake maakt hij dan nog wel, als het wachtwoord van de eigenaar is ingesteld.
+Ook de Garage-stap draait dan nog, als die aanstaat.
 
 ### Een omgeving in pad C
 
 1. `just padc-up <omgeving>` maakt met OpenTofu het cluster, en daarna de rest met Flux erbij.
 2. Het recept vult de secrets in Secret Manager, en External Secrets haalt ze naar het cluster.
-3. Staat de mesh-router aan en heeft de hub nog wijzigingen, dan stopt het recept voor een review.
+3. Met de router van de [operator-mesh](../11-operator-mesh.md) aan controleert het recept het hubproject, het gedeelde beheerproject op OVHcloud.
+   Heeft dat project nog wijzigingen, dan stopt het recept voor een review.
 4. Flux installeert de chart, en het recept richt daarna de login in.
 
 ### De nachtelijke back-up
