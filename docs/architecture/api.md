@@ -48,8 +48,8 @@ Een geslaagd antwoord heeft het media type `application/vnd.oeapi+json`.
 De OEAPI-paden hebben een eigen Traefik-router zonder forwardAuth, de inlogstap die Traefik vóór een app uitvoert.
 De gewone router van de API maakt van een 401 een doorverwijzing naar de inlogpagina en vervangt de body van een 403.
 Een OEAPI-client moet de foutbody zelf krijgen, dus de API controleert het token zelf.
-De doelgroep van het token is het project-id van Zitadel, en `projects/oeapi` eist de rol `hr-reader`.
-[Toegang](access.md#rollen) beschrijft hoe een gebruiker die rol krijgt.
+De doelgroep van het token is het project-id van Zitadel.
+[Toegang](access.md#rollen) beschrijft welke rol de OEAPI-API eist en hoe een gebruiker die krijgt.
 
 Andere systemen kunnen de OEAPI-API ook via de gateway aanroepen, zoals [Integratie](integration.md#gravitee) beschrijft.
 
