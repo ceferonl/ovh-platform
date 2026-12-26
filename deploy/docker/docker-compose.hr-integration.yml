@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # HR part of the integration layer: Debezium reads the write-ahead log of hr-source, and the
 # code location hr loads the CDC topics into bronze and records the UC3 deliveries. See
-# docs/specs/2026-12-22-issue-102-debezium-cdc-design.md.
+# docs/architecture/integration.md.
 # The code location hr also publishes its gold events to the broker of this layer.
 # These services need both docker-compose.hr.yml and docker-compose.integration.yml, so load
 # this file after them. `just integration-up` and `just beelink-up` do that.

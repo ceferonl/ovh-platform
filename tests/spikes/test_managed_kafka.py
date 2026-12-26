@@ -112,7 +112,7 @@ def test_cost_warnings(cost, total: str, count: int) -> None:
     ],
 )
 def test_prices_match_spec_table(cost, key, nodes: int, hourly: str) -> None:
-    """The catalogue prices per node add up to the hourly prices of the spec."""
+    """The catalogue prices per node add up to the hourly prices of #165."""
     assert (cost.PRICES[key] * nodes).quantize(Decimal("0.01")) == Decimal(hourly)
 
 

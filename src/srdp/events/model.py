@@ -105,7 +105,7 @@ def event_headers(event: GoldMaterializedEvent, materialized_at: datetime, sourc
         source: The ``ce_source`` of the message.
 
     Returns:
-        The headers in spec order, UTF-8 encoded.
+        The headers in the order of #30, UTF-8 encoded.
     """
     path = subject(event)
     headers = {

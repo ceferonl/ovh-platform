@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
 # Integration overlay (pad D): Gravitee APIM in front of the OEAPI router, see
-# docs/specs/2026-12-22-issue-97-api-gateway-design.md. It also runs Kafka Connect with
-# Debezium, see docs/specs/2026-12-22-issue-102-debezium-cdc-design.md. It owns the Kafka
-# broker, its init job and the gold event listener. It also runs the SOAP
+# docs/architecture/integration.md. It also runs Kafka Connect with Debezium. It owns the
+# Kafka broker, its init job and the gold event listener. It also runs the SOAP
 # integration: camel receives signed SOAP messages and writes events to Kafka, soap-stub
-# sends them, see docs/specs/2026-12-22-issue-103-soap-koppeling-design.md.
-# It also runs UC3: uc3-camel delivers the HR employees from the OEAPI as a CSV
-# file to an SFTP receiver, see docs/specs/2026-12-22-issue-98-uc3-camel-design.md.
+# sends them. It also runs UC3: uc3-camel delivers the HR employees from the OEAPI as a CSV
+# file to an SFTP receiver.
 # Load it after docker-compose.platform.yml, and load docker-compose.hr-integration.yml after it.
 # `just integration-up` does that on a laptop, `just beelink-up` on the Beelink.
 x-gravitee-hardened: &gravitee-hardened
@@ -196,10 +194,9 @@ services:
     volumes:
       - "../../config/traefik/dynamic/gateway.yml:/etc/traefik/dynamic/gateway.yml:ro"
 
-  # One KRaft node with SASL/PLAIN and ACLs, see
-  # docs/specs/2026-12-22-issue-30-kafka-eventing-design.md §6 and §8. The cdc
-  # principals, camel-soap, uc3 and lineage belong to pad D. No service
-  # depends on kafka, so a Kafka failure does not stop the rest of the demo.
+  # One KRaft node with SASL/PLAIN and ACLs. The cdc principals, camel-soap, uc3 and
+  # lineage belong to pad D. No service depends on kafka, so a Kafka failure does not
+  # stop the rest of the demo.
   kafka:
     image: dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57
     container_name: srdp-kafka
