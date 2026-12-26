@@ -15,6 +15,8 @@ OLF_HOME=$WORK/olf-home
 LOGS=$ROOT/.data/openlakeforge-spike-logs
 STAGE_NAMESPACE=olf-dev
 LIMIT_SECONDS=540
+GRACE_SECONDS=45
+NODES_READY_SECONDS=120
 POLL_SECONDS=5
 EXIT_REPEAT=75
 
@@ -40,16 +42,22 @@ k() {
 	"$kubectl" --kubeconfig "$KUBECONFIG_PATH" --context "kind-$CLUSTER" "$@"
 }
 
-# with_limit <seconds> <command...>: send SIGINT to the process group of a command that runs too long, wait for it, exit 75.
+# with_limit <seconds> <grace> <command...>: send SIGINT to the process group of a command that runs too long, exit 75.
+# After the grace period follows a second SIGINT, on which olf kills its Terraform, and then SIGKILL.
 # Perl does this on Linux and macOS. A background job of bash ignores SIGINT, so bash cannot.
 with_limit() {
 	perl -e '
 		use Errno;
-		my $limit = shift;
+		my ($limit, $grace) = splice(@ARGV, 0, 2);
+		my $kill_delay = 5;
 		my $pid = fork() // die "fork: $!\n";
 		if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; warn "$ARGV[0]: $!\n"; exit 127; }
 		my $late = 0;
-		$SIG{ALRM} = sub { $late = 1; kill "INT", -$pid };
+		$SIG{ALRM} = sub {
+			$late++;
+			kill($late < 3 ? "INT" : "KILL", -$pid);
+			alarm($late == 1 ? $grace : $kill_delay) if $late < 3;
+		};
 		$SIG{INT} = $SIG{TERM} = sub { kill "INT", -$pid };
 		alarm $limit;
 		my $done;
@@ -67,7 +75,7 @@ olf_run() {
 		export CLUSTER_CONFIG="$SPIKE/kind-config.yaml" CLUSTER_NAME="$CLUSTER" KUBE_CONTEXT="kind-$CLUSTER" KUBECONFIG="$KUBECONFIG_PATH"
 		export HELM_CACHE_HOME="$WORK/helm/cache" HELM_CONFIG_HOME="$WORK/helm/config" HELM_DATA_HOME="$WORK/helm/data"
 		cd "$SRC"
-		with_limit "$LIMIT_SECONDS" uv run --project "$SRC/tools/olf" --locked olf "$@"
+		with_limit "$LIMIT_SECONDS" "$GRACE_SECONDS" uv run --project "$SRC/tools/olf" --locked olf "$@"
 	)
 }
 
@@ -98,6 +106,19 @@ cmd_up_toolchain() {
 	olf_run toolchain install
 }
 
+# require_complete_cluster: fail unless every node of the kind config is there and Ready. An interrupted create leaves a part.
+require_complete_cluster() {
+	local expected nodes left=$((LIMIT_SECONDS - SECONDS))
+	[ "$left" -le "$NODES_READY_SECONDS" ] || left=$NODES_READY_SECONDS
+	[ "$left" -ge 10 ] || left=10
+	expected=$(grep -c '^  - role:' "$SPIKE/kind-config.yaml")
+	nodes=$(k get nodes -o name | awk 'END { print NR }') || nodes=unknown
+	if [ "$nodes" != "$expected" ] || ! k wait --for=condition=Ready nodes --all --timeout="${left}s"; then
+		echo "Cluster $CLUSTER is not complete: $nodes of $expected nodes, or a node is not Ready. Run down first." >&2
+		return 1
+	fi
+}
+
 # cmd_up_cluster: the cluster exists before olf looks at ports 80 and 443, which the demo holds. Terraform then reuses it.
 cmd_up_cluster() {
 	local kind clusters
@@ -106,8 +127,9 @@ cmd_up_cluster() {
 	clusters=$("$kind" get clusters)
 	if ! grep -qx "$CLUSTER" <<<"$clusters"; then
 		mkdir -p "$(dirname "$KUBECONFIG_PATH")"
-		"$kind" create cluster --name "$CLUSTER" --config "$SPIKE/kind-config.yaml" --kubeconfig "$KUBECONFIG_PATH" --wait 120s
+		with_limit "$LIMIT_SECONDS" "$GRACE_SECONDS" "$kind" create cluster --name "$CLUSTER" --config "$SPIKE/kind-config.yaml" --kubeconfig "$KUBECONFIG_PATH" --wait 120s
 	fi
+	require_complete_cluster
 	chmod 600 "$KUBECONFIG_PATH"
 }
 
@@ -158,7 +180,7 @@ launch_run() {
 # cmd_pipeline <job>: run a Dagster job and wait for it. The run goes on in the cluster after the limit, and a new call
 # waits on the same run. Run sales_core_pipeline first, because the other sales products read its tables.
 cmd_pipeline() {
-	local job=${1:?name a Dagster job} run_file run data status deadline=$((SECONDS + LIMIT_SECONDS))
+	local job=${1:?name a Dagster job} run_file run data kind status deadline=$((SECONDS + LIMIT_SECONDS))
 	run_file=$LOGS/$job.run
 	if [ ! -s "$run_file" ]; then
 		run=$(launch_run "$job")
@@ -166,7 +188,20 @@ cmd_pipeline() {
 	fi
 	run=$(cat "$run_file")
 	while :; do
-		data=$(dagster_query 'query($id: ID!) { runOrError(runId: $id) { ... on Run { status startTime endTime } } }' "$(jq -n --arg id "$run" '{id: $id}')")
+		data=$(dagster_query 'query($id: ID!) { runOrError(runId: $id) { __typename ... on Run { status startTime endTime } } }' "$(jq -n --arg id "$run" '{id: $id}')")
+		kind=$(jq -re '.runOrError.__typename' <<<"$data")
+		case "$kind" in
+		Run) ;;
+		RunNotFoundError)
+			rm "$run_file"
+			echo "Dagster does not know run $run from $run_file, so it is of an older cluster. Repeat this step for a new run." >&2
+			return 1
+			;;
+		*)
+			echo "Dagster cannot read run $run from $run_file: $kind" >&2
+			return 1
+			;;
+		esac
 		status=$(jq -re '.runOrError.status' <<<"$data")
 		case "$status" in
 		SUCCESS | FAILURE | CANCELED) break ;;
@@ -199,6 +234,8 @@ cmd_down() {
 		# shellcheck disable=SC2086  # one argument per container
 		docker rm -f -v $nodes
 	fi
+	# Dagster disappears with the cluster, and with it every run that a later call could wait on.
+	rm -f "$LOGS"/*.run
 	# Podman lists every name of a matching image, also the name that olf does record.
 	images=$(docker images --filter reference=olf.local/project-code --format '{{.Repository}}:{{.Tag}}' | awk '/^olf[.]local[/]project-code:/')
 	if [ -n "$images" ]; then

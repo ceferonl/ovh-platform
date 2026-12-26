@@ -3,10 +3,12 @@
 
 import importlib.util
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -533,11 +535,22 @@ def test_failed_step_fails_and_is_timed(sandbox: Sandbox) -> None:
     assert (name, code) == ("up-cluster", "7")
 
 
-def test_existing_cluster_is_kept(sandbox: Sandbox) -> None:
+def existing_cluster(sandbox: Sandbox, nodes: int, wait_code: int = 0) -> None:
+    """A cluster with this number of nodes, in which the wait for Ready ends with the given exit code."""
     managed_stub(sandbox, "kind", f'case "$*" in "get clusters") echo {PROJECT} ;; esac')
+    names = " ".join(f"node/n{number}" for number in range(nodes))
+    managed_stub(
+        sandbox,
+        "kubectl",
+        f'case "$*" in *"get nodes"*) printf "%s\\n" {names} ;; *" wait "*) exit {wait_code} ;; esac',
+    )
     kubeconfig = sandbox.config / "openlakeforge-spike.kubeconfig"
     kubeconfig.parent.mkdir(parents=True)
     kubeconfig.touch()
+
+
+def test_existing_cluster_is_kept(sandbox: Sandbox) -> None:
+    existing_cluster(sandbox, nodes=3)
 
     result = run_script(sandbox, "up-cluster")
 
@@ -545,8 +558,28 @@ def test_existing_cluster_is_kept(sandbox: Sandbox) -> None:
     assert not [call for call in sandbox.calls() if call.startswith("kind create")]
 
 
-def with_limit(seconds: int, command: str) -> int:
-    script = f'{script_function(SCRIPT, "with_limit")}\nwith_limit {seconds} sh -c "$1"'
+@pytest.mark.parametrize(("nodes", "wait_code"), [(1, 0), (3, 1)])
+def test_half_built_cluster_is_an_error(sandbox: Sandbox, nodes: int, wait_code: int) -> None:
+    """An interrupted create leaves too few nodes, or nodes that never become Ready."""
+    existing_cluster(sandbox, nodes, wait_code)
+
+    result = run_script(sandbox, "up-cluster")
+
+    assert result.returncode != 0
+    assert "not complete" in result.stdout
+
+
+def test_cluster_create_has_a_limit(sandbox: Sandbox) -> None:
+    """A create that hangs is interrupted and gives exit 75."""
+    script = sandbox.root / "spikes" / "openlakeforge" / "spike.sh"
+    script.write_text(script.read_text().replace("LIMIT_SECONDS=540", "LIMIT_SECONDS=1"))
+    managed_stub(sandbox, "kind", 'case "$1" in create) exec sleep 20 ;; esac')
+
+    assert run_script(sandbox, "up-cluster").returncode == 75
+
+
+def with_limit(seconds: int, command: str, grace: int = 20) -> int:
+    script = f'{script_function(SCRIPT, "with_limit")}\nwith_limit {seconds} {grace} sh -c "$1"'
     return subprocess.run(["bash", "-c", script, "bash", command], check=False).returncode  # noqa: S603, S607
 
 
@@ -558,13 +591,31 @@ def test_limit_interrupts_a_late_command(tmp_path: Path) -> None:
     assert done.exists()
 
 
+def test_limit_kills_a_command_that_ignores_it(tmp_path: Path) -> None:
+    """A second SIGINT follows after the grace period, and then SIGKILL."""
+    count = tmp_path / "interrupts"
+    start = time.monotonic()
+
+    assert with_limit(1, f"trap 'echo x >> {count}' INT; while :; do sleep 0.1; done", grace=1) == 75
+    assert count.read_text() == "x\nx\n"
+    assert time.monotonic() - start < 15
+
+
+def test_limit_ends_within_ten_minutes() -> None:
+    values = dict(re.findall(r"^([A-Z_]+)=(\d+)$", SCRIPT.read_text(), re.MULTILINE))
+    kill_delay = re.search(r"my \$kill_delay = (\d+);", SCRIPT.read_text())
+    assert kill_delay is not None
+    assert int(values["LIMIT_SECONDS"]) + int(values["GRACE_SECONDS"]) + int(kill_delay[1]) < 600
+
+
 @pytest.mark.parametrize("code", [0, 3])
 def test_limit_keeps_the_exit_code(code: int) -> None:
     assert with_limit(20, f"exit {code}") == code
 
 
-def dagster_stub(sandbox: Sandbox, status: str) -> None:
+def dagster_stub(sandbox: Sandbox, status: str, kind: str = "Run") -> None:
     """A kubectl that answers as Dagster: a launch gives run `new`, and every run has the given status."""
+    fields = f'"status":"{status}","startTime":10,"endTime":52,' if kind == "Run" else ""
     managed_stub(
         sandbox,
         "kubectl",
@@ -572,7 +623,7 @@ def dagster_stub(sandbox: Sandbox, status: str) -> None:
 echo "$body" >> "{sandbox.log}"
 case "$body" in
 *launchRun*) echo '{{"data":{{"launchRun":{{"__typename":"LaunchRunSuccess","run":{{"runId":"new"}}}}}}}}' ;;
-*runOrError*) echo '{{"data":{{"runOrError":{{"status":"{status}","startTime":10,"endTime":52}}}}}}' ;;
+*runOrError*) echo '{{"data":{{"runOrError":{{{fields}"__typename":"{kind}"}}}}}}' ;;
 *) echo '{{"data":{{"repositoriesOrError":{{"nodes":[{{"name":"repo","location":{{"name":"loc"}},"pipelines":[{{"name":"a_pipeline"}}]}}]}}}}}}' ;;
 esac""",
     )
@@ -600,6 +651,47 @@ def test_pipeline_waits_on_the_stored_run(sandbox: Sandbox) -> None:
     assert "run=old status=SUCCESS" in result.stdout, result.stderr
     assert "launchRun" not in sandbox.log.read_text()
     assert not stored.exists()
+
+
+def test_run_of_an_older_cluster_is_reported(sandbox: Sandbox) -> None:
+    """The message names the run and the file, and the next call starts a new run."""
+    stored = sandbox.data / "openlakeforge-spike-logs" / "a_pipeline.run"
+    stored.parent.mkdir(parents=True)
+    stored.write_text("old\n")
+    dagster_stub(sandbox, "", kind="RunNotFoundError")
+
+    result = run_script(sandbox, "pipeline", "a_pipeline")
+
+    assert result.returncode != 0
+    assert "run old" in result.stdout
+    assert str(stored) in result.stdout
+    assert not stored.exists()
+
+
+def test_run_file_stays_when_dagster_fails(sandbox: Sandbox) -> None:
+    """An error of Dagster itself says nothing about the run."""
+    stored = sandbox.data / "openlakeforge-spike-logs" / "a_pipeline.run"
+    stored.parent.mkdir(parents=True)
+    stored.write_text("old\n")
+    dagster_stub(sandbox, "", kind="PythonError")
+
+    result = run_script(sandbox, "pipeline", "a_pipeline")
+
+    assert result.returncode != 0
+    assert "PythonError" in result.stdout
+    assert stored.exists()
+
+
+def test_down_forgets_the_runs_of_the_cluster(sandbox: Sandbox) -> None:
+    logs = sandbox.data / "openlakeforge-spike-logs"
+    logs.mkdir(parents=True)
+    for name in ("a_pipeline.run", "timings.tsv"):
+        (logs / name).write_text("x\n")
+
+    result = run_script(sandbox, "down")
+
+    assert result.returncode == 0, result.stderr
+    assert [path.name for path in logs.iterdir()] == ["timings.tsv"]
 
 
 def test_unknown_pipeline_is_not_launched(sandbox: Sandbox) -> None:

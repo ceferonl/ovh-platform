@@ -229,30 +229,59 @@ De tijden zijn seconden, gemeten terwijl andere sessies de host ook belastten.
 | `order_revenue_pipeline` | 59 | 47 |
 | Van start tot groen, met wachttijd | 29 minuten en 7 seconden | 16 minuten en 47 seconden |
 
+De 93 en 52 seconden van poging 1 zijn geen zuivere fasetijden.
+De 93 seconden kwamen na een reparatie met de hand in de nodes, en een deel van het platform stond er toen al.
+De 52 seconden kwamen nadat de image al met de hand was gebouwd.
+Gebruik voor de tijd per fase daarom poging 2.
+
 `sales_core_pipeline` gaat voor, omdat `order_revenue_pipeline` de tabellen van dat product leest.
+
+### Vooraf toegepast
+
+Deze twee omwegen zaten vanaf de eerste poging in de spike.
+De fouten zijn in deze runs dus niet opgetreden en ook niet nagebootst.
+
+- **Fase `up-cluster`: kind op rootless Podman.**
+  De [Stackable-spike](../research/2026-12-24-stackable-platform.md) kreeg op deze host `running kind with rootless provider requires setting systemd property "Delegate=yes"`.
+  `docker info` meldt via Podman `CPUShares=false`, terwijl de controller `cpu` wel gedelegeerd is.
+  Een klein script `docker` vooraan op `PATH` zet dat veld op `true`.
+- **Fase `up-foundation`: poort 80 en 443 zijn bezet door de demo.**
+  Volgens `tools/olf/olf/infra/deployment/local/foundation.py` stopt `olf` dan met `already in use; the local ingress publishes host ports 80 and 443 through kind` (gelezen, niet gedraaid).
+  Die controle geldt niet als het cluster al bestaat.
+  De spike maakt het cluster daarom zelf met `127.0.0.1:18480` en `127.0.0.1:18481`, en Terraform neemt het over.
+  `OLF_PORT_FORWARD=1` laat `olf` om de ingress heen werken.
 
 ### Wat er misging en wat hielp
 
-- **kind weigert rootless Podman.**
-  `docker info` meldt via Podman `CPUShares=false`, terwijl de controller `cpu` wel gedelegeerd is.
-  Een klein script `docker` vooraan op `PATH` zet alleen dat veld op `true`.
-- **Poort 80 en 443 zijn bezet door de demo.**
-  `olf` weigert dan, behalve als het cluster al bestaat.
-  De spike maakt het cluster daarom zelf met `127.0.0.1:18480` en `127.0.0.1:18481`, en Terraform neemt het over.
-  `OLF_PORT_FORWARD=1` laat `olf` om de ingress heen werken.
-- **De sleutelringen van de kernel raakten op.**
+Alle tijden in deze lijst zijn lokale tijd.
+
+- **Fase `up-platform`, poging 1: de sleutelringen van de kernel raakten op.**
   Pods startten niet, met de fout `unable to join session keyring: unable to create session key: disk quota exceeded`.
   Elke container maakt een sleutelring, en `kernel.keys.maxkeys` staat op 200 per gebruiker voor alle rootless containers samen.
-  Ook containers van andere sessies op de host kregen deze fout, tussen 12:36 en 12:45.
-  De instelling `NoNewKeyring = true` voor containerd in `kind-config.yaml` laat de pods geen sleutelring meer maken.
-  Daarna bleef het gebruik rond 100 van de 200, zonder wijziging aan de host.
-- **De image van de projectcode ontbrak na een geslaagde build.**
+  Andere containers op de host stonden al op ongeveer 170.
+  Van 12:36 tot 12:45 startten ook containers van andere sessies niet, met de fout ``crun: join keyctl `<container-id>`: Disk quota exceeded``.
+  De eerste van die fouten viel al in de fase `up-prefetch`.
+  De instelling `NoNewKeyring = true` voor containerd in `kind-config.yaml` laat de pods geen eigen sleutelring meer maken.
+  In poging 2 was 112 van de 200 de hoogste stand bij losse metingen, zonder wijziging aan de host.
+- **Fase `up-artifacts`, poging 1: de image van de projectcode ontbrak na een geslaagde build.**
   De fout was `failed to find image ghcr.io/openlakeforge/openlakeforge/project-code:local`.
   `olf` zet zelf `DOCKER_BUILDKIT=1`, en op deze host bouwt BuildKit in een aparte buildx-container die de image niet teruggeeft.
   Het script `docker` zet `DOCKER_BUILDKIT=0`, zodat Podman bouwt.
-- **`olf` ruimt niet al zijn images op.**
-  De naam `olf.local/project-code` staat niet in de lijst van `olf` met images op de host.
-  `spike.sh down` verwijdert die naam zelf.
+- **Fase `down`, na poging 1: `olf` legt niet al zijn images vast.**
+  Er was geen foutmelding, maar een image met de naam `olf.local/project-code` bleef achter.
+  Die naam staat niet in de lijst van `olf` met images op de host.
+  `spike.sh down` verwijdert die naam nu zelf, en dat is alleen met een nagebootste `docker` getest.
+
+### Wat `NoNewKeyring` verzwakt
+
+Dit punt is gelezen in runc v1.4.2 en containerd v2.3.1, niet apart getest.
+containerd geeft de instelling door als `--no-new-keyring` van runc.
+runc maakt dan geen nieuwe sessiesleutelring, en de container erft de ring van het proces dat hem start.
+Containers op dezelfde node verliezen zo hun eigen sessiesleutelring.
+Die scheiding is zwakker dan met de configuratie van OpenLakeForge zelf.
+De broncode van runc noemt de bescherming van een eigen ring zelf "marginal", omdat de rechten van de gebruiker de echte grens zijn.
+De instelling is een omweg voor deze gedeelde host en geen instelling voor productie.
+In productie past een hogere `kernel.keys.maxkeys` op de node beter.
 
 ### Controle met de suite van OpenLakeForge
 
