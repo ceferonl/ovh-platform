@@ -1803,12 +1803,13 @@ def test_note_ends_with_the_advice() -> None:
 
 
 def test_advice_judges_every_part() -> None:
-    """The advice table gives each of the eight parts one of the three verdicts."""
+    """The advice table gives each of the eight parts one of the three verdicts, and an issue to each part to adopt."""
     advice = NOTE.read_text().partition("\n## Advies per onderdeel\n")[2]
     rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in advice.splitlines() if line[:1] == "|"]
     assert rows[0] == ["Onderdeel", "Advies", "Reden", "Issue"]
     assert len(rows[2:]) == 8
     assert {verdict for _, verdict, _, _ in rows[2:]} <= {"overnemen", "later", "niet"}
+    assert all("/issues/" in issue for _, verdict, _, issue in rows[2:] if verdict == "overnemen")
 
 
 def test_choices_link_the_note() -> None:

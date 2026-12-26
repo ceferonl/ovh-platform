@@ -1014,6 +1014,7 @@ Het bewijs staat in `restarts/` in de map met logs.
 - `down` verwijdert het cluster, het Compose-project, de werkmap, het secretbestand, de kubeconfig, de images die `olf` vastlegde en de images met de naam `olf.local/project-code`.
   Ook vergeet `down` welke data was geladen, dus na een nieuwe `up` weigert `run` tot `load` opnieuw heeft geteld.
   De image van de kind-node blijft staan, net als de images van het Compose-project: Lakekeeper, silo, PostgreSQL en uv.
+  Wie de promotie herhaalt, houdt ook de image `registry:3` over.
   Twee keer `down` achter elkaar duurde 31 seconden en 1 seconde, beide met exit 0.
   Daarna waren er geen containers, volumes en bestanden van de spike meer, behalve de logs.
 
@@ -1031,7 +1032,7 @@ Het advies geldt voor ons platform zoals het nu is: DuckLake als standaard, Iceb
 | Promotie van een vaste revisie | later | Promotie en teruggaan werkten in 25 tot 26 seconden per stage. Wij promoveren al een vaste versie van de chart, met een cluster per omgeving. **Voorwaarde:** een team wil projectcode uitrollen zonder een release van het hele platform. Neem dan het idee over en niet de code, want `olf` hangt aan zijn eigen cluster en stages | geen |
 | `olf check` | niet | De controles horen bij de opbouw van de broncode van OpenLakeForge, en een deel ervan eist Python 3.12. `just ci` en de CI dekken lint, types en tests van onze code | geen |
 | `jobs.yml` met `olf jobs usage` | later | Het verbruik per run is niet gezien, want het commando gaf geen uitkomst. Limieten per job hebben wij al, in `src/srdp/resources/k8s.py`. **Voorwaarde:** runs op Kubernetes lopen tegen hun geheugenlimiet, en Prometheus bewaart het verbruik per pod | geen |
-| De kind-shim voor deze host | overnemen | Twee verse clusters met drie nodes startten ermee, zonder sudo en zonder herstart van de demo. Onze recepten `kind-up` en `local-deploy` hebben er een plek voor. Onze eigen chart is er nog niet mee getest. `kind-up` heeft ook andere hostpoorten nodig, want de kind-config bindt 80 en 443, en die houdt de demo bezet. Een cluster kan bovendien de sleutelringen opmaken die andere containers op de host nodig hebben. Neem `NoNewKeyring` alleen over voor een testcluster op een gedeelde host | nog aan te maken |
+| De kind-shim voor deze host | overnemen | Twee verse clusters met drie nodes startten ermee, zonder sudo en zonder herstart van de demo. Onze recepten `kind-up` en `local-deploy` hebben er een plek voor. Onze eigen chart is er nog niet mee getest. `kind-up` heeft ook andere hostpoorten nodig, want de kind-config bindt 80 en 443, en die houdt de demo bezet. Een cluster kan bovendien de sleutelringen opmaken die andere containers op de host nodig hebben. Neem `NoNewKeyring` alleen over voor een testcluster op een gedeelde host | [#615](https://github.com/ceferonl/polder/issues/615) |
 
 Voor de onderdelen met "later" tellen ook deze grenzen uit de spike:
 
