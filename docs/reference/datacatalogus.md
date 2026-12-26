@@ -116,7 +116,7 @@ Het advies is OpenMetadata te houden.
 | Rollen uit Zitadel | Met de hand | Met de hand |
 | Datacontracten | Import van ODCS tot v3.1.0, dus onze v3.2.0 komt niet aan | Geen import voor ODCS |
 | Asset checks | Komen niet aan | Komen niet aan |
-| Koppeling met Dagster | Eigen registratie en sensor | Plugin 1.9.0.7 met een eigen converter voor de asset keys |
+| Koppeling met Dagster | Eigen registratie en sensor | Plugin 1.9.0 (patch 7) met een eigen converter voor de asset keys |
 | Beschrijving van de steward na een nieuwe ingestion | Blijft, terwijl de ingestion een eigen beschrijving stuurde | Blijft, maar de ingestion schreef geen overlappend veld |
 
 Het geheugen komt uit een keer `docker stats` aan het eind van een run, op een machine zonder geheugenlimiet.
