@@ -66,6 +66,7 @@ An account with rights in demo can place a VM or a port on the network of dev.
 Rights in demo therefore count as rights on the network of dev.
 
 On 2026-12-23 these identities had rights in `platform-demo`.
+The text and the table use the current names, and the project and the identities of dev had older names on that date.
 The last row is a later, temporary identity with its own dates.
 
 | Identity | Rights | Follow-up |
