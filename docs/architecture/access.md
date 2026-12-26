@@ -114,9 +114,17 @@ Een waarde uit OpenTofu of uit een lokaal bestand schrijft het opnieuw als die a
 External Secrets zet de waarden daarna in het cluster.
 
 Deze opzet geldt alleen voor de roots in `lakehouse/envs/`.
-De integratielaag (`deploy/opentofu/ovhcloud/integration/envs/*`) en de hub (`deploy/opentofu/ovhcloud/lakehouse/hub/router-keys.tf`) beheren hun paden nog zelf met de resource `ovh_okms_secret`.
-Twee van die paden staan in het domein van het dataplatform.
-Dat zijn `mesh/router-auth-key` van de hub en het pad `api-address` onder `integration/`, met het adres van de Kubernetes-API van het integratiecluster.
+De integratielaag (`deploy/opentofu/ovhcloud/integration/envs/*`) en de hub (`deploy/opentofu/ovhcloud/lakehouse/hub/router-keys.tf`) beheren de paden met waarden uit OpenTofu nog zelf met de resource `ovh_okms_secret`.
+De andere paden van de integratielaag vullen twee recepten.
+`just padd-secrets` kopieert of maakt de waarden voor Gravitee, SFTP, SOAP, de databaserollen, de pull-login van dhi.io en het schrijven van metrics.
+`just padc-oidc` schrijft de Zitadel-client van UC3.
+
+Deze paden met `ovh_okms_secret` staan in het domein van het dataplatform:
+
+- `mesh/router-auth-key` van de hub, voor elke omgeving met een routersleutel.
+- `api-address` onder `integration/`, op dev, stage en prod, met het adres van de Kubernetes-API van het integratiecluster.
+- `gateway-entry` onder `integration/`, alleen op dev, met het clientcertificaat en de private sleutel waarmee Traefik de gateway aanroept.
+- `srdp/kafka` en per gebruiker `srdp/kafka-<gebruiker>`, alleen op dev zolang Kafka draait.
 
 ## Hoofdstromen
 
