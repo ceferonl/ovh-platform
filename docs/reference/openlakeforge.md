@@ -5,6 +5,131 @@ De broncode staat vast op commit `6f96d68a3e0afe935805f47f24fb13b6bc18748f` van 
 Alle data is synthetisch.
 Een bewering met "gelezen, niet gedraaid" komt uit broncode of documentatie en is niet gemeten.
 
+## Vraag 1
+
+De vraag is of hetzelfde dbt-project op Trino, DuckDB en Polars dezelfde Gold-tabellen bouwt.
+
+**Ja, op de voorbeelddata van OpenLakeForge.**
+Alle 24 Gold-tabellen hadden op de drie engines dezelfde kolommen, dezelfde typen, evenveel rijen en dezelfde checksum per kolom.
+Dat zijn 169 kolommen en 2.755 rijen, waarvan 2.557 in `dim_date`.
+Het dbt-project bleef daarbij ongewijzigd ten opzichte van de vastgezette commit.
+De voorbeelddata raakt geen afronding, en daar verschillen de engines wel, zie [Waar de engines kunnen verschillen](#waar-de-engines-kunnen-verschillen).
+
+### Opstelling van de vergelijking
+
+De meting liep op 26 december 2026 op de Beelink, in het kind-cluster van poging 2, een verse installatie met preset `slim`.
+De volgorde was Trino, DuckDB, Polars en nogmaals Trino, met per engine de vier productpijplijnen na elkaar.
+
+| Onderdeel | Versie |
+|---|---|
+| Trino | 484 |
+| DuckDB | 1.5.6 |
+| Polars | 2.1.0 |
+| PyIceberg | 0.12.0 |
+| dbt-core | 1.11.17 |
+| dbt-trino, dbt-duckdb, dbt-polars | 1.10.2, 1.12.0, 0.7.0 |
+
+- De stap `engine <naam>` zet alleen `spec.compute.engine` in `openlakeforge.yaml` en draait de fase `artifacts`.
+  Een wijziging in Terraform was niet nodig.
+- Elke run telt alleen als elke dbt-opdracht in de log de gekozen adapter noemt, zoals `Registered adapter: duckdb=1.12.0`.
+- Na elke engine las dezelfde Trino alle tabellen, met `DESCRIBE` en `checksum()` per kolom.
+  Elke Gold-tabel moest een commit hebben van na de wissel, zodat een tabel van de vorige engine niet meetelt.
+- Silver is de invoer, en de 15 Silver-tabellen waren bij alle vier de builds gelijk.
+- De tweede run op Trino gaf dezelfde uitkomst als de eerste.
+  Geen enkel Gold-model gebruikt een laadtijd, run-id of `current_timestamp`, dus er is geen kolom overgeslagen.
+- Ook de rijen zelf waren gelijk: de vier bestanden met alle gesorteerde rijen hebben dezelfde sha256.
+
+Commentaar bij tabellen en kolommen, partities en de indeling van de bestanden zijn niet vergeleken.
+
+De eerste DuckDB-ronde is niet gebruikt, omdat pijplijnen elkaar daarin overlapten.
+De tweede ronde liep na elkaar en staat in de tabel.
+
+### Uitkomst per tabel
+
+Een cel geeft het aantal rijen en een korte hash over de checksums van alle kolommen.
+De typen en de checksum per kolom staan per engine in `gold-<engine>.json` in de map met logs.
+
+| Tabel | Kolommen | Typen | Trino | DuckDB | Polars | Trino, controle |
+|---|---|---|---|---|---|---|
+| `customer_health_gold.fct_nps_responses` | 4 | gelijk | 10, `5cce2864` | 10, `5cce2864` | 10, `5cce2864` | 10, `5cce2864` |
+| `customer_health_gold.fct_subscriptions` | 7 | gelijk | 8, `78c60ea2` | 8, `78c60ea2` | 8, `78c60ea2` | 8, `78c60ea2` |
+| `customer_health_gold.fct_support_tickets` | 6 | gelijk | 12, `0abe3e2b` | 12, `0abe3e2b` | 12, `0abe3e2b` | 12, `0abe3e2b` |
+| `customer_health_gold.mart_churn_risk_by_segment` | 6 | gelijk | 6, `9f178f3f` | 6, `9f178f3f` | 6, `9f178f3f` | 6, `9f178f3f` |
+| `customer_health_gold.mart_customer_health_score` | 12 | gelijk | 8, `69f092d5` | 8, `69f092d5` | 8, `69f092d5` | 8, `69f092d5` |
+| `customer_health_gold.mart_support_sla_by_customer` | 9 | gelijk | 12, `b4ebba87` | 12, `b4ebba87` | 12, `b4ebba87` | 12, `b4ebba87` |
+| `inventory_reliability_gold.dim_supplier` | 4 | gelijk | 5, `b71bcfb2` | 5, `b71bcfb2` | 5, `b71bcfb2` | 5, `b71bcfb2` |
+| `inventory_reliability_gold.dim_warehouse` | 4 | gelijk | 5, `89aa4a85` | 5, `89aa4a85` | 5, `89aa4a85` | 5, `89aa4a85` |
+| `inventory_reliability_gold.fct_inventory_snapshots` | 7 | gelijk | 15, `a4953fc8` | 15, `a4953fc8` | 15, `a4953fc8` | 15, `a4953fc8` |
+| `inventory_reliability_gold.fct_purchase_order_receipts` | 11 | gelijk | 10, `7b539bf9` | 10, `7b539bf9` | 10, `7b539bf9` | 10, `7b539bf9` |
+| `inventory_reliability_gold.fct_stockout_events` | 6 | gelijk | 7, `fa4b9b37` | 7, `fa4b9b37` | 7, `fa4b9b37` | 7, `fa4b9b37` |
+| `inventory_reliability_gold.mart_inventory_position` | 10 | gelijk | 7, `f3ef7a68` | 7, `f3ef7a68` | 7, `f3ef7a68` | 7, `f3ef7a68` |
+| `inventory_reliability_gold.mart_stockout_risk` | 10 | gelijk | 7, `b4a721b5` | 7, `b4a721b5` | 7, `b4a721b5` | 7, `b4a721b5` |
+| `inventory_reliability_gold.mart_supplier_delivery_reliability` | 9 | gelijk | 5, `f9e04671` | 5, `f9e04671` | 5, `f9e04671` | 5, `f9e04671` |
+| `order_revenue_gold.mart_order_revenue_by_account_segment` | 4 | gelijk | 6, `5ecaf257` | 6, `5ecaf257` | 6, `5ecaf257` | 6, `5ecaf257` |
+| `order_revenue_gold.mart_order_revenue_by_channel` | 7 | gelijk | 11, `38eb7b37` | 11, `38eb7b37` | 11, `38eb7b37` | 11, `38eb7b37` |
+| `order_revenue_gold.mart_order_revenue_by_day` | 7 | gelijk | 12, `56b592a4` | 12, `56b592a4` | 12, `56b592a4` | 12, `56b592a4` |
+| `order_revenue_gold.mart_order_revenue_margin_by_product` | 8 | gelijk | 8, `6e6330d5` | 8, `6e6330d5` | 8, `6e6330d5` | 8, `6e6330d5` |
+| `sales_core_gold.dim_account` | 6 | gelijk | 8, `6af6a273` | 8, `6af6a273` | 8, `6af6a273` | 8, `6af6a273` |
+| `sales_core_gold.dim_channel` | 3 | gelijk | 3, `9fcd78df` | 3, `9fcd78df` | 3, `9fcd78df` | 3, `9fcd78df` |
+| `sales_core_gold.dim_date` | 7 | gelijk | 2557, `ed7ac555` | 2557, `ed7ac555` | 2557, `ed7ac555` | 2557, `ed7ac555` |
+| `sales_core_gold.dim_product` | 4 | gelijk | 8, `d8674c48` | 8, `d8674c48` | 8, `d8674c48` | 8, `d8674c48` |
+| `sales_core_gold.dim_promotion` | 3 | gelijk | 4, `300d1e1d` | 4, `300d1e1d` | 4, `300d1e1d` | 4, `300d1e1d` |
+| `sales_core_gold.fct_order_lines` | 15 | gelijk | 21, `19079c43` | 21, `19079c43` | 21, `19079c43` | 21, `19079c43` |
+
+### Tijd per pijplijn
+
+De tijden zijn seconden per Dagster-run, op een host die ook ander werk deed, dus dit is geen prestatiemeting.
+
+| Pijplijn | Trino | DuckDB | Polars | Trino, controle |
+|---|---|---|---|---|
+| `sales_core_pipeline` | 34 | 49 | 50 | 36 |
+| `order_revenue_pipeline` | 27 | 33 | 30 | 29 |
+| `customer_health_pipeline` | 92 | 69 | 61 | 52 |
+| `inventory_reliability_pipeline` | 108 | 79 | 68 | 51 |
+
+### Waar de engines kunnen verschillen
+
+In de builds was geen verschil, dus er is geen verschil tot op rij en kolom te verklaren.
+Een losse proef met dezelfde versies, bewaard als `probe-expressions.log`, vond wel verschillen bij het afronden op `decimal(18, 2)`.
+De proef gaf de SQL rechtstreeks aan elke engine, buiten dbt om.
+
+| Waarde | Type | Trino | DuckDB | Polars |
+|---|---|---|---|---|
+| 0,0050 | `decimal(18, 4)` | 0,01 | 0,01 | 0,00 |
+| -0,0050 | `decimal(18, 4)` | -0,01 | -0,01 | 0,00 |
+| 0,0150 | `decimal(18, 4)` | 0,02 | 0,02 | 0,02 |
+| 1,005 | `double` | 1,01 | 1,00 | 1,00 |
+| -0,125 | `double` | -0,13 | -0,13 | -0,12 |
+| 2,675 | `double` | 2,68 | 2,68 | 2,68 |
+
+- De uitkomsten van Polars passen bij afronden naar het even cijfer, en die van Trino en DuckDB op `decimal` bij afronden van nul af.
+- `fct_order_lines` rondt zo af in `gross_amount`, `net_amount` en `cost_amount`.
+  Bedragen in de voorbeelddata hebben hoogstens twee decimalen, dus daar valt niets af te ronden.
+  Met prijzen van drie of vier decimalen kunnen deze kolommen op Polars dus een cent afwijken (niet gemeten in een build).
+- Silver levert bedragen als `double`, en de modellen zetten ze om naar `decimal`.
+- Een som van `double` hangt af van de volgorde van optellen, zoals in `mart_churn_risk_by_segment`.
+  Bij dit kleine aantal rijen gaf dat geen verschil, en grotere aantallen zijn hier niet gemeten.
+
+### Wat het dbt-project ervoor nodig had
+
+Tussen `v0.8.0` en de vastgezette commit wijzigden zeven bestanden in `lakehouse_code/gold`, volgens `git diff v0.8.0 6f96d68a -- lakehouse_code/gold`.
+De kolom "Bewijs" zegt of de noodzaak in de proef is gezien of alleen is gelezen in de commit van OpenLakeForge.
+
+| Wijziging | Nodig voor | Bewijs |
+|---|---|---|
+| `dim_date`: `dbt.generate_series` en `dbt.dateadd` in plaats van `sequence` | DuckDB en Polars | proef: `Scalar Function with name sequence does not exist!` in DuckDB en een `SQLSyntaxError` in Polars |
+| `dim_date`: `floor()` rond de deling voor het kwartaal | DuckDB | proef: zonder `floor()` krijgen 861 van de 2.557 dagen een ander kwartaal in DuckDB, en 0 in Polars |
+| `dim_date`: `dbt.type_string()` in plaats van `varchar` | Spark | gelezen in commit `6027c916`; in de proef werkte `varchar` in DuckDB en Polars |
+| `mart_customer_health_score`: `dbt.bool_or` in plaats van `bool_or` | Polars | proef: `unsupported function 'bool_or'` in Polars, en DuckDB kent de functie |
+| `mart_supplier_delivery_reliability`: `dbt.datediff` in plaats van `date_diff` | Polars | proef: `unsupported function 'date_diff'` in Polars, en DuckDB kent de functie |
+| Nieuwe macro `materialization_table_duckdb.sql` | DuckDB | gelezen in commit `58aec5ae`: de Iceberg-schrijver van DuckDB kan een tabel niet in één commit vervangen |
+| `dbt_project.yml`: `+file_format` | Spark, met een uitzondering voor Polars | gelezen in commits `6027c916` en `1a67f87f`: Spark schrijft alleen Iceberg als dat gevraagd is, en Polars weigert elke waarde |
+| `dbt_project.yml` en twee bestanden in `_sources`: geen `database` op Spark | Spark | gelezen in commit `6027c916` |
+
+- De fout met het kwartaal is de gevaarlijkste soort, want DuckDB geeft dan geen foutmelding en wel andere cijfers.
+- Drie modellen gebruikten SQL die niet op elke engine werkt, en de macro's van dbt lossen dat op zonder aparte versie per engine.
+- Buiten het dbt-project horen bij elke engine ook een profiel in `openlakeforge_runtime/dbt/profiles` en, bij DuckDB, de plugin uit vraag 2.
+
 ## Vraag 2
 
 De vraag is of een Gold-build van OpenLakeForge met DuckDB en PyIceberg één atomaire commit is, en of dat met Lakekeeper werkt.
@@ -259,6 +384,7 @@ Alle tijden in deze lijst zijn lokale tijd.
   Pods startten niet, met de fout `unable to join session keyring: unable to create session key: disk quota exceeded`.
   Elke container maakt een sleutelring, en `kernel.keys.maxkeys` staat op 200 per gebruiker voor alle rootless containers samen.
   Andere containers op de host stonden al op ongeveer 170.
+  De fout stond in de events van het cluster, in de status van de pods en in de journals van de node en de host, maar de regels van de pods zijn achteraf overgenomen uit de uitvoer van de sessie.
   Van 12:36 tot 12:45 startten ook containers van andere sessies niet, met de fout ``crun: join keyctl `<container-id>`: Disk quota exceeded``.
   De eerste van die fouten viel al in de fase `up-prefetch`.
   De instelling `NoNewKeyring = true` voor containerd in `kind-config.yaml` laat de pods geen eigen sleutelring meer maken.

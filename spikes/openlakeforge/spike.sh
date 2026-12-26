@@ -177,10 +177,65 @@ launch_run() {
 	}
 }
 
+# deployed_engine: print the engine that builds Gold in the cluster.
+deployed_engine() {
+	k -n "$STAGE_NAMESPACE" get deployments -l app.kubernetes.io/name=dagster-user-deployments \
+		-o 'jsonpath={.items[0].spec.template.spec.containers[0].env[?(@.name=="OPENLAKEFORGE_COMPUTE_ENGINE")].value}'
+}
+
+# require_engine_name <name>: only the engines of core question 1.
+require_engine_name() {
+	case "${1:-}" in
+	trino | duckdb | polars) ;;
+	*)
+		echo "unknown engine '${1:-}', use trino, duckdb or polars" >&2
+		return 2
+		;;
+	esac
+}
+
+# require_deployed_engine <name>: fail when the cluster builds Gold on another engine.
+require_deployed_engine() {
+	local deployed
+	deployed=$(deployed_engine)
+	if [ "$deployed" != "$1" ]; then
+		echo "The cluster runs on $deployed, not on $1" >&2
+		return 1
+	fi
+}
+
+# cmd_engine <trino|duckdb|polars>: build Gold on this engine from now on. Nothing but the profile of the source changes.
+cmd_engine() {
+	require_engine_name "$@"
+	{
+		cat "$SPIKE/openlakeforge.yaml"
+		printf '  compute:\n    engine: %s\n' "$1"
+	} >"$SRC/openlakeforge.yaml"
+	git -C "$SRC" diff >"$LOGS/source-changes.diff"
+	olf_deploy artifacts
+	require_deployed_engine "$1"
+	date -u +%Y-%m-%dT%H:%M:%SZ >"$LOGS/engine.started"
+}
+
+# cmd_gold <trino|duckdb|polars> [number]: save what Trino reads after the pipelines ran on this engine. The number keeps
+# a second build on the same engine apart.
+cmd_gold() {
+	require_engine_name "$@"
+	require_deployed_engine "$1"
+	uv run python "$SPIKE/gold_compare.py" read "$LOGS/gold-$1${2:+-$2}.json" "$(cat "$LOGS/engine.started")" -- \
+		"$(managed_tool kubectl)" --kubeconfig "$KUBECONFIG_PATH" --context "kind-$CLUSTER" -n "$STAGE_NAMESPACE" \
+		exec deploy/trino-coordinator -- trino --user spike
+}
+
+# cmd_gold_compare: compare the saved builds with the first one on Trino. Exit 1 means that something differs.
+cmd_gold_compare() {
+	uv run python "$SPIKE/gold_compare.py" compare "$LOGS"/gold-{trino,duckdb,polars,trino-2}.json
+}
+
 # cmd_pipeline <job>: run a Dagster job and wait for it. The run goes on in the cluster after the limit, and a new call
 # waits on the same run. Run sales_core_pipeline first, because the other sales products read its tables.
 cmd_pipeline() {
-	local job=${1:?name a Dagster job} run_file run data kind status deadline=$((SECONDS + LIMIT_SECONDS))
+	local job=${1:?name a Dagster job} run_file run data kind status engine log deadline=$((SECONDS + LIMIT_SECONDS))
 	run_file=$LOGS/$job.run
 	if [ ! -s "$run_file" ]; then
 		run=$(launch_run "$job")
@@ -212,9 +267,19 @@ cmd_pipeline() {
 		fi
 		sleep "$POLL_SECONDS"
 	done
+	engine=$(deployed_engine)
+	log=$LOGS/runs/$engine-$job-$run.log
+	mkdir -p "$LOGS/runs"
+	# On an engine inside the dbt step, dbt has a pod of its own. The label finds every pod of the run.
+	k -n "$STAGE_NAMESPACE" logs -l "dagster/run-id=$run" --all-containers --tail=-1 >"$log"
 	rm "$run_file"
-	result pipeline "$job" "run=$run" "status=$status" "seconds=$(jq -r '.runOrError | ((.endTime // 0) - (.startTime // 0)) | round' <<<"$data")"
+	result pipeline "$job" "run=$run" "engine=$engine" "status=$status" "seconds=$(jq -r '.runOrError | ((.endTime // 0) - (.startTime // 0)) | round' <<<"$data")"
 	[ "$status" = SUCCESS ]
+	# A run builds in several dbt commands. Each one names its adapter.
+	if [ "$(grep -o 'Registered adapter: [^=]*' "$log" | sort -u)" != "Registered adapter: $engine" ]; then
+		echo "dbt did not run on $engine according to $log, so this run does not count" >&2
+		return 1
+	fi
 }
 
 # cmd_e2e: the core checks of upstream for the group data. The suite always starts from the beginning, so do not repeat it.
@@ -270,6 +335,8 @@ main() {
 	up) cmd_up ;;
 	up-toolchain | up-cluster | up-foundation | up-prefetch | up-platform | up-artifacts | e2e) run_step "$step" "cmd_${step//-/_}" ;;
 	pipeline) run_step "pipeline-${1:-}" cmd_pipeline "$@" ;;
+	engine | gold) run_step "$step-${1:-}" "cmd_$step" "$@" ;;
+	gold-compare) run_step "$step" cmd_gold_compare ;;
 	down) cmd_down ;;
 	*)
 		echo "unknown step '$step'" >&2

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Spike #602: the Compose stack and the recipes of the OpenLakeForge spike."""
 
+import csv
 import importlib.util
 import os
 import re
@@ -613,13 +614,17 @@ def test_limit_keeps_the_exit_code(code: int) -> None:
     assert with_limit(20, f"exit {code}") == code
 
 
-def dagster_stub(sandbox: Sandbox, status: str, kind: str = "Run") -> None:
-    """A kubectl that answers as Dagster: a launch gives run `new`, and every run has the given status."""
+def dagster_stub(sandbox: Sandbox, status: str, kind: str = "Run", adapter: str = "duckdb") -> None:
+    """A kubectl that answers as Dagster on engine duckdb: a launch gives run `new`, every run has the given status."""
     fields = f'"status":"{status}","startTime":10,"endTime":52,' if kind == "Run" else ""
     managed_stub(
         sandbox,
         "kubectl",
-        f"""body=$(cat)
+        f"""case "$*" in
+*COMPUTE_ENGINE*) echo duckdb; exit ;;
+*" logs "*) echo "Registered adapter: {adapter}=1.0"; exit ;;
+esac
+body=$(cat)
 echo "$body" >> "{sandbox.log}"
 case "$body" in
 *launchRun*) echo '{{"data":{{"launchRun":{{"__typename":"LaunchRunSuccess","run":{{"runId":"new"}}}}}}}}' ;;
@@ -636,7 +641,7 @@ def test_pipeline_reports_its_run(sandbox: Sandbox, status: str, code: int) -> N
     result = run_script(sandbox, "pipeline", "a_pipeline")
 
     assert result.returncode == code, result.stderr
-    assert f"RESULT pipeline a_pipeline run=new status={status} seconds=42" in result.stdout
+    assert f"RESULT pipeline a_pipeline run=new engine=duckdb status={status} seconds=42" in result.stdout
 
 
 def test_pipeline_waits_on_the_stored_run(sandbox: Sandbox) -> None:
@@ -648,7 +653,7 @@ def test_pipeline_waits_on_the_stored_run(sandbox: Sandbox) -> None:
 
     result = run_script(sandbox, "pipeline", "a_pipeline")
 
-    assert "run=old status=SUCCESS" in result.stdout, result.stderr
+    assert "run=old engine=duckdb status=SUCCESS" in result.stdout, result.stderr
     assert "launchRun" not in sandbox.log.read_text()
     assert not stored.exists()
 
@@ -702,3 +707,281 @@ def test_unknown_pipeline_is_not_launched(sandbox: Sandbox) -> None:
     assert result.returncode != 0
     assert "b_pipeline" in result.stdout + result.stderr
     assert "launchRun" not in sandbox.log.read_text()
+
+
+@pytest.mark.parametrize("adapter", ["trino", "duckdb2", "duckdb=1.0 Registered adapter: trino"])
+def test_run_of_another_adapter_does_not_count(sandbox: Sandbox, adapter: str) -> None:
+    """Dagster reports success, but dbt did not use the engine that is deployed."""
+    dagster_stub(sandbox, "SUCCESS", adapter=adapter)
+
+    result = run_script(sandbox, "pipeline", "a_pipeline")
+
+    assert result.returncode == 1
+    assert "did not run on duckdb" in result.stdout
+
+
+def test_log_of_a_run_is_kept_per_engine(sandbox: Sandbox) -> None:
+    dagster_stub(sandbox, "FAILURE")
+
+    run_script(sandbox, "pipeline", "a_pipeline")
+
+    log = sandbox.data / "openlakeforge-spike-logs" / "runs" / "duckdb-a_pipeline-new.log"
+    assert log.read_text() == "Registered adapter: duckdb=1.0\n"
+
+
+def prepare_engine(sandbox: Sandbox, deployed: str) -> Path:
+    """A source directory, an olf that logs its call, and a cluster on the deployed engine."""
+    source = sandbox.data / "openlakeforge-spike" / "src"
+    source.mkdir(parents=True)
+    sandbox.stub("uv")
+    sandbox.stub("git")
+    managed_stub(sandbox, "kubectl", f"echo {deployed}")
+    return source / "openlakeforge.yaml"
+
+
+def test_engine_changes_only_the_engine(sandbox: Sandbox) -> None:
+    profile = prepare_engine(sandbox, deployed="polars")
+
+    result = run_script(sandbox, "engine", "polars")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    before = yaml.safe_load((SPIKE / "openlakeforge.yaml").read_text())
+    after = yaml.safe_load(profile.read_text())
+    assert after["spec"].pop("compute") == {"engine": "polars"}
+    assert after == before
+    assert [call for call in sandbox.calls() if "--phase artifacts" in call]
+
+
+def test_engine_that_is_not_deployed_is_an_error(sandbox: Sandbox) -> None:
+    prepare_engine(sandbox, deployed="trino")
+
+    result = run_script(sandbox, "engine", "polars")
+
+    assert result.returncode == 1
+    assert "runs on trino, not on polars" in result.stdout
+
+
+@pytest.mark.parametrize("args", [("engine",), ("engine", "spark"), ("gold", "spark")])
+def test_unknown_engine_is_an_error(sandbox: Sandbox, args: tuple[str, ...]) -> None:
+    prepare_engine(sandbox, deployed="trino")
+
+    assert run_script(sandbox, *args).returncode == 2
+    assert not [call for call in sandbox.calls() if call.startswith("uv ")]
+
+
+@pytest.mark.parametrize(("args", "name"), [(("duckdb",), "gold-duckdb.json"), (("duckdb", "2"), "gold-duckdb-2.json")])
+def test_gold_reads_since_the_engine_started(sandbox: Sandbox, args: tuple[str, ...], name: str) -> None:
+    """The reading goes to a file per build and refuses tables from before the switch."""
+    prepare_engine(sandbox, deployed="duckdb")
+    logs = sandbox.data / "openlakeforge-spike-logs"
+    logs.mkdir()
+    (logs / "engine.started").write_text("2026-12-26T12:00:00Z\n")
+
+    result = run_script(sandbox, "gold", *args)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    call = next(call for call in sandbox.calls() if call.startswith("uv "))
+    assert f"read {logs / name} 2026-12-26T12:00:00Z -- " in call
+
+
+gold_compare = load_module("gold_compare")
+GoldTable = gold_compare.GoldTable
+A = GoldTable("dim_a", 2, (("id", "varchar"),), ("AA",))
+EMPTY = GoldTable("t", 0, (("id", "varchar"),), (None,))
+DECIMAL_2 = GoldTable("t", 1, (("id", "varchar"), ("amount", "decimal(18,2)")), ("AA", "BB"))
+DECIMAL_4 = GoldTable("t", 1, (("id", "varchar"), ("amount", "decimal(18,4)")), ("AA", "CC"))
+
+
+def test_missing_table_is_a_difference() -> None:
+    """Also when only the other engine has the table."""
+    assert [d.kind for d in gold_compare.compare({"dim_a": A}, {})] == ["missing"]
+    assert [d.kind for d in gold_compare.compare({}, {"dim_a": A})] == ["missing"]
+
+
+def test_null_checksum_equals_null() -> None:
+    assert gold_compare.compare({"t": EMPTY}, {"t": EMPTY}) == []
+
+
+def test_type_and_checksum_differ_per_column() -> None:
+    kinds = [(d.column, d.kind) for d in gold_compare.compare({"t": DECIMAL_2}, {"t": DECIMAL_4})]
+    assert kinds == [("amount", "type"), ("amount", "checksum")]
+
+
+def test_row_count_is_a_difference() -> None:
+    other = GoldTable("t", 1, EMPTY.columns, EMPTY.checksums)
+    assert gold_compare.compare({"t": EMPTY}, {"t": other}) == [
+        gold_compare.Difference("t", None, "rows", base="0", other="1")
+    ]
+
+
+def test_missing_column_is_a_difference() -> None:
+    short = GoldTable("t", 1, DECIMAL_2.columns[:1], DECIMAL_2.checksums[:1])
+    for base, other in ((DECIMAL_2, short), (short, DECIMAL_2)):
+        assert [(d.column, d.kind) for d in gold_compare.compare({"t": base}, {"t": other})] == [("amount", "missing")]
+
+
+def test_column_order_is_a_difference() -> None:
+    turned = GoldTable("t", 1, DECIMAL_2.columns[::-1], DECIMAL_2.checksums[::-1])
+    assert gold_compare.compare({"t": DECIMAL_2}, {"t": turned}) == [
+        gold_compare.Difference("t", None, "type", base="id, amount", other="amount, id")
+    ]
+
+
+def test_checksum_sql_reads_every_column() -> None:
+    assert gold_compare.checksum_sql("s.t", ["a", "b"]) == (
+        'SELECT count(*), to_hex(checksum("a")), to_hex(checksum("b")) FROM s.t'
+    )
+
+
+def fake_trino(answers: dict[str, list[dict[str, object]]]) -> Callable[[str], list[dict[str, object]]]:
+    """Answer each statement by the first key that it contains. An unknown statement is an error."""
+
+    def query(sql: str) -> list[dict[str, object]]:
+        rows: list[dict[str, object]] = []
+        for statement in sql.split(";"):
+            rows += next(answer for key, answer in answers.items() if key in statement)
+        return rows
+
+    return query
+
+
+LAKE = {
+    "information_schema": [
+        {"table_schema": "x_gold", "table_name": "t", "width": 2},
+        {"table_schema": "y_gold", "table_name": "u", "width": 1},
+    ],
+    "DESCRIBE lakehouse_dev.x_gold.t": [{"Column": "id", "Type": "varchar"}, {"Column": "n", "Type": "bigint"}],
+    "DESCRIBE lakehouse_dev.y_gold.u": [{"Column": "day", "Type": "date"}],
+    "FROM lakehouse_dev.x_gold.t": [{"_col0": 3, "_col1": "AA", "_col2": "BB"}],
+    "FROM lakehouse_dev.y_gold.u": [{"_col0": 0, "_col1": None}],
+    'x_gold."t$snapshots"': [{"committed": "2026-12-26T12:00:05Z"}],
+    'y_gold."u$snapshots"': [{"committed": "2026-12-26T12:00:06Z"}],
+}
+
+
+def test_layer_is_read_per_table() -> None:
+    assert gold_compare.read_layer(fake_trino(LAKE), "gold") == {
+        "x_gold.t": GoldTable("x_gold.t", 3, (("id", "varchar"), ("n", "bigint")), ("AA", "BB")),
+        "y_gold.u": GoldTable("y_gold.u", 0, (("day", "date"),), (None,)),
+    }
+
+
+def test_layer_without_tables_is_an_error() -> None:
+    with pytest.raises(gold_compare.ReadError, match="no tables"):
+        gold_compare.read_layer(fake_trino({"information_schema": []}), "gold")
+
+
+def test_table_of_an_earlier_build_is_stale() -> None:
+    """A table that an engine did not write still holds the rows of the engine before it."""
+    query = fake_trino(LAKE)
+    assert gold_compare.stale_tables(query, ["x_gold.t", "y_gold.u"], since="2026-12-26T12:00:06Z") == ["x_gold.t"]
+
+
+def test_incomplete_answer_is_an_error() -> None:
+    """Rows of one table must not move to the next table."""
+    answers = LAKE | {"DESCRIBE lakehouse_dev.x_gold.t": []}
+    with pytest.raises(gold_compare.ReadError, match="gave 1 rows, not 3"):
+        gold_compare.read_layer(fake_trino(answers), "gold")
+
+
+def test_rows_of_small_tables_are_kept() -> None:
+    """The rows are sorted. An empty table and a large table have none."""
+    tables = {name: GoldTable(name, rows, (), ()) for name, rows in (("s.a", 0), ("s.b", 2), ("s.c", 5001))}
+    query = fake_trino({"FROM lakehouse_dev.s.b": [{"id": "2"}, {"id": "1"}]})
+    assert gold_compare.read_rows(query, tables) == {"s.b": ['{"id": "1"}', '{"id": "2"}']}
+
+
+def test_table_shows_what_differs() -> None:
+    lines = gold_compare.markdown_table({"trino": {"t": DECIMAL_2}, "duckdb": {"t": DECIMAL_4}, "polars": {}})
+    row = lines.splitlines()[2]
+    assert row.startswith("| `t` | 2 | verschillen | 1, `")
+    assert row.endswith("| ontbreekt |")
+    assert len(set(re.findall(r"`([0-9a-f]{8})`", row))) == 2
+
+
+@pytest.mark.parametrize(("other", "code"), [(DECIMAL_2, 0), (DECIMAL_4, 1)])
+def test_comparison_fails_on_a_difference(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, other: object, code: int
+) -> None:
+    caplog.set_level("INFO")
+    paths = [tmp_path / "gold-trino.json", tmp_path / "gold-duckdb.json"]
+    for path, table in zip(paths, (DECIMAL_2, other), strict=True):
+        gold_compare.save(gold_compare.Reading(gold={"t": table}, silver={"dim_a": A}), path)
+
+    assert gold_compare.run_compare(paths) is (code == 0)
+    assert "| trino | duckdb |" in caplog.text
+
+
+def test_reading_survives_the_file(tmp_path: Path) -> None:
+    """A later comparison needs no new build, and NULL stays NULL."""
+    reading = gold_compare.Reading(gold={"t": EMPTY}, silver={"dim_a": A})
+    path = tmp_path / "gold-trino.json"
+
+    gold_compare.save(reading, path)
+
+    assert gold_compare.load(path) == reading
+
+
+generate = load_module("generate")
+
+
+def write_examples(directory: Path) -> None:
+    """The example files that the generated orders and lines refer to."""
+    directory.mkdir()
+    for name, text in {
+        "accounts": "account_id,region\nA-1,NA\nA-2,EMEA\n",
+        "channels": "channel_id\nCH-1\n",
+        "promotions": "promotion_id\nPR-1\nPR-2\n",
+        "products": "product_id,unit_cost\nP-1,9.50\nP-2,126.00\n",
+    }.items():
+        (directory / f"{name}.csv").write_text(text)
+
+
+def generated(directory: Path, lines: int) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Generate into the directory and return the orders and the lines."""
+    generate.generate(lines, directory)
+    orders, order_lines = (
+        list(csv.DictReader((directory / f"{name}.csv").read_text().splitlines())) for name in ("orders", "order_lines")
+    )
+    return orders, order_lines
+
+
+@pytest.mark.parametrize(("lines", "orders"), [(30, 10), (32, 10), (3, 1)])
+def test_generated_lines_refer_to_orders(tmp_path: Path, lines: int, orders: int) -> None:
+    """Every order_id in order_lines.csv exists in orders.csv, and two runs give the same bytes."""
+    first, second = tmp_path / "first", tmp_path / "second"
+    write_examples(first)
+    write_examples(second)
+
+    got_orders, got_lines = generated(first, lines)
+    generated(second, lines)
+
+    assert (len(got_orders), len(got_lines)) == (orders, lines)
+    assert len({row["line_id"] for row in got_lines}) == lines
+    assert {row["order_id"] for row in got_lines} == {row["order_id"] for row in got_orders}
+    for name in ("orders.csv", "order_lines.csv"):
+        assert (first / name).read_bytes() == (second / name).read_bytes()
+
+
+def test_generated_values_fit_the_examples(tmp_path: Path) -> None:
+    """Ids come from the other files, which stay unchanged. An order has the region of its account."""
+    directory = tmp_path / "examples"
+    write_examples(directory)
+    before = {path.name: path.read_bytes() for path in directory.iterdir()}
+
+    orders, lines = generated(directory, 300)
+
+    assert {(row["customer_id"], row["region"]) for row in orders} == {("A-1", "NA"), ("A-2", "EMEA")}
+    assert {row["channel_id"] for row in orders} == {"CH-1"}
+    assert {row["promotion_id"] for row in orders} == {"PR-1", "PR-2"}
+    assert {row["product_id"] for row in lines} == {"P-1", "P-2"}
+    assert all(re.fullmatch(r"20\d\d-\d\d-\d\d", row["order_date"]) for row in orders)
+    assert all(float(row["discount_amount"]) <= int(row["quantity"]) * float(row["unit_price"]) for row in lines)
+    assert {name: (directory / name).read_bytes() for name in before} == before
+
+
+def test_too_few_lines_are_refused(tmp_path: Path) -> None:
+    """Two lines give no order to refer to."""
+    write_examples(tmp_path / "examples")
+    with pytest.raises(ValueError, match="2"):
+        generate.generate(2, tmp_path / "examples")
