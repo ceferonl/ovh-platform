@@ -1,0 +1,17 @@
+# The Gold project of OpenLakeForge, reduced to one model.
+name: gold
+version: "1.0.0"
+config-version: 2
+
+profile: gold
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+
+models:
+  gold:
+    +database: lake
+    +materialized: table
+    +persist_docs:
+      relation: true
+      columns: true

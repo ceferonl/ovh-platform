@@ -76,13 +76,14 @@ services:
     entrypoint:
       - uv
       - run
+      - --isolated
       - --no-project
       - --python=3.12
       - --with=duckdb==1.5.6
       - --with=dbt-core==1.11.17
       - --with=dbt-duckdb==1.12.0
       - --with=pyiceberg[s3fs,pyarrow]==0.12.0
-      - --with=floe-python==1.7.0
+      - --with=floe-python[s3]==1.7.0
       - python
     command: ["lakekeeper_spike.py"]
     depends_on:

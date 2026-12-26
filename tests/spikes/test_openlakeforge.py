@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: MPL-2.0
 """Spike #602: the Compose stack and the recipes of the OpenLakeForge spike."""
 
+import importlib.util
 import os
 import shutil
+import signal
 import subprocess
+import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 import yaml
@@ -14,6 +19,7 @@ from tests.recipes import JUSTFILE, recipe_body
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SPIKE = REPO_ROOT / "spikes" / "openlakeforge"
 COMPOSE = SPIKE / "compose.yml"
+PROFILES = SPIKE / "dbt" / "profiles.yml"
 PIN = "6f96d68a3e0afe935805f47f24fb13b6bc18748f"
 PROJECT = "srdp-openlakeforge-spike"
 # Every tool that could reach a container, a cluster or a volume of the host.
@@ -215,3 +221,142 @@ def test_run_stops_when_source_is_not_the_pin(sandbox: Sandbox) -> None:
     assert result.returncode != 0
     assert PIN in result.stderr
     assert steps_of(sandbox) == []
+
+
+def load_module(name: str) -> ModuleType:
+    """Load a Python file of the spike, which is no package."""
+    spec = importlib.util.spec_from_file_location(name, SPIKE / f"{name}.py")
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    # A dataclass looks its module up by name.
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+lakekeeper_spike = load_module("lakekeeper_spike")
+
+
+class FakeUpstreamPlugin:
+    """The part of the OpenLakeForge plugin that the killing plugin extends."""
+
+    def initialize(self, plugin_config: dict[str, object]) -> None:
+        """Keep what upstream would hand to PyIceberg."""
+        self.catalog_config = plugin_config
+
+    def _chunks(self, reader: Iterator[int]) -> Iterator[int]:
+        yield from reader
+
+
+@pytest.fixture
+def killing_plugin(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """The killing plugin on top of a fake OpenLakeForge."""
+    upstream = ModuleType("openlakeforge_runtime.dbt.duckdb_iceberg")
+    vars(upstream)["Plugin"] = FakeUpstreamPlugin
+    package = ModuleType("openlakeforge_runtime.dbt")
+    vars(package)["duckdb_iceberg"] = upstream
+    monkeypatch.setitem(sys.modules, "openlakeforge_runtime", ModuleType("openlakeforge_runtime"))
+    monkeypatch.setitem(sys.modules, "openlakeforge_runtime.dbt", package)
+    monkeypatch.setitem(sys.modules, "openlakeforge_runtime.dbt.duckdb_iceberg", upstream)
+    return load_module("killing_plugin")
+
+
+def next_chunks_until_kill(module: ModuleType, chunks: int, kill_after: int) -> int:
+    """Return how many chunks the plugin hands out."""
+    plugin = module.Plugin()
+    plugin.initialize({"uri": "http://catalog", "kill_after_chunks": kill_after})
+    return len(list(plugin._chunks(iter(range(chunks)))))
+
+
+def test_plugin_kills_after_the_chunk(killing_plugin: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The third chunk is never handed out when kill_after_chunks is 2."""
+    killed: list[int] = []
+    monkeypatch.setattr(killing_plugin.os, "kill", lambda _pid, sig: killed.append(sig))
+
+    assert next_chunks_until_kill(killing_plugin, chunks=5, kill_after=2) == 2
+    assert killed == [signal.SIGKILL]
+
+
+def test_plugin_hides_its_key_from_pyiceberg(killing_plugin: ModuleType) -> None:
+    plugin = killing_plugin.Plugin()
+
+    plugin.initialize({"uri": "http://catalog", "kill_after_chunks": 2})
+
+    assert plugin.catalog_config == {"uri": "http://catalog"}
+
+
+def plugins(profiles: Path) -> list[dict[str, str]]:
+    """Return the plugins of every output in the profiles file."""
+    outputs = yaml.safe_load(profiles.read_text())["gold"]["outputs"].values()
+    return [plugin for output in outputs for plugin in output["plugins"]]
+
+
+def test_killing_plugin_keeps_the_upstream_name() -> None:
+    """The materialization always asks for `duckdb_iceberg`, and dbt-duckdb names a plugin after its module."""
+    assert [p["alias"] for p in plugins(PROFILES) if p["module"] == "killing_plugin"] == ["duckdb_iceberg"]
+
+
+@pytest.mark.parametrize(
+    ("returncode", "new_files", "valid"), [(-9, 1, True), (1, 3, False), (0, 3, False), (-9, 0, False)]
+)
+def test_kill_counts_only_after_a_write(returncode: int, new_files: int, *, valid: bool) -> None:
+    """A kill proves something only with exit -9 and a new data file."""
+    assert lakekeeper_spike.kill_is_valid(returncode, new_files) is valid
+
+
+def test_every_scenario_is_listed() -> None:
+    assert tuple(lakekeeper_spike.SCENARIOS) == (
+        "first-build",
+        "rebuild",
+        "sql-error",
+        "error-while-writing",
+        "killed-while-writing",
+        "killed-first-build",
+        "rebuild-after-kill",
+        "schema-change",
+        "conflicting-commit",
+        "killed-delete-insert",
+        "vended",
+        "keyed",
+        "maintenance",
+    )
+
+
+def test_polder_runs_the_five_shared_scenarios() -> None:
+    assert lakekeeper_spike.POLDER_SCENARIOS == (
+        "first-build",
+        "rebuild",
+        "killed-while-writing",
+        "rebuild-after-kill",
+        "killed-delete-insert",
+    )
+
+
+def raise_invalid_kill(_run: object) -> dict[str, object]:
+    raise lakekeeper_spike.InvalidKillError(returncode=1, new_data_files=3)
+
+
+def raise_conflict(_run: object) -> dict[str, object]:
+    message = "commit refused"
+    raise RuntimeError(message)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "valid", "line"),
+    [
+        (lambda _run: {"rows": 5, "error": "two words"}, True, 'RESULT s versions=olf rows=5 error="two words"'),
+        (raise_conflict, True, 'RESULT s versions=olf error="RuntimeError: commit refused"'),
+        (raise_invalid_kill, False, 'RESULT s versions=olf invalid="returncode 1, new data files 3"'),
+    ],
+)
+def test_scenario_reports_one_result(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, scenario: object, line: str, *, valid: bool
+) -> None:
+    """A failing scenario is an outcome; only an invalid kill makes the run fail."""
+    caplog.set_level("INFO")
+    monkeypatch.setitem(lakekeeper_spike.SCENARIOS, "s", scenario)
+    run = lakekeeper_spike.Run(versions="olf", lake=None, project=Path("unused"))
+
+    assert lakekeeper_spike.report(run, "s") is valid
+    assert caplog.messages[-1] == line
