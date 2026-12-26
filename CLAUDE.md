@@ -12,6 +12,7 @@
   - `docs/reference/lake-op-objectopslag.md`: onderhoud, herstel, leessleutels en checksums van DuckLake en Iceberg op de objectopslag van OVHcloud
   - `docs/reference/ovhcloud-programmas.md`: Startup Program en Partner Program van OVHcloud, met tegoed, niveaus, supportprijzen en open vragen
   - `docs/reference/ontsluitingslaag.md`: platen en tekst van de stromen tussen bron en platform, met beslistabel
+  - `docs/reference/pseudonimisering.md`: techniek, metingen, advies en voorwaarden voor pseudonimisering van HR-gegevens, die niet gebouwd is
   - `docs/reference/roadmap.md`: later werk per moment waarop het nodig wordt, met het gesloten issue
   - `docs/reference/semantische-laag.md`: Cube op DuckLake, de ODS en Trino, en Qlik op Cube, uit spikes; er draait geen semantische laag
   - `docs/reference/srdp.md`: vastgepinde commit, uitbreidpunten, valkuilen, DuckDB-versie per omgeving

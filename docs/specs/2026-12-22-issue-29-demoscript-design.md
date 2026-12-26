@@ -204,7 +204,7 @@ Elke response gaat eerst door de validatie van §6.
 `since` komt uit een container en niet van de host.
 `mutate-fte` zet `mutatiedatum = now()` in de bron-Postgres (`projects/hhs-hr/src/seed/source.py:107-110`).
 Containers op één Docker-host delen de klok, maar een Mac en zijn Docker-VM kunnen verschillen.
-Alle andere bronrijen hebben een `mutatiedatum` van uiterlijk 2026-11-30 (spec #18, §4), dus ze vallen vóór `since`.
+Alle andere bronrijen hebben een `mutatiedatum` van uiterlijk 2026-11-30 ([HR-model](../reference/hr-model.md#fictieve-dataset)), dus ze vallen vóór `since`.
 
 De controles:
 
