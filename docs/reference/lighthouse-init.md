@@ -18,7 +18,10 @@
 | `.github/pull_request_template.md` | SRDP, vervangen | de lighthouse-template met Evidence-tabel |
 | `.github/dependabot.yml` | door init teruggezet, door ons weer verwijderd | zie `DEMO-CHANGES.md` |
 
-Achteraf aangepast: `[paths] specs = "docs/specs"` in `lighthouse.toml`, omdat spec en plan daar staan (standaard was `docs/developer/planning/specs`).
+Achteraf aangepast: `[paths] specs` in `lighthouse.toml`.
+Bij de init werd dat `docs/specs`, omdat spec en plan daar stonden (standaard was `docs/developer/planning/specs`).
+Sinds 2026-12-26 is het `.lighthouse/work/specs`, zodat een nieuwe spec een werkbestand is dat git negeert (#464).
+De bestaande specs staan nog in `docs/specs`, tot #464 ze verwerkt.
 
 Labels op GitHub: `blocked-issue`, `blocked-external`, `needs-session`, `needs-action` (met `lighthouse labels migrate` hernoemd van `needs-mind` en `needs-hands`). `area:`-labels nog niet.
 
