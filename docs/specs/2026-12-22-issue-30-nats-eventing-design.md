@@ -323,7 +323,7 @@ De server staat aan in kind omdat twee bestaande tests dat vragen.
 Een nieuw recept `just hhs-events` volgt de log met `docker logs --follow srdp-gold-event-listener`.
 De listener krijgt daarvoor die vaste `container_name`, zoals de andere diensten.
 Het recept heeft zo geen `.env` nodig en werkt vanuit elke worktree.
-Het leest alleen, dus het vraagt geen lease uit de [spec van #72](2026-12-22-issue-72-gedeelde-compose-stack-design.md).
+Het leest alleen, dus het vraagt geen lease uit #72.
 De stappen hieronder die de stack wijzigen, vragen op de Beelink wel een lease zodra die bestaat.
 `docs/demo/nats-events.md` beschrijft de stappen.
 

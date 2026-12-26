@@ -267,7 +267,7 @@ def test_key_filter_fails_on_missing_key() -> None:
 
 
 def test_hub_has_no_destroy_recipe() -> None:
-    """Zones and delegation stay when an environment goes (spec C14)."""
+    """Zones and delegation stay when an environment goes (ADR 0021, C14)."""
     assert "padc-hub-destroy" not in run_just("--summary")
 
 

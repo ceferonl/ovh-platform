@@ -8,7 +8,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ADR_DIR = REPO_ROOT / "docs" / "adr"
 ADR_0021 = ADR_DIR / "0021-ovhcloud-production-deployment.md"
-SPEC_LINK = "](../specs/2026-12-22-pad-c-ovhcloud-productie-design.md)"
+AREA_LINK = "](../architecture/deploy.md)"
 SERVICES = (
     "Managed Kubernetes Service (MKS)",
     "Public Cloud Databases (PostgreSQL)",
@@ -91,10 +91,10 @@ def test_adr_0021_is_accepted() -> None:
     assert "status: accepted" in _adr_text().splitlines()
 
 
-def test_adr_0021_links_spec() -> None:
-    """ADR 0021 links the pad C spec and the spec file exists."""
-    assert SPEC_LINK in _adr_text()
-    assert (ADR_DIR / SPEC_LINK.removeprefix("](").removesuffix(")")).is_file()
+def test_adr_0021_links_area_doc() -> None:
+    """ADR 0021 links the document of the deploy area, which exists."""
+    assert AREA_LINK in _adr_text()
+    assert (ADR_DIR / AREA_LINK.removeprefix("](").removesuffix(")")).is_file()
 
 
 def test_adr_0021_relative_links() -> None:

@@ -117,4 +117,4 @@ The client of the recovery test used this exception, with the root `restore-test
 ## More Information
 
 This ADR amends D8-1 of [ADR 0022](./0022-integratiecluster-per-omgeving.md) and C2 of [ADR 0021](./0021-ovhcloud-production-deployment.md), for dev only.
-The original design is in the [integration cluster spec](../specs/2026-12-22-issue-104-integratiecluster-design.md) and in section 3.1 of the [path C spec](../specs/2026-12-22-pad-c-ovhcloud-productie-design.md).
+The original design is in the [deployment architecture](../architecture/deploy.md).

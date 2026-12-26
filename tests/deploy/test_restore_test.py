@@ -4738,7 +4738,7 @@ def report(ctx: "rt_cluster.Context") -> str:
 
 
 def test_restore_order(lost: "rt_cluster.Context", world: World) -> None:
-    """A restore runs its steps in the order of the spec, and changes data_path before the layer `full`."""
+    """A restore runs its steps in the fixed order, and changes data_path before the layer `full`."""
     rt_restore.restore(lost, "full")
     order = [
         "tofu platform apply",

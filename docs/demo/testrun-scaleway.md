@@ -112,6 +112,7 @@ Zet nooit een secret in de chat, een commit of een issue.
 ### Nodes en quotum
 
 Een nieuwe Organization heeft een quotum per type node.
+Tot de identiteit geverifieerd is, is dat quotum 0 voor de meeste types.
 Zonder geverifieerde identiteit is het quotum 0 voor `PRO2-S` en 5 voor `DEV1-L`.
 De stack start daarom met drie nodes `DEV1-L` en schaalt tot vijf.
 Met de integratielaag vraagt de stack standaard vijf nodes.
@@ -439,7 +440,9 @@ In IAM stond alleen nog de applicatie `platform-tofu` met haar sleutel, voor de 
 | Ingang | NodePort met Floating IP | LoadBalancer van de cloud controller |
 | Domein | Gedelegeerde zone | `sslip.io` |
 | DNS | external-dns | Geen external-dns |
-| Traefik | Operator-Traefik | Geen operator-Traefik |
+| Netwerk | vRack | VPC met één Private Network en een Public Gateway voor uitgaand verkeer |
+| Operator-toegang | Mesh met een eigen operator-Traefik | Geen mesh en geen operator-Traefik, alleen de ACL op de Kubernetes-API |
+| Objectopslag | Een S3-policy per gebruiker | Een IAM-policy en een bucket policy die beide moeten toestaan |
 | Secrets | Alle secrets via ExternalSecrets, OKMS-token | Zeven ExternalSecrets, waarvan `srdp-ducklake-s3-cbs-example` en `srdp-ducklake-s3-hr` de schrijfsleutel lezen, en Secret Manager met een IAM-applicatie |
 | ClusterSecretStore | Voor alle namespaces | Alleen voor de namespace `srdp` |
 | Beheerrol van PostgreSQL | `avnadmin` | `srdp_admin` zonder superuser, met `createrole_self_grant` voor de setup-job |

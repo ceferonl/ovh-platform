@@ -123,7 +123,7 @@ def _kafka_checks(bootstrap: str) -> tuple[Check, Check]:
 
 
 def build_checks(targets: Targets) -> tuple[Check, ...]:
-    """Build the checks of spec section 6, and those of Kafka while it is on.
+    """Build the checks of the egress allowlist, and those of Kafka while it is on.
 
     Args:
         targets: The addresses to probe.

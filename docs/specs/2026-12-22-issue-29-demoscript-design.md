@@ -332,7 +332,7 @@ Deze regels houden secrets uit de uitvoer:
 ## 8. De gedeelde stack
 
 Andere sessies kunnen dezelfde stack gebruiken.
-Op de Beelink regelt de lease uit #72 dat ([spec van #72](2026-12-22-issue-72-gedeelde-compose-stack-design.md), `Justfile:200-230`, `scripts/beelink_stack.py`).
+Op de Beelink regelt de lease uit #72 dat (`Justfile:200-230`, `scripts/beelink_stack.py`).
 Op de Mac is er geen lease.
 
 De suite merkt een andere gebruiker daarnaast zelf op via de runs van Dagster.

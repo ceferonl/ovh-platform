@@ -12,7 +12,7 @@ Recepten zetten Kafka aan en uit, en de aanwezigheid van de Kafka-Secrets schake
 **Tech Stack:** OpenTofu met `ovh/ovh ~> 2.27`, Flux (HelmChart, HelmRelease), External Secrets 2.15.0, Helm 4, `just`, bash, Python 3.13 met `uv`, pydantic-settings, confluent-kafka, dlt, DuckLake, Camel 4.22 op Java 21, Debezium 3.8.0.Final in `dhi.io/kafka:4.4.0`, Gravitee CE 4.14.17.
 
 **Spec:** `docs/specs/2026-12-23-issue-105-integratielaag-dev-design.md`.
-Lees ook `docs/research/2026-12-23-managed-kafka-ovhcloud.md` (vraag 2 en "Verschillen met #105") en `docs/specs/2026-12-22-issue-104-integratiecluster-design.md`.
+Lees ook `docs/research/2026-12-23-managed-kafka-ovhcloud.md` (vraag 2 en "Verschillen met #105") en `docs/adr/0022-integratiecluster-per-omgeving.md`.
 
 ## Global Constraints
 

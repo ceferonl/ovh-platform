@@ -2369,7 +2369,7 @@ padd-secrets env:
 # Image of the padd-netcheck pod: psql 18, curl 8 and OpenBSD nc, pinned by the digest of its multi-arch index.
 padd_netcheck_image := "docker.io/wbitt/network-multitool:sha-a180b64-extra@sha256:4f0eb76de357295b7753d809c1f9ef1d8922cb76de288edbb3873aad7bea383d"
 
-# Pad D: check from a pod in the integration cluster what it can and cannot reach (spec #104, section 6), and the mTLS of Kafka while it is on. Needs both kubeconfigs.
+# Pad D: check from a pod in the integration cluster what it can and cannot reach (ADR 0022), and the mTLS of Kafka while it is on. Needs both kubeconfigs.
 padd-netcheck env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}

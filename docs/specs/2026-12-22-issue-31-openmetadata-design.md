@@ -327,7 +327,7 @@ De rest van het ontwerp vermijdt de bekende problemen.
 - Er is geen hostpoort.
 - Elasticsearch draait met `discovery.type=single-node`. De bootstrap-checks, waaronder `vm.max_map_count`, geven dan alleen een waarschuwing (docs).
 
-De lease uit de [spec van #72](2026-12-22-issue-72-gedeelde-compose-stack-design.md) bestaat sinds `07b44ab`, dus de setup en de check draaien op de Beelink met `just beelink-run hhs-openmetadata-setup` en `just beelink-run hhs-check-openmetadata`.
+De lease uit #72 bestaat sinds `07b44ab`, dus de setup en de check draaien op de Beelink met `just beelink-run hhs-openmetadata-setup` en `just beelink-run hhs-check-openmetadata`.
 Voor AC5 stopt en start `just beelink-run hhs-openmetadata-stop` en `hhs-openmetadata-start` alleen de dienst `openmetadata`, met `docker compose stop` en `start`. *(own choice after spec review, r1-f2)*
 `_recipe_allowed` laat elk recept met `hhs-` toe, behalve `hhs-up`, `hhs-down` en `hhs-zitadel` (`scripts/beelink_stack.py:31` en `:783-785`).
 `just beelink-run hhs-openmetadata-env` schrijft de regels uit §4 in de `.env` van de stack-eigenaar.

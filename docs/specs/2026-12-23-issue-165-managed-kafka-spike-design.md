@@ -27,7 +27,7 @@ Dit is gelezen op 2026-12-23, read-only via de API en de publieke catalogus van 
   Of `wal_level=logical` en een rol met `REPLICATION` mogelijk zijn op de managed Postgres, is niet gelezen: de admin-client kreeg `Forbidden`.
 - HR2Day heeft geen databaselog (`docs/reference/ontsluitingslaag.md:157`).
   Een Postgres-bron in de spike is dus een stand-in voor een andere databasebron.
-- #105 zet Kafka op het privénetwerk van het integratiecluster in `srdp-hhs-demo` (ADR 0023, `docs/specs/2026-12-22-issue-104-integratiecluster-design.md:107`).
+- #105 zet Kafka op het privénetwerk van het integratiecluster in `srdp-hhs-demo` (ADR 0023).
   Dat project heeft één gateway en één load balancer, en die zijn al vergeven (#236, #264).
 
 Prijzen uit `GET /order/catalog/public/cloud?ovhSubsidiary=NL`, zonder btw.

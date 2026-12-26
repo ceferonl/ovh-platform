@@ -153,7 +153,6 @@ Een aparte sleutel voor plan en apply werkt daarom alleen als het plan de andere
   Het stopt bij een regel die het niet kent, zodat een nieuwe sleutel niet ongemerkt bij het verkeerde account komt.
 - De systeemgebruikers staan in `cron.deny` en `at.deny`, zodat code uit een pull request geen taak voor later achterlaat.
 - De planbewaking komt van de VM, zodat een pull request haar niet kan aanpassen.
-
 - `padc-tofu` krijgt via `sudo` vaste argumenten en een schone omgeving, zodat geen variabele van Atlantis of de pull request de grens over gaat.
   De dienst van Atlantis heeft daarom geen `NoNewPrivileges`, want dan weigert `sudo`.
 - Een pull request toont alleen de samenvatting van het plan, omdat de repository publiek is.

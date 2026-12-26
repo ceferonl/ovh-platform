@@ -14,7 +14,7 @@ Elke bewering over bestaande code noemt een bestand met regelnummer.
 
 - **Doel:** de keten van pad D draait in dev zoals op Compose. Een wijziging in de HR-bron gaat via Debezium en Kafka naar Bronze, Dagster maakt Gold en publiceert een goudevent, en UC3 levert een CSV-bestand af op de SFTP-ontvanger.
 - **Waarom:** de milestone eist een integratiecluster in dev dat Flux uit git uitrolt. Tot nu toe draait de integratielaag alleen op Compose (`deploy/docker/docker-compose.pad-d.yml`).
-- **Grens:** het integratiecluster koppelt via Kafka, de publieke API en twee databaserollen aan het dataplatform (spec #104, `docs/specs/2026-12-22-issue-104-integratiecluster-design.md:14`). Dit ontwerp voegt twee koppelingen op de managed Postgres toe: de database `gravitee` (D9-10) en de rol `hr_cdc`, waarmee Debezium de bron leest (D9-1, D9-12). De DuckLake-catalogus en Dagster blijven buiten bereik.
+- **Grens:** het integratiecluster koppelt via Kafka, de publieke API en twee databaserollen aan het dataplatform (#104, `docs/adr/0022-integratiecluster-per-omgeving.md`). Dit ontwerp voegt twee koppelingen op de managed Postgres toe: de database `gravitee` (D9-10) en de rol `hr_cdc`, waarmee Debezium de bron leest (D9-1, D9-12). De DuckLake-catalogus en Dagster blijven buiten bereik.
 - **Omvang:** de integratielaag op het integratiecluster, de managed Kafka, en de Kafka-kant van Dagster op het datacluster van pad C (besluit).
 
 ## 1. Besluiten
@@ -26,11 +26,11 @@ Elke bewering over bestaande code noemt een bestand met regelnummer.
 | D9-3 | Kafka staat alleen aan tijdens de verificatie en de demo's. Een eigen OpenTofu-root `pad-d/envs/dev-kafka` met een eigen state, en de recepten `padd-kafka-up dev` en `padd-kafka-down dev` (besluit) | Kafka kost € 609 per maand. Het kostenakkoord op #105 vraagt testresources na de verificatie op te ruimen. Met een eigen root raakt aan- en uitzetten het cluster niet |
 | D9-4 | De workloads van de integratielaag komen uit een eigen chart `hhs-integration` onder `deploy/kubernetes/hhs-integration-chart/`. `hhs-release.yml` brengt hem uit als OCI-chart. De leaf `integration-dev/apps` heeft er een HelmRelease voor (besluit) | Het issue vraagt HelmReleases. #280 promoveert dan één chartversie met eigen waarden per omgeving |
 | D9-5 | De gateway is Gravitee CE 4.14.17, uit de upstream-chart `graviteeio/apim`, met een eigen HelmRelease (besluit van #97, `docs/specs/2026-12-22-issue-97-api-gateway-design.md:59`) | Gravitee is de enige kandidaat met een open-source developer portal (spec #97:61) |
-| D9-6 | Eén integratiecluster per omgeving (besluit van #104, D8-1, spec #104:21) | Beslist in #104 en ADR 0023. Ontwerpvraag 2 van de triage is daarmee beantwoord |
+| D9-6 | Eén integratiecluster per omgeving (besluit van #104, D8-1) | Beslist in #104 en ADR 0023. Ontwerpvraag 2 van de triage is daarmee beantwoord |
 | D9-7 | De SFTP-ontvanger en de SOAP-stub staan alleen aan in de waarden van de leaf `integration-dev`. De chart zet ze standaard uit (besluit) | Ontwerpvraag 4 van de triage. Stage en prod zijn pad F, dus een tweede schakelaar is niet nodig |
 | D9-8 | Dagster schakelt mee met Kafka. Met Kafka aan draait `hhs-hr` in dev op de CDC-topics, en met Kafka uit op de bron, zoals nu (besluit) | `hhs-hr` kiest bij de start zijn modus op `HR_CDC_BOOTSTRAP_SERVERS` (`projects/hhs-hr/src/etl/definitions.py:67-70`). Zo blijft dev bruikbaar als Kafka uit staat |
 | D9-9 | De gateway heeft in dit issue alleen een `ClusterIP`. Er komt geen publieke ingang *(eigen keuze)* | ADR 0023 geeft de enige load balancer van demo aan de tweede Traefik, en zegt dat de gateway eerst binnen het netwerk wordt getest (`docs/adr/0023-dev-integration-cluster-in-demo-project.md:54-55`). De publieke ingang krijgt een eigen issue (§11) |
-| D9-10 | Gravitee bewaart zijn configuratie in een database `gravitee` op de gedeelde managed Postgres, met een eigen eigenaarsrol. `srdp-setup` maakt hem, zoals `uc3` *(eigen keuze)* | Hetzelfde patroon als D8-14 (spec #104:34, `deploy/kubernetes/srdp-chart/values-padc.yaml:35-41`). Gravitee draait op PostgreSQL met JDBC (spec #97:64). Een eigen Postgres in het cluster vraagt een volume en back-up |
+| D9-10 | Gravitee bewaart zijn configuratie in een database `gravitee` op de gedeelde managed Postgres, met een eigen eigenaarsrol. `srdp-setup` maakt hem, zoals `uc3` *(eigen keuze)* | Hetzelfde patroon als D8-14 (#104, `deploy/kubernetes/srdp-chart/values-padc.yaml:35-41`). Gravitee draait op PostgreSQL met JDBC (spec #97:64). Een eigen Postgres in het cluster vraagt een volume en back-up |
 | D9-11 | Kafka staat in het project `srdp-hhs-demo`, op het privénetwerk dat `pad-d/envs/dev` maakt op de VLAN van dev (`deploy/opentofu/ovhcloud/pad-d/envs/dev/main.tf:39-56`). De IP-restrictie van Kafka is de CIDR van het gedeelde subnet *(eigen keuze)* | Dev en het integratiecluster delen het subnet `10.10.0.0/20` op één VLAN (ADR 0023:56-58). Dagster op het datacluster en de clients op het integratiecluster bereiken Kafka dan zonder extra route. Kafka hoort zo bij de kosten van het integratiecluster |
 | D9-12 | De gebruiker `hr_cdc` met de rol `replication` op de managed Postgres hoort bij de root `pad-c/envs/dev`. Hij blijft bestaan als Kafka uit staat *(eigen keuze)* | Een gebruiker kost niets. Dan zet `srdp-setup` de publicatie en de grant één keer, en hoeft geen recept het admin-wachtwoord te resetten, zoals de spike deed (notitie #165, "De bron") |
 | D9-13 | Na een nieuwe Kafka laden de clients hun certificaat via ESO en een herstart door het recept. Er komt geen Reloader *(eigen keuze)* | Een nieuwe Kafka-gebruiker krijgt een nieuw certificaat (notitie #165, "Verschillen met #105"). De certificaten veranderen alleen bij `padd-kafka-up`, dus het recept weet wanneer een herstart nodig is |
@@ -52,7 +52,7 @@ Elke bewering over bestaande code noemt een bestand met regelnummer.
 - Alleen `network` vervangt `${...}`, dus een `${...}` onder `apps` blijft letterlijk staan (`deploy/gitops/README.md:31`). Een test pint de volgorde en de `substitute_from` (`tests/deploy/test_pad_d.py:129-143`).
 - De namespace `integration` weigert alle egress, behalve DNS, publieke TCP 443 en 22, en Postgres op `${DATA_SUBNET_CIDR}:${POSTGRES_PORT}` (`network/networkpolicies.yaml:3-71`).
 - De recepten zijn `padd-plan`, `padd-apply`, `padd-use-kubeconfig`, `padd-down`, `padd-secrets` en `padd-netcheck` (`Justfile:868`, `:872`, `:876`, `:888`, `:976`, `:992`).
-- Spec #104 laat de Kafka-controle van `padd-netcheck` aan #105 over (spec #104:224).
+- #104 laat de Kafka-controle van `padd-netcheck` aan #105 over.
 
 ### 2.2 De keten op Compose
 
@@ -142,7 +142,7 @@ De root schrijft per gebruiker het certificaat en de sleutel naar OKMS, plus é�
 - De gebruikers van Dagster gaan naar het domein van het dataplatform, onder `srdp/hhs-kafka-<user>`.
 - De bootstrap-URL en de CA gaan naar beide domeinen.
 
-Zo leest het token van het integratiecluster geen secret van Dagster, en andersom (spec #104:198).
+Zo leest het token van het integratiecluster geen secret van Dagster, en andersom (#104).
 Connect en Camel lezen het certificaat en de sleutel als PEM, met `ssl.keystore.type=PEM`. De spike maakte de PKCS#12-keystore op de host met `openssl` (notitie #165, vraag 2), en `openssl` in de geharde image is niet bewezen. Werkt PEM niet, dan maakt een init-container de keystore *(eigen keuze na spec-review, r1-f8)*.
 
 ### 3.4 Netwerk
@@ -153,7 +153,7 @@ Connect en Camel lezen het certificaat en de sleutel als PEM, met `ssl.keystore.
 - `network/networkpolicies.yaml` krijgt de policy `allow-kafka` naar `${DATA_SUBNET_CIDR}:${KAFKA_PORT:=0}`, zoals `allow-postgres` (`:56-71`).
 - De policy blijft staan als Kafka uit staat, want hij opent alleen een poort naar het subnet.
 - `network/networkpolicies.yaml` krijgt ook `allow-same-namespace` (D9-16).
-- Het datacluster heeft geen egress-allowlist (spec #104:49), dus Dagster bereikt Kafka zonder een policy.
+- Het datacluster heeft geen egress-allowlist (#104), dus Dagster bereikt Kafka zonder een policy.
 
 ## 4. De chart `hhs-integration`
 
@@ -188,7 +188,7 @@ De bouwer controleert of `tests/deploy/test_pinning.py:153` dan een digest eist 
 - De HelmRelease van `graviteeio/apim` zet de management-API, de gateway en de portal aan, met JDBC op de database `gravitee` (D9-10).
 - MongoDB en Elasticsearch staan uit, zoals op Compose (spec #97:64).
 - De images van Gravitee komen niet van `dhi.io`, net als op Compose (spec #97:88). Ze zijn gepind op digest.
-- De gateway route naar `https://api.<domain>` (spec #104, D8-8, :28).
+- De gateway route naar `https://api.<domain>` (#104, D8-8).
 - `scripts/gravitee_setup.py` heeft de upstream vast op `http://api:8000` (`:29`, `:155`), en de URL van de spec ook (`:477`). Beide worden een instelling met die waarde als standaard *(r1-f5)*. De waarden van dev zetten de upstream op `https://api.<domain>`.
 - In pad C staat `/openapi.json` achter de login van oauth2-proxy (`deploy/kubernetes/srdp-chart/templates/ingress-auth.yaml:361-389`). Alleen `/persons` en `/organisations` gaan zonder login. Het document openbaar maken toont ook de platformpaden (spec #97:25). Daarom bevat het image van de setup het OpenAPI-document van de API uit dezelfde build, en de chart zet de URL van de spec op dat bestand (`file://`). Compose houdt `http://api:8000/openapi.json` *(planreview r1-f2, besluit van de gebruiker)*.
 - `scripts/gravitee_setup.py` draait als Job van de chart, in een eigen image op `dhi.io/python` met het script en het OpenAPI-document.
@@ -197,7 +197,7 @@ De bouwer controleert of `tests/deploy/test_pinning.py:153` dan een digest eist 
 
 ### 4.4 UC3 in dev
 
-- UC3 vraagt een token aan Zitadel op `https://auth.<domain>` (spec #104:104), met de client `uc3-camel`.
+- UC3 vraagt een token aan Zitadel op `https://auth.<domain>` (#104), met de client `uc3-camel`.
 - `just padc-oidc dev` maakt die client in Zitadel, en zet zijn gegevens in het domein van de integratielaag in OKMS.
 - UC3 roept de OEAPI-router aan via de gateway in het cluster, en de gateway roept `https://api.<domain>` aan.
 - De bron van de CA in `uc3.ca-file` wordt een variabele, want dev gebruikt geen mkcert (`integration/uc3/src/main/resources/application.properties:22`).
@@ -311,7 +311,7 @@ Lukt een van beide niet, dan stopt de bouwer en meldt hij het op het issue, want
 | De PR noemt waar Debezium draait, met de reden | De PR noemt D9-1 |
 | De SOAP-koppeling draait in dev (aanpak punt 5) | `padd-soap-send dev` stuurt een ondertekend bericht, en leest daarna als de gebruiker `verify` het canonieke event op `srdp.hr.contract.changed` |
 
-`padd-netcheck dev` krijgt de Kafka-controle (spec #104:224): TLS naar de bootstrap-URL lukt, en een verbinding zonder certificaat faalt.
+`padd-netcheck dev` krijgt de Kafka-controle (#104): TLS naar de bootstrap-URL lukt, en een verbinding zonder certificaat faalt.
 Na de verificatie draait `padd-kafka-down dev`, en de PR noemt wat er blijft draaien en wat dat kost.
 
 ## 9. Kosten

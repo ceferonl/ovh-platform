@@ -43,7 +43,7 @@ Een issue met het label `needs-session` start pas als de maintainer het oppakt.
 ## Beheer en beveiliging
 
 Pad C werkt de meeste rijen in deze tabel uit.
-Het ontwerp staat in [de spec van pad C](../specs/2026-12-22-pad-c-ovhcloud-productie-design.md).
+De opzet staat in [het gebiedsdocument Deployment](../architecture/deploy.md).
 
 | Onderwerp | Nu in de demo | Later: stabiel en beheerd | Waarom | Bewijs |
 |---|---|---|---|---|

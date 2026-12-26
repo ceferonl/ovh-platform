@@ -36,7 +36,7 @@ After that, 2 series of 100 calls of `/version` through the mesh gave 0 time-out
 With the router, dev uses all 3 instances of its quota in `RBX-A`.
 The autoscaler cannot add a node, and an upgrade with an extra node does not fit.
 
-The full list is in section 12 of the [path C spec](specs/2026-12-22-pad-c-ovhcloud-productie-design.md).
+The measurements of path C are in [the reference](reference/ovhcloud-lakehouse.md#metingen-op-dev).
 
 ## Before you start
 

@@ -267,7 +267,7 @@ Tot stap 11 klaar is, blijft #388 open, en elke PR zegt wat niet getest is.
 - `docs/reference/keuzes-nu-en-later.md`, rij "Toegang tot de opslag", noemt pad C met een sleutel per dienst.
 - `docs/demo/draaiboek.md:651` noemt de nieuwe stand.
 - De terugval van DP-5 (`docs/demo/draaiboek.md:356`) wordt de check in Dagster als de DuckDB UI ontbreekt, en anders het stapbeeld.
-- `docs/06-deployment.md` en `docs/specs/2026-12-22-pad-c-ovhcloud-productie-design.md` noemen de sleutels per dienst.
+- `docs/06-deployment.md` en `docs/architecture/deploy.md` noemen de sleutels per dienst.
 - `.github/instructions/deploy.instructions.md` noemt de Secrets van pad C.
 - `DEMO-CHANGES.md` en `CHANGELOG.md` krijgen een regel.
 
