@@ -736,11 +736,11 @@ def test_failed_delete_keeps_accounts_file(tmp_path: Path, monkeypatch: pytest.M
 def test_demo_entra_user_gets_role_once_known() -> None:
     """The Entra user gets hr-reader once Zitadel knows it, and a user that never signed in is skipped."""
     zitadel = FakeDemoZitadel()
-    local_secrets.provision_demo_accounts(zitadel.management, "", "hr-demo@tenant.test")
+    local_secrets.provision_demo_accounts(zitadel.management, "", "demo-user@tenant.test")
     assert set(zitadel.grants) == {"u1", "u3"}
 
-    zitadel.users["e1"] = {"userName": "hr-demo@tenant.test"}
-    local_secrets.provision_demo_accounts(zitadel.management, "", "hr-demo@tenant.test")
+    zitadel.users["e1"] = {"userName": "demo-user@tenant.test"}
+    local_secrets.provision_demo_accounts(zitadel.management, "", "demo-user@tenant.test")
 
     assert zitadel.grants["e1"] == ["hr-reader"]
 
@@ -1084,14 +1084,14 @@ def test_demo_project_keeps_only_id_in_configmap(tmp_path: Path, monkeypatch: py
 def test_demo_project_grants_entra_user(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A known Entra user gets hr-reader through the shared step, and a rerun writes nothing."""
     kind = _KindDemoAccounts(monkeypatch, None)
-    kind.zitadel.users["e1"] = {"userName": "hr-demo@tenant.test"}
+    kind.zitadel.users["e1"] = {"userName": "demo-user@tenant.test"}
     accounts = tmp_path / "padc-dev-accounts"
 
-    local_secrets.ensure_demo_project(kind.zitadel.management, "srdp", accounts, "hr-demo@tenant.test")
+    local_secrets.ensure_demo_project(kind.zitadel.management, "srdp", accounts, "demo-user@tenant.test")
     assert kind.zitadel.grants["e1"] == ["hr-reader"]
 
     kind.zitadel.writes.clear()
-    local_secrets.ensure_demo_project(kind.zitadel.management, "srdp", accounts, "hr-demo@tenant.test")
+    local_secrets.ensure_demo_project(kind.zitadel.management, "srdp", accounts, "demo-user@tenant.test")
     assert kind.zitadel.writes == []
 
 

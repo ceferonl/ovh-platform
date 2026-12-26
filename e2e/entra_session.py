@@ -20,8 +20,8 @@ from secret_guard import read_env_file
 
 from oeapi import project_id_or_env_file
 
-ENTRA_USER_KEY = "ENTRA_USER_HR_DEMO"
-ENTRA_PASSWORD_KEY = "ENTRA_PASSWORD_HR_DEMO"  # noqa: S105  # key name, not a password
+ENTRA_USER_KEY = "ENTRA_USER_DEMO"
+ENTRA_PASSWORD_KEY = "ENTRA_PASSWORD_DEMO"  # noqa: S105  # key name, not a password
 SECRETS_FILE_MODE = 0o600
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -42,7 +42,7 @@ class EntraCheckSettings(BaseSettings):
     Attributes:
         domain: Base domain of the stack.
         ca_file: CA certificate of the stack, from `SSL_CERT_FILE`, or None to use the system trust store.
-        entra_user_file: File with the Entra account of the HR demo user.
+        entra_user_file: File with the Entra account of the demo user.
         project_id: Zitadel project ID. Falls back to `deploy/docker/.env`.
     """
 
@@ -91,7 +91,7 @@ def load_entra_user(path: Path) -> EntraUser:
     """Read the Entra account from a secrets file.
 
     Args:
-        path: File with `ENTRA_USER_HR_DEMO` and `ENTRA_PASSWORD_HR_DEMO`.
+        path: File with `ENTRA_USER_DEMO` and `ENTRA_PASSWORD_DEMO`.
 
     Returns:
         The user name and the password.

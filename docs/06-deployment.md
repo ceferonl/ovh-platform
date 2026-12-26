@@ -467,7 +467,7 @@ The recipe does these steps.
 4. It waits until Flux, the secrets and each HelmRelease are ready.
    It does not wait for the secrets in [Secrets that come later](#secrets-that-come-later).
 5. It runs `just padc-oidc <env>`, which creates the OIDC client of oauth2-proxy in Zitadel.
-   It also sets the identity provider Microsoft and gives the Entra user `hr-demo` the role `hr-reader`.
+   It also sets the identity provider Microsoft and gives the Entra user `demo-user` the role `hr-reader`.
 6. It runs `just padc-openmetadata-setup <env>` if the environment has OpenMetadata, as [Pad C: OpenMetadata](#pad-c-openmetadata) describes.
 
 The recipe stops when the hub plan has changes.

@@ -97,7 +97,7 @@ def stored_entra(store: SecretStore) -> EntraLogin:
             raise RuntimeError(msg)
         values[name] = value.strip()
     idp = "\n".join(f"{ENTRA_FIELDS[name]}={values[name]}" for name in IDP_FIELDS)
-    return EntraLogin(idp=idp, user=values["hr-demo-user"])
+    return EntraLogin(idp=idp, user=values["demo-user"])
 
 
 def put_uc3_client(store: SecretStore, setup: DemoSetup) -> bool:

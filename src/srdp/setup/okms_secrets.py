@@ -48,9 +48,9 @@ ENTRA_FIELDS = {
     "tenant-id": "ENTRA_TENANT_ID",
     "client-id": "ENTRA_CLIENT_ID_ZITADEL",
     "client-secret": "ENTRA_CLIENT_SECRET_ZITADEL",
-    "hr-demo-user": "ENTRA_USER_HR_DEMO",
+    "demo-user": "ENTRA_USER_DEMO",
 }
-ENTRA_USER_KEY = "ENTRA_USER_HR_DEMO"
+ENTRA_USER_KEY = "ENTRA_USER_DEMO"
 DHI_PATH = "srdp/srdp-dhi-pull"
 DHI_FIELDS = {"username": "DHI_USERNAME", "token": "DHI_TOKEN"}
 TOKEN_URL = "https://www.ovh.com/auth/oauth2/token"  # noqa: S105
@@ -175,7 +175,7 @@ def read_entra_files(entra_file: Path, user_file: Path) -> dict[str, str]:
 
     Args:
         entra_file: The file with the tenant ID and the Zitadel client ID and secret.
-        user_file: The file with the Entra user of the HR demo.
+        user_file: The file with the Entra demo user.
 
     Returns:
         The value of each field in ``ENTRA_FIELDS``.
