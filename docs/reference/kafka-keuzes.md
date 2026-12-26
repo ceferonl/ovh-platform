@@ -142,11 +142,11 @@ De managed Kafka Connect van OVHcloud werkt ook, maar heeft drie nadelen.
 De managed Connect blijft de geteste terugval, als een eigen Connect niet op het integratiecluster past.
 Op 2026-12-23 bracht zijn connector `Debezium - PostgreSQL` 3.1.0 een `UPDATE` uit een managed Postgres 18 op de managed Kafka.
 De managed Postgres stond logische replicatie toe, en de API nam een gebruiker met de rol `replication` aan.
-Twee punten vroegen daar extra werk.
-
-- In Postgres 18 mocht die gebruiker geen tabel maken in het schema `public`.
-  Het script maakte de tabellen met de admin-gebruiker en gaf alleen `SELECT` door.
-- Connect bereikte de bron pas met de adressen uit DNS van zijn endpoint in de IP-restrictie.
+De IP-restrictie van de managed Postgres bevatte de adressen uit DNS van het endpoint van Connect.
+Daarmee bereikte Connect de bron, en zonder die adressen is dat niet getest.
+Eén punt vroeg extra werk.
+In Postgres 18 mocht die gebruiker geen tabel maken in het schema `public`.
+Het script maakte de tabellen met de admin-gebruiker en gaf alleen `SELECT` door.
 
 Kafka Connect geeft de SSL-regels van de worker niet door aan zijn producer, consumer en admin-client.
 Zet ze daarom ook met de voorvoegsels `producer.`, `consumer.` en `admin.`, zoals `connect-config.sh` doet.
@@ -180,10 +180,7 @@ Camel, en Kafka Connect uit de image, krijgen nu PEM.
 | Strimzi | Autorisatie `simple` weigert alles zonder ACL. Elke `KafkaUser` die leest, heeft een ACL voor zijn groep nodig |
 | Managed Kafka | Een ACL noemt alleen een topic. `readwrite` op het topic was genoeg voor de groepen van elke client |
 
-Op 2026-12-25 draaide de toegangscontrole op de managed Kafka van dev.
-`subscriber` mocht niet publiceren en een vreemd certificaat werd geweigerd, maar de groepscontrole faalde (#552).
-De testset kan die controle daar overslaan met `GOLD_EVENTS_SKIP_FOREIGN_GROUP_CHECK`, en meldt dan `SKIP`.
-Zonder die instelling blijft een vreemde consumer group een rode controle.
+De toegangscontrole van de testset staat in [Profiel integratie](../demo/testset-cloudrun.md#profiel-integratie).
 
 De foutcodes bij een vreemd certificaat bewijzen op zichzelf niets, want een onbereikbaar cluster geeft dezelfde codes.
 In de meting met Strimzi gaf het log van de broker de doorslag, met `SSL handshake failed`.
