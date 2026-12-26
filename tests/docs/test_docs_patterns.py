@@ -3,12 +3,14 @@
 
 import importlib.util
 import os
+import re
 import shutil
 import tomllib
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCANNED_PATHS = ("docs", "AGENTS.md", "CLAUDE.md", "README.md", "DEMO-CHANGES.md")
@@ -210,3 +212,65 @@ def test_exceptions_are_per_value(check):
 def test_docs_hold_no_sensitive_pattern(check):
     """The docs of this repository pass the check."""
     assert check.scan(REPO_ROOT) == 0
+
+
+def docs_hook() -> dict:
+    """Return the local pre-commit hook docs-patterns."""
+    config = yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text())
+    (hook,) = [
+        hook
+        for repo in config["repos"]
+        if repo["repo"] == "local"
+        for hook in repo["hooks"]
+        if hook["id"] == "docs-patterns"
+    ]
+    return hook
+
+
+def ci_workflow() -> dict:
+    """Return the parsed CI workflow."""
+    return yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
+
+
+def test_hook_covers_scanned_paths(check):
+    """The hook runs the script for a change to a scanned path, the config or the script."""
+    hook = docs_hook()
+    names = [
+        "docs/a/b.png",
+        *(path for path in check.SCANNED_PATHS if path != "docs"),
+        ".gitleaks-docs.toml",
+        "scripts/check_docs_patterns.py",
+    ]
+
+    assert hook["entry"] == "uv run python scripts/check_docs_patterns.py"
+    assert hook["pass_filenames"] is False
+    assert [name for name in names if not re.search(hook["files"], name)] == []
+    assert not re.search(hook["files"], "src/srdp/x.py")
+
+
+def test_ci_runs_hook():
+    """CI runs the hook on every pull request and every push to main."""
+    hook_id = docs_hook()["id"]
+    workflow = ci_workflow()
+    job = workflow["jobs"]["pre-commit"]
+    (step,) = [step for step in job["steps"] if "pre-commit run" in step.get("run", "")]
+    skipped = ",".join(part.get("env", {}).get("SKIP", "") for part in (workflow, job, step)).split(",")
+
+    # PyYAML reads the key `on` as True. A `paths` filter would appear in these values.
+    assert workflow[True] == {"pull_request": None, "push": {"branches": ["main"]}}
+    assert "if" not in job
+    assert "if" not in step
+    assert "pre-commit run --all-files" in step["run"]
+    assert hook_id not in skipped
+
+
+def test_one_gitleaks_version():
+    """The docs hook, the upstream hook and CI use one gitleaks version."""
+    version = ci_workflow()["env"]["GITLEAKS_VERSION"]
+    frozen = re.findall(
+        r"repo: https://github\.com/gitleaks/gitleaks\n\s+rev: \S+\s+# frozen: (\S+)",
+        (REPO_ROOT / ".pre-commit-config.yaml").read_text(),
+    )
+
+    assert docs_hook()["additional_dependencies"] == [f"github.com/zricethezav/gitleaks/v8@v{version}"]
+    assert frozen == [f"v{version}"]

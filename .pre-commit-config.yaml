@@ -85,3 +85,13 @@ repos:
         files: ^(docs/.*\.md|zensical\.toml)$
         pass_filenames: false
         verbose: true
+
+      # Reads all of the docs, also what earlier commits hold. The gitleaks hook above reads staged changes only.
+      # Its id differs from `gitleaks`, because CI skips that id.
+      - id: docs-patterns
+        name: docs hold no sensitive patterns
+        entry: uv run python scripts/check_docs_patterns.py
+        language: golang
+        additional_dependencies: ["github.com/zricethezav/gitleaks/v8@v8.30.1"]
+        files: ^(docs/.*|(AGENTS|CLAUDE|README|DEMO-CHANGES)\.md|\.gitleaks-docs\.toml|scripts/check_docs_patterns\.py)$
+        pass_filenames: false
