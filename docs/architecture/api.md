@@ -31,7 +31,10 @@ Dit gebied bevat twee API's op FastAPI.
 De catalogus-API toont wat er in het lake staat en wat Dagster heeft gedaan.
 Zij geeft de schema's, de tabellen, en per tabel de kolommen, het aantal rijen en een voorbeeld van de rijen.
 Zij geeft ook de laatste runs en de asset-sleutels van Dagster.
+Traefik stuurt een aanroep van de catalogus-API, ook van `preview`, eerst langs de login die [Toegang](access.md#inloggen) beschrijft.
 De pagina `/token` toont een ingelogde gebruiker het eigen toegangstoken, voor aanroepen buiten de browser.
+Zo'n aanroep stuurt dat token mee als bearer-token, en oauth2-proxy controleert het.
+`preview` geeft hooguit 100 rijen per aanroep.
 De API werkt op het tabelformaat dat het lake gebruikt, zoals [Lakehouse](lakehouse.md#tabelformaat) beschrijft.
 Zij is bedoeld voor beheer en verkenning, en is geen leveringskanaal.
 
