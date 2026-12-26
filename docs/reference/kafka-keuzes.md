@@ -126,7 +126,8 @@ Een nieuwe opbouw geeft nieuwe certificaten en lege topics.
 ### Waarom Stackable afviel
 
 Stackable Data Platform 26.11.0 is op 2026-12-24 als basis voor een volledig Europees platform beoordeeld.
-Het is niet live gemeten, omdat kind op `demo-host` geen rootless cluster maakte.
+Het is niet live gemeten, omdat kind op `demo-host` toen geen rootless cluster maakte.
+Spike #602 vond twee dagen later [een omweg](openlakeforge.md#vooraf-toegepast), en dat verandert het besluit hieronder niet.
 De maintainer besloot op die dag om Stackable niet als basis te nemen, zonder live run (#390).
 
 - Stackable levert van onze stack alleen operators voor Kafka en Trino.
@@ -443,4 +444,5 @@ Flink:
 Stackable:
 
 - Alles wat een cluster vraagt: uitval van een node, Debezium ernaast, Trino op Iceberg en het geheugen.
-  Een herhaling met `just spike-stackable-run` vraagt `Delegate=yes` voor `user@.service`, en die herstart stopt alle rootless containers.
+  Een herhaling met `just spike-stackable-run` kan [de omweg voor kind](openlakeforge.md#vooraf-toegepast) uit spike #602 gebruiken, maar die zit niet in dat recept en is met Stackable niet geprobeerd.
+  In spike #602 startte kind daarmee zonder hostinstelling en zonder herstart.

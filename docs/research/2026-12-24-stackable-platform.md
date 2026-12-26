@@ -2,6 +2,7 @@
 
 De praktische delen van deze spike draaiden niet, omdat kind op de Beelink geen rootless cluster wil maken.
 Vraag 1 tot en met 3 staan daarom als "faalt op deze host", met de foutmelding van kind en de cgroup-controllers van de user-manager als oorzaak.
+Spike #602 weerlegde die oorzaak op 26 december 2026: kind start op deze host ook zonder `cpuset`, sudo of herstart, met [een omweg voor `docker info`](../reference/openlakeforge.md#vooraf-toegepast).
 De bestanden van de spike staan klaar, en `just spike-stackable-run` herhaalt de praktische delen op een host met volledige cgroup-delegatie.
 Vraag 4 tot en met 7 zijn op papier beantwoord, met de documentatie van Stackable (opgehaald op 24 december 2026) en de notities van #163, #165, #166 en #226.
 Op papier neemt Stackable Kafka en Trino over.

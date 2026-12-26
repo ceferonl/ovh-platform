@@ -463,5 +463,6 @@ De chart in een cluster, de overlay voor productie, OVHcloud en een upgrade van 
 - Kubernetes, en Docker op de Mac.
 - Een upgrade van Lakekeeper of OpenFGA.
 - Overschrijven van grote tabellen, en onderhoud dat de oude bestanden opruimt.
+  [Spike #602](openlakeforge.md#vergelijking-met-delete-plus-insert) verving daarna een tabel van 5 miljoen rijen, en ruimde met [Floe](openlakeforge.md#onderhoud-met-floe) snapshots en wezen op van een tabel die PyIceberg schreef.
 - De snelheid van `httplib` tegenover de standaardclient.
 - Een nieuw token in een dlt-run die langer duurt dan de geldigheid van het token.

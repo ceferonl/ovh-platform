@@ -48,6 +48,7 @@ Het heeft geen catalogus nodig, en de commits zijn op OVHcloud veilig met alleen
 delta-rs gebruikt daarvoor een voorwaardelijke PUT (`If-None-Match: *`), en OVHcloud ondersteunt die.
 De schrijvers zonder JVM (delta-rs, Polars en dlt) zijn er ook verder dan PyIceberg.
 PyIceberg schreef in #94 alleen een append.
+In [spike #602](openlakeforge.md#uitkomst-per-scenario) verving PyIceberg 0.12.0 op Lakekeeper ook hele tabellen in één atomaire commit, met rijen die DuckDB berekende.
 
 UniForm laat Iceberg-clients een Delta-tabel alleen lezen.
 Het valt af omdat het buiten Databricks Spark als schrijver vraagt en niet werkt met deletion vectors.

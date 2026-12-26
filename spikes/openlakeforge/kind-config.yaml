@@ -1,0 +1,25 @@
+# Spike #602: infra/kind/local/kind-cluster.yaml of OpenLakeForge with free host ports. The demo keeps 80 and 443.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: srdp-openlakeforge-spike
+# One kernel keyring per container fills kernel.keys.maxkeys (200 per user), which all rootless containers of the host share.
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
+      NoNewKeyring = true
+nodes:
+  - role: control-plane
+    # Traefik of OpenLakeForge selects this label and binds 80 and 443 on the node.
+    labels:
+      ingress-ready: "true"
+    extraPortMappings:
+      - containerPort: 80
+        hostPort: 18480
+        listenAddress: "127.0.0.1"
+        protocol: TCP
+      - containerPort: 443
+        hostPort: 18481
+        listenAddress: "127.0.0.1"
+        protocol: TCP
+  - role: worker
+  - role: worker

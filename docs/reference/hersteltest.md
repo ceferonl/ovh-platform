@@ -147,7 +147,7 @@ De certificaten van PostgreSQL en van Let's Encrypt ontstaan opnieuw in het nieu
 
 | Aanpak | Reden |
 |---|---|
-| De test op kind | kind startte op 24 december 2026 niet op `demo-host`, omdat systemd daar `cpuset` niet delegeerde. Een test op kind raakt bovendien OpenTofu en de S3 van OVHcloud niet |
+| De test op kind | kind startte op 24 december 2026 niet op `demo-host`, en de oorzaak leek dat systemd daar `cpuset` niet delegeerde. Sinds 26 december is er [een omweg](openlakeforge.md#vooraf-toegepast) waarmee kind daar wel start. Een test op kind raakt bovendien OpenTofu en de S3 van OVHcloud niet |
 | De test op een tweede Compose-stack | Compose heeft de chart en haar back-up niet, dus de test bewijst weinig over de documentatie |
 | WAL-archivering als back-up | Het geeft het minste dataverlies, maar vervangt de PostgreSQL-opzet van de chart. De test zou dan niets zeggen over wat de chart levert |
 

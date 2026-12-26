@@ -12,6 +12,7 @@ from types import ModuleType
 
 import pytest
 import yaml
+from tests.recipes import JUSTFILE, recipe_body
 
 from srdp.cdc import parse_change
 
@@ -19,25 +20,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SPIKE = REPO_ROOT / "spikes" / "schema-registry"
 COMPOSE = SPIKE / "compose.yml"
 SPIKE_DOCKERFILE = SPIKE / "connect" / "Dockerfile"
-JUSTFILE = REPO_ROOT / "Justfile"
 CHOICES = REPO_ROOT / "docs" / "reference" / "keuzes-nu-en-later.md"
 RUNNER = SPIKE / "runner"
 FIXTURES = SPIKE / "fixtures"
 DEMO_CONNECT = REPO_ROOT / "deploy" / "docker" / "kafka-connect" / "Dockerfile"
 DEBEZIUM_VERSION = re.compile(r"^ARG DEBEZIUM_VERSION=.*$", re.MULTILINE)
 DEBEZIUM_CHECKSUM = re.compile(r"--checksum=sha256:([0-9a-f]{64}) https://repo1\.maven\.org/\S*debezium")
-
-
-def recipe_body(name: str) -> str:
-    """Return the lines after `<name>:` in the Justfile up to the first empty line."""
-    lines = JUSTFILE.read_text().splitlines()
-    start = next(i for i, line in enumerate(lines) if re.match(rf"^{re.escape(name)}\b[^:]*:(?!=)", line))
-    body: list[str] = []
-    for line in lines[start + 1 :]:
-        if not line.strip():
-            break
-        body.append(line)
-    return "\n".join(body)
 
 
 def test_compose_is_own_project() -> None:
