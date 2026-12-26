@@ -90,8 +90,9 @@ De OEAPI-API leest daaruit, zoals [API](api.md) beschrijft.
 
 Het platform pseudonimiseert nu niets, en de bouw staat in [#474](https://github.com/ceferonl/polder/issues/474).
 Het advies uit twee spikes is om in zilver pseudoniemen te berekenen met een HMAC in OpenBao.
-Daarna gaat de canonieke laag in delen naar aparte catalogi, met een eigen leesrecht per gevoeligheid.
-De ODS-taak koppelt de echte nummers terug, zodat koppelingen met andere systemen blijven werken.
+De canonieke laag is de laag met één opgeschoonde versie van elk gegeven, en in deze keten is dat goud.
+Het advies splitst die laag daarna over aparte catalogi, met een eigen leesrecht per gevoeligheid.
+In dat advies koppelt de ODS-taak de echte nummers terug, zodat koppelingen met andere systemen blijven werken.
 [Pseudonimisering](../reference/pseudonimisering.md) beschrijft de techniek, de metingen en de voorwaarden.
 Welke velden het betreft, staat in het document van het domein, zoals [HR](hr.md#gevoelige-velden).
 

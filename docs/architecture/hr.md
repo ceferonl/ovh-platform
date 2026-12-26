@@ -109,7 +109,7 @@ Is `GOLD_EVENTS_BOOTSTRAP_SERVERS` gezet, dan voegt `projects/hr/src/etl/definit
 - Een verwijderde medewerker heeft geen actuele rij in goud en geen rij in de ODS, en telt niet meer mee in de fte van de eenheid in platinum: `tests/projects/hr/etl/test_cdc_chain.py:test_delete_closes_employee_everywhere`.
 - Een contractversie van na de verwijdering van de medewerker komt niet in goud zolang de medewerker verwijderd is: `tests/projects/hr/etl/test_cdc_silver.py:test_link_after_delete_not_in_gold`.
 - Een later Debezium-bericht over dezelfde medewerker krijgt in zilver altijd een latere wijzigingstijd, ook als de klok van de bron terugloopt: `tests/projects/hr/etl/test_cdc_silver.py:test_versions_rise_when_clock_goes_back`.
-- Twee runs op dezelfde Debezium-berichten geven dezelfde inhoud, op de kolom `run_id` na: `tests/projects/hr/etl/test_cdc_chain.py:test_two_runs_give_same_content`.
+- Twee runs op dezelfde dag en dezelfde Debezium-berichten geven dezelfde inhoud, op de kolom `run_id` na: `tests/projects/hr/etl/test_cdc_chain.py:test_two_runs_give_same_content`.
 - Dezelfde seed geeft dezelfde bronrijen: `tests/projects/hr/seed/test_generate.py:test_same_seed_gives_same_rows`.
 
 ## Waar je begint met lezen
@@ -127,7 +127,7 @@ De metingen in deze lijst zijn van 22 december 2026, op de data van de seed.
   Die tabel kent alleen de actuele stand, dus goud zou voor de historie zijn eigen eerdere uitvoer moeten lezen.
 - Er zijn geen aparte goudtabellen per route, omdat elke afnemer dan een keuze erbij krijgt.
 - Er is geen tweede schakelaar naast `HR_CDC_BOOTSTRAP_SERVERS`, omdat twee instellingen elkaar kunnen tegenspreken.
-- De bronstabellen uit Debezium hebben geen eigen job, omdat twee jobs dan tegelijk dezelfde tabellen en dezelfde dlt-state kunnen schrijven.
+- De tabellen `bronze.hr_cdc_*` hebben geen eigen job, omdat twee jobs dan tegelijk dezelfde tabellen en dezelfde dlt-state kunnen schrijven.
 - De brontabellen hebben geen foreign keys.
   Zilver toetst de verwijzingen, en de seed moet daarvoor een foute verwijzing kunnen schrijven.
 - Zilver toetst een contract niet aan het huidige type of de huidige kostenplaats van zijn eenheid.
@@ -143,7 +143,7 @@ De metingen in deze lijst zijn van 22 december 2026, op de data van de seed.
 
 ## Bekende valkuilen
 
-- De route zonder CDC mist een wijziging die `mutatiedatum` niet ophoogt, en ziet geen verwijderde rijen.
+- De route zonder Debezium mist een wijziging die `mutatiedatum` niet ophoogt, en ziet geen verwijderde rijen.
 - De status van een medewerker en de cijfers in platinum gelden voor de datum van vandaag in UTC, dus een latere run kan andere cijfers geven zonder wijziging in de bron.
 - Een fout in de organisatieboom houdt de volgende assets niet tegen, want de controle `organisation_tree_is_valid` blokkeert niet.
 - `personId` is geen pseudoniem.
@@ -154,7 +154,7 @@ De metingen in deze lijst zijn van 22 december 2026, op de data van de seed.
   Goud toont geen gat in dat contract, en `modified_at` van de medewerker kan terugvallen naar een eerdere waarde.
   Een afnemer die daarna met een later tijdstip in `changed_since` vraagt, krijgt de medewerker niet.
 - Niet elke verwijdering verhoogt `max_modified_at` in het goud-event, dus een afnemer die op dat veld wacht, mist er een deel van.
-  In `gold.hr_employee` stijgt het veld niet door een verwijderde medewerker zonder actuele contractrij in goud (`is_current`).
+  In `gold.hr_employee` stijgt het veld niet door een verwijderde medewerker die op het moment van de DELETE geen actuele contractrij in goud had (`is_current`).
   In `gold.hr_contract` en `gold.hr_organisation` stijgt het door geen enkele verwijdering.
 - Een wissel naar de route met Debezium bouwt goud op uit de berichten.
   De historie op `mutatiedatum` vervalt, en `changed_since` geeft één keer iedereen, voor een tijdstip van vóór de eerste snapshot.
