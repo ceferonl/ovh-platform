@@ -16,7 +16,7 @@ De assetsleutel `["gold", "hr", "contract"]` van het HR-gold-model §1 wijkt daa
 De keten gebruikt sleutels als `["bronze", "hr_<entiteit>"]`, dus de tabelnaam staat in de sleutel.
 Platinum wijkt af, want die tabel heet `fte_per_ou`.
 In pad D heten de CDC-tabellen in brons en zilver `hr_cdc_<tabel>`.
-Brons en quarantaine gebruiken de bronentiteit, zilver gebruikt `hr_person`, `hr_employment` en `hr_organisation`, en goud gebruikt `hr_employee`, `hr_contract` en `hr_organisation`.
+Brons gebruikt de bronentiteit, zilver en quarantaine gebruiken `hr_person`, `hr_employment` en `hr_organisation`, en goud gebruikt `hr_employee`, `hr_contract` en `hr_organisation`.
 
 | Laag | Inhoud | Code |
 |:---|:---|:---|

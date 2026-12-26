@@ -12,8 +12,12 @@ Er is geen upstream-sync tot de demo, omdat SRDP pre-1.0 is.
 De remote `upstream` is alleen lezen.
 Elke wijziging in een SRDP-bestand staat in `DEMO-CHANGES.md`.
 Op 19 december 2026 is `5512ad0` vergeleken met alle branches van upstream en van drie forks, plus de open issues en PR's.
+Geen branch of fork had toen iets voor HR, OEAPI, quarantaine of Entra.
+De forks liepen alleen voor op CI, images, documentatie en een portaalpagina.
+Vijf open punten bij SRDP raakten de demo: SRDP-issues 55, 80, 203 en 204, en SRDP-PR 208.
 Schrijf in een issue, PR, comment of commitbericht "SRDP-issue 204" of "SRDP-PR 208", zonder link.
 Een link of `srdp-hub/srdp#<n>` zet daar een melding in de tijdlijn bij SRDP.
+Een kaal `#204` verwijst naar een issue van deze repository.
 
 ## DuckDB-versie per omgeving
 
@@ -300,8 +304,10 @@ De router valideert het token zelf.
 
 **Oorzaak.**
 `_ensure_app` in `src/srdp/setup/local_secrets.py` zet geen role assertion.
-De functie `_sync_app_config` (regel 372) laat handmatige instellingen staan.
+De functie `_sync_app_config` laat de bestaande instelling staan en zet de role assertion ook niet aan.
 
 **Oplossing.**
-Zet `accessTokenRoleAssertion` en de project role assertion voor de API-app met de hand in de Zitadel-console aan.
-Beschrijf de stappen in `docs/`.
+Draai `just demo-accounts` na `just docker-oidc`.
+Het recept zet met `_ensure_role_assertion` de instelling `projectRoleAssertion` op het project aan.
+Met `_ensure_roles_in_token` zet het `accessTokenRoleAssertion` op de app `oauth2-proxy` aan.
+[Automatisch instellen](zitadel-entra.md#automatisch-instellen) beschrijft het recept en de variant voor de Beelink.
