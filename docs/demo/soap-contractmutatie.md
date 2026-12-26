@@ -5,8 +5,8 @@ De afzender `soap-stub` stuurt een contractmutatie naar `camel`.
 `camel` controleert de XSD, de handtekening en de tijdstempel.
 Een geldig bericht wordt het event `srdp.hr.contract.changed`.
 Een ongeldig bericht komt als record op `srdp.hr.contract.changed.dlt`.
-Het ontwerp staat in `docs/specs/2026-12-22-issue-103-soap-koppeling-design.md`.
-De redenen op de dead-letter-topic staan in paragraaf 7.4 van die spec.
+De werking staat in [Integratie](../architecture/integration.md#soap-ontvangst).
+De redenen staan onder [Redenen op de dead-letter-topic](#redenen-op-de-dead-letter-topic).
 
 ## Voorwaarden
 
@@ -118,3 +118,62 @@ Een wijziging van een wachtwoord voor de keystore of de truststore past de besta
 De volumes `srdp-soap-sender-keys` en `srdp-soap-camel-trust` houden de oude bestanden.
 Er is geen Beelink-recept dat deze volumes verwijdert.
 Vraag de eigenaar van de stack om ze te verwijderen en de stack opnieuw te starten.
+
+## Keuzes voor de koppeling
+
+De dienst gebruikt SOAP 1.1, omdat bestaande koppelingen die versie veel gebruiken.
+CXF geeft bij SOAP 1.1 ook de foutcode van WSS4J door als faultcode.
+De afzender is een Java-programma, zodat hij met dezelfde WSS4J tekent als Camel.
+Python met `zeep` zou native `xmlsec` vragen in de image.
+Het endpoint staat in Java en de routes staan in YAML, omdat de interceptors in Java beter te lezen en te testen zijn.
+
+Voor productie ontbreken nog drie dingen.
+Een partner levert dan zijn eigen certificaat aan, en het endpoint komt achter TLS en de gateway.
+Persoonsgegevens op Kafka vragen ook een besluit over de bewaartijd en de toegang.
+
+## Redenen op de dead-letter-topic
+
+`camel` schrijft elk afgekeurd bericht naar `srdp.hr.contract.changed.dlt`, met de eerste reden uit deze tabel die past.
+De faultcode is de SOAP-faultcode die de afzender krijgt.
+
+| `dlt_reason` | `dlt_stage` | Oorzaak | Faultcode |
+|---|---|---|---|
+| `message_too_large` | `transport` | Het verzoek is groter dan 256 KiB. | `Client` |
+| `signature_invalid` | `security` | De handtekening klopt niet, bijvoorbeeld na een wijziging van de inhoud (`FAILED_CHECK`). | code van WSS4J |
+| `certificate_untrusted` | `security` | Het certificaat staat niet in de truststore (`FAILED_AUTHENTICATION`, of `FAILURE` met `certpath`). | code van WSS4J |
+| `timestamp_expired` | `security` | De tijdstempel is verlopen (`MESSAGE_EXPIRED`). | code van WSS4J |
+| `security_header_invalid` | `security` | De `Security`-header of het token ontbreekt of is ongeldig, de tijdstempel is al eens gebruikt, of het algoritme is niet toegestaan, zoals SHA-1. | code van WSS4J |
+| `security_error` | `security` | Elke andere fout van WS-Security. | code van WSS4J |
+| `signature_coverage` | `security` | De handtekening dekt niet de body en de tijdstempel. | `Client` |
+| `xsd_invalid` | `validation` | Het bericht voldoet niet aan het XSD-schema. | `Client` |
+| `transform_failed` | `transform` | De omzetting of een latere stap in de route faalt. | `Server` |
+| `soap_invalid` | `transport` | Elke andere fout vóór de route, zoals XML die niet parst of een `DOCTYPE`. | `Client` |
+
+Bij een code van WSS4J krijgt de afzender alleen de algemene foutmelding van WSS4J, zodat hij uit die melding niets over de controle leert.
+De echte oorzaak staat alleen op de dead-letter-topic.
+
+Een fout binnen de route geeft de afzender ook een vaste melding, via `doCatch` en `RouteFaultProcessor`.
+Haal die niet weg, want Camel 4.22 geeft anders de melding van een onverwachte exception als `faultstring` terug, en `muteException` verbergt die pas vanaf 4.23 standaard.
+
+Een record heeft een lege key, en de value is het verzoek zoals het binnenkwam.
+Bij `message_too_large` bevat de value alleen de eerste 256 KiB en één byte.
+Het record heeft deze headers.
+
+| Header | Inhoud |
+|---|---|
+| `content-type` | `text/xml; charset=utf-8` |
+| `dlt_reason` | de reden uit de tabel |
+| `dlt_stage` | de stage uit de tabel |
+| `dlt_detail` | de melding van de diepste oorzaak, hoogstens 1000 tekens |
+| `dlt_time` | het tijdstip van afkeuren in UTC |
+| `dlt_source` | `/srdp/integration/soap/contractmutatie` |
+
+Het record heeft geen `ce_`-headers, omdat er geen geldig event is.
+De bewaartijd van de topic staat op 7 dagen en de maximale grootte op 64 MiB, en er is geen replay.
+Kafka verwijdert alleen hele segmenten, en op tijd pas als ook het nieuwste record in het segment ouder is dan de bewaartijd.
+Deze topic heeft geen eigen instelling voor segmenten, dus een record kan er langer dan 7 dagen staan.
+
+Een fout bij het publiceren naar Kafka geeft geen record.
+Het bericht is dan goed, en de afzender krijgt een `Server`-fault met de vraag om het opnieuw te proberen.
+Lukt het schrijven naar de dead-letter-topic zelf niet, dan logt `camel` één regel met de reden en het `BerichtId`, en krijgt de afzender toch zijn fault.
+Die regel noemt verder alleen de klasse van de fout, want de inhoud van een bericht hoort niet in de log.

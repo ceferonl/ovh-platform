@@ -232,7 +232,7 @@ class SoapRouteTest extends CamelMainTestSupport {
         Arguments.of(SendCase.DOCTYPE, "soap_invalid", "transport"));
   }
 
-  /** T2 to T7 and T10 of spec section 10: no event, one dead letter, a client fault. */
+  /** T2 to T7 and T10 of #103: no event, one dead letter, a client fault. */
   @ParameterizedTest
   @MethodSource("rejectedCases")
   void rejectedCaseGoesToDeadLetter(SendCase sendCase, String reason, String stage)
@@ -299,7 +299,7 @@ class SoapRouteTest extends CamelMainTestSupport {
     assertFalse(line.contains("TEC-ICT"), line);
   }
 
-  /** A Kafka error gives a server fault and no dead letter (spec section 7.4). */
+  /** A Kafka error gives a server fault and no dead letter. */
   @Test
   void kafkaFailureHasNoDeadLetter() throws Exception {
     events()
@@ -339,7 +339,7 @@ class SoapRouteTest extends CamelMainTestSupport {
         MAPPER.readTree(event.getIn().getBody(String.class)).get("modified_at").asText());
   }
 
-  /** Spec section 14.2: a signature with RSA-SHA1 and a SHA-1 digest is rejected. */
+  /** A signature with RSA-SHA1 and a SHA-1 digest is rejected. */
   @Test
   void sha1SignatureIsRejected() throws Exception {
     byte[] request =

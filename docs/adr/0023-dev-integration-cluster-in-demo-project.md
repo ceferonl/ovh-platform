@@ -52,7 +52,7 @@ Waiting stops path D for an unknown time.
 - D8-10 stays in force.
   The integration cluster uses a gateway in demo, so its outgoing IP differs from the outgoing IP of the data cluster.
 - The single load balancer of demo goes to the second Traefik of dev ([#236](https://github.com/ceferonl/polder/issues/236)).
-  [#444](https://github.com/ceferonl/polder/issues/444) designed the public entry of the API gateway, which goes through the public Traefik of dev and uses no load balancer of demo ([spec](../specs/2026-12-25-issue-444-publieke-ingang-gateway-design.md)).
+  [#444](https://github.com/ceferonl/polder/issues/444) designed the public entry of the API gateway, which goes through the public Traefik of dev and uses no load balancer of demo ([design](../reference/integratielaag-op-dev.md#publieke-ingang-van-de-gateway)).
 - The integration cluster gets an address range that dev does not hand out.
   The [subnet trial](../reference/ovhcloud-netwerkproeven.md) ([#274](https://github.com/ceferonl/polder/issues/274)) chose one shared `/20` subnet, `subnet_cidr`, with separate pools.
   Dev gets a smaller pool that ends below `integration_range`, the top `/22` of the subnet.

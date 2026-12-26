@@ -145,7 +145,7 @@ Debezium in `srdp-kafka-connect` leest de wijzigingen van `srdp-hr-source` en pu
 De job `chain_job` laadt de topics elke tien minuten in `bronze.hr_cdc_<tabel>` en leidt `silver.hr_cdc_<tabel>` af.
 Dezelfde job bouwt daarna Silver, de koppelingen, de quarantaine, Gold, de ODS en Platinum uit die tabellen.
 Er is geen aparte CDC-job meer.
-Het ontwerp staat in `docs/specs/2026-12-22-issue-102-debezium-cdc-design.md`.
+De werking staat in [Integratie](../architecture/integration.md#wijzigingen-uit-een-bron).
 
 ### De demo draaien
 

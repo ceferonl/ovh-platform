@@ -1072,10 +1072,11 @@ No test ran the Gravitee pods under this quota.
 
 Only dev has a public entry for the gateway and the developer portal.
 The start page of dev shows the portal when dev pins a chart release that has the value `hub.portal.enabled` ([#531](https://github.com/ceferonl/polder/issues/531)).
-The [design](https://github.com/ceferonl/polder/blob/main/docs/specs/2026-12-25-issue-444-publieke-ingang-gateway-design.md) gives the reasons.
+The [design](reference/integratielaag-op-dev.md#publieke-ingang-van-de-gateway) gives the reasons.
 
 On 2026-12-25, an upgrade of dev with this entry was tested through the public hosts.
-The [test note](https://github.com/ceferonl/polder/blob/main/docs/research/2026-12-25-issue-444-publieke-ingang-dev.md) gives the results and the parts that are not tested.
+The [test note](reference/integratielaag-op-dev.md#test-van-de-publieke-ingang-op-25-december-2026) gives the results.
+The section [Niet getest](reference/integratielaag-op-dev.md#niet-getest) lists the parts that are not tested.
 
 In this section, `<domain>` is the value of `global.domain` in `deploy/gitops/clusters/ovhcloud/dev/apps/srdp-values.yaml`.
 A call passes these steps.
@@ -1565,7 +1566,7 @@ It used 31 of its 100 connections before Gravitee was installed.
 The trial did not measure Kafka Connect with Debezium, UC3 or Camel against this Kafka.
 
 The whole chain ran on dev on 2026-12-25, as a fresh install of the integration layer with `integration-chart` `0.1.0-rc.9`.
-[The verification note](research/2026-12-25-issue-105-verificatie-dev.md) has the versions and all results.
+[The verification note](reference/integratielaag-op-dev.md#test-van-de-keten-op-25-december-2026) has the versions and all results.
 
 | Question | Result |
 |:---|:---|

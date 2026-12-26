@@ -354,4 +354,4 @@ De waarden komen uit deze bestanden.
 - **OVHcloud en Azure samen:** `deploy/kubernetes/srdp-chart/values-padc.yaml`, `deploy/kubernetes/integration-chart/` en `deploy/gitops/integration/base/helmrelease-gravitee.yaml`.
 
 De meting van `wal_level` op dev staat in [Cloud Deployment](../06-deployment.md#measured-results).
-De live run van de integratielaag op dev staat in [de verificatienotitie](../research/2026-12-25-issue-105-verificatie-dev.md).
+De live run van de integratielaag op dev staat in [de testresultaten](../reference/integratielaag-op-dev.md#test-van-de-keten-op-25-december-2026).
