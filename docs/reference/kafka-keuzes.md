@@ -138,13 +138,22 @@ De metingen in deze sectie zijn van 2026-12-22 op `demo-host`, onder rootless Po
 | SASL `PLAIN` in plaats van SCRAM, zonder TLS | SCRAM vraagt in KRaft een draaiende broker of een extra stap bij het formatteren, en voegt zonder TLS weinig toe. Het verkeer blijft op het interne netwerk. |
 | Logs alleen naar stderr | De standaardconfig schrijft zes logbestanden in de map met Kafka-gegevens. |
 | Alle accounts in één JAAS-variabele | Twee overlays die dezelfde variabele zetten, wissen elkaars accounts. |
-| Geen `depends_on` op Kafka | Een storing van Kafka houdt de rest van de stack zo niet tegen. Kafka Connect wacht zelf op zijn rechten. |
-| Topicnamen met alleen punten | Een punt en een underscore botsen in de metrics van Kafka. |
+| Geen `depends_on` op Kafka | Een storing van Kafka laat zo de start van de stack niet falen. Kafka Connect wacht zelf op zijn rechten. Draait de stack al, dan faalt `chain_job` bij een storing wel, zie [Bekende valkuilen](../architecture/integration.md#bekende-valkuilen). |
+| `kafka-connect` wacht wel op `hr-source-cdc-init` | Zonder de replicatierol kan de connector niet werken, en een stille fout blijkt anders pas in de demo. |
+| Eigen topics `srdp.*` met alleen punten | Een punt en een underscore botsen in de metrics van Kafka. `hr-cdc.public.organisation_unit` is de uitzondering, omdat Debezium de tabelnaam overneemt. |
+| `cleanup.policy=delete` op de topics met events | Elk event is een feit. Compactie zou oudere events met dezelfde key weggooien. |
+| De tabel of het contract als key | Met later meer partities blijft de volgorde per tabel of per contract behouden. |
+| Segmenten van een dag op `srdp.gold.materialized` | Kafka verwijdert alleen hele segmenten. Met de standaard van 1 GiB per segment ruimt het bij dit kleine volume nooit iets op. |
 
 De Python-client is `confluent-kafka`.
 Een sensor van Dagster is een gewone functie, en `flush` met een tijdslimiet past daarbij zonder `asyncio`.
 Bij een gepauzeerde broker was `confluent-kafka` 2.16.2 na 10 seconden klaar, volgens de ingestelde `message.timeout.ms`.
 `aiokafka` 0.15.0 faalde pas na 40 seconden.
+
+Een goud-event is een CloudEvent in binary mode, want structured mode zet de attributen in de value en dan kan een afnemer niet op headers filteren.
+Een Pydantic-model is genoeg voor één eventsoort, dus de demo gebruikt geen CloudEvents-SDK.
+De sensor voor goud-events staat los van de andere run-statussensoren, zodat een fout van Kafka de lineage niet raakt.
+De producer krijgt een logger van Python, omdat librdkafka anders zelf naar stderr schrijft, met ongeveer één regel per seconde als de broker weg is.
 
 De sensor voor goud-events gebruikt `message.timeout.ms=8000`.
 Een publicatie vlak na een herstart van de broker kostte tot 4 seconden, dus daar is marge.

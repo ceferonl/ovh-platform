@@ -6,6 +6,8 @@ De plaats van deze routes in het platform staat in [Integratie](../architecture/
 De code van UC3 staat in `integration/uc3`, en die van de SOAP-ontvangst in `integration/camel`.
 
 De routes draaien op Camel Main met de YAML DSL, op de LTS-lijn 4.22.
+UC3 en de SOAP-ontvangst delen één Maven-build in `integration/`, met dezelfde Camel-versie en build-image.
+Elk heeft een eigen container, zodat hun netwerken en secrets gescheiden blijven.
 Bij de keuze op 2026-12-22 viel Camel Quarkus af door de zwaardere build.
 Camel JBang viel af omdat het dependencies pas bij runtime ophaalt, en dat past slecht bij een vastgepinde image.
 
@@ -133,6 +135,22 @@ De SFTP-ontvanger is een testvoorziening van de demo.
 Zijn image houdt een shell, omdat `sshd` bij de start zijn sleutels moet klaarzetten.
 `sshd` draait zonder root, en kan daardoor geen chroot doen en maar één gebruiker bedienen.
 
+### De aanroep van de API
+
+In Compose roept UC3 de gateway direct aan over het netwerk `integration`, zonder Traefik en zonder TLS.
+Een alias voor `api.<domein>` is daardoor niet nodig.
+
+### Het leverevent
+
+UC3 meldt een levering op een eigen topic, zodat Camel geen schrijfrecht op `srdp.gold.materialized` nodig heeft.
+De sensor in Dagster leest met het account `lineage`, dat alleen leest, terwijl `publisher` alleen schrijft.
+De offset staat alleen in de cursor van die sensor, zodat er één plaats voor de stand is.
+Dagster schrijft de materialisatie en de cursor niet in één transactie.
+Valt de daemon daartussen uit, dan komt er een tweede materialisatie met dezelfde `ce_id` van het goud-event.
+Dat volgt uit de broncode van Dagster 1.13.20 en is niet gemeten.
+De naam van de API in de lineage staat los van het adres dat UC3 aanroept.
+Een ander versiepad van de gateway wijzigt de naam in Marquez dus niet.
+
 ### Het watermerk
 
 Het goud-event komt bij elke run, ook zonder wijziging, en `changed_since` van de API is inclusief.
@@ -143,7 +161,12 @@ Zo geeft een mislukt leverevent geen nieuw bestand met dezelfde rijen bij het vo
 De eerste geslaagde levering na een storing dekt alle wijzigingen sinds de vorige levering.
 Een ouder event dat daarna nog komt, levert niets.
 
-Het watermerk kan daardoor een wijziging overslaan.
+UC3 houdt zijn eigen watermerk bij, en het goud-event bevat de vorige stand niet.
+Met de vorige stand in het event zou een afnemer die één event mist, een gat krijgen.
+
+UC3 reageert alleen op `gold/hr_employee`, omdat `modified_at` van een medewerker ook wijzigingen in zijn contracten dekt.
+
+Het watermerk kan een wijziging overslaan.
 Dat gebeurt als een rij later in goud verschijnt met een `modified_at` die niet hoger is dan het watermerk.
 De route veronderstelt dus dat `modified_at` in goud oploopt.
 Om dezelfde reden slaat UC3 na een nieuwe seed met oude wijzigingsdatums de levering over, tot `just uc3-reset` het watermerk leegt.

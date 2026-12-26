@@ -23,6 +23,17 @@ De router staat daar op `https://api.dev.hhs.demo-platform.eu`.
 Inloggen op de portal kan daar niet van buiten.
 De sectie [Public entry of the gateway on dev](../06-deployment.md#public-entry-of-the-gateway-on-dev) beschrijft de ingang en het beheer ervan.
 
+## Keuzes voor de portal en Gravitee
+
+De portal staat niet achter forwardAuth.
+Dat zou extra OIDC-redirects in oauth2-proxy vragen.
+De portal is openbaar en alleen-lezen.
+Een login op de portal via Zitadel en de beheerconsole achter SSO zijn niet gebouwd.
+
+Gravitee heeft in Compose een eigen PostgreSQL, zodat `srdp-setup` en de gedeelde database buiten pad D blijven.
+De container `gravitee-db` houdt zijn capabilities, omdat de entrypoint van `postgres` met `gosu` van gebruiker wisselt.
+De images van Gravitee schrijven in hun eigen mappen onder `/opt`, en krijgen daarom geen `read_only`.
+
 ## Starten
 
 1. Start op de Beelink de stack met `just beelink-up`.

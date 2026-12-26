@@ -119,6 +119,18 @@ De volumes `srdp-soap-sender-keys` en `srdp-soap-camel-trust` houden de oude bes
 Er is geen Beelink-recept dat deze volumes verwijdert.
 Vraag de eigenaar van de stack om ze te verwijderen en de stack opnieuw te starten.
 
+## Keuzes voor de koppeling
+
+De dienst gebruikt SOAP 1.1, omdat bestaande koppelingen die versie veel gebruiken.
+CXF geeft bij SOAP 1.1 ook de foutcode van WSS4J door als faultcode.
+De afzender is een Java-programma, zodat hij met dezelfde WSS4J tekent als Camel.
+Python met `zeep` zou native `xmlsec` vragen in de image.
+Het endpoint staat in Java en de routes staan in YAML, omdat de interceptors in Java beter te lezen en te testen zijn.
+
+Voor productie ontbreken nog drie dingen.
+Een partner levert dan zijn eigen certificaat aan, en het endpoint komt achter TLS en de gateway.
+Persoonsgegevens op Kafka vragen ook een besluit over de bewaartijd en de toegang.
+
 ## Redenen op de dead-letter-topic
 
 `camel` schrijft elk afgekeurd bericht naar `srdp.hr.contract.changed.dlt`, met de eerste reden uit deze tabel die past.

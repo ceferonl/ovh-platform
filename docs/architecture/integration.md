@@ -50,8 +50,7 @@ In Compose is zij een aparte laag bovenop het lakehouse.
 ### Kafka
 
 Elke client meldt zich aan met SASL/PLAIN of met mTLS, en `src/srdp/kafka_auth.py` levert die instellingen voor de Python-clients.
-In Compose maakt `deploy/docker/kafka-init.sh` de topics en geeft het elke client rechten per topic en per groep.
-Dat script noemt per account de rechten, en een account krijgt alleen de topics en groepen die het nodig heeft.
+In Compose maakt `deploy/docker/kafka-init.sh` de topics, en geeft het elk account alleen rechten op de topics en groepen die het nodig heeft.
 Elk topic heeft één partitie, zodat de events van een run op volgorde blijven.
 De CDC-topics bewaren alles, zodat brons opnieuw op te bouwen is.
 `srdp.gold.materialized` bewaart zeven dagen en hoogstens 64 MiB, met segmenten van een dag.
@@ -61,7 +60,7 @@ De redenen achter de broker, de client en de login staan in [Keuzes rond Kafka](
 
 Debezium leest de wijzigingen van de HR-brondatabase en zet ze per tabel op een topic.
 `src/srdp/cdc.py` maakt daar assets in brons en zilver van, voor elke bron die een project beschrijft.
-De connector draait in een eigen Kafka Connect uit `deploy/docker/kafka-connect`, die in Compose zijn REST-API alleen in de eigen container opent.
+De connector draait in een eigen Kafka Connect uit `deploy/docker/kafka-connect`, die zijn REST-API alleen in de eigen container opent, omdat die API geen login heeft.
 Het wachtwoord van de bron staat als verwijzing naar een omgevingsvariabele in de connectorconfig, zodat het topic met de config geen wachtwoord bevat.
 In Compose publiceert `deploy/docker/hr-cdc-source.sql` alle tabellen van de bron, zodat de publicatie blijft werken nadat een seed de tabellen opnieuw maakt.
 
@@ -99,7 +98,7 @@ Hij geeft het token door, zodat de router de handtekening en de rol zelf nog con
 Een client zonder abonnement krijgt een 401, ook met een geldig token.
 De gateway laat alleen de paden van de OEAPI door, omdat zijn achterliggende dienst de hele API-app is.
 Op dev begrenst de publieke Traefik ook per client-IP, en die limiet geldt ook zonder token.
-De metrics van de gateway hebben de labels `http_code` en `local`, en [API-gateway](../demo/api-gateway.md#monitoring) beschrijft het dashboard.
+De metrics van de gateway hebben de labels `code` (instelling `http_code`) en `local`, en [API-gateway](../demo/api-gateway.md#monitoring) beschrijft het dashboard.
 
 ### Integratielaag op OVHcloud
 
@@ -151,7 +150,7 @@ Een domein kan ook eigen zilverassets op brons bouwen, zoals [HR](hr.md#twee-rou
 - Het plan van de gateway laat alleen `/persons` en `/organisations` met hun subpaden door: `tests/deploy/test_gravitee_setup.py:test_plan_passes_only_oeapi_paths`.
 - De setup zet zelfregistratie op de portal uit: `tests/deploy/test_gravitee_setup.py:test_portal_keeps_registration_off`.
 - De eigen config van de management-API heeft als enige vaste gebruiker `admin`: `tests/deploy/test_compose_integration.py:test_management_config_has_admin_only`.
-- De metrics van de gateway hebben in Compose alleen de labels `http_code` en `local`: `tests/deploy/test_compose_integration_monitoring.py:test_gateway_metrics_labels_are_bounded`.
+- De configuratie van de gateway in Compose zet alleen de metriclabels `http_code` en `local` aan: `tests/deploy/test_compose_integration_monitoring.py:test_gateway_metrics_labels_are_bounded`.
 - De edge op dev eist een clientcertificaat van de eigen CA: `tests/deploy/test_gateway_entry.py:test_edge_requires_client_cert`.
 - De edge op dev haalt `Cookie` weg op beide hosts, en `Authorization` op de portalhost: `tests/deploy/test_gateway_entry.py:test_edge_strips_credentials`.
 - De volgorde in zilver komt van de Kafka-offset, ook als het LSN niet oploopt: `tests/test_cdc.py:test_current_state_orders_on_kafka_offset`.
@@ -236,6 +235,9 @@ Over de gateway:
 Over Kafka en wijzigingen uit een bron:
 
 - Eén onleesbaar CDC-bericht laat elke volgende run van de bronsasset falen, en de foutmelding noemt het topic, de partitie en de offset.
+- Ligt Kafka plat, dan faalt `chain_job` op de route met Debezium, omdat brons de topics niet kan lezen.
+  De lezer heeft tijdslimieten, zodat de run dan niet blijft hangen.
+  De API geeft de laatste stand uit de ODS.
 - Een nieuwe Kafka begint op offset 0, terwijl de state van dlt nog een hogere offset heeft.
   De lezer slaat dan berichten over, dus de CDC-tabellen in brons en die state moeten eerst weg.
   `just padd-kafka-up` doet dat zelf.
@@ -254,13 +256,13 @@ Over Kafka en wijzigingen uit een bron:
 Over goud-events en leveringen:
 
 - Ligt Kafka plat na een geslaagde run, dan zijn de goud-events van die run weg.
-  Dagster probeert een mislukte tick niet opnieuw, en alleen die rode tick laat het verlies zien.
+  Een run-statussensor zet zijn cursor ook na een fout verder, dus alleen de rode tick laat het verlies zien.
 - Een run die na goud faalt, geeft geen event.
   De volgende geslaagde run meldt de goudtabellen alsnog.
 - Stopt de tick na het publiceren, dan kan hetzelfde event twee keer op het topic komen.
   Kafka ontdubbelt niet tussen producers, dus een afnemer met neveneffecten ontdubbelt zelf op `ce_id`.
 - Met de standaard `eager=true` verliest een Camel-route een bericht bij een harde herstart, zoals [Aflevering met Camel en Kafka](../reference/camel-aflevering.md#instellingen-zonder-verlies-en-zonder-dubbel) uitlegt.
-- Een onleesbaar leverevent maakt de tick van de leveringssensor rood en laat de cursor staan.
+- Een onleesbaar leverevent maakt de tick van de leveringssensor rood, en een gewone sensor laat zijn cursor dan staan.
   Elke volgende tick stopt dus op hetzelfde bericht.
 - Een goudtabel zonder `max_modified_at` in de metadata laat de eventsensor falen, en dan gaat er geen enkel event van die run uit.
 - De listener bevestigt ook een ongeldig bericht, zodat het niet terugkomt.
@@ -272,14 +274,14 @@ Over SOAP:
 
 - Zonder een vast `signatureAlgorithm` en `signatureDigestAlgorithm` accepteert `WSS4JInInterceptor` ook RSA-SHA1 met SHA-1 (gemeten bij de bouw van #103).
   De test `sha1SignatureIsRejected` in `SoapRouteTest.java` bewaakt de instelling in `SoapEndpointConfiguration.java`.
-- Zonder `DefaultCryptoCoverageChecker` is een geldige handtekening over een ander element ook genoeg.
-- De cache tegen herhaalde berichten is na een herstart van Camel leeg.
+- Zonder `DefaultCryptoCoverageChecker` is een geldige handtekening over een ander element ook genoeg, volgens de broncode en documentatie van CXF.
+- De cache tegen herhaalde berichten is na een herstart van Camel leeg, volgens de broncode van CXF.
   Dan begrenst alleen de geldigheid van 300 seconden een herhaling.
 - Het schema is XSD 1.0 en toetst geen regels tussen velden, zoals een einddatum vóór de startdatum.
   Een afnemer van het topic moet die regels zelf toetsen.
 - Kan de SOAP-route niet naar Kafka schrijven, dan krijgt de afzender een serverfout en komt er geen bericht op het dead-letter-topic.
 
-Over de gateway:
+Over de gateway en het geheugen:
 
 - De JVM van de gateway kent de lokale CA niet, dus het startcommando in Compose voegt die toe aan een kopie van de truststore.
 - De DNS-resolver van Vert.x zet elke naam op `*.localhost` op loopback.
@@ -293,7 +295,4 @@ Over de gateway:
 - De eerste aanroep van een nieuwe reeks telt niet mee in `rate`, omdat Gravitee de reeks pas bij die aanroep maakt.
 - UC3 heeft dezelfde limiet van zestig aanroepen per minuut als elke andere client.
   Een grotere populatie kan een eigen plan vragen.
-
-Over het geheugen:
-
 - Een pod van de integratielaag kan `Running` blijven terwijl de Java-heap vol is, zoals [Troubleshooting](../07-troubleshooting.md#a-pod-restarts-with-oomkilled) beschrijft.
