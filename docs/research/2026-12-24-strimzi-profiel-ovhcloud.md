@@ -5,7 +5,7 @@ De spike draait een eigen Kafka-cluster met Strimzi op Managed Kubernetes (MKS) 
 De kolom "Managed Kafka (#165)" in elke tabel komt uit die notitie, en de kolom "Strimzi (#394)" komt uit deze run.
 Het profiel staat in `deploy/kubernetes/kafka-profile/` en de OpenTofu-code in `deploy/opentofu/ovhcloud/kafka-profile-spike/`.
 De recepten staan in het blok "Kafka profile spike (#394)" van de `Justfile`.
-De clients zijn de testclients van #165, met daarnaast de toegangscontrole in `docs/research/2026-12-24-strimzi-profiel-ovhcloud/`.
+De clients zijn de testclients van #165, met daarnaast de toegangscontrole in `spikes/strimzi-profiel/`.
 Alle tijden zijn UTC.
 Alle uitvoer in deze notitie is geredigeerd, en een IP-adres heet `<ip>`.
 Het advies staat aan het einde, in [Samenvatting en advies](#samenvatting-en-advies).

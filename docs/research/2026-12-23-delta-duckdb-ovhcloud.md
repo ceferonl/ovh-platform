@@ -171,7 +171,7 @@ Het doel van de Flink-spike (#247) blijft dus Iceberg.
 
 | Wat | Waar |
 |---|---|
-| Compose en script | `docs/research/2026-12-23-delta-duckdb-ovhcloud/compose.yml` en `spike.py` |
+| Compose en script | `spikes/delta-duckdb/compose.yml` en `spike.py` |
 | Recepten | `just delta-spike-run <local\|ovh>`, `just delta-spike-clean`, `just delta-spike-down` |
 | Bucket en S3-gebruiker | Die van #94, in `deploy/opentofu/ovhcloud/iceberg-spike/`. Deze spike maakt geen eigen bucket |
 

@@ -122,7 +122,7 @@ Die keuze vraagt nog een migratiepad en een beslissing over wie de catalogus beh
 | Wat | Waar |
 |---|---|
 | OpenTofu voor bucket en S3-gebruiker | `deploy/opentofu/ovhcloud/iceberg-spike/` |
-| Compose en script | `docs/research/2026-12-22-iceberg-duckdb-ovhcloud/compose.yml` en `spike.py` |
+| Compose en script | `spikes/iceberg-duckdb/compose.yml` en `spike.py` |
 | Recepten | `just iceberg-spike-bucket`, `just iceberg-spike-run <local\|ovh>`, `just iceberg-spike-down`, `just iceberg-spike-destroy` |
 | Ontwerp | `docs/specs/2026-12-22-issue-94-iceberg-spike-design.md` |
 
