@@ -36,7 +36,7 @@ APPROACH_STEPS: tuple[str, ...] = ("1", "2", "3", "4", "5")
 COVERAGE_SECTION = "Wat de demo al dekt per stap"
 BACKUP_STEP = "4"
 BACKUP_PHRASE = "beschreven, niet getest"
-BACKUP_NOTE = "2026-12-25-hersteltest-platform.md"
+BACKUP_NOTE = "hersteltest.md"
 NIGHTLY_BACKUP_ISSUE = "#422"
 MAX_WORDS_TWO_PAGES = 1000
 RELATIVE_LINK = re.compile(r"\]\((?!https?:|/)")
@@ -104,10 +104,10 @@ def test_coverage_names_gaps() -> None:
 
 
 def test_backup_row_links_run() -> None:
-    """Row 4 links to the note of the recovery test, which exists, and names the issue of the nightly backup."""
+    """Row 4 links to the measurements of the recovery test, and names the issue of the nightly backup."""
     backup = next(row for row in _coverage_rows() if row[0] == BACKUP_STEP)
-    assert f"](../research/{BACKUP_NOTE})" in backup[1]
-    assert (REPO_ROOT / "docs" / "research" / BACKUP_NOTE).is_file()
+    assert f"](../reference/{BACKUP_NOTE})" in backup[1]
+    assert (REPO_ROOT / "docs" / "reference" / BACKUP_NOTE).is_file()
     assert BACKUP_PHRASE not in backup[1]
     assert NIGHTLY_BACKUP_ISSUE in backup[1]
 

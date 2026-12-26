@@ -3152,7 +3152,7 @@ The second run used the current recipes, and it made the [film of the test](#fil
 
 The restore time starts at `just restore-test-restore`.
 It does not include the time to find the loss, to decide, or to clean up the old cluster.
-The [research note](research/2026-12-25-hersteltest-platform.md) gives all times, the data loss and the Secrets.
+The [measurements of the recovery test](reference/hersteltest.md), in Dutch, give the times, the data loss and the Secrets.
 
 The test does not cover these cases:
 

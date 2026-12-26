@@ -6,6 +6,7 @@
   - `docs/reference/oeapi-v6/`: OEAPI-schema's, tag `v6.0-rc.3`, vastgepind
   - `docs/reference/oeapi-mapping.md`: HR-model naar OEAPI `Person`, `Organisation` en `x-ceda-hr`
   - `docs/reference/hr-model.md`: lagen, entiteiten en HR2Day uit het HR-gold-model
+  - `docs/reference/hersteltest.md`: tijden, dataverlies en geheimen van het herstel van het hele platform
   - `docs/reference/iceberg-probe.md`: wat DuckDB, dlt en Lakekeeper doen op Iceberg met Garage, met login, rechten en foutmeldingen
   - `docs/reference/keuzes-nu-en-later.md`: per onderwerp wat de demo nu doet en wat beter past bij een platform in productie
   - `docs/reference/ovhcloud-programmas.md`: Startup Program en Partner Program van OVHcloud, met tegoed, niveaus, supportprijzen en open vragen
