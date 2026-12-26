@@ -6,7 +6,7 @@
 | [access](access.md) | Regelt wie inlogt, welke rol iemand heeft en welke dienst welke sleutel krijgt. |
 | [api](api.md) | Bevat alles wat een afnemer aanroept, namelijk de catalogus-API en de OEAPI-API. |
 | [deploy](deploy.md) | Zet het platform neer op Compose en Kubernetes, en regelt back-up en herstel. |
-| [hr](hr.md) | Beschrijft het HR-domein, van de bron HR2Day tot het dashboard. |
+| [hr](hr.md) | Beschrijft het HR-domein, van een nagebootste HR2Day-bron tot het dashboard. |
 | [integration](integration.md) | Brengt wijzigingen uit bronnen binnen en levert events en berichten aan andere systemen. |
 | [lakehouse](lakehouse.md) | Slaat de data op in lagen, bewaakt de kwaliteit en vult de ODS vanuit goud. |
 <!-- lighthouse:end architecture -->

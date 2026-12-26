@@ -512,6 +512,7 @@ SCALEWAY_ALLOWED_DIRS = (
     "deploy/gitops/clusters/scaleway/",
     "deploy/gitops/srdp/scaleway/",
     "deploy/opentofu/scaleway/",
+    "docs/architecture/",
     "docs/research/",
     "docs/specs/",
 )
