@@ -156,6 +156,7 @@ Een aparte sleutel voor plan en apply werkt daarom alleen als het plan de andere
 - `padc-tofu` krijgt via `sudo` vaste argumenten en een schone omgeving, zodat geen variabele van Atlantis of de pull request de grens over gaat.
   De dienst van Atlantis heeft daarom geen `NoNewPrivileges`, want dan weigert `sudo`.
 - Een pull request toont alleen de samenvatting van het plan, omdat de repository publiek is.
+  Op je eigen machine toont `just _padc-tofu <env> PLAN plan -input=false` de adressen, vanaf de branch van de pull request.
 
 ### Servers en toegang
 
@@ -199,6 +200,17 @@ Tar bewaart een symlink als link, en die kan in de checkout naar niets wijzen en
 
 De planbewaking `src/srdp/setup/plan_guard.py` draait alleen bij de apply, vlak voor `tofu apply`.
 Het plan in de pull request is dus nog niet gecontroleerd.
+Zonder `DESTROY` stopt zij een plan dat iets onder `module.storage` verwijdert of vervangt.
+Zij stopt ook een plan dat een van deze resources verwijdert of vervangt:
+
+- het cluster
+- de load balancer
+- het privénetwerk en zijn subnet
+- de managed Postgres en zijn databases
+- een bucket
+
+`tests/setup/test_plan_guard.py:test_protected_type_delete_stops` toetst dit.
+
 Bij een destroy keurt zij het opgeslagen plan aan twee regels:
 
 1. Het plan bevat alleen delete, forget, no-op en het lezen van een databron.
@@ -209,7 +221,10 @@ De controle van de goedkeurder voor prod zit in `padc-run`, omdat `sudo` de naam
 Zij geldt alleen voor de apply van een destroy.
 De eis `approved` van Atlantis past hier niet, want die geldt per repository en vraagt dan bij elke apply van prod een review.
 
-Het recept geeft het apply-commando niet zelf, zodat iemand eerst het plan leest.
+Het recept toont het apply-commando en zet het in de beschrijving van de pull request.
+Het plaatst dat commando niet als comment, zodat iemand eerst het plan leest.
+De pull request toont van het plan alleen de samenvatting.
+Op je eigen machine toont `just _padc-tofu <env> PLAN plan -destroy -input=false` de adressen.
 Zolang `DESTROY` op `main` staat, bouwt `just padc-up` niet op, want een later plan zou de nieuwe omgeving weer willen afbreken.
 Het plan van de tweede pull request, die `DESTROY` verwijdert, kan falen omdat er geen cluster is.
 Die pull request heeft geen apply nodig.
@@ -229,7 +244,8 @@ Dit deel geeft de reden per stap.
 2. Het recept schrijft daarna de kubeconfig opnieuw, want een herbouwd cluster heeft een nieuw adres en nieuwe certificaten.
 3. De secrets gaan naar Secret Manager voordat External Secrets ververst.
 4. Het hubplan volgt op de secrets, omdat de hub de mesh-routes uit Secret Manager leest.
-5. De synchronisatie hervat ook elke HelmRelease, want een release kan nog het oude Postgres-adres hebben gelezen.
+5. De synchronisatie hervat ook elke HelmRelease, omdat een drain ze gepauzeerd achterlaat.
+   Daarna laat zij Flux ze opnieuw verwerken, want een release kan nog het oude Postgres-adres hebben gelezen.
 6. Zij vergelijkt `lastHandledReconcileAt` met haar eigen verzoek, want de status Ready kan ouder zijn dan dat verzoek.
 
 ### Afbreken
@@ -333,7 +349,6 @@ Dat dit een vast privéadres geeft, komt uit de broncode van cloud-provider-open
 | | Elasticsearch | De licentie is de Elastic License. |
 | Een eigen login achter de mesh en `oauth2-proxy` | OIDC via Zitadel | Dat vraagt een tweede client, een extra route en een nieuw bottoken na elke herbouw. |
 
-De eigen login heeft één gedeeld beheeraccount, dus een wijziging is niet tot een persoon te herleiden.
 Een latere overstap naar OIDC kan met dezelfde database en index.
 Een latere overstap naar managed OpenSearch vraagt een ander adres, een login, TLS en een nieuwe index.
 
@@ -380,6 +395,8 @@ Dit is gelezen in de broncode van provider `ovh/ovh` 2.27.0:
 
 De live run van 25 december 2026 op dev, een upgrade, bevestigde dit voor het netwerk, het cluster, de load balancer en de database.
 Het plan toont het `id` dan wel als onbekend, waardoor afhankelijke resources ten onrechte als vervanging verschijnen.
+Pas zo'n volledig plan nooit toe, want het verwijdert het cluster.
+[Pad C: rename a cloud resource](../06-deployment.md#pad-c-rename-a-cloud-resource) geeft de veilige volgorde.
 
 - `tofu state mv` en een `moved`-blok wijzigen alleen het adres in de state.
   De naam bij OVHcloud blijft dan gelijk.

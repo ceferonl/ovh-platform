@@ -110,11 +110,11 @@ De lijst van wat je nu moet bewaren staat in het [runbook](../06-deployment.md#s
 
 ### Getest door ze weg te laten
 
-De test herstelde eerst verkennend zonder deze Secrets, en daarna gemeten met alle geheimen vanaf dezelfde back-up.
-Het verkennende herstel wachtte 10 minuten op pods die nooit klaar werden.
-
 Alleen de drie Secrets die Zitadel zelf maakt, zijn in een test weggelaten.
 De setup-Job van de Zitadel-chart maakt ze bij de eerste installatie, en op een herstelde database maakt hij geen van drie opnieuw.
+
+De test herstelde eerst verkennend zonder deze Secrets, en daarna gemeten met alle geheimen vanaf dezelfde back-up.
+Het verkennende herstel wachtte 10 minuten op pods die nooit klaar werden.
 
 | Secret | Zonder dit geheim | Nodig |
 |---|---|---|
@@ -161,7 +161,8 @@ De certificaten van PostgreSQL en van Let's Encrypt ontstaan opnieuw in het nieu
   Zet daarom de bewaarde Secrets terug voordat je dat script draait.
 - Dagster bewaart de stand van schedules en sensors in zijn database, en de dump zet die stand terug.
   De nachtelijke back-up zet ze niet stil, dus na een herstel kunnen ze meteen draaien en de data wijzigen voordat je die hebt vergeleken.
-- De volle installatie draait de Job `hr-source-seed`, die een lege HR-bron vult met synthetische data.
+- De volle installatie draait de Job `hr-source-seed`, die een lege HR-bron vult met synthetische data uit een vaste seed.
+  In de test waren dat precies de data van de back-up.
   Een mislukt herstel van `hr` valt dan niet op, dus vergelijk `hr` en `ods` met de back-up voordat je de rest installeert.
 - Helm 4.3 wacht niet tot de API-server nieuwe CRD's aanbiedt, en de installatie faalde daardoor op `IngressRoute`.
   Zet de CRD's van Traefik eerst klaar en wacht erop.

@@ -167,16 +167,19 @@ Ook de Garage-stap draait dan nog, als die aanstaat.
 5. Het verwijdert de volumes en de laatste objecten van Flux.
 6. Het kopieert en leegt de bucket van het lake, en opent de pull request voor het afbreken.
 
+Na `just padc-down` kosten het cluster, de gateway, de load balancer en Postgres nog geld tot de apply van die pull request.
 [Opbouwen en afbreken](../reference/ovhcloud-lakehouse.md#opbouwen-en-afbreken) geeft de reden per stap.
 
 ### Een omgeving afbreken via Atlantis
 
 1. De pull request voegt het bestand `DESTROY` toe aan de map van de omgeving.
-2. Atlantis maakt daardoor een destroy-plan en toont de samenvatting in de pull request.
+2. Na een groene CI plaatst de workflow `Atlantis plan` het plan-commando.
+   Atlantis maakt door het bestand een destroy-plan en toont de samenvatting in de pull request.
    De planbewaking heeft dat plan dan nog niet gecontroleerd.
 3. Een comment start de apply, en voor prod moet die van een goedkeurder uit de vaste lijst komen.
    De planbewaking controleert het opgeslagen plan vlak voor `tofu apply`, en stopt de apply bij een overtreding.
-4. Een tweede pull request verwijdert `DESTROY`, en tot die tijd weigert `just padc-up` de omgeving.
+4. Merge de eerste pull request na de apply en vóór de tweede.
+5. Een tweede pull request verwijdert `DESTROY`, en tot die tijd weigert `just padc-up` de omgeving.
 
 [Destroy through Atlantis](../06-deployment.md#destroy-through-atlantis) beschrijft de stappen.
 
@@ -197,6 +200,7 @@ Een map zonder manifest is geen bruikbare back-up.
 - Een plan in Atlantis laadt alleen het bestand met de sleutels van het plan-account: `tests/deploy/test_padc_scripts.py:test_padc_tofu_loads_own_account`.
   De installatie geeft de sleutelbestanden van plan en apply modus 600 en elk een eigen gebruiker, volgens `deploy/opentofu/ovhcloud/lakehouse/hub/tests/atlantis.tftest.hcl`, run `atlantis_env_files_per_server`.
 - Zonder het markeerbestand `DESTROY` stopt Atlantis de apply van een plan dat opslag verwijdert: `tests/deploy/test_padc_scripts.py:test_padc_tofu_storage_guard_without_marker` en `tests/setup/test_plan_guard.py:test_storage_delete_stops`.
+  Zonder `DESTROY` stopt de planbewaking ook het verwijderen of vervangen van het cluster, de load balancer, het privénetwerk, het subnet, de managed Postgres, zijn databases en buckets: `tests/setup/test_plan_guard.py:test_protected_type_delete_stops`.
 - Atlantis stopt de apply van een destroy-plan dat een secret uit Secret Manager verwijdert: `tests/deploy/test_padc_scripts.py:test_padc_tofu_destroy_stops_secret_delete` en `tests/setup/test_plan_guard.py:test_destroy_stops_secret_delete`.
 - Een destroy van prod vraagt een goedkeurder uit de vaste lijst: `tests/deploy/test_padc_scripts.py:test_padc_run_prod_destroy_needs_approver`.
 - Elke namespace van het integratiecluster weigert standaard uitgaand verkeer, behalve `flux-system` en `external-secrets`: `tests/deploy/test_gitops.py:test_every_namespace_denies_egress`.

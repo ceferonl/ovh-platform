@@ -365,6 +365,7 @@ Each line names a DICTU criterion, the services whose cells have no direct sourc
   Any of them could still lower the level.
 
 The following points stay open.
+Later measurements are in [Metingen op dev](../reference/ovhcloud-lakehouse.md#metingen-op-dev).
 
 - The OKMS endpoint per region and the shape of the `ovh` provider in ESO 2.3.
 - Whether the managed Postgres of OVHcloud gives the role `CREATEROLE` to the admin, so that `srdp-setup` can create the roles.
