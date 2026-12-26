@@ -44,6 +44,7 @@ SECTIONS: tuple[str, ...] = (
     "Reset",
     "Bouwblokken per usecase",
     "Formulier voor de uitkomst",
+    "Qlik opnieuw koppelen",
 )
 BUILDING_BLOCKS: tuple[str, ...] = (
     "Dagster",

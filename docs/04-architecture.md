@@ -490,7 +490,7 @@ Drop the table to continue, which also ends its history.
 
 - Every overwrite adds a data file and a delete file to the table, and keeps the old ones.
   A platform in production needs maintenance, which SRDP does not have yet.
-  [Spike #369](research/2026-12-24-iceberg-s3-ovhcloud.md) measured that `expire_snapshots` and `remove_orphan_files` of Trino delete the old files, and that `expire_snapshots` of PyIceberg deletes no objects.
+  [Spike #369](reference/lake-op-objectopslag.md#opruimen-op-iceberg) measured that `expire_snapshots` and `remove_orphan_files` of Trino delete the old files, and that `expire_snapshots` of PyIceberg deletes no objects.
 - Maintenance that expires snapshots must also delete their rows from the register in `_lake`.
   Otherwise the register lists versions that nobody can read.
 - A schema or table that was created with the check of privileges off is not visible after the check is on again.
