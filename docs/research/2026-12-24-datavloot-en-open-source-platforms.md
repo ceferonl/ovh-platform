@@ -250,7 +250,7 @@ Twee kandidaten verdienen een spike als hun moment komt.
 Quack on Demand past als SQL-clients of BI-tools direct op DuckLake moeten lezen.
 Het [beheerde Lakehouse van OVHcloud](https://docs.ovhcloud.com/en/guides/public-cloud/data-analytics/lakehouse/lakehouse-getting-started) met Iceberg past bij #382, zodra het uit de alpha is.
 Neem daarbij mee dat DuckDB volgens OpenLakeForge op Iceberg geen `CREATE OR REPLACE` kan ([ADR 0001](https://github.com/OpenLakeForge/openlakeforge/blob/main/docs/adr/0001-platform-baseline-and-component-stack.md)).
-De [spec van #382](../specs/2026-12-24-issue-382-tabelformaat-per-deploy-design.md) rekent daar al op, met een proef als eerste stap.
+[De vergelijking van tabelformaten](../reference/tabelformaten.md) bevestigt dat voor Lakekeeper.
 
 ### Niet nagegaan
 

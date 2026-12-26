@@ -123,7 +123,7 @@ Een verloren database van OpenFGA betekent dat alle rechten en lidmaatschappen o
 - Een S3-sleutel per rol die met een policy alleen een deel van de bucket opent, samen met Lakekeeper.
 - Als lezer zichzelf lid maken van een rol via de management-API.
 - Als lezer schrijven naar een tabel zonder leesrecht, of die tabel verwijderen.
-- UPDATE, MERGE en het hernoemen van een tabel als lezer.
+- UPDATE, MERGE, ALTER TABLE en het hernoemen van een tabel als lezer.
 - Rechten op views.
 - Login van een mens via de browser.
 - Een upgrade van Lakekeeper of OpenFGA, en een back-up met herstel.
