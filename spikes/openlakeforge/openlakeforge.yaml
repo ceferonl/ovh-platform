@@ -1,0 +1,16 @@
+# Spike #602: the Deployment Profile of OpenLakeForge with preset slim, stage dev and no sign-in.
+apiVersion: openlakeforge.io/v1beta1
+kind: DeploymentProfile
+
+metadata:
+  name: openlakeforge
+
+spec:
+  provider:
+    type: local
+  preset: slim
+  stages:
+    dev:
+      enabled: true
+  access:
+    tls: none

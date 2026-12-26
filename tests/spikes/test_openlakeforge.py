@@ -16,14 +16,18 @@ import duckdb
 import pytest
 import yaml
 from pyiceberg.exceptions import NoSuchTableError
-from tests.recipes import JUSTFILE, recipe_body
+from tests.recipes import JUSTFILE, recipe_body, script_function
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SPIKE = REPO_ROOT / "spikes" / "openlakeforge"
 COMPOSE = SPIKE / "compose.yml"
 PROFILES = SPIKE / "dbt" / "profiles.yml"
+SCRIPT = SPIKE / "spike.sh"
+KIND_CONFIG = SPIKE / "kind-config.yaml"
 PIN = "6f96d68a3e0afe935805f47f24fb13b6bc18748f"
 PROJECT = "srdp-openlakeforge-spike"
+LIST_NODES = f"docker ps -aq --filter label=io.x-k8s.kind.cluster={PROJECT}"
+LIST_IMAGES = "docker images --filter reference=olf.local/project-code --format {{.Repository}}:{{.Tag}}"
 # Every tool that could reach a container, a cluster or a volume of the host.
 HOST_TOOLS = ("docker", "podman", "kubectl", "helm", "kind", "tofu", "systemctl", "systemd-run")
 
@@ -107,7 +111,7 @@ def test_down_works_without_a_run() -> None:
 
 
 def test_down_twice_without_a_run(sandbox: Sandbox) -> None:
-    """Both runs exit 0 and address the Compose project of the spike only."""
+    """Both runs exit 0 and address the cluster and the Compose project of the spike only."""
     for _ in range(2):
         result = sandbox.just("spike-openlakeforge-down")
         assert result.returncode == 0, result.stderr
@@ -115,7 +119,7 @@ def test_down_twice_without_a_run(sandbox: Sandbox) -> None:
     compose_down = (
         f"docker compose -p {PROJECT} -f spikes/openlakeforge/compose.yml --profile run down -v --remove-orphans"
     )
-    assert sandbox.calls() == [compose_down, compose_down]
+    assert sandbox.calls() == [LIST_NODES, LIST_IMAGES, compose_down] * 2
 
 
 def test_down_removes_only_what_the_spike_owns(sandbox: Sandbox) -> None:
@@ -141,7 +145,7 @@ def test_down_removes_only_what_the_spike_owns(sandbox: Sandbox) -> None:
     assert [path for path in owned if path.exists()] == []
     assert not (sandbox.data / "openlakeforge-spike").exists()
     assert [path for path in kept if path.exists()] == kept
-    assert sandbox.calls()[1:] == ["docker rmi local/project-code:abc", "docker rmi local/superset:def"]
+    assert sandbox.calls()[3:] == ["docker rmi local/project-code:abc", "docker rmi local/superset:def"]
 
 
 def test_down_keeps_state_when_compose_fails(sandbox: Sandbox) -> None:
@@ -187,6 +191,7 @@ def steps_of(sandbox: Sandbox) -> list[str]:
         (("engine", "duckdb"), ["engine duckdb"]),
         (("run", "duckdb", "1"), ["run duckdb 1"]),
         (("load", "1000000", "engines"), ["load 1000000", "engines"]),
+        (("pipeline", "sales_core_pipeline", "costs"), ["pipeline sales_core_pipeline", "costs"]),
     ],
 )
 def test_run_dispatches_steps(sandbox: Sandbox, args: tuple[str, ...], steps: list[str]) -> None:
@@ -402,3 +407,206 @@ def test_attempt_lets_a_bug_through() -> None:
 )
 def test_failed_build_is_never_ok(returncode: int, error: str, outcome: str) -> None:
     assert lakekeeper_spike.Build(returncode, error).outcome() == outcome
+
+
+def test_kind_uses_free_loopback_ports() -> None:
+    config = yaml.safe_load(KIND_CONFIG.read_text())
+    mappings = [m for node in config["nodes"] for m in node.get("extraPortMappings", [])]
+    assert {(m["containerPort"], m["hostPort"]) for m in mappings} == {(80, 18480), (443, 18481)}
+    assert all(m["listenAddress"] == "127.0.0.1" for m in mappings)
+
+
+def run_shim(tmp_path: Path, command: str, output: str, returncode: int = 0) -> subprocess.CompletedProcess[str]:
+    """Run the shim before a fake docker that prints the output and its arguments on stderr."""
+    fake = tmp_path / "real" / "docker"
+    fake.parent.mkdir(exist_ok=True)
+    fake.write_text(
+        f"#!/bin/sh\necho \"$* buildkit=$DOCKER_BUILDKIT\" >&2\nprintf '%s' '{output}'\nexit {returncode}\n"
+    )
+    fake.chmod(0o755)
+    env = os.environ | {"PATH": f"{SPIKE / 'bin'}:{fake.parent}:{os.environ['PATH']}", "DOCKER_BUILDKIT": "1"}
+    return subprocess.run(["docker", command, "--format", "{{json .}}"], env=env, capture_output=True, text=True)  # noqa: PLW1510, S603, S607
+
+
+def test_shim_changes_only_docker_info(tmp_path: Path) -> None:
+    """A fake docker on PATH: info gets CPUShares true, every other command passes unchanged."""
+    assert (
+        run_shim(tmp_path, "info", '{"CPUShares":false,"CPUSet":false}').stdout == '{"CPUShares":true,"CPUSet":false}'
+    )
+    assert run_shim(tmp_path, "ps", '{"CPUShares":false}').stdout == '{"CPUShares":false}'
+
+
+@pytest.mark.parametrize("command", ["info", "ps"])
+def test_shim_keeps_arguments_and_exit_code(tmp_path: Path, command: str) -> None:
+    result = run_shim(tmp_path, command, "{}", returncode=3)
+    assert result.returncode == 3
+    assert result.stderr == f"{command} --format {{{{json .}}}} buildkit=0\n"
+
+
+def test_shim_builds_without_buildkit(tmp_path: Path) -> None:
+    """The olf command asks for BuildKit, which leaves the image in the builder container of another session."""
+    assert run_shim(tmp_path, "build", "").stderr.endswith("buildkit=0\n")
+
+
+def test_cluster_exists_before_olf_deploys() -> None:
+    chain = script_function(SCRIPT, "cmd_up")
+    assert chain.index("up-cluster") < chain.index("up-foundation")
+
+
+def test_olf_gets_the_spike_cluster() -> None:
+    assert "CLUSTER_NAME" in script_function(SCRIPT, "olf_run")
+    assert "KUBE_CONTEXT" in script_function(SCRIPT, "olf_run")
+    assert "--cluster-name" in script_function(SCRIPT, "olf_deploy")
+
+
+def test_down_names_only_its_own_cluster() -> None:
+    assert "CLUSTER=srdp-openlakeforge-spike" in SCRIPT.read_text()
+    assert script_function(SCRIPT, "cmd_down").count("|| true") >= 1
+
+
+def run_script(sandbox: Sandbox, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run spike.sh of the copy with the stubs on PATH."""
+    env = os.environ | {
+        "HOME": str(sandbox.home),
+        "PATH": f"{sandbox.root / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        "OPENLAKEFORGE_SPIKE_KUBECONFIG": str(sandbox.config / "openlakeforge-spike.kubeconfig"),
+    }
+    script = sandbox.root / "spikes" / "openlakeforge" / "spike.sh"
+    return subprocess.run(["bash", str(script), *args], env=env, capture_output=True, text=True, check=False)  # noqa: S603, S607
+
+
+def managed_stub(sandbox: Sandbox, tool: str, body: str) -> None:
+    """Put a stub where olf installs its own tools."""
+    path = sandbox.data / "openlakeforge-spike" / "olf-home" / "toolchains" / "0.8.0" / "linux-amd64" / "bin"
+    path.mkdir(parents=True, exist_ok=True)
+    stub = path / f"{tool}-abc"
+    stub.write_text(f'#!/bin/sh\necho "{tool} $*" >> "{sandbox.log}"\n{body}\n')
+    stub.chmod(0o755)
+
+
+def test_down_removes_nodes_that_kind_left(sandbox: Sandbox) -> None:
+    """The toolchain is gone, but the node containers still go."""
+    sandbox.stub("docker", 'case "$1" in ps) echo node1; echo node2 ;; esac')
+
+    result = run_script(sandbox, "down")
+
+    assert result.returncode == 0, result.stderr
+    assert sandbox.calls() == [LIST_NODES, "docker rm -f -v node1 node2", LIST_IMAGES]
+
+
+def test_down_removes_images_that_olf_does_not_record(sandbox: Sandbox) -> None:
+    """Podman lists every name of a matching image. The recipe removes the recorded names."""
+    names = "olf.local/project-code:sha256-abc ghcr.io/openlakeforge/project-code:local"
+    sandbox.stub("docker", f'case "$1" in images) printf "%s\\n" {names} ;; esac')
+
+    result = run_script(sandbox, "down")
+
+    assert result.returncode == 0, result.stderr
+    assert sandbox.calls() == [LIST_NODES, LIST_IMAGES, "docker rmi olf.local/project-code:sha256-abc"]
+
+
+@pytest.mark.parametrize("failing", ["ps", "rm"])
+def test_down_reports_a_failed_cleanup(sandbox: Sandbox, failing: str) -> None:
+    sandbox.stub("docker", f'case "$1" in {failing}) exit 1 ;; ps) echo node1 ;; esac')
+
+    assert run_script(sandbox, "down").returncode != 0
+
+
+@pytest.mark.parametrize("args", [("maintain",), ()])
+def test_unknown_step_is_an_error(sandbox: Sandbox, args: tuple[str, ...]) -> None:
+    result = run_script(sandbox, *args)
+
+    assert result.returncode == 2
+    assert f"unknown step '{' '.join(args)}'" in result.stderr
+
+
+def test_failed_step_fails_and_is_timed(sandbox: Sandbox) -> None:
+    """The output goes to the log, the exit code to the caller and to the table of timings."""
+    managed_stub(sandbox, "kind", 'case "$1" in create) echo "no cluster today"; exit 7 ;; esac')
+
+    result = run_script(sandbox, "up-cluster")
+
+    logs = sandbox.data / "openlakeforge-spike-logs"
+    assert result.returncode == 7
+    assert "no cluster today" in (logs / "up-cluster.log").read_text()
+    name, _start, _end, _seconds, code = (logs / "timings.tsv").read_text().split()
+    assert (name, code) == ("up-cluster", "7")
+
+
+def test_existing_cluster_is_kept(sandbox: Sandbox) -> None:
+    managed_stub(sandbox, "kind", f'case "$*" in "get clusters") echo {PROJECT} ;; esac')
+    kubeconfig = sandbox.config / "openlakeforge-spike.kubeconfig"
+    kubeconfig.parent.mkdir(parents=True)
+    kubeconfig.touch()
+
+    result = run_script(sandbox, "up-cluster")
+
+    assert result.returncode == 0, result.stderr
+    assert not [call for call in sandbox.calls() if call.startswith("kind create")]
+
+
+def with_limit(seconds: int, command: str) -> int:
+    script = f'{script_function(SCRIPT, "with_limit")}\nwith_limit {seconds} sh -c "$1"'
+    return subprocess.run(["bash", "-c", script, "bash", command], check=False).returncode  # noqa: S603, S607
+
+
+def test_limit_interrupts_a_late_command(tmp_path: Path) -> None:
+    """A late command gets SIGINT, may finish its cleanup, and gives exit 75."""
+    done = tmp_path / "cleaned-up"
+
+    assert with_limit(1, f"trap 'touch {done}; exit 130' INT; sleep 20 & wait") == 75
+    assert done.exists()
+
+
+@pytest.mark.parametrize("code", [0, 3])
+def test_limit_keeps_the_exit_code(code: int) -> None:
+    assert with_limit(20, f"exit {code}") == code
+
+
+def dagster_stub(sandbox: Sandbox, status: str) -> None:
+    """A kubectl that answers as Dagster: a launch gives run `new`, and every run has the given status."""
+    managed_stub(
+        sandbox,
+        "kubectl",
+        f"""body=$(cat)
+echo "$body" >> "{sandbox.log}"
+case "$body" in
+*launchRun*) echo '{{"data":{{"launchRun":{{"__typename":"LaunchRunSuccess","run":{{"runId":"new"}}}}}}}}' ;;
+*runOrError*) echo '{{"data":{{"runOrError":{{"status":"{status}","startTime":10,"endTime":52}}}}}}' ;;
+*) echo '{{"data":{{"repositoriesOrError":{{"nodes":[{{"name":"repo","location":{{"name":"loc"}},"pipelines":[{{"name":"a_pipeline"}}]}}]}}}}}}' ;;
+esac""",
+    )
+
+
+@pytest.mark.parametrize(("status", "code"), [("SUCCESS", 0), ("FAILURE", 1)])
+def test_pipeline_reports_its_run(sandbox: Sandbox, status: str, code: int) -> None:
+    dagster_stub(sandbox, status)
+
+    result = run_script(sandbox, "pipeline", "a_pipeline")
+
+    assert result.returncode == code, result.stderr
+    assert f"RESULT pipeline a_pipeline run=new status={status} seconds=42" in result.stdout
+
+
+def test_pipeline_waits_on_the_stored_run(sandbox: Sandbox) -> None:
+    """A run of an earlier call is not launched again, and the call after it starts a new run."""
+    stored = sandbox.data / "openlakeforge-spike-logs" / "a_pipeline.run"
+    stored.parent.mkdir(parents=True)
+    stored.write_text("old\n")
+    dagster_stub(sandbox, "SUCCESS")
+
+    result = run_script(sandbox, "pipeline", "a_pipeline")
+
+    assert "run=old status=SUCCESS" in result.stdout, result.stderr
+    assert "launchRun" not in sandbox.log.read_text()
+    assert not stored.exists()
+
+
+def test_unknown_pipeline_is_not_launched(sandbox: Sandbox) -> None:
+    dagster_stub(sandbox, "SUCCESS")
+
+    result = run_script(sandbox, "pipeline", "b_pipeline")
+
+    assert result.returncode != 0
+    assert "b_pipeline" in result.stdout + result.stderr
+    assert "launchRun" not in sandbox.log.read_text()

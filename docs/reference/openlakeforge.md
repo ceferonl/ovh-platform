@@ -203,3 +203,69 @@ Dit punt is gelezen, niet gedraaid.
 De plugin roept die functie niet aan, dus een tabel van dbt krijgt geen versie in het register.
 `table_versions` geeft voor zo'n tabel een lege lijst.
 Een overstap vraagt daarom een extra stap na de commit van de plugin, die alleen het laatste snapshot registreert.
+
+## Omwegen op deze host
+
+OpenLakeForge met preset `slim` en alleen stage `dev` draaide op 26 december 2026 op de Beelink in een eigen kind-cluster.
+De host heeft Fedora 44 met rootless Podman 5.8.4, en `docker` praat via `DOCKER_HOST` met Podman.
+`olf` koos zelf kind v0.32.0, Kubernetes v1.36.1, Terraform 1.16.4, Helm 3.18.6 en kubectl 1.31.4.
+Beide pogingen waren een verse installatie, en in beide slaagde `order_revenue_pipeline`.
+In poging 1 waren twee ingrepen met de hand nodig, die daarna in de spikecode zijn gezet.
+Poging 2 liep zonder ingreep.
+
+### Tijd per fase
+
+De tijden zijn seconden, gemeten terwijl andere sessies de host ook belastten.
+
+| Fase | Poging 1 | Poging 2 |
+|---|---|---|
+| `up-toolchain` | 41 | 14 |
+| `up-cluster` | 77 | 31 |
+| `up-foundation` | 134 | 121 |
+| `up-prefetch` | 303 | 281 |
+| `up-platform` | 563, afgebroken op de limiet, daarna 93 | 230 |
+| `up-artifacts` | 135, mislukt, daarna 52 | 189 |
+| `sales_core_pipeline` | 86 | 85 |
+| `order_revenue_pipeline` | 59 | 47 |
+| Van start tot groen, met wachttijd | 29 minuten en 7 seconden | 16 minuten en 47 seconden |
+
+`sales_core_pipeline` gaat voor, omdat `order_revenue_pipeline` de tabellen van dat product leest.
+
+### Wat er misging en wat hielp
+
+- **kind weigert rootless Podman.**
+  `docker info` meldt via Podman `CPUShares=false`, terwijl de controller `cpu` wel gedelegeerd is.
+  Een klein script `docker` vooraan op `PATH` zet alleen dat veld op `true`.
+- **Poort 80 en 443 zijn bezet door de demo.**
+  `olf` weigert dan, behalve als het cluster al bestaat.
+  De spike maakt het cluster daarom zelf met `127.0.0.1:18480` en `127.0.0.1:18481`, en Terraform neemt het over.
+  `OLF_PORT_FORWARD=1` laat `olf` om de ingress heen werken.
+- **De sleutelringen van de kernel raakten op.**
+  Pods startten niet, met de fout `unable to join session keyring: unable to create session key: disk quota exceeded`.
+  Elke container maakt een sleutelring, en `kernel.keys.maxkeys` staat op 200 per gebruiker voor alle rootless containers samen.
+  Ook containers van andere sessies op de host kregen deze fout, tussen 12:36 en 12:45.
+  De instelling `NoNewKeyring = true` voor containerd in `kind-config.yaml` laat de pods geen sleutelring meer maken.
+  Daarna bleef het gebruik rond 100 van de 200, zonder wijziging aan de host.
+- **De image van de projectcode ontbrak na een geslaagde build.**
+  De fout was `failed to find image ghcr.io/openlakeforge/openlakeforge/project-code:local`.
+  `olf` zet zelf `DOCKER_BUILDKIT=1`, en op deze host bouwt BuildKit in een aparte buildx-container die de image niet teruggeeft.
+  Het script `docker` zet `DOCKER_BUILDKIT=0`, zodat Podman bouwt.
+- **`olf` ruimt niet al zijn images op.**
+  De naam `olf.local/project-code` staat niet in de lijst van `olf` met images op de host.
+  `spike.sh down` verwijdert die naam zelf.
+
+### Controle met de suite van OpenLakeForge
+
+`olf infra e2e run --env local --suite full --checks core --group data` is niet afgerond.
+De spike brak de suite na 9 minuten af, tijdens het onderhoud op Silver en Gold.
+Tot dat punt meldde de suite geen fout: pods, namespaces, alle productpijplijnen en de tabellen in Silver en Gold waren gecontroleerd.
+De drills en de overige groepen zijn niet gedraaid.
+
+### Herkomst van de binaries
+
+De eerste twee punten zijn gelezen in de broncode en niet apart getest.
+
+- Terraform komt van `releases.hashicorp.com`, Helm van `get.helm.sh`, kubectl van `dl.k8s.io` en kind van `github.com`.
+- `olf` vergelijkt elke download met een sha256 uit `release/component-catalog.yaml` en stopt bij een verschil.
+  Bij later gebruik controleert `olf` alleen of het bestand bestaat en uitvoerbaar is.
+- De providers van Terraform voor het platform staan vast in `.terraform.lock.hcl`, en Terraform meldde ze als `signed by HashiCorp`.

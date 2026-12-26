@@ -1446,7 +1446,7 @@ _spike-openlakeforge-src:
 	    exit 1
 	fi
 
-# Run the OpenLakeForge spike. Give step names (lakekeeper up load engines abort maintenance costs); engine names and numbers belong to the step before them.
+# Run the OpenLakeForge spike. Give step names (lakekeeper up load engines abort maintenance costs); engine names, pipeline names and numbers belong to the step before them.
 spike-openlakeforge-run *steps='lakekeeper up load engines abort maintenance costs': _spike-openlakeforge-src _spike-openlakeforge-secret
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -1459,7 +1459,7 @@ spike-openlakeforge-run *steps='lakekeeper up load engines abort maintenance cos
 	while [ "$#" -gt 0 ]; do
 	    step=("$1")
 	    shift
-	    while [[ "${1:-}" =~ ^([0-9]+|trino|duckdb|polars)$ ]]; do
+	    while [[ "${1:-}" =~ ^([0-9]+|trino|duckdb|polars|[a-z_]+_pipeline)$ ]]; do
 	        step+=("$1")
 	        shift
 	    done
