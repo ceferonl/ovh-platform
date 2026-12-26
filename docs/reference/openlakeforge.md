@@ -516,6 +516,12 @@ De cijfers staan in `dbt-times.log`.
 
 De maker noemt in [het bericht op LinkedIn](https://www.linkedin.com/posts/alexis-metwalli_dbt-apacheiceberg-polars-share-7541125512094474241-P2IN/) 1,32 GiB voor DuckDB en 1,48 GiB voor Polars, en geen cijfer voor Trino.
 Het bericht zegt niet hoe die pieken gemeten zijn.
+
+| Engine | Bericht van de maker (GiB) | `memory.peak` hier, 2,1 miljoen regels, hoogste run (GiB) | `memory.peak` hier, 14 miljoen regels, hoogste run (GiB) |
+|---|---|---|---|
+| DuckDB | 1,32 | 1,45 | 3,13 |
+| Polars | 1,48 | 1,96 | 6,00, de limiet |
+
 De twee openbare benchmarkruns uit [OpenLakeForge #1944](https://github.com/OpenLakeForge/openlakeforge/issues/1944#issuecomment-7925701229) komen er het dichtst bij, met 1,31 en 1,49 GiB.
 Het is waarschijnlijk niet dezelfde meting, want de limiet van de dbt-pod was in die runs 2 GiB en in het bericht 6 GiB.
 
@@ -527,9 +533,11 @@ Dat staat in [`_pod_peaks.py`](https://github.com/OpenLakeForge/openlakeforge-be
 De run met Polars draaide op een latere commit met dezelfde meetmethode.
 Onze working set volgt dezelfde formule, met 1 seconde tussen de metingen.
 
-De tabel vergelijkt alleen working sets, met per cel de laagste en de hoogste run bij 2,1 miljoen orderregels.
+De tabel vergelijkt alleen working sets bij 2,1 miljoen orderregels.
+De kolom van de maker geeft de eerste build en de herhaling binnen één workflowrun per engine, van laag naar hoog.
+De kolom van hier geeft de laagste en de hoogste van drie losse runs.
 
-| Pijplijn | Engine | Benchmark van de maker, 2 runs (MiB) | Hier, 3 runs (MiB) |
+| Pijplijn | Engine | Benchmark van de maker, eerste build en herhaling in één workflowrun (MiB) | Hier, 3 runs (MiB) |
 |---|---|---|---|
 | `sales_core_pipeline` | DuckDB | 1170 en 1186 | 1159 tot 1196 |
 | `sales_core_pipeline` | Polars | 1425 en 1449 | 1356 tot 1907 |
@@ -576,10 +584,10 @@ De stap `abort` verwijderde de dbt-pod met `--grace-period=0 --force` nadat het 
 
 | Moment | Tijd (UTC) | Snapshot | Snapshots | Rijen | Databestanden | Objecten | Wezen |
 |---|---|---|---|---|---|---|---|
-| Vóór de build | 13:52:25 | `6685232241896807670` | 85 | 14.000.000 | 79 | 343 | 5 |
-| Direct na de verwijdering | 13:53:33 | `6685232241896807670` | 85 | niet geteld | 84 | 360 | 22 |
-| Na het einde van de run | 13:53:40 | `6685232241896807670` | 85 | 14.000.000 | 85 | 363 | 25 |
-| Na een geslaagde volgende build | 13:55:09 | `7953613933240363610` | 103 | 14.000.000 | 102 | 417 | 25 |
+| Vóór de build | 13:52:25 | `6685232241896807670` | 85 | 14.000.000 | 79 | 343 | 0 |
+| Direct na de verwijdering | 13:53:33 | `6685232241896807670` | 85 | niet geteld | 84 | 360 | 17 |
+| Na het einde van de run | 13:53:40 | `6685232241896807670` | 85 | 14.000.000 | 85 | 363 | 20 |
+| Na een geslaagde volgende build | 13:55:09 | `7953613933240363610` | 103 | 14.000.000 | 102 | 417 | 20 |
 
 - **De tabel bleef heel.**
   Het snapshot, het aantal rijen en de checksum van alle 15 kolommen waren na de kill gelijk aan daarvoor.
@@ -590,8 +598,194 @@ De stap `abort` verwijderde de dbt-pod met `--grace-period=0 --force` nadat het 
   De volgende build slaagde zonder ingreep en ruimde ze niet op.
 - De checksum na de volgende build is ook gelijk, omdat de invoer gelijk bleef.
   Het nieuwe snapshot bewijst daar dat de tabel opnieuw gebouwd is.
-- De 5 wezen van vóór de proef zijn niet onderzocht.
+- De logs van de proef tellen op elk moment 5 wezen meer.
+  Dat waren statistiekbestanden van Trino, waar de metadata van de tabel wel naar verwijst en die de telling toen niet herkende.
+  De bestandstijden in `maintenance/orphans-detail.txt` bevestigen dat, en de tabel hierboven is ervoor gecorrigeerd.
 - De kill is één keer gedaan, vroeg in het schrijven, en andere momenten zijn hier niet gemeten.
+
+## Vraag 4
+
+De vraag is hoe OpenLakeForge een versie van `dev` naar `prod` brengt, en wat de CLI `olf` biedt naast onze `just`-recepten.
+
+**De promotie werkt: dezelfde image en dezelfde revisie stonden na elkaar in `dev` en in `prod`.**
+Een revisie activeren duurde 25 tot 26 seconden per stage, en ook teruggaan naar de vorige revisie duurde 25 seconden.
+Het bouwen en publiceren vroeg op deze host drie omwegen.
+Bij de CLI missen wij vooral een controle vooraf, een statusoverzicht, een onderhoudsrun met proefstand en een vaste vergelijking tussen de actieve en de vastgelegde versie.
+
+### Promotie van dev naar prod
+
+De proef liep op 26 december 2026 op de Beelink, in het bestaande kind-cluster van poging 2 en met de vastgezette commit.
+De registry was een tijdelijke container in het netwerk van kind, met een poort op alleen `127.0.0.1`.
+Er is niets naar een registry buiten de host gestuurd.
+
+| Stap | Commando | Tijd (s) | Uitkomst |
+|---|---|---|---|
+| Image bouwen, publiceren en in kind laden | `olf infra project image` | 16 | geslaagd, met een build uit de cache |
+| Stage `prod` toevoegen | `olf infra platform apply --phase platform` | 170 | 31 onderdelen erbij, 9 gewijzigd, 5 vervangen |
+| Revisie vastleggen | `olf infra project build --image <image@digest>` | 2 | revisie `sha256:1c499d7d…` |
+| Activeren in `dev` | `olf infra project deploy --stage dev` | 26 | geslaagd |
+| Activeren in `prod` | `olf infra project deploy --stage prod` | 25 | geslaagd |
+| Controle | `olf infra project status --json` | 3 | beide stages `active` met dezelfde revisie |
+| Terug naar de vorige revisie in `dev` | `olf infra project deploy --stage dev` | 25 | geslaagd, `prod` bleef op de nieuwe |
+
+- De code-servers van beide stages draaiden op dezelfde image met dezelfde digest, `sha256:41043e1f…`.
+- Een promotie kopieert geen data.
+  In `prod` waren direct na de activatie 0 tabellen in Silver en Gold.
+  Na `sales_core_pipeline` en `order_revenue_pipeline` in `prod` had `mart_order_revenue_by_day` 12 rijen en voor `net_revenue` dezelfde checksum als in `dev`.
+- `olf infra project build` weigerde een revisie zolang `prod` wel in het profiel stond en nog niet was uitgerold.
+- `olf` weigerde om `prod` weer weg te halen zonder `--allow-stage-removal`.
+  Met die optie duurde het 115 seconden, en de database `dagster_prod` en de drie buckets van `prod` bleven staan.
+- GitHub Actions, de goedkeuring op een GitHub-omgeving en een pull met een pull secret zijn gelezen, niet gedraaid.
+  `olf` laadde de image via de host in de nodes, dus een node heeft in deze proef niet zelf uit de registry gelezen.
+
+De uitvoer staat in `promotion/` in de map met logs.
+
+#### Omwegen bij de promotie
+
+- **Clusternaam.**
+  `olf infra project` heeft geen optie voor een andere clusternaam dan `openlakeforge-local`, en negeerde `KUBE_CONTEXT` met de fout `context "kind-openlakeforge-local" does not exist`.
+  Een klein startscript zette de naam en de kubeconfig als standaardwaarde.
+- **Registry zonder TLS.**
+  Podman eist TLS bij `push` en `pull`, en de instellingen van de host mochten niet wijzigen.
+  Een script `docker` stuurde die twee opdrachten naar de API van Podman met `tlsVerify=false`.
+- **Digest.**
+  `olf infra project image` drukte op Podman een digest af die niet in de registry staat, want de registry gaf er HTTP 404 op.
+  De digest die de registry zelf meldt, werkte wel.
+
+#### Naast onze eigen werkwijze
+
+De kolom "Bij ons" is gelezen in de Justfile, de chart en de workflows, en niet gedraaid.
+
+| Punt | OpenLakeForge | Bij ons |
+|---|---|---|
+| Wat promoveert | een revisie met een hash over de projectcode, de contracten, dbt en de image | een versie van de chart, met de tags van de images erin |
+| Verwijzing naar de projectimage | digest | tag, die volgens `platform-release.yml` nooit verschuift |
+| Stages | meer stages in één cluster | een eigen omgeving per cluster |
+| Uitrollen van alleen projectcode | `olf infra project deploy`, zonder Terraform | `just prod-full-platform <versie>`, dat de hele release bijwerkt |
+| Terugdraaien | dezelfde opdracht met een oudere revisie | geen apart recept; hetzelfde recept met een oudere versie |
+| Controle achteraf | `olf infra project status` vergelijkt wat draait met wat is vastgelegd | geen recept |
+
+### CLI naast onze recepten
+
+De tijden zijn van één aanroep op de Beelink, op 26 december 2026.
+
+| Commando | Uitkomst | Wat onze recepten missen |
+|---|---|---|
+| `olf check all` | gestopt na 347 s, zie hieronder | `just ci` doet lint op `src/` en `projects/`, typecontrole en tests, en geeft geen samenvatting per controle en geen JSON-rapport |
+| `olf infra status` | geslaagd in 2 s, met adressen, pods, services en volumes per namespace, ook als JSON | een recept dat de adressen en de staat van de stack toont; `just beelink-status` toont alleen wie de stack bezet houdt |
+| `olf infra doctor` | geslaagd in 1 s, met 11 controles op hulpmiddelen, broncode en Docker, ook als JSON | een recept dat vooraf alle hulpmiddelen controleert |
+| `olf jobs usage` | geen uitkomst, zie hieronder | een recept dat het geheugen per run naast de limiet zet en een maat voorstelt; alleen `kafka-profile-spike-usage` toont verbruik, voor Kafka |
+| `olf infra maintenance run` | geslaagd, zie [vraag 5](#onderhoud-in-het-cluster) | een recept voor onderhoud, met een proefstand en een rapport per tabel |
+
+- `olf check all` stopte met `project-code check requires Python >=3.12,<3.13; found 3.13`.
+  Alles tot dat punt slaagde, waaronder de Terraform-tests en de controle op digests.
+  De vier onderdelen `project-code`, `dbt`, `security` en `skills` slaagden daarna los met Python 3.12.
+  De broncodemap groeide door deze controle van 0,4 naar 5,5 GiB, onder meer door de Terraform-providers voor AWS en Azure.
+- `olf infra status` werkt in dit cluster alleen met `--cluster-name` en `--kubeconfig-path`.
+- `olf infra doctor` controleerde ook zonder die twee opties alles met `PASS`.
+  Het commando kijkt naar de host, dus een `PASS` zegt niet dat het cluster gezond is.
+- `olf jobs usage` vroeg geen login, want aanmelden staat uit in deze opstelling.
+  Het commando gaat altijd naar poort 80 van `olf.localhost`, en die poort is hier van de demo, dus het stopte met `cannot verify the TLS certificate of olf.localhost`.
+  Rechtstreeks via `127.0.0.1:18480` gaf de API de jobs en de runs, en op het verbruik van een run HTTP 404.
+  De API komt uit release 0.8.0, en het commando is pas daarna toegevoegd.
+  De documentatie zegt dat de cijfers uit Prometheus komen, dat bij de preset `slim` uit staat (gelezen, niet gedraaid).
+
+De uitvoer staat in `cli/` in de map met logs.
+
+## Vraag 5
+
+De vraag is wat het platform kost aan tijd, geheugen en schijf, en wat het onderhoud van de tabellen doet.
+
+**In rust gebruikte het platform 6,6 GiB geheugen, en een verse installatie duurde 16 minuten en 47 seconden.**
+Een tweede stage kostte in rust 1,9 GiB erbij.
+Het onderhoud draaide zonder fouten op alle 39 tabellen, en verwijderde niets omdat alles jonger was dan 7 dagen.
+
+### Tijd
+
+De installatie zelf, van `up-toolchain` tot en met `up-artifacts`, duurde in poging 2 samen 14 minuten en 26 seconden aan fasen.
+De tijd per fase staat bij [Tijd per fase](#tijd-per-fase).
+De langste fase was `up-prefetch` met 281 seconden, die de images ophaalt en in de nodes laadt.
+
+### Geheugen in rust
+
+De stap `costs` leest de working set uit de kubelet.
+De meting liep op 26 december 2026, zonder lopende pijplijn, met Trino in de maat `small` en een belasting van 9,2 op 32 CPU's.
+
+| Node | Working set (MiB) | RSS (MiB) |
+|---|---|---|
+| control-plane | 1.126 | 904 |
+| worker | 3.861 | 3.567 |
+| worker2 | 1.801 | 1.410 |
+| Samen | 6.788 | 5.881 |
+
+| Namespace | Inhoud | Pods | Working set (MiB) |
+|---|---|---|---|
+| `olf-dev` | Dagster, Trino en de projectcode | 4 | 3.416 |
+| `olf-system` | Polaris, SeaweedFS, PostgreSQL, Traefik, API en portaal | 12 | 1.211 |
+| `kube-system` | Kubernetes zelf | 12 | 859 |
+| `olf-log-collector` | verzamelen van logs | 2 | 108 |
+| `local-path-storage` | opslag van kind | 1 | 12 |
+
+- De namespaces tellen op tot 5.606 MiB.
+  De overige 1.182 MiB van de nodes hoort niet bij een pod, zoals de kubelet en containerd.
+- De Trino-pod gebruikte ongeveer 2.771 MiB, dus ruim 80 procent van `olf-dev`.
+  Die pod had al pijplijnen gedraaid, en een verse pod gebruikt minder.
+- Met de stage `prod` erbij gebruikte `olf-prod` 1.272 MiB kort na het uitrollen, en 1.922 MiB na twee pijplijnen.
+
+### Schijf
+
+**Deze cijfers zijn niet die van een verse installatie.**
+De opslag bevat nog de snapshots van de builds met 14 miljoen regels en de wezen van de afgebroken build.
+De nodes en de host bevatten ook de images met de gemaakte data.
+
+| Onderdeel | Grootte (MiB) | Waarvan door de spike vergroot |
+|---|---|---|
+| Volume van de control-plane | 9.297 | ja, door de images |
+| Volume van worker | 19.550 | ja, door de images en de data |
+| Volume van worker2 | 14.323 | ja, door de images |
+| waarvan images op de drie nodes | 37.375 | ja |
+| waarvan volumes van SeaweedFS en PostgreSQL | 5.511 | ja, vrijwel alles is SeaweedFS |
+| `OLF_HOME`, met de hulpmiddelen en de cache | 352 | nee |
+| Broncodemap | 382 | nee |
+
+- Elke node heeft een eigen kopie van de images, dus dezelfde image telt drie keer.
+- De projectimage met de voorbeelddata is 1.314 MiB op de host.
+  De drie images met gemaakte data zijn 116, 246 en 1.695 MiB groter, samen 2 GiB aan extra lagen op de host en op elke node.
+  Op de host staat ook nog een projectimage van 1.314 MiB uit poging 1.
+- De image van de API is 184 MiB op de host.
+- De image van de kind-node bestond niet vóór de spike en is 919 MB, en die blijft na `down` staan.
+- De hele schijf van de host is niet als maat gebruikt, want andere sessies schreven er tussendoor ook op.
+
+### Onderhoud in het cluster
+
+De stap `maintenance` telt eerst alle tabellen, draait `olf infra maintenance run` als proef en daarna echt, en telt opnieuw.
+Beide lagen draaiden met de standaardwaarden: 7 dagen, 10 snapshots, en voor wezen 7 dagen in Gold en 3 dagen in Silver.
+
+| Laag | Tabellen | Snapshots voor en na | Objecten voor en na | Wezen voor en na | Verwijderd, proef en echt | Tijd (s) |
+|---|---|---|---|---|---|---|
+| Gold | 24 | 676, 676 | 3.962, 3.962 | 152, 152 | 0, 0 | 53 |
+| Silver | 15 | 273, 273 | 1.600, 1.600 | 0, 0 | 0, 0 | 52 |
+
+- "Niets verwijderd" klopt met de ondergrens, want het cluster was pas enkele uren oud.
+  Echte verwijdering is in [vraag 2](#onderhoud-met-floe) gezien, met Floe rechtstreeks op Lakekeeper en zonder ondergrens.
+- Van de 152 wezen in Gold zijn 132 oude metadatabestanden en 20 de resten van de afgebroken build.
+  Bij de twee tabellen die apart zijn nagekeken, noemt de metadata de laatste 100 metadatabestanden, en zijn de wezen ouder dan die 100.
+- Trino schrijft bij een build een statistiekbestand, en dat is geen wees.
+- Het rapport noemt voor Gold geen aantal snapshots, dus de telling vóór en na komt van de spike.
+- De ondergrens is niet omzeild.
+
+De JSON-uitvoer staat in `maintenance/` in de map met logs.
+
+Naast ons platform, waarvan de code gelezen is en niet gedraaid:
+
+| Punt | OpenLakeForge | Bij ons, `lake_maintenance_job` |
+|---|---|---|
+| Starten vanaf de opdrachtregel | `olf infra maintenance run` | geen recept, wel een job in Dagster |
+| Proefstand | `--dry-run` | geen |
+| Rapport | per tabel, als JSON | één aantal per stap |
+| Bewaartijd voor snapshots | 7 dagen en minstens 10 snapshots | 7 dagen, instelbaar vanaf 1 dag, en de versies die een rapport nodig heeft |
+| Wachttijd voor wezen | 7 dagen in Gold, 3 dagen in Silver | 2 dagen |
+| Planning | wekelijks, en standaard uit | dagelijks om 04:30 |
 
 ## Omwegen op deze host
 
