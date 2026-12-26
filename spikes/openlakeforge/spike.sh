@@ -525,7 +525,7 @@ cmd_costs() {
 	for node in $nodes; do
 		node=${node#node/}
 		# The control plane has no volumes. Each directory is counted apart, because du counts a file once per call.
-		docker exec "$node" sh -c 'for dir in /var /var/lib/containerd /var/local-path-provisioner; do [ ! -d "$dir" ] || du -skx "$dir"; done' >"$dir/$node.du"
+		docker exec "$node" sh -c 'for dir in /var /var/lib/containerd /var/local-path-provisioner; do [ ! -d "$dir" ] || du -skx "$dir" || exit 1; done' >"$dir/$node.du"
 		result disk "node=$node" "$(awk '{ mib[$2] = $1 / 1024 } END { printf "var_mib=%.0f containerd_mib=%.0f volumes_mib=%.0f", mib["/var"], mib["/var/lib/containerd"], mib["/var/local-path-provisioner"] }' "$dir/$node.du")"
 	done
 	images=$(
@@ -533,8 +533,12 @@ cmd_costs() {
 		own_images
 	)
 	while read -r image; do
-		# An image that a later build replaced is gone.
-		size=$(docker image inspect --format '{{.Id}} {{.Size}}' "$image") || continue
+		if ! size=$(docker image inspect --format '{{.Id}} {{.Size}}' "$image" 2>"$dir/inspect.err"); then
+			# An image that a later build replaced is gone. Any other error means that Docker could not look.
+			! grep -qi 'no such image' "$dir/inspect.err" || continue
+			cat "$dir/inspect.err" >&2
+			return 1
+		fi
 		read -r id size <<<"$size"
 		case "$seen" in *"$id"*) continue ;; esac
 		seen="$seen $id"

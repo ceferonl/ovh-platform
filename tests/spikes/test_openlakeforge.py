@@ -1606,7 +1606,7 @@ def prepare_costs(sandbox: Sandbox, summary: str) -> None:
         """case "$*" in
 images*) echo olf.local/project-code:sha256-1 ;;
 exec*) printf '4096\\t/var\\n3072\\t/var/lib/containerd\\n1024\\t/var/local-path-provisioner\\n' ;;
-*gone*) exit 1 ;;
+*gone*) echo "Error: No such image: ghcr.io/x/gone:1" >&2; exit 1 ;;
 "image inspect"*) echo "sha256:1 5242880" ;;
 esac""",
     )
@@ -1635,13 +1635,46 @@ def test_costs_add_memory_per_namespace(sandbox: Sandbox) -> None:
 def test_costs_fail_without_the_kubelet(sandbox: Sandbox) -> None:
     prepare_costs(sandbox, "exit 1")
 
-    assert run_script(sandbox, "costs").returncode != 0
+    result = run_script(sandbox, "costs")
+
+    assert result.returncode != 0
+    assert any("get --raw /api/v1/nodes/node1/proxy/stats/summary" in call for call in sandbox.calls())
+    assert "RESULT" not in result.stdout
+
+
+def test_costs_fail_when_docker_cannot_look(sandbox: Sandbox) -> None:
+    """Only an image that is gone is left out. Another error of Docker is no size."""
+    (sandbox.root / "summary.json").write_text(json.dumps(KUBELET))
+    prepare_costs(sandbox, f"cat {sandbox.root}/summary.json")
+    docker = sandbox.root / "bin" / "docker"
+    docker.write_text(docker.read_text().replace("Error: No such image: ghcr.io/x/gone:1", "failed to connect"))
+
+    result = run_script(sandbox, "costs")
+
+    assert result.returncode != 0
+    assert "failed to connect" in result.stdout + result.stderr
+    assert "olf_home_mib" not in result.stdout
+
+
+def test_costs_fail_when_a_directory_is_not_measured(sandbox: Sandbox) -> None:
+    """The first directory fails and the later ones succeed. The script for the node runs here."""
+    (sandbox.root / "summary.json").write_text(json.dumps(KUBELET))
+    prepare_costs(sandbox, f"cat {sandbox.root}/summary.json")
+    sandbox.stub("du", 'for last; do :; done; [ "$last" != /var ] || exit 1; printf "2048\\t%s\\n" "$last"')
+    sandbox.stub("docker", 'case "$1" in exec) shift 2; "$@" ;; esac')
+
+    result = run_script(sandbox, "costs")
+
+    assert any(call.endswith(" /var") for call in sandbox.calls() if call.startswith("du "))
+    assert result.returncode != 0
+    assert "RESULT disk" not in result.stdout
 
 
 def table(snapshots: int, objects: int, orphans: int) -> str:
     return json.dumps({"table": "a_gold.t", "snapshots": snapshots, "objects": objects, "orphans": orphans})
 
 
+# The code is also the number of tables with an error.
 @pytest.mark.parametrize(("error", "code"), [("null", 0), ('"refused"', 1)])
 def test_maintenance_runs_dry_first(sandbox: Sandbox, error: str, code: int) -> None:
     """The step reads the tables before the dry run and after the real run, and a table with an error fails it."""
@@ -1667,7 +1700,7 @@ def test_maintenance_runs_dry_first(sandbox: Sandbox, error: str, code: int) -> 
     ]
     assert "RESULT maintenance gold before tables=1 snapshots=5 objects=9 orphans=3" in result.stdout
     assert "RESULT maintenance gold after tables=1 snapshots=2 objects=7 orphans=0" in result.stdout
-    assert "RESULT maintenance gold applied tables=1 expired=3 orphan_files=2 errors=" in result.stdout
+    assert f"RESULT maintenance gold applied tables=1 expired=3 orphan_files=2 errors={code}\n" in result.stdout
 
 
 def test_table_names_of_a_layer() -> None:

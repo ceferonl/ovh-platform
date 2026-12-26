@@ -621,7 +621,7 @@ Er is niets naar een registry buiten de host gestuurd.
 | Stap | Commando | Tijd (s) | Uitkomst |
 |---|---|---|---|
 | Image bouwen, publiceren en in kind laden | `olf infra project image` | 16 | geslaagd, met een build uit de cache |
-| Stage `prod` toevoegen | `olf infra platform apply --phase platform` | 170 | 31 onderdelen erbij, 9 gewijzigd, 5 vervangen |
+| Stage `prod` toevoegen | `olf infra platform apply --phase platform` | 170 | 26 nieuwe onderdelen, 9 gewijzigd, 5 vervangen |
 | Revisie vastleggen | `olf infra project build --image <image@digest>` | 2 | revisie `sha256:1c499d7d…` |
 | Activeren in `dev` | `olf infra project deploy --stage dev` | 26 | geslaagd |
 | Activeren in `prod` | `olf infra project deploy --stage prod` | 25 | geslaagd |
@@ -632,7 +632,9 @@ Er is niets naar een registry buiten de host gestuurd.
 - Een promotie kopieert geen data.
   In `prod` waren direct na de activatie 0 tabellen in Silver en Gold.
   Na `sales_core_pipeline` en `order_revenue_pipeline` in `prod` had `mart_order_revenue_by_day` 12 rijen en voor `net_revenue` dezelfde checksum als in `dev`.
-- `olf infra project build` weigerde een revisie zolang `prod` wel in het profiel stond en nog niet was uitgerold.
+- `olf infra project build` weigerde een revisie toen `prod` wel in het profiel stond en nog niet was uitgerold.
+  De melding was `contract stages ['dev'] must equal enabled topology stages ['dev', 'prod']`.
+  Die regel is achteraf overgenomen uit de uitvoer van de sessie, want de volgende build overschreef het log.
 - `olf` weigerde om `prod` weer weg te halen zonder `--allow-stage-removal`.
   Met die optie duurde het 115 seconden, en de database `dagster_prod` en de drie buckets van `prod` bleven staan.
 - GitHub Actions, de goedkeuring op een GitHub-omgeving en een pull met een pull secret zijn gelezen, niet gedraaid.
@@ -644,13 +646,23 @@ De uitvoer staat in `promotion/` in de map met logs.
 
 - **Clusternaam.**
   `olf infra project` heeft geen optie voor een andere clusternaam dan `openlakeforge-local`, en negeerde `KUBE_CONTEXT` met de fout `context "kind-openlakeforge-local" does not exist`.
-  Een klein startscript zette de naam en de kubeconfig als standaardwaarde.
+  Een startscript in Python importeert `DeploymentContext` uit `olf.common.deployment.context`.
+  Het zet in `DeploymentContext.for_provider.__func__.__kwdefaults__` de sleutels `cluster_name` en `kubeconfig_path` op de waarden van de spike, en roept daarna `main()` uit `olf.cli` aan.
+  Start het met `uv run --project tools/olf --locked python <script> infra project …` in de broncodemap, met dezelfde omgeving als `olf_run` in `spike.sh`.
 - **Registry zonder TLS.**
+  De registry is de image `registry:3`, vastgezet op digest, gestart met `--network kind -p 127.0.0.1:18482:5000`.
+  `PROJECT_CODE_IMAGE_REPOSITORY=localhost:18482/project-code` en `PROJECT_CODE_IMAGE_TAG=dev` wijzen `olf` daarheen.
   Podman eist TLS bij `push` en `pull`, en de instellingen van de host mochten niet wijzigen.
-  Een script `docker` stuurde die twee opdrachten naar de API van Podman met `tlsVerify=false`.
+  Een script `docker` vooraan op `PATH` stuurt alleen die twee opdrachten voor `localhost:18482/` naar de socket van Podman, met een `POST`.
+  Voor `push` is het pad `/v5.0.0/libpod/images/<image>/push?destination=<image>&tlsVerify=false`, en voor `pull` is het `/v5.0.0/libpod/images/pull?reference=<image>&tlsVerify=false`.
+  De naam van de image staat daarin met URL-codering, en een regel met `"error"` in het antwoord telt als fout, ook bij HTTP 200.
+  Elke andere opdracht gaat door naar `spikes/openlakeforge/bin/docker`.
+  Het script haalt daarvoor eerst zijn eigen map uit `PATH`, want anders roepen de twee scripts elkaar eindeloos aan.
 - **Digest.**
   `olf infra project image` drukte op Podman een digest af die niet in de registry staat, want de registry gaf er HTTP 404 op.
-  De digest die de registry zelf meldt, werkte wel.
+  De juiste digest staat in de header `Docker-Content-Digest` van een `HEAD` op `http://127.0.0.1:18482/v2/project-code/manifests/dev`.
+  Geef daarbij de header `Accept: application/vnd.docker.distribution.manifest.v2+json` mee.
+  `localhost:18482/project-code@<die digest>` gaat naar `olf infra project build --image`.
 
 #### Naast onze eigen werkwijze
 
@@ -674,7 +686,7 @@ De tijden zijn van één aanroep op de Beelink, op 26 december 2026.
 | `olf check all` | gestopt na 347 s, zie hieronder | `just ci` doet lint op `src/` en `projects/`, typecontrole en tests, en geeft geen samenvatting per controle en geen JSON-rapport |
 | `olf infra status` | geslaagd in 2 s, met adressen, pods, services en volumes per namespace, ook als JSON | een recept dat de adressen en de staat van de stack toont; `just beelink-status` toont alleen wie de stack bezet houdt |
 | `olf infra doctor` | geslaagd in 1 s, met 11 controles op hulpmiddelen, broncode en Docker, ook als JSON | een recept dat vooraf alle hulpmiddelen controleert |
-| `olf jobs usage` | geen uitkomst, zie hieronder | een recept dat het geheugen per run naast de limiet zet en een maat voorstelt; alleen `kafka-profile-spike-usage` toont verbruik, voor Kafka |
+| `olf jobs usage` | geen uitkomst, zie hieronder | een recept dat het geheugen per run van Dagster naast de limiet zet en een maat voorstelt; enkele spike-recepten tonen een momentopname van het verbruik, zoals `spike-catalog-run` en `kafka-profile-spike-usage` |
 | `olf infra maintenance run` | geslaagd, zie [vraag 5](#onderhoud-in-het-cluster) | een recept voor onderhoud, met een proefstand en een rapport per tabel |
 
 - `olf check all` stopte met `project-code check requires Python >=3.12,<3.13; found 3.13`.
@@ -684,9 +696,10 @@ De tijden zijn van één aanroep op de Beelink, op 26 december 2026.
 - `olf infra status` werkt in dit cluster alleen met `--cluster-name` en `--kubeconfig-path`.
 - `olf infra doctor` controleerde ook zonder die twee opties alles met `PASS`.
   Het commando kijkt naar de host, dus een `PASS` zegt niet dat het cluster gezond is.
-- `olf jobs usage` vroeg geen login, want aanmelden staat uit in deze opstelling.
-  Het commando gaat altijd naar poort 80 van `olf.localhost`, en die poort is hier van de demo, dus het stopte met `cannot verify the TLS certificate of olf.localhost`.
-  Rechtstreeks via `127.0.0.1:18480` gaf de API de jobs en de runs, en op het verbruik van een run HTTP 404.
+- `olf jobs usage` gaat altijd naar poort 80 van `olf.localhost`, en die poort is hier van de demo.
+  Het commando stopte daarom met `cannot verify the TLS certificate of olf.localhost`, voordat een login aan de orde kwam.
+  Rechtstreekse verzoeken aan de API via `127.0.0.1:18480` werkten zonder login, want aanmelden staat uit in deze opstelling.
+  Ze gaven de jobs en de runs, en op het verbruik van een run HTTP 404.
   De API komt uit release 0.8.0, en het commando is pas daarna toegevoegd.
   De documentatie zegt dat de cijfers uit Prometheus komen, dat bij de preset `slim` uit staat (gelezen, niet gedraaid).
 
@@ -696,7 +709,9 @@ De uitvoer staat in `cli/` in de map met logs.
 
 De vraag is wat het platform kost aan tijd, geheugen en schijf, en wat het onderhoud van de tabellen doet.
 
-**In rust gebruikte het platform 6,6 GiB geheugen, en een verse installatie duurde 16 minuten en 47 seconden.**
+**Een verse installatie duurde 14 minuten en 26 seconden, en in rust gebruikte het platform 6,6 GiB geheugen en 42 GiB schijf op de drie nodes.**
+De schijf is ruimer gevuld dan na een verse installatie, want de builds met veel data van vraag 3 staan er nog op.
+Van start tot een groene `order_revenue_pipeline` duurde 16 minuten en 47 seconden, met wachttijd en twee pijplijnen.
 Een tweede stage kostte in rust 1,9 GiB erbij.
 Het onderhoud draaide zonder fouten op alle 39 tabellen, en verwijderde niets omdat alles jonger was dan 7 dagen.
 
@@ -776,7 +791,9 @@ Beide lagen draaiden met de standaardwaarden: 7 dagen, 10 snapshots, en voor wez
 
 De JSON-uitvoer staat in `maintenance/` in de map met logs.
 
-Naast ons platform, waarvan de code gelezen is en niet gedraaid:
+#### Naast ons eigen onderhoud
+
+De kolom "Bij ons" en de rij "Planning" zijn gelezen, niet gedraaid.
 
 | Punt | OpenLakeForge | Bij ons, `lake_maintenance_job` |
 |---|---|---|
@@ -786,6 +803,14 @@ Naast ons platform, waarvan de code gelezen is en niet gedraaid:
 | Bewaartijd voor snapshots | 7 dagen en minstens 10 snapshots | 7 dagen, instelbaar vanaf 1 dag, en de versies die een rapport nodig heeft |
 | Wachttijd voor wezen | 7 dagen in Gold, 3 dagen in Silver | 2 dagen |
 | Planning | wekelijks, en standaard uit | dagelijks om 04:30 |
+
+### Herstarts van platformonderdelen
+
+Twee onderdelen stopten tijdens deze proeven met exit 137, en Kubernetes startte ze opnieuw.
+`seaweedfs-filer-0`, een deel van de objectopslag, stopte om 15:04:25 UTC, en `local-path-provisioner` herstartte twee keer, de laatste keer na exit 137 om 15:24:10 UTC.
+Er is geen aanwijzing voor geheugentekort: Kubernetes geeft als reden `Error`, het kernellog toont geen OOM-regel en de filer gebruikte bij vier losse metingen 117 tot 175 MiB van zijn limiet van 512 MiB.
+De oorzaak is niet uitgezocht.
+Het bewijs staat in `restarts/` in de map met logs.
 
 ## Omwegen op deze host
 
