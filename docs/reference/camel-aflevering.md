@@ -5,6 +5,10 @@ Zij beschrijft de instellingen, de metingen erachter en wat de leveringsroute va
 De plaats van deze routes in het platform staat in [Integratie](../architecture/integration.md).
 De code van UC3 staat in `integration/uc3`, en die van de SOAP-ontvangst in `integration/camel`.
 
+De routes draaien op Camel Main met de YAML DSL, op de LTS-lijn 4.22.
+Bij de keuze op 2026-12-22 viel Camel Quarkus af door de zwaardere build.
+Camel JBang viel af omdat het dependencies pas bij runtime ophaalt, en dat past slecht bij een vastgepinde image.
+
 ## Instellingen zonder verlies en zonder dubbel
 
 Kafka kent geen bevestiging per bericht, alleen een vastgelegde offset per partitie en consumer group.
@@ -115,6 +119,20 @@ Meer partities of meer replica's vragen een nieuwe afweging.
 Een afnemer die bestanden direct weghaalt, krijgt een bestand na een herstart tussen schrijven en commit nog een keer.
 Zo'n afnemer ontdubbelt op de bestandsnaam.
 
+### Het bestand en de ontvanger
+
+Het CSV-bestand volgt RFC 4180 in UTF-8 zonder BOM, met komma's en CRLF, en met aanhalingstekens alleen waar nodig.
+De kolommen zijn `person_id`, `employee_number`, `given_name`, `surname_prefix`, `surname`, `display_name` en `fte`.
+Zij hebben Engelse namen, net als de velden van OEAPI.
+Een levering zonder rijen geeft een bestand met alleen de kopregel, zodat elk event met iets nieuws precies één bestand geeft.
+
+De runtime-image van Camel heeft geen shell.
+Camel krijgt de clientsleutel daarom als bytes via `privateKey`, en leest de lokale CA met `PemTrust` in plaats van met `keytool`.
+De regel in `known_hosts` heeft de vorm `[host]:2222`, omdat de poort geen 22 is.
+De SFTP-ontvanger is een testvoorziening van de demo.
+Zijn image houdt een shell, omdat `sshd` bij de start zijn sleutels moet klaarzetten.
+`sshd` draait zonder root, en kan daardoor geen chroot doen en maar één gebruiker bedienen.
+
 ### Het watermerk
 
 Het goud-event komt bij elke run, ook zonder wijziging, en `changed_since` van de API is inclusief.
@@ -129,6 +147,8 @@ Het watermerk kan daardoor een wijziging overslaan.
 Dat gebeurt als een rij later in goud verschijnt met een `modified_at` die niet hoger is dan het watermerk.
 De route veronderstelt dus dat `modified_at` in goud oploopt.
 Om dezelfde reden slaat UC3 na een nieuwe seed met oude wijzigingsdatums de levering over, tot `just uc3-reset` het watermerk leegt.
+Bij de allereerste start is er nog geen watermerk, en leest UC3 tot zeven dagen aan oude goud-events.
+Het eerste event met een wijzigingstijd geeft dan een volledige levering.
 Een rij op de grens komt wel mee in de volgende levering, wat onschuldig is omdat de CSV de actuele stand geeft.
 
 ## Dead-letter en replay

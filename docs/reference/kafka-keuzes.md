@@ -124,6 +124,37 @@ Voor Kafka zelf vond de beoordeling op papier nog drie punten.
 Stackable heeft geen operator voor Kafka Connect, en kent voor clients alleen TLS-certificaten en Kerberos.
 Zijn productimages staan niet op `dhi.io`, en botsen dus met de regel voor geharde images.
 
+## Broker en clients in Compose
+
+Compose draait één broker op `dhi.io/kafka:4.4.0`, die ook controller is.
+De metingen in deze sectie zijn van 2026-12-22 op `demo-host`, onder rootless Podman, met losse containers (#30).
+
+| Keuze | Reden |
+|---|---|
+| JVM-image in plaats van de native image | De native image gebruikte 52 MiB en de JVM-image 423 MiB na 1.000 events. Apache Kafka noemt de native image experimenteel, en zij heeft geen CLI-tools voor de init-container. |
+| Heap van 256 MiB | Met 128 MiB stopte de broker bij de start met `OutOfMemoryError` in de LogCleaner. Dat ging pas goed met `log.cleaner.dedupe.buffer.size` op 16 MiB, en die extra afwijking is 110 MiB winst niet waard. |
+| Geen `read_only` op de broker | De entrypoint schrijft de variabelen `KAFKA_*` in `server.properties`, en stopte met `Read-only file system`. |
+| Geen losse wachtwoorden als `KAFKA_*` op de broker | De entrypoint zou ook die in `server.properties` zetten. |
+| SASL `PLAIN` in plaats van SCRAM, zonder TLS | SCRAM vraagt in KRaft een draaiende broker of een extra stap bij het formatteren, en voegt zonder TLS weinig toe. Het verkeer blijft op het interne netwerk. |
+| Logs alleen naar stderr | De standaardconfig schrijft zes logbestanden in de map met Kafka-gegevens. |
+| Alle accounts in één JAAS-variabele | Twee overlays die dezelfde variabele zetten, wissen elkaars accounts. |
+| Geen `depends_on` op Kafka | Een storing van Kafka houdt de rest van de stack zo niet tegen. Kafka Connect wacht zelf op zijn rechten. |
+| Topicnamen met alleen punten | Een punt en een underscore botsen in de metrics van Kafka. |
+
+De Python-client is `confluent-kafka`.
+Een sensor van Dagster is een gewone functie, en `flush` met een tijdslimiet past daarbij zonder `asyncio`.
+Bij een gepauzeerde broker was `confluent-kafka` 2.16.2 na 10 seconden klaar, volgens de ingestelde `message.timeout.ms`.
+`aiokafka` 0.15.0 faalde pas na 40 seconden.
+
+De sensor voor goud-events gebruikt `message.timeout.ms=8000`.
+Een publicatie vlak na een herstart van de broker kostte tot 4 seconden, dus daar is marge.
+Vijf runs in één tick blijven zo onder de gRPC-limiet van 60 seconden van Dagster.
+Dat laatste is afgeleid en niet gemeten.
+
+`confluent-kafka` eist een `group.id`, ook als de consumer alleen `assign` gebruikt.
+Daarom heeft `cdc-reader` leesrecht op de groep `hr-cdc-bronze`, terwijl hij daar niets vastlegt.
+Een idempotente producer heeft aan `Write` en `Describe` op zijn topic genoeg.
+
 ## Debezium in een eigen Kafka Connect
 
 Debezium draait in een eigen Kafka Connect met onze image, op het integratiecluster.

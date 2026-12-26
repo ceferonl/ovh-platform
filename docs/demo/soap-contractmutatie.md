@@ -162,3 +162,4 @@ De topic bewaart 7 dagen en hoogstens 64 MiB, en er is geen replay.
 Een fout bij het publiceren naar Kafka geeft geen record.
 Het bericht is dan goed, en de afzender krijgt een `Server`-fault met de vraag om het opnieuw te proberen.
 Lukt het schrijven naar de dead-letter-topic zelf niet, dan logt `camel` één regel met de reden en het `BerichtId`, en krijgt de afzender toch zijn fault.
+Die regel noemt verder alleen de klasse van de fout, want de inhoud van een bericht hoort niet in de log.
