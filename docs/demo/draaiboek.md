@@ -744,6 +744,12 @@ Volg deze sectie om Qlik Cloud weer op Cube te laden.
 DP-7 heeft deze stappen niet nodig, want de app toont de geladen cijfers ook met de route dicht.
 De redenen en beperkingen staan in [een semantische laag op het lake](../reference/semantische-laag.md#qlik).
 
+Deze stappen zijn één keer uitgevoerd, op 24 december 2026, in een tenant zonder gateway.
+Opnieuw registreren is niet getest.
+Na die test stonden in de tenant nog de gateway van de `demo-host`, de verbinding `cube_gateway` en de apps `cubetest` en `cubedirect`.
+`just spike-qlik-close` wiste de sleutels van die gateway.
+Maak daarom een nieuwe gateway en een nieuwe verbinding, en pas de naam in `LIB CONNECT` aan.
+
 De route start een eigen Compose-project, `srdp-qlik-gateway`, met PostgreSQL, Cube en de gateway.
 Cube leest een eigen ODS met de actuele goudrijen van de seed, en niet de ODS van de demo-stack.
 De peildatum ligt vast op 2027-01-04.
@@ -765,7 +771,11 @@ Het noemt de services `direct-access-agent-1` en `dcaas-dg-1`.
 `spikes/qlik-gateway/gateway.override.yml` zet beide images op de digest van 1.8.3, ook als een nieuwer bestand andere tags noemt.
 De test `test_gateway_merged_config` in `tests/spikes/test_qlik_gateway.py` controleert de samenvoeging, en slaat over zonder het bestand.
 
-De override bevat twee aanpassingen voor rootless Podman met SELinux.
+Het bestand van Qlik publiceert de poorten 9027 en 5052 op alle interfaces en 5050 op loopback.
+De override verwijdert deze poorten.
+Start het bestand van Qlik daarom nooit zonder de override.
+
+De override bevat ook twee aanpassingen voor rootless Podman met SELinux.
 
 - De optie `notmpcopyup` op de tmpfs voorkomt dat de agent stopt met `EACCES` op `/tmp/.dotnet`.
 - Beide services krijgen het vaste niveau `s0:c306,c317`, zodat een nieuwe container `configuration.properties` kan lezen.
@@ -816,11 +826,19 @@ totals:
 SQL SELECT MEASURE(active_employees) AS all_employees, MEASURE(total_fte) AS all_fte FROM workforce;
 ```
 
-Het script laadt 21 onderdelen en 1 totaal.
+Laad de cijfers met deze stappen.
+
+1. Open de app `cubetest`, en plak het script in de editor voor het laadscript.
+2. Zet in `LIB CONNECT` de naam van de nieuwe verbinding.
+3. Start de laadactie.
+4. Controleer dat het script 21 onderdelen en 1 totaal laadt.
+5. Vergelijk de cijfers met de tabel onder "Geladen cijfers".
+
 Gebruik de wizard "Add data" niet, en tel een geladen aantal medewerkers nooit op.
 
 Ontbreekt de app, maak dan de app `cubetest` met het werkblad "Medewerkers en FTE uit Cube".
 Zet daarop de twee totalen en een tabel van de 21 onderdelen, met de geladen velden als dimensies.
+Het werkblad is niet opnieuw opgebouwd vanuit deze beschrijving.
 Zet voor een nieuwe tenant of app ook `QLIK_TENANT_URL` en `QLIK_SHEET_URL` in `~/.config/platform/qlik-tenant.conf`.
 
 ### Geladen cijfers

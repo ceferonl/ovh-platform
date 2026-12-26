@@ -104,7 +104,7 @@ De controle is van 23 december 2026, op tag `v1.8.46` en de documentatie van die
 | [Semantic Layer Sync](https://docs.cube.dev/docs/integrations/semantic-layer-sync) | Superset en Preset in elk plan, Tableau in Enterprise |
 | SAML en auditlogs in de cloud ([prijzen](https://cube.dev/pricing)) | alleen Enterprise |
 
-Cube en Trino scoren beide 10 / 80 / 75 op Europese soevereiniteit.
+Cube en Trino scoren beide 10 / 80 / 75 op de [EU Sovereignty Score](https://eusovereigntyscore.eu/nl/vendors/trino), opgehaald op 23 december 2026.
 De maintainer weegt die score los van de technische uitkomst.
 
 ### Geheugen en beheer
@@ -209,12 +209,15 @@ Qlik Cloud stopt met `Value cannot be null. (Parameter 'value')` voordat de quer
 Of Cube de query's van Direct Query aankan, is niet gemeten.
 Een verbinding zonder gateway ondersteunt Direct Query volgens Qlik wel, maar vraagt een poort vanaf internet en is niet getest.
 
-Een geladen meting optellen geeft foute cijfers.
-De drie onderdelen onder `BEC` tellen in Qlik samen 39 medewerkers op, terwijl Cube en platinum er 36 geven.
+Een geladen meting is niet altijd op te tellen.
+Binnen `BEC` is de FTE van de drie onderliggende onderdelen samen precies 30,7.
+Het aantal medewerkers klopt daar niet, want Qlik telt 39 op terwijl Cube en platinum er 36 geven.
 Sommige medewerkers hebben een contract bij twee onderdelen.
+Optellen over alle onderdelen geeft voor beide metingen een te hoog cijfer, omdat een bovenliggend onderdeel zijn onderliggende onderdelen meetelt.
 Schrijf het laadscript daarom met `MEASURE()` en een `GROUP BY` per niveau dat de app toont, en laad het totaal als aparte query.
 Gebruik de wizard "Add data" niet voor een view met metingen.
-De losse rijen van `workforce` gaven bij optellen 1197,3 FTE voor `BEC` in plaats van 30,7, zonder foutmelding.
+Dezelfde kolommen zonder `MEASURE()` gaven via `psql` 576 losse rijen, en de som daarvan was 1197,3 FTE voor `BEC` in plaats van 30,7, zonder foutmelding.
+Die som komt niet uit Qlik, en het laden van een app met het script van de wizard zelf is niet getest.
 
 Een geladen meting verliest ook het vrije selecteren van Qlik bij unieke aantallen, en toont de stand van de laatste laadactie.
 Qlik op Cube bewijst dus vooral dat een tweede afnemer dezelfde definitie kan gebruiken.
@@ -242,5 +245,8 @@ Verder zijn niet getest: toegang per rij en per kolom, pre-aggregaties, meerdere
 | #306 en #317 | `just spike-qlik-check`, `just spike-qlik-open` en `just spike-qlik-close` | `spikes/qlik-gateway/`, `tests/spikes/test_qlik_gateway.py` |
 
 De recepten vragen een login op `dhi.io`, zoals [de SRDP-referentie](srdp.md) beschrijft.
-Ze maken hun secrets zelf aan in `~/.config/platform/`.
-Het target `ovh` gebruikt de bucket van #94.
+Ze maken de secrets van de spike zelf aan in `~/.config/platform/`.
+Twee onderdelen moeten vooraf bestaan.
+
+- Het target `ovh` gebruikt de bucket van #94, en leest de sleutels uit `iceberg-spike.secrets` of uit `ovhcloud-iceberg-spike.tfstate` in die map.
+- `just spike-qlik-open` vraagt het compose-bestand dat u uit het beheer van de Qlik-tenant downloadt, zoals [het draaiboek](../demo/draaiboek.md#qlik-opnieuw-koppelen) beschrijft.
