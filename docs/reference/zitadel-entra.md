@@ -181,14 +181,14 @@ Entra toont de *Value* één keer, direct na het aanmaken.
 
 Een omgeving van pad C gebruikt dezelfde app-registratie.
 Voeg per omgeving twee eigen redirect-URI's toe.
-`<padc_zone>` is de waarde van de variabele `padc_zone` in de `Justfile`.
+`<domein>` is de waarde van `global.domain` in `deploy/gitops/clusters/ovhcloud/<env>/apps/srdp-values.yaml`.
 
-- `https://auth.<env>.hhs.<padc_zone>/idps/callback` (Login V2)
-- `https://auth.<env>.hhs.<padc_zone>/ui/login/login/externalidp/callback` (Login V1)
+- `https://auth.<domein>/idps/callback` (Login V2)
+- `https://auth.<domein>/ui/login/login/externalidp/callback` (Login V1)
 
 Een testrun op Azure gebruikt dezelfde app-registratie.
-Voeg de twee redirect-URI's voor `auth.<domein>` toe.
-De stappen staan in [Inloggen via Entra ID aanzetten](../research/2026-12-24-testrun-azure-lakehouse.md#inloggen-via-entra-id-aanzetten).
+Voeg dezelfde twee redirect-URI's toe met het domein van die testrun.
+De stappen staan in [Inloggen via Entra ID aanzetten](../demo/testrun-azure.md#inloggen-via-entra-id-aanzetten).
 
 Het recept `just local-oidc` op kind zet geen Entra-IdP.
 Login V2 stuurt de browser op `srdp.localhost` terug naar `http`.
@@ -196,7 +196,7 @@ De https-fix van #56 zit alleen in Compose.
 
 De demo gebruikt de groups-claim nog niet.
 Een automatische omzetting van groepen naar rollen heeft hem nodig.
-De [spike van #167](../research/2026-12-23-entra-groepen-naar-rollen.md) laat zien hoe dat werkt.
+[Rollen uit groepen in Entra](#rollen-uit-groepen-in-entra) laat zien hoe dat werkt.
 
 Een testgebruiker kan de app-registratie niet wijzigen.
 Log daarom in als beheerder.
@@ -223,6 +223,39 @@ Met *Automatic creation* aan faalt de eerste login als het Entra-account geen vo
 Login V2 toont dan "Login failed" en toont geen naamformulier.
 De log van `srdp-zitadel-login` geeft dan `invalid SetHumanProfile.GivenName: value length must be between 1 and 200 runes`.
 Zonder *Automatic creation* toont Zitadel het formulier *Complete your data*.
+
+### Het client secret vervangen
+
+Entra geeft een client secret een vervaldatum.
+Na die datum mislukt de login via Entra.
+Alle omgevingen delen één app-registratie, `platform-zitadel`, en dus één secret.
+Verwijder het oude secret daarom pas als elke omgeving het nieuwe heeft.
+Verwijder een gelekt secret wel meteen, en accepteer dat de login via Entra mislukt tot elke omgeving het nieuwe heeft.
+Deze stappen zijn niet als geheel getest.
+
+1. Log in in het Entra admin center en open *App registrations*, `platform-zitadel`, *Certificates & secrets*.
+2. Zoek het secret waarvan de hint gelijk is aan het begin van `ENTRA_CLIENT_SECRET_ZITADEL`, en lees de vervaldatum.
+   De hint staat in de kolom *Value* en toont de eerste tekens van het secret.
+3. Klik op *New client secret* en kopieer de *Value* meteen.
+4. Zet de *Value* op `ENTRA_CLIENT_SECRET_ZITADEL` in `~/.config/platform/entra.secrets`.
+   Doe dit op elke machine die recepten draait, ook op de demo-host.
+   Een machine met het oude bestand zet met `just padc-secrets` de oude waarde terug.
+5. Start elke stilstaande stack met een bestaande Zitadel-database, want die houdt het oude secret.
+   Doe daarna stap 6 tot en met 8 voor elke omgeving met een bestaande Zitadel-database.
+6. Open `https://auth.<domein>/ui/console` en log in als beheerder.
+   Voor pad C is `<domein>` de waarde van `global.domain` in `deploy/gitops/clusters/ovhcloud/<env>/apps/srdp-values.yaml`.
+7. Open daar *Default settings*, *Identity Providers*, `Microsoft`.
+8. Vervang het *Client Secret* door de nieuwe *Value* en sla de provider op.
+   Geen recept doet dit, want `ensure_entra_idp` in `src/srdp/setup/local_secrets.py` wijzigt een bestaande IdP niet.
+9. Draai `just padc-secrets <env>` voor elke opgebouwde omgeving van pad C, met `dev`, `stage` of `prod` als `<env>`.
+   Het recept zet de nieuwe waarde op `srdp/srdp-entra` in Secret Manager.
+   `just padc-oidc <env>` leest het secret daar als Zitadel nog geen IdP `Microsoft` heeft.
+   Voor een omgeving die je later opbouwt, draait `just padc-up <env>` het recept `padc-secrets` zelf.
+10. Controleer de login op de demo-host met `just beelink-run entra-check`.
+11. Controleer de login op pad C met `SRDP_PROJECT_ID=<project-id> just entra-check <env>`.
+    [Het token van de Entra-gebruiker controleren](#het-token-van-de-entra-gebruiker-controleren) zegt waar het project-id staat.
+12. Log in elke andere omgeving met de hand in via de knop *Microsoft*.
+13. Verwijder daarna het oude secret in Entra.
 
 ### Inloggen met Entra
 
@@ -260,7 +293,7 @@ Het recept `entra-check` heeft een argument `env` met de waarden `beelink`, `dev
 De standaard is `beelink`.
 Draai het op de Beelink met `just beelink-run entra-check`.
 Draai het voor een omgeving van pad C met `just entra-check dev` (of `stage` of `prod`).
-Het domein is dan `<env>.hhs.demo-platform.eu` en het recept zet geen eigen CA.
+Het domein is dan de waarde van `global.domain` in `deploy/gitops/clusters/ovhcloud/<env>/apps/srdp-values.yaml`, en het recept zet geen eigen CA.
 Zet voor pad C `SRDP_PROJECT_ID` op het Zitadel-project-ID van die omgeving.
 Dat ID staat in de ConfigMap `srdp-oeapi` in namespace `srdp`, onder de key `project-id`.
 Anders leest de check het ID uit `deploy/docker/.env`.
@@ -272,6 +305,109 @@ Exitcode 2 betekent dat een instelling ontbreekt of niet klopt.
 Dat geldt ook voor een secretsbestand zonder mode 600, een bestand van de CA dat ontbreekt en een gezette variabele `DEBUG` of `PWDEBUG`.
 Via `beelink-run` geven 1 en 2 ook een weigering van de stack, dus lees de laatste regel van de uitvoer.
 Het recept vult *Complete your data* niet in, dus log de eerste keer zelf in volgens [Inloggen met Entra](#inloggen-met-entra).
+Het recept kan ook geen MFA-vraag beantwoorden, dus gebruik een testaccount zonder MFA.
+
+## Rollen uit groepen in Entra
+
+Spike #167 heeft dit op 23 december 2026 gemeten, en het is niet gebouwd.
+Een spike is een proef met testcode.
+De meting liep op een Mac, met een losse teststack en een echte Entra-testtenant.
+De versies waren Zitadel en Login V2 `v4.11.1` en Entra ID Free.
+De testcode staat in `spikes/entra-groepen/`, en de test in `tests/spikes/test_entra_groepen.py`.
+
+Zitadel kan de rol `hr-reader` afleiden uit een groep in Entra ID, maar heeft daar een eigen webhook voor nodig.
+Een webhook is een eigen HTTP-dienst die Zitadel bij een gebeurtenis aanroept.
+De provider *Microsoft* van Zitadel leest het profiel uit Microsoft Graph en neemt de groepen niet over.
+Zitadel bewaart bij een login wel het ID-token van Entra, zolang de provider een vast tenant-ID heeft.
+Het ID-token is het token dat de gebruiker en diens groepen beschrijft.
+Zitadel zet zelf geen rol op grond van dat token.
+
+### Opzet
+
+De webhook hangt met Actions v2, de uitbreidingen van Zitadel, aan `/zitadel.session.v2.SessionService/CreateSession`.
+Hij is een `request`-execution, dus Zitadel roept hem aan voordat het die methode uitvoert.
+Login V2 roept de methode aan bij elke login via een externe provider, ook bij de eerste.
+De webhook haalt het ID-token op met de `idpIntent`, de verwijzing in de aanroep naar de login bij Entra.
+Hij leest de claim `groups` uit dat token en maakt of verwijdert de toekenning van de rol.
+De koppeling van groep-ID naar rol staat in de instellingen van de webhook, per omgeving.
+Een rol buiten die lijst laat de webhook staan.
+
+Vier keuzes volgen uit de metingen:
+
+- De webhook draait vóór `CreateSession`, want die aanroep verbruikt de intent en daarna geeft Zitadel `Intent has not succeeded`.
+- De webhook controleert of de intent bij de gebruiker van de sessie hoort, zodat de intent van iemand anders geen rol geeft.
+- De webhook maakt een echte toekenning, want een action kan geen claim zetten die met `urn:zitadel:iam` begint, zoals de rolclaim.
+- De webhook heeft de Zitadel-rol `ORG_USER_PERMISSION_EDITOR`, want `PROJECT_OWNER` geeft meer rechten en kon de koppeling met Entra toch niet lezen.
+
+### Resultaten
+
+| Situatie | Login | Rol | `GET /persons` |
+|:---|:---|:---|---:|
+| Lid van de groep | eerste login | `hr-reader` | 200 |
+| Geen lid van de groep | eerste login | geen | 403 |
+| Uit de groep gehaald | stil, met de lopende sessie | `hr-reader` | 200 |
+| Uit de groep gehaald | opnieuw via Entra | geen | 403 |
+| Lid van 199 groepen | opnieuw via Entra | `hr-reader` | 200 |
+| Lid van 200 groepen | opnieuw via Entra | geen | 403 |
+| Account uitgeschakeld | stil, met de lopende sessie | `hr-reader` | 200 |
+| Account uitgeschakeld | opnieuw via Entra | Entra weigert de login | niet van toepassing |
+
+Elke telling van groepen bevat ook de groep voor `hr-reader`.
+Microsoft noemt een [limiet van 200 groepen](https://learn.microsoft.com/en-us/entra/identity/hybrid/connect/how-to-connect-fed-group-claims) voor een JWT, met geneste groepen erbij.
+Bij 200 groepen laat Entra de lijst weg en zet het `_claim_names` en `_claim_sources` in het token.
+De webhook geeft dan geen rol, ook niet aan een echt lid, en de gebruiker ziet alleen een 403.
+
+### Hoe lang toegang blijft
+
+Intrekken werkt alleen bij een nieuwe login via Entra.
+Na verwijdering uit de groep verdwijnt de rol bij de eerstvolgende login via Entra.
+In de meting zat tussen de laatste login met de rol en de eerste zonder hooguit 40 seconden.
+Een bestaand token werkt tot zijn `exp`, het vervalmoment in het token, standaard 12 uur na uitgifte.
+De OEAPI-API controleert het token zelf en vraagt Zitadel niet of het nog geldig is.
+Een lopende sessie van Zitadel geeft ook na het uitschakelen van het Entra-account nieuwe tokens met de rol.
+De sessie gaat standaard 10 dagen mee, volgens de instelling `externalLoginCheckLifetime`.
+Die 10 dagen komen uit de instellingen en zijn niet uitgezeten.
+Met de instelling op 8 seconden weigerde Zitadel na 10 seconden een stille login.
+
+De apps achter oauth2-proxy hebben daarnaast een derde vorm van toegang, de eigen sessie van oauth2-proxy in een cookie.
+In de chart duurt die sessie 168 uur, met `cookie-expire` in `deploy/kubernetes/srdp-chart/values.yaml`.
+Compose stelt geen duur in, en de [standaard van oauth2-proxy `v7.13.0`](https://github.com/oauth2-proxy/oauth2-proxy/blob/v7.13.0/docs/docs/configuration/overview.md) is ook 168 uur.
+Geen van beide zet `cookie-refresh`, en zonder die instelling controleert oauth2-proxy een lopende sessie niet opnieuw bij Zitadel.
+Een gebruiker die in Entra of Zitadel is uitgeschakeld, kan de apps daarom waarschijnlijk blijven openen tot de cookie verloopt.
+Een nieuw cookiesecret en een herstart van oauth2-proxy met dat secret horen alle sessies te beëindigen, ook die van andere gebruikers.
+Het gedrag van deze sessie en het vervangen van het cookiesecret zijn niet getest.
+
+### Voorwaarden voor pad C
+
+Het verslag van de spike raadt deze aanpak aan voor pad C, met deze voorwaarden:
+
+1. Zet `externalLoginCheckLifetime` op de duur van een werkdag of korter.
+2. Zet de levensduur van het access token op maximaal een uur.
+   Tel beide duren op voor de langste tijd dat iemand toegang tot de OEAPI-API houdt.
+   De sessie van oauth2-proxy telt hierin niet mee.
+   Refresh tokens zijn niet getest, omdat de testclient ze niet aanvroeg.
+3. Draai de webhook met meer dan één replica (kopie) en bewaak hem, want Zitadel breekt de login via Entra af als de webhook faalt.
+4. Kies bij veel groepen in Entra voor *Groups assigned to the application*.
+   Die keuze vraagt [Entra ID P1 of P2](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/assign-user-or-group-access-portal) en telt geneste groepen niet mee.
+5. Deactiveer bij spoed de gebruiker in Zitadel en beëindig diens sessies.
+   Deze route is niet getest.
+   Een al uitgegeven token blijft geldig tot `exp`.
+   De sessie van oauth2-proxy eindigt hier niet mee, dus de apps kunnen open blijven tot de cookie verloopt.
+   Vervang daarom daarna ook het cookiesecret en herstart oauth2-proxy, zoals [Hoe lang toegang blijft](#hoe-lang-toegang-blijft) beschrijft.
+
+Voor een instelling zonder P1 is er een alternatief dat niet is getest.
+De webhook kan bij een ontbrekende lijst aan Microsoft Graph vragen of de gebruiker in de groep zit, met [`checkMemberGroups`](https://learn.microsoft.com/en-us/graph/api/directoryobject-checkmembergroups).
+Volgens Microsoft volstaat daarvoor `User.Read`, en die scope vraagt Zitadel al.
+
+### Aandachtspunten
+
+- Entra stuurde in de meting geen voor- en achternaam mee, dus Login V2 vraagt die bij de eerste login.
+  Een groepslid krijgt de rol dus zonder handwerk van een beheerder, maar vult zelf het formulier *Complete your data* in.
+  Laat daarom ook hier [*Automatic creation* uit](#de-idp-in-zitadel-toevoegen).
+- De header met de handtekening van de webhook heet `ZITADEL-Signature`, zonder `X-`.
+- Bij een fout van de webhook heeft Zitadel de gebruiker al aangemaakt, en in de test gaf een nieuwe poging `User already exists`.
+  Test in pad C hoe een gebruiker na zo'n storing weer kan inloggen.
+- De webhook ziet bij elke login het ID-token van een gebruiker, dus log dat token niet.
 
 ## Controleren met de API
 

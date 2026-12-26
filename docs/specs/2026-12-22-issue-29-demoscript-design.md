@@ -2,7 +2,7 @@
 
 Datum: 22 december 2026.
 Issue: #29.
-Hoort bij: [pad A](2026-12-19-pad-a-srdp-hhs-hr-design.md), §4 Componenten (`e2e/`), §5 Foutafhandeling en §6 Testen.
+Hoort bij: het ontwerp van pad A, §4 Componenten (`e2e/`), §5 Foutafhandeling en §6 Testen.
 Blockers: #64 (service accounts en rol `hr-reader`), #25 (lineage), #26 (OEAPI-router) en #27 (freshness checks).
 Die vier issues zijn gebouwd en gesloten, net als #72 (gedeelde Beelink-stack) en #39 (contracttests).
 §10 noemt wat deze spec van hun resultaat gebruikt, met de plek in de code.
@@ -204,7 +204,7 @@ Elke response gaat eerst door de validatie van §6.
 `since` komt uit een container en niet van de host.
 `mutate-fte` zet `mutatiedatum = now()` in de bron-Postgres (`projects/hhs-hr/src/seed/source.py:107-110`).
 Containers op één Docker-host delen de klok, maar een Mac en zijn Docker-VM kunnen verschillen.
-Alle andere bronrijen hebben een `mutatiedatum` van uiterlijk 2026-11-30 (spec #18, §4), dus ze vallen vóór `since`.
+Alle andere bronrijen hebben een `mutatiedatum` van uiterlijk 2026-11-30 ([HR-model](../reference/hr-model.md#fictieve-dataset)), dus ze vallen vóór `since`.
 
 De controles:
 
@@ -332,7 +332,7 @@ Deze regels houden secrets uit de uitvoer:
 ## 8. De gedeelde stack
 
 Andere sessies kunnen dezelfde stack gebruiken.
-Op de Beelink regelt de lease uit #72 dat ([spec van #72](2026-12-22-issue-72-gedeelde-compose-stack-design.md), `Justfile:200-230`, `scripts/beelink_stack.py`).
+Op de Beelink regelt de lease uit #72 dat (`Justfile:200-230`, `scripts/beelink_stack.py`).
 Op de Mac is er geen lease.
 
 De suite merkt een andere gebruiker daarnaast zelf op via de runs van Dagster.

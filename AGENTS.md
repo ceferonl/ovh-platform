@@ -5,6 +5,10 @@ SRDP is a data stack with Dagster, DuckLake and FastAPI.
 The demo runs on Docker Compose with synthetic data only.
 `DEMO-CHANGES.md` lists every change from SRDP.
 
+Start with `docs/architecture/README.md` to learn how the platform works.
+Read the document of an area before you change its code.
+Update that document in the same pull request.
+
 ## Work autonomously
 
 - Do the full task without approval between steps.
@@ -65,6 +69,7 @@ Claude Code imports them through the lines below.
 @.github/instructions/dagster.instructions.md
 @.github/instructions/deploy.instructions.md
 @.github/instructions/markdown.instructions.md
+@.github/instructions/names.instructions.md
 
 <!-- lighthouse:begin core -->
 ## Lighthouse: core

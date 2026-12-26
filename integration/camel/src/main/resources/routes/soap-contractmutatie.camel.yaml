@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# Validate a contract mutation, publish it as a CloudEvent and confirm it (spec section 7.3).
+# Validate a contract mutation, publish it as a CloudEvent and confirm it.
 - route:
     id: soap-contractmutatie
     from:
@@ -79,7 +79,7 @@
                   - process:
                       ref: routeFaultProcessor
 
-# Write a rejected request to the dead-letter topic (spec section 7.4).
+# Write a rejected request to the dead-letter topic.
 # No error handler: DeadLetterFaultInterceptor logs a failed write as its only log line.
 - route:
     id: soap-dead-letter

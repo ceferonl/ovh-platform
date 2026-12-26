@@ -2,7 +2,7 @@
 
 Deze map is een ongewijzigde kopie van `source/` uit `open-education-api/specification`.
 Tag `v6.0-rc.3`, commit `3c152f7860a13deeafc9e78d7d11612fca243ade`, opgehaald op 2026-12-21.
-De spec pint deze tag in §2 en §4 (`docs/specs/2026-12-19-pad-a-srdp-hhs-hr-design.md`).
+`docs/reference/oeapi-mapping.md` gebruikt deze tag.
 Tag `v6.0` is ouder en heeft `application/json` als media type en de typo `givenname`.
 
 ## Ophalen

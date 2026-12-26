@@ -1,35 +1,34 @@
 # HR-model voor het platform
 
 Dit bestand is een uittreksel van het HR-gold-model in de ceda-plus-notities.
-Het bevat alleen wat de bouw van brons, zilver en goud stuurt (spec:82).
-Een spec-regel staat als `spec:<regel>` en verwijst naar `docs/specs/2026-12-19-pad-a-srdp-hhs-hr-design.md`.
+Het bevat alleen wat de bouw van brons, zilver en goud stuurt.
 Een verwijzing als "HR-gold-model §4.1" noemt een sectie van het HR-gold-model.
-Waar de spec en het HR-gold-model verschillen, geldt de spec.
+Waar dit bestand en het HR-gold-model verschillen, geldt dit bestand.
 Dat staat dan bij de regel.
-De namen zijn v6-namen (`email`, `activeEnrolment`, `Organisation`, spec:23).
+De namen zijn v6-namen (`email`, `activeEnrolment`, `Organisation`).
 De OEAPI-vorm van de uitvoer staat in `oeapi-mapping.md`.
-Een kolomnaam die de spec nog niet vastlegt, staat als "volgt in P<n>", met het pakketnummer uit spec §7 (spec:143-172).
 
 ## Lagen
 
-De laagnamen en de tabelnamen volgen B6 (spec:24).
+De laagnamen zijn `bronze`, `silver`, `gold`, `platinum` en `quarantine`.
 Een tabel heet `hr_<entiteit>` in het schema van de laag, bijvoorbeeld `gold.hr_contract`.
 De assetsleutel `["gold", "hr", "contract"]` van het HR-gold-model §1 wijkt daarvan af.
-De spec gebruikt `["bronze", "hr_<entiteit>"]` (spec:101), dus de tabelnaam staat in de sleutel.
-Elke laag gebruikt de tabelnamen `hr_<entiteit>` (spec:24).
-Brons en quarantaine gebruiken de bronentiteit, zilver gebruikt `hr_person`, `hr_employment` en `hr_organisation`, en goud gebruikt `hr_employee`, `hr_contract` en `hr_organisation`.
+De keten gebruikt sleutels als `["bronze", "hr_<entiteit>"]`, dus de tabelnaam staat in de sleutel.
+Platinum wijkt af, want die tabel heet `fte_per_ou`.
+In pad D heten de CDC-tabellen in brons en zilver `hr_cdc_<tabel>`.
+Brons gebruikt de bronentiteit, zilver en quarantaine gebruiken `hr_person`, `hr_employment` en `hr_organisation`, en goud gebruikt `hr_employee`, `hr_contract` en `hr_organisation`.
 
-| Laag | Inhoud | Bron |
+| Laag | Inhoud | Code |
 |:---|:---|:---|
-| `bronze` | Bronrecords zoals geleverd, append-only, met laadtijdstip en run-id. Dlt schrijft de laag, de IO-manager niet. | spec:85, B9 (spec:27) |
-| `silver` | Getypeerd en geschoond, één rij per bronrecordversie. OEAPI-namen voor persoon en organisatie, eigen klasse `hr_employment` voor het dienstverband. | spec:86 |
-| `gold` | Canoniek HR-model met HORA-termen, afleidingen en historie (SCD2). Eén ODCS-contract per tabel. | spec:87 |
-| `platinum` | Dataproduct per vraag: actieve medewerkers en fte per organisatieonderdeel op een peildatum. | spec:88 |
-| `quarantine` | Rijen waarvan de laatste versie is afgekeurd (`superseded = false`), met de regel en de run-id. | spec:92 |
+| `bronze` | Bronrecords zoals geleverd, append-only, met de laadkolommen `_dlt_load_id` en `_dlt_id`. Dlt schrijft de laag, de IO-manager niet. | `etl/ingest.py` en `src/srdp/cdc.py` |
+| `silver` | Getypeerd en geschoond, één rij per bronrecordversie. OEAPI-namen voor persoon en organisatie, eigen klasse `hr_employment` voor het dienstverband. | `etl/silver.py` en `etl/cdc_silver.py` |
+| `gold` | Canoniek HR-model met HORA-termen, afleidingen en historie (SCD2). Eén ODCS-contract per tabel. | `etl/gold.py` en `projects/hr/contracts/` |
+| `platinum` | Dataproduct per vraag: actieve medewerkers en fte per organisatieonderdeel op een peildatum. | `etl/platinum.py` |
+| `quarantine` | Rijen waarvan de laatste versie is afgekeurd (`superseded = false`), met de regel en de run-id. | `etl/quarantine.py` en `src/srdp/quarantine.py` |
 
 De Nederlandse term en de definitie van een kolom staan in het ODCS-contract en niet in de kolomnaam (HR-gold-model §1).
 Kolommen in goud krijgen Engelse snake_case (HR-gold-model §1).
-Zilver, goud en platinum worden bij elke run volledig opnieuw berekend uit alle versies in brons (spec:90).
+Zilver, goud en platinum worden bij elke run volledig opnieuw berekend uit alle versies in brons.
 
 De Gold-ODS bewaart de huidige stand van goud in PostgreSQL.
 De database heet `ods` en de tabellen heten `hr_organisation`, `hr_contract` en `hr_employee`.
@@ -41,10 +40,10 @@ De OEAPI-router leest uit de ODS met de alleen-lezen rol `ods_reader` en niet me
 
 ## Entiteiten
 
-De bron heeft drie tabellen met elk een `mutatiedatum` als `timestamptz` (spec:84).
+De bron heeft drie tabellen met elk een `mutatiedatum` als `timestamptz`.
 Het HR-gold-model §4.1 tot en met §4.3 koppelt elk bronveld aan zilver en goud.
 De goudkolommen komen uit die secties.
-Een zilverkolom in de tabellen hieronder draagt de OEAPI v6-naam (spec:86).
+Een zilverkolom in de tabellen hieronder draagt de OEAPI v6-naam.
 Persoon en organisatie houden de camelCase-namen van OEAPI v6, zoals `givenName` en `organisationId`.
 Het dienstverband heeft geen OEAPI-object en gebruikt snake_case, zoals `employment_id` en `person_id`.
 `primaryCode` is een struct met de velden `codeType` en `code`.
@@ -53,16 +52,16 @@ Het dienstverband heeft geen OEAPI-object en gebruikt snake_case, zoals `employm
 Bij een organisatieonderdeel heeft hij het veld `manager_person_id`.
 `manager_person_id` bevat de medewerkercode uit `leidinggevende_id`.
 `name` is een gewone string.
-P11 bouwt de taallijst (`LanguageTypedString`) die OEAPI v6 voor `name` eist.
+De functie `to_organisations` in `hr_model/mapping.py` bouwt de taallijst (`LanguageTypedString`) die OEAPI v6 voor `name` eist.
 
 ### EMPLOYEE (HORA: Medewerker)
 
-Bron voor dit onderdeel is HR-gold-model §4.1 en spec:87.
+Bron voor dit onderdeel is HR-gold-model §4.1.
 Zilver is `silver.hr_person`, goud is `gold.hr_employee`.
 
 | Bronveld | Zilver | Goud | Regel |
 |:---|:---|:---|:---|
-| `employee_id` | `primaryCode` en `personId` (een vaste uuid, afgeleid van het personeelsnummer, spec:23) | `employee_id` | Uniek en verplicht. Het is de businesssleutel. |
+| `employee_id` | `primaryCode` en `personId` (een vaste uuid, afgeleid van het personeelsnummer) | `employee_id` | Uniek en verplicht. Het is de businesssleutel. |
 | `voornaam` | `givenName` | `given_name` | Spaties weg. Alleen een naam geheel in hoofdletters krijgt titlecase. Andere schrijfwijzen blijven staan. |
 | `tussenvoegsel` | `surnamePrefix` | `surname_prefix` | Kleine letters. |
 | `achternaam` | `surname` | `surname` | Verplicht. Alleen een naam geheel in hoofdletters krijgt titlecase. Andere schrijfwijzen blijven staan. |
@@ -74,8 +73,8 @@ Zilver is `silver.hr_person`, goud is `gold.hr_employee`.
 | `mutatiedatum` | `modified_at` | `modified_at`, `valid_from`, `valid_to`, `is_current` | Watermark voor het incrementeel laden. SCD2 in goud. |
 
 Zilver zet `affiliations` altijd op `["employee"]` (HR-gold-model §3, `oeapi-mapping.md`).
-`hr_employee.modified_at` is het maximum over de eigen versie en de versies van de contracten, in UTC (spec:87).
-De goudkolommen komen uit HR-gold-model §4.1 en zijn met P7 vastgelegd in het ODCS-contract `projects/hr/contracts/hr_employee.yaml`.
+`hr_employee.modified_at` is het maximum over de eigen versie en de versies van de contracten, in UTC.
+De goudkolommen komen uit HR-gold-model §4.1 en zijn vastgelegd in het ODCS-contract `projects/hr/contracts/hr_employee.yaml`.
 `hr_employee.modified_at` heeft op elke rij van een medewerker dezelfde waarde.
 De statuswaarden zijn `A` (actief contract op de peildatum), `T` (het huidige contract begint na de peildatum) en `U` (alle andere gevallen).
 De check `employment_status_matches_source` op `gold.hr_employee` heeft de severity `WARN`.
@@ -87,14 +86,14 @@ De peildatum is de datum van de run in UTC.
 
 Verschil met het HR-gold-model.
 Het model zet `primaryCode` op codeType `x-employee_number` en noemt de status en de datums "niet passend" voor OEAPI (HR-gold-model §3).
-De spec gebruikt codeType `identifier` voor `primaryCode` en vult `activeEnrolment` met `false` (spec:23).
-Volg de spec.
+De demo gebruikt codeType `identifier` voor `primaryCode` en vult `activeEnrolment` met `false`.
+Volg die keuze.
 
 ### CONTRACT (HORA: Dienstbetrekking)
 
-Bron voor dit onderdeel is HR-gold-model §4.2 en spec:87.
-Zilver is `silver.hr_employment`, een eigen klasse (spec:86).
-OEAPI heeft geen object voor het dienstverband (spec:23, HR-gold-model §3).
+Bron voor dit onderdeel is HR-gold-model §4.2.
+Zilver is `silver.hr_employment`, een eigen klasse.
+OEAPI heeft geen object voor het dienstverband (HR-gold-model §3).
 Goud is `gold.hr_contract`.
 
 | Bronveld | Zilver | Goud | Regel |
@@ -102,11 +101,11 @@ Goud is `gold.hr_contract`.
 | `contract_id` | `employment_id` | `contract_id` | Uniek. Vorm `<employee_id>-<volgnummer>`. |
 | `employee_id` | `person_id` | `employee_id` | Verplicht. Moet voorkomen in `hr_person`, met een geldige versie op de `mutatiedatum` van het contract. |
 | `org_unit_id` | `organisation_id` | `org_unit_id` | De eenheid moet op de `mutatiedatum` van het contract van het type `department` zijn. |
-| `kostenplaats` | `cost_centre_code` | `cost_centre_code` | Moet op de `mutatiedatum` van het contract bij een bestaand organisatieonderdeel horen. Leeg betekent de kostenplaats van de eenheid (spec:87). Goud vult dat in met de kostenplaats uit de huidige versie van de eenheid. |
+| `kostenplaats` | `cost_centre_code` | `cost_centre_code` | Moet op de `mutatiedatum` van het contract bij een bestaand organisatieonderdeel horen. Leeg betekent de kostenplaats van de eenheid. Goud vult dat in met de kostenplaats uit de huidige versie van de eenheid. |
 | `contracttype` (`V`, `T`, `vast`, `tijdelijk`) | `employment_type` | `contract_type` | Waarden `permanent` of `temporary_fixed`. Bij `temporary_fixed` is een einddatum verplicht. |
 | `fte` | `fte` | `fte` | Verplicht, met 0 < fte ≤ 1,2. Dit is de contractuele fte. |
-| geen | `fte_total` | `fte_total` | In de demo gelijk aan `fte` (spec:87). |
-| geen | `employer_id` | `employer_id`, `employer_name` | Eén werkgever, `employer_id` is `DH` en `employer_name` is "Demo Hogeschool". Beide zijn vaste waarden (spec:87). |
+| geen | `fte_total` | `fte_total` | In de demo gelijk aan `fte`. |
+| geen | `employer_id` | `employer_id`, `employer_name` | Eén werkgever, `employer_id` is `DH` en `employer_name` is "Demo Hogeschool". Beide zijn vaste waarden. |
 | `startdatum` | `start_date` | `start_date` | Verplicht. |
 | `einddatum` | `end_date` | `end_date` | Leeg of ≥ `start_date`. De einddatum telt mee. |
 | `mutatiedatum` | `modified_at` | `modified_at`, `valid_from`, `valid_to`, `is_current` | SCD2 in goud. |
@@ -116,11 +115,11 @@ De codes `permanent` en `temporary_fixed` komen uit HR Open 4.5 `workTermTypeCod
 Het label in het ODCS-contract is "vast (onbepaalde tijd)" of "tijdelijk (bepaalde tijd)" (HR-gold-model §4.2).
 De bron heeft per contract één rij met de huidige fte, afdeling en kostenplaats.
 HR2Day heeft meer periode-records per contract (zie "HR2Day als bron").
-De demo bouwt `gold.hr_contract_period` niet, want de spec noemt die tabel niet (spec:87, HR-gold-model §4.2).
+De demo bouwt de tabel `gold.hr_contract_period` uit HR-gold-model §4.2 niet.
 
 ### ORGANISATION_UNIT (HORA: Organisatieonderdeel)
 
-Bron voor dit onderdeel is HR-gold-model §4.3 en spec:86.
+Bron voor dit onderdeel is HR-gold-model §4.3.
 Zilver is `silver.hr_organisation`, goud is `gold.hr_organisation`.
 
 | Bronveld | Zilver | Goud | Regel |
@@ -130,7 +129,7 @@ Zilver is `silver.hr_organisation`, goud is `gold.hr_organisation`.
 | `afkorting` | `shortName` | `short_name` | Optioneel. |
 | `parent_id` | `parentId` | `parent_org_unit_id` | Precies één eenheid zonder parent. Geen cycli. Zilver toetst met `parent_unknown` of de parent een geldige eenheid is. Goud toetst de boomregels met de check `organisation_tree_is_valid`. `parentId` is een vaste uuid, afgeleid van de code (`oeapi-mapping.md`). |
 | `type` | `organisationType` | `org_unit_type`, `hierarchy_level` | `hierarchy_level` is 0 voor `root`, 1 voor `faculty` en 2 voor `department`. |
-| `kostenplaats` | `otherCodes` | `cost_centre_code` | Uniek per eenheid. De spec noemt `otherCodes` voor zilver (spec:86). |
+| `kostenplaats` | `otherCodes` | `cost_centre_code` | Uniek per eenheid. Zilver zet de kostenplaats in `otherCodes`. |
 | `leidinggevende_id` | `ext`, veld `manager_person_id` | `manager_employee_id` | Moet voorkomen in `hr_person`. |
 | geen | geen | `path` | Afgeleid uit de huidige versies van de eenheden. De keten van `short_name` van boven naar beneden, met `/` ertussen, bijvoorbeeld `DH/TEC/ICT`. Bij een lege `short_name` komt `org_unit_id` in de plaats. Staat op elke rij. |
 | `mutatiedatum` | `modified_at` | `modified_at`, `valid_from`, `valid_to`, `is_current` | SCD2 in goud. |
@@ -142,11 +141,10 @@ Volg `oeapi-mapping.md` voor de codeType en `oeapi-v6/source/enumerations/organi
 
 ### Platinum
 
-Bron voor dit onderdeel is HR-gold-model §4.4 en spec:88.
+Bron voor dit onderdeel is HR-gold-model §4.4.
 Het HR-gold-model noemt de tabel `platinum.hr_headcount_fte_per_org_unit`.
-De spec noemt het product `fte_per_ou` (spec:88, :94, :138).
-Volg de spec voor de naam.
-De tabel heet `platinum.fte_per_ou`.
+In de demo heet de tabel `platinum.fte_per_ou`.
+Volg die naam.
 De asset neemt de datum van vandaag in UTC als `reference_date`, net als de status in goud.
 
 | Kolom | Definitie |
@@ -174,10 +172,10 @@ De vorige stand overleeft daardoor een opruiming.
 
 ## Historie en actief
 
-Goud bewaart historie als SCD2 met `valid_from` en `valid_to` (spec:87).
+Goud bewaart historie als SCD2 met `valid_from` en `valid_to`.
 De historie volgt uit de versies in brons.
-Geen asset leest zijn eigen eerdere output (spec:90).
-Goud bouwt SCD2 alleen uit geldige versies (spec:91).
+Geen asset leest zijn eigen eerdere output.
+Goud bouwt SCD2 alleen uit geldige versies.
 
 Het interval is halfopen.
 `valid_from` is de `modified_at` van de versie.
@@ -196,9 +194,9 @@ Een contract is actief op een peildatum als aan drie voorwaarden voldaan is (HR-
 3. `fte` > 0.
 
 De einddatum telt mee (`>=`), omdat HR2Day "tot en met" bedoelt (HR-gold-model §4.4).
-De regel staat in de functie `is_active` in `hr_model/rules.py`, met de peildatum als parameter (spec:89).
-Goud (status) en platinum roepen allebei die functie aan (spec:89).
-De regel staat op één plaats, zodat goud en platinum niet uiteenlopen (spec:89).
+De regel staat in de functie `is_active` in `hr_model/rules.py`, met de peildatum als parameter.
+Goud (status) en platinum roepen allebei die functie aan.
+De regel staat op één plaats, zodat goud en platinum niet uiteenlopen.
 
 ### Pad D: CDC tot en met Gold
 
@@ -236,6 +234,7 @@ Een contractversie van vóór de DELETE van haar medewerker of eenheid blijft al
 Tegelijk staat het contract in `quarantine.hr_employment`, omdat de bron het nog steeds levert.
 Een contractversie van na die DELETE komt niet in Gold.
 Komt de medewerker of eenheid terug, dan verlaat het contract de quarantaine.
+Een DELETE van de eenheid achter een afwijkende kostenplaats sluit het contract niet.
 
 ## Validatie en quarantaine
 
@@ -257,21 +256,21 @@ Harde regels zijn de volgende.
 - De fte valt buiten het bereik.
 - Een verwijzing klopt niet.
 
-De rest van de keten loopt door (spec:122).
-Een asset check met de severity `WARN` meldt het aantal (spec:103).
-De alinea "Quarantaine (P6)" hieronder beschrijft de check.
-Elke quarantainetabel bevat de afgekeurde rij, de regel en de run-id (spec:92).
+De rest van de keten loopt door.
+Een asset check met de severity `WARN` meldt het aantal.
+De alinea "Quarantaine" hieronder beschrijft de check.
+Elke quarantainetabel bevat de afgekeurde rij, de regel en de run-id.
 
-De spec verfijnt het HR-gold-model op twee punten.
-Zilver valideert elke bronversie, maar alleen de laatste versie per bedrijfssleutel bepaalt of een record nu is afgekeurd (spec:91).
-De quarantainetabel wordt bij elke run opnieuw berekend en toont wat nu is afgekeurd (spec:92).
+De demo verfijnt het HR-gold-model op twee punten.
+Zilver valideert elke bronversie, maar alleen de laatste versie per bedrijfssleutel bepaalt of een record nu is afgekeurd.
+De quarantainetabel wordt bij elke run opnieuw berekend en toont wat nu is afgekeurd.
 Een afgekeurde versie met een latere versie staat alleen in `silver.hr_<entiteit>_rejected`.
 Herstel gebeurt in de bron en komt via de gewone run binnen.
-Er is geen replay-job (spec:103).
+Er is geen replay-job.
 Het HR-gold-model §6.4 spreekt van een "merge" in zilver.
-De spec rekent zilver bij elke run opnieuw uit (spec:90), dus er is geen merge.
+De demo rekent zilver bij elke run opnieuw uit, dus er is geen merge.
 
-Regels in zilver (P5).
+Regels in zilver.
 
 `etl/silver.py` evalueert de regels hieronder per bronversie, op de geschoonde waarden.
 Een regel geeft de rij een afkeurreden.
@@ -338,7 +337,7 @@ Een kind van een eenheid waarvan geen versie de andere regels doorstaat, wordt a
 Faalt een eenheid alleen op `parent_unknown`, dan blijven haar kinderen geldig.
 Een kleinkind toetst tegen dezelfde lijst van vóór die afkeuring en blijft geldig.
 Een doorwerkende regel zou goud leeg maken bij één fout in de topeenheid.
-Dat botst met pad A §5, waarin ongeldige bronrijen de keten niet stoppen.
+Dat botst met de regel dat ongeldige bronrijen de keten niet stoppen.
 Zilver houdt alle geldige versies van een eenheid, dus een foute nieuwe versie laat de oude versie geldig en de kinderen blijven staan.
 Alleen een nieuwe tak waarvan de top nooit een versie had die de andere regels doorstaat, laat een verwijzing naar een ontbrekende eenheid over.
 Dat geval is smal en zichtbaar in de quarantaine.
@@ -350,7 +349,7 @@ De metadata `root_count` geeft het aantal eenheden zonder parent.
 De metadata `cycle_units` geeft de eenheden in een cyclus, gescheiden door `, `.
 Een eenheid waarvan de parent niet in zilver staat, krijgt in goud een lege `parent_org_unit_id` en telt mee als extra top.
 
-Quarantaine (P6).
+Quarantaine.
 
 `etl/quarantine.py` maakt per entiteit (`person`, `organisation` en `employment`) de asset `quarantine.hr_<entiteit>` met `make_quarantine_asset` uit `src/srdp/quarantine.py`.
 De asset leest `silver.hr_<entiteit>_rejected`, houdt alleen de rijen met `superseded = false`, laat die kolom weg en voegt de kolom `run_id` toe met de Dagster-run-id.
@@ -359,7 +358,7 @@ De check `no_rejected_rows` heeft de severity `WARN` en faalt zodra de tabel rij
 De check blokkeert niets.
 De asset `quarantine.hr_<entiteit>` en de check schrijven allebei het aantal rijen als metadata `rejected`.
 
-Goud krijgt een ODCS-contract per tabel (`hr_employee`, `hr_contract`, `hr_organisation`) met `apiVersion: v3.2.0` (HR-gold-model §5, spec:87).
+Goud krijgt een ODCS-contract per tabel (`hr_employee`, `hr_contract`, `hr_organisation`) met `apiVersion: v3.2.0` (HR-gold-model §5).
 De contracten staan in `projects/hr/contracts/`.
 Het contract gebruikt per tabel deze velden (HR-gold-model §5).
 
@@ -382,12 +381,12 @@ Bij verschil geldt de strengste.
 | `gold.hr_contract` | Dienstbetrekking | l·m·m |
 | `gold.hr_organisation` | Organisatieonderdeel en Kostenplaats | l·m·l |
 
-De CloudEvent `hr.gold.<entiteit>.updated` uit HR-gold-model §5 hoort bij de stretch S1 (spec:172).
-De basisbouw maakt dat event niet.
+De demo maakt de CloudEvent `hr.gold.<entiteit>.updated` uit HR-gold-model §5 niet.
+Is `GOLD_EVENTS_BOOTSTRAP_SERVERS` gezet, dan publiceert `gold_event_sensor` na een geslaagde run per goudtabel een CloudEvent van het type `srdp.asset.materialized` op het topic `srdp.gold.materialized`.
 
 ## HR2Day als bron
 
-De demobron is een relationele Postgres-database met fictieve data en geen HR2Day-API (HR-gold-model §4, spec:84).
+De demobron is een relationele Postgres-database met fictieve data en geen HR2Day-API (HR-gold-model §4).
 De bronvelden in de demo volgen HR2Day.
 Daardoor vervangt een volgende fase alleen de mapping van brons naar zilver (HR-gold-model §4).
 Dit onderdeel vat samen wat de HR-gold-model §2.4 over HR2Day zegt.
@@ -406,7 +405,7 @@ Een event-API geeft een bericht bij elke insert, update of delete van `employee`
 Een wijziging aan een afdeling geeft geen bericht voor de arbeidsrelatie.
 Het afdelingsbericht is daarvoor apart.
 De "HR Open Standard API" is een inkomende bulkstroom en dus niet geschikt om data op te halen.
-De demo gebruikt geen van deze routes, want de bron is Postgres (spec:84).
+De demo gebruikt geen van deze routes, want de bron is Postgres.
 
 **Generieke velden.**
 Elk record heeft `CreatedDate` en `LastModifiedDate` in UTC.
@@ -440,7 +439,7 @@ Het HR-gold-model §6 noemt de uitgangspunten "geen BSN, geboortedatum, adres of
 **Hoe HR2Day op brons landt.**
 De demobron heeft drie tabellen met namen uit het usecase-document.
 De inhoud volgt HR2Day (HR-gold-model §4).
-Dlt leest ze incrementeel op `mutatiedatum` en schrijft ze append-only naar `bronze.hr_<entiteit>` (spec:101, B9).
+Dlt leest ze incrementeel op `mutatiedatum` en schrijft ze append-only naar `bronze.hr_<entiteit>`.
 
 | Demobron | HR2Day-object | Veldkoppeling |
 |:---|:---|:---|
@@ -462,7 +461,7 @@ De Go-library kent `hr2d__Contract_bep_tijd__c`, maar de waarden zijn onbekend.
 ## Fictieve dataset
 
 Bron voor dit onderdeel is HR-gold-model §6.
-De data is fictief en bevat geen echte personen (spec:46).
+De data is fictief en bevat geen echte personen.
 De instelling heet "Demo Hogeschool" met afkorting `DH`.
 Er komen geen echte namen van onderdelen van een instelling in.
 
@@ -476,8 +475,8 @@ Er komen geen echte namen van onderdelen van een instelling in.
 | Quarantaine | Drie extra contracten van bestaande medewerkers met elk een andere fout: een lege `fte`, een einddatum vóór de startdatum en een onbekende kostenplaats. |
 
 De namen komen uit Faker met locale `nl_NL` en een vaste seed (HR-gold-model §6).
-De seed-generator is vast en reproduceerbaar (spec:100).
-Pakket P3 bouwt de generator en beheert daarmee deze waarden (spec:159).
+De seed-generator is vast en reproduceerbaar.
+De code in `projects/hr/src/seed/` beheert deze waarden.
 Alle getallen in dit onderdeel gelden alleen met die waarden.
 
 | Waarde | Inhoud | Bron |
@@ -489,6 +488,7 @@ Alle getallen in dit onderdeel gelden alleen met die waarden.
 | Kostenplaats van een contract | Bij 90 procent gelijk aan die van de afdeling, bij 10 procent een andere bestaande kostenplaats. | HR-gold-model §6.3 |
 | Quarantainerijen | `100017-9` (lege `fte`), `100063-9` (einddatum 1 maart 2026 vóór startdatum 1 september 2026) en `100121-9` (kostenplaats `9999`). | HR-gold-model §6.3 |
 | Toekomstige medewerkers | De vijf medewerkers met status `T` starten op 1 februari 2027. | HR-gold-model §6.2, §6.3 |
+| `mutatiedatum` | Tussen 1 januari 2025 en 30 november 2026 in UTC, zodat een wijziging tijdens de demo altijd later is en de incrementele laadbeurt haar vindt. | `projects/hr/src/seed/generate.py` |
 
 De stand op de referentiedatum hangt van die datum af (HR-gold-model §6.3).
 Er zijn dan 186 actieve medewerkers en ongeveer 150 fte.
@@ -500,24 +500,40 @@ Het testscript legt de precieze getallen vast (HR-gold-model §6.3).
 
 De demomutatie verhoogt contract `100042-1` van 0,6 naar 1,0 fte (HR-gold-model §6.4).
 Het gaat om een medewerker in `TEC-ICT` met een vast contract.
-Het commando is `seed mutate-fte` (spec:100).
-Na de run staan in goud de oude en de nieuwe versie (spec:94).
+Het commando is `seed mutate-fte`.
+Na de run staan in goud de oude en de nieuwe versie.
 `TEC-ICT`, `TEC` en `DH` stijgen dan met 0,4 fte (HR-gold-model §6.4).
 Het aantal medewerkers blijft gelijk.
 
 Over de schaal.
 Het HR-gold-model noemt 200 medewerkers.
-De spec noemt 2.000 medewerkers alleen bij de herberekening, als opmerking dat die goedkoop is (spec:90).
-Dat getal is geen standaard voor de seed.
-`seed init` heeft geen parameter voor het aantal, omdat de vaste getallen hierboven alleen bij 200 medewerkers gelden (seed-spec S5).
+De seed maakt er ook 200.
+`seed init` heeft geen parameter voor het aantal, omdat de vaste getallen hierboven alleen bij 200 medewerkers gelden.
 Een grotere set krijgt een eigen issue als hij nodig is.
 
 De seed-generator staat in `projects/hr/src/seed/`.
 Start de stack op de Mac met `just platform-up` en draai daarna `just hr-seed <command>`.
 Start de stack op de Beelink met `just beelink-up` en draai daarna `just beelink-run hr-seed <command>`.
-De commando's zijn `reset`, `init`, `mutate-fte`, `inject-bad` en `fix-bad`.
-De seed-spec beschrijft wat elk commando doet en wanneer het faalt (`docs/specs/2026-12-21-issue-18-seed-generator-design.md` §5).
 De drie quarantainerijen staan in `seed/bad_rows.py`.
+
+| Commando | Doet | Faalt als |
+|:---|:---|:---|
+| `reset` | wist de dlt-state, de vijf lakeschema's en de drie brontabellen, in die volgorde | nooit door de toestand van de bron |
+| `init` | maakt de tabellen en laadt 21, 200 en 212 rijen in één transactie | een brontabel al rijen heeft |
+| `init-if-empty` | doet `init` alleen op een lege bron | nooit door de toestand van de bron |
+| `mutate-fte` | zet `100042-1` van 0,6 op 1,0 fte | het contract ontbreekt of de fte geen 0,6 is |
+| `inject-bad` | voegt de drie foute contracten toe | een van de drie al bestaat |
+| `fix-bad` | herstelt de drie contracten | een van de drie niet meer in de foute staat is |
+| `cdc-demo` | voegt een medewerker toe, wijzigt en verwijdert die | `init` niet gedraaid heeft of medewerker `999001` al bestaat |
+| `cdc-update` | wijzigt de achternaam van `100050` in `Verbeek` en laat `mutatiedatum` staan | de medewerker ontbreekt of die naam al heeft |
+| `cdc-toggle` | wisselt die achternaam tussen `Hofstra` en `Postma` en laat `mutatiedatum` staan | de medewerker ontbreekt |
+| `cdc-delete` | verwijdert `100050` en laat contract `100050-1` staan | de medewerker of het contract ontbreekt |
+| `cdc-reset` | verwijdert de tabellen `bronze.hr_cdc_*` van de route met Debezium en hun dlt-state, zonder de bron te raken, zodat de volgende run bij de eerste offset begint | nooit door de toestand van de bron |
+| `cdc-publication` | geeft de CDC-rol leesrecht en publiceert de drie tabellen | de rol of een brontabel ontbreekt |
+
+`reset` wist eerst het lake en dan de bron, zodat een halve reset nooit een lege bron naast een gevuld brons laat staan.
+De commando's `mutate-fte`, `inject-bad` en `fix-bad` zetten `mutatiedatum` op `now()`.
+Een commando dat een brontabel nodig heeft, faalt ook als `init` die tabel niet heeft gemaakt.
 
 ## Open punten
 

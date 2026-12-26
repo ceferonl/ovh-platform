@@ -83,7 +83,7 @@ def _message(offset: int = 0, *, event: GoldMaterializedEvent | None = None, val
 
 
 def test_valid_message_logs_one_line(caplog):
-    """A valid event gives the spec line at INFO and one commit."""
+    """A valid event gives the line of #30 at INFO and one commit."""
     consumer = FakeConsumer()
     message = _message()
     with caplog.at_level(logging.INFO):

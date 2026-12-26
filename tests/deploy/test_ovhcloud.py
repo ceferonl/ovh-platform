@@ -487,7 +487,7 @@ def test_values_prod_example_uses_ovhcloud_s3() -> None:
     assert s3["region"] == host[1]
 
 
-# Files and directories that may still name Scaleway (spec §4.5 and §6, plan P4).
+# Files and directories that may still name Scaleway.
 SCALEWAY_ALLOWED_FILES = {
     ".gitignore",
     ".pre-commit-config.yaml",
@@ -496,6 +496,7 @@ SCALEWAY_ALLOWED_FILES = {
     "Justfile",
     "docs/adr/0019-scaleway-reference-deployment.md",
     "docs/adr/0020-ovhcloud-reference-deployment.md",
+    "docs/adr/0021-ovhcloud-production-deployment.md",
     "docs/demo/testrun-scaleway.md",
     "docs/demo/testset-cloudrun.md",
     "docs/reference/keuzes-nu-en-later.md",
@@ -512,6 +513,7 @@ SCALEWAY_ALLOWED_DIRS = (
     "deploy/gitops/clusters/scaleway/",
     "deploy/gitops/srdp/scaleway/",
     "deploy/opentofu/scaleway/",
+    "docs/architecture/",
     "docs/research/",
     "docs/specs/",
 )

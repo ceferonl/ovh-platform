@@ -7,7 +7,7 @@ Inloggen met het oude wachtwoord, een nieuwe run van de HR-keten en de OEAPI wer
 Zonder de bewaarde geheimen start de loginpagina niet, dus de geheimen horen bij de back-up.
 Een [tweede run](#tweede-run-met-de-back-up-van-de-nachtelijke-job) voor [#422](https://github.com/ceferonl/polder/issues/422) herstelde het platform vanaf de back-up die de nachtelijke Job van de chart zelf maakte.
 
-Deze notitie hoort bij [#383](https://github.com/ceferonl/polder/issues/383), en het ontwerp staat in [de spec](../specs/2026-12-24-issue-383-hersteltest-platform-design.md).
+Deze notitie hoort bij [#383](https://github.com/ceferonl/polder/issues/383), en de inhoud is overgenomen in [de metingen van de hersteltest](../reference/hersteltest.md).
 Het [runbook](../06-deployment.md#backup-and-recovery) beschrijft hoe een beheerder de test herhaalt.
 De gemeten run begon op 24 december 2026 om 23:48 UTC en was op 25 december 2026 om 01:23 UTC opgeruimd.
 Alle tijden in deze notitie zijn UTC.

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 """CDC values of the HR source: topics, consumer group, tables, key columns and settings."""
 
+import os
+
 from seed.lakehouse import CDC_PIPELINE_NAME
 from srdp.cdc import CdcSettings, CdcSource
 
@@ -12,6 +14,11 @@ HR_CDC = CdcSource(
     table_prefix="hr_cdc",
     keys=CDC_KEYS,
 )
+
+
+def cdc_enabled() -> bool:
+    """Return whether bronze comes from the CDC topics, which ``HR_CDC_BOOTSTRAP_SERVERS`` turns on."""
+    return bool(os.environ.get("HR_CDC_BOOTSTRAP_SERVERS"))
 
 
 def cdc_settings() -> CdcSettings:

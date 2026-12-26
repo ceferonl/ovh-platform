@@ -355,7 +355,7 @@ def reconcile_call(sandbox: Sandbox) -> str:
 
 
 def test_kafka_up_runs_in_order(chain_sandbox: Sandbox) -> None:
-    """The recipe runs its steps in the order of the design, and gives each cluster only its own names."""
+    """The recipe runs its steps in the order of #105, and gives each cluster only its own names."""
     result = run_chain(chain_sandbox, "padd-kafka-up", "dev", "--yes", "--issue", "105", HEALTH_POLLS="2")
     assert result.returncode == 0, result.stderr
     assert_in_order(

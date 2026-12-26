@@ -3473,7 +3473,8 @@ def test_runbook_names_what_to_keep() -> None:
     backups = (*_backup_module_users(backup), f"{backup_bucket}<suffix>")
     assert len(backups) == 3
     delete, keep = _cleanup_lists()
-    kept = (state_user, f"{state_bucket}<suffix>", "srdp-hhs OpenTofu state", "srdp-hhs-tfstate-<suffix>", *DEV_NAMES)
+    old_names = ("<old-prefix> OpenTofu state", "<old-prefix>-tfstate-<suffix>", "<old-prefix>-dev-integration")
+    kept = (state_user, f"{state_bucket}<suffix>", *old_names, DEV_NAMES[1])
     assert all(f"`{name}`" in keep for name in (*kept, *backups))
     assert not any(f"`{name}`" in delete for name in backups)
 
@@ -4738,7 +4739,7 @@ def report(ctx: "rt_cluster.Context") -> str:
 
 
 def test_restore_order(lost: "rt_cluster.Context", world: World) -> None:
-    """A restore runs its steps in the order of the spec, and changes data_path before the layer `full`."""
+    """A restore runs its steps in the fixed order, and changes data_path before the layer `full`."""
     rt_restore.restore(lost, "full")
     order = [
         "tofu platform apply",

@@ -4,7 +4,7 @@ package org.example.integration.soap.stub;
 import java.util.Arrays;
 import java.util.stream.Collectors;
 
-/** The sender test cases of spec section 10, each with its CLI name. */
+/** The sender test cases, each with its CLI name. */
 public enum SendCase {
     VALID("valid"),
     XSD_INVALID("xsd-invalid"),

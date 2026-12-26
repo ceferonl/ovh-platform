@@ -17,7 +17,7 @@ Gold bevat na de splitsing nog steeds persoonsgegevens, en heeft dus toegangsbeh
 
 Deze notitie hoort bij [#421](https://github.com/ceferonl/polder/issues/421) en bij de rij "Pseudonimisering" in [keuzes nu en later](../reference/keuzes-nu-en-later.md).
 Ze bouwt voort op [de spike van #380](2026-12-24-pseudonimisering-openbao.md), die de HMAC uit OpenBao testte.
-Het ontwerp staat in [de spec van de spike](../specs/2026-12-24-issue-421-moment-pseudonimisering-design.md).
+De vraag en de acceptatiecriteria van de spike staan in [issue #421](https://github.com/ceferonl/polder/issues/421).
 
 ## Begrippen
 

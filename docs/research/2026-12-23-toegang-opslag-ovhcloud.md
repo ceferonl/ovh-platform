@@ -7,7 +7,7 @@ DuckLake werkt met de sleutel van silver op `silver/`, en een verbinding met all
 Een ingetrokken S3-credential las nog ongeveer 1540 s na het intrekken, en pas nadat de gebruikers verwijderd waren, weigerde S3 de oude sleutels binnen 34 s en 177 s.
 
 Deze notitie hoort bij #164.
-Ze bouwt voort op de Iceberg-spike van #94, die in [een eigen notitie](2026-12-22-iceberg-duckdb-ovhcloud.md) staat.
+Ze bouwt voort op de Iceberg-spike van #94, waarvan de uitkomsten in [de vergelijking van tabelformaten](../reference/tabelformaten.md) staan.
 Alle runs zijn gedaan op 23 december 2026, alle tijden in deze notitie zijn UTC.
 Elke run van `spike-access-run` begon met lege containers en volumes.
 De data is synthetisch, met de vier rijen van #94 en tekstbestanden `seed.txt`.
@@ -142,7 +142,7 @@ In zijn eigen log staat de volledige body, met dezelfde code en dezelfde tekst a
 
 Het S3-endpoint van GRA neemt dus de STS-aanvraag aan en weigert hem omdat de handtekening voor de dienst `sts` is gemaakt.
 De request-ID van de vorm `tx...` komt van dat S3-endpoint.
-De notitie van #94 schreef dat OVHcloud een STS-endpoint heeft, en deze run laat zien dat die zin niet klopt.
+Spike #94 schreef dat OVHcloud een STS-endpoint heeft, en deze run laat zien dat die zin niet klopt.
 Lakekeeper zet zonder `sts-endpoint` het S3-endpoint als STS-endpoint, en een ander endpoint is er niet.
 
 botocore laat `Code` en `Message` leeg (`HTTP 400 :`), en de body die OVHcloud stuurt is S3-achtig, met de root `<Error>`.
@@ -302,7 +302,7 @@ Rotatie werkt door een nieuwe sleutel naast de oude te maken en daarna over te s
 Het intrekken van een credential mag in een runbook niet als noodrem gelden, omdat de oude sleutel daarna nog minstens 25 minuten werkte.
 Een gelekte sleutel vraagt daarom het verwijderen van de hele gebruiker en het opnieuw aanmaken met een nieuwe sleutel, wat in deze run binnen ongeveer 3 minuten tot een weigering leidde, op basis van één meting per sleutel.
 
-Voor Iceberg later geldt hetzelfde model van eigen sleutels per laag of per rol, zoals de notitie van #94 al adviseerde.
+Voor Iceberg later geldt hetzelfde model van eigen sleutels per laag of per rol, zoals spike #94 al adviseerde.
 Vended credentials vallen af zolang OVHcloud geen STS heeft, en ovh/public-cloud-roadmap#1328 noemt daarvoor geen planning.
 Remote signing is de veiligere route, omdat de sleutel dan bij Lakekeeper blijft, en die werkt al voor PyIceberg.
 Voor DuckDB wacht die route op duckdb/duckdb-iceberg#670, en zodra een release van DuckDB de modus `remote_signing` kent, kan `just spike-access-run signing` opnieuw draaien nadat de pin `duckdb==2.0.1` in `spikes/storage-access/compose.yml` omhoog gaat.

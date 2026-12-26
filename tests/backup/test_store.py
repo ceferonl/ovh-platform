@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 from botocore.exceptions import ClientError
 from pydantic import SecretStr
-from tests.conftest import docker
+from tests.containers import docker
 
 from srdp.backup.settings import BackupBucketSettings
 from srdp.backup.store import MAX_PUT_BYTES, BackupError, S3ObjectStore, open_store
