@@ -60,7 +60,8 @@ CHART = "deploy/kubernetes/srdp-chart"
 BUDGET_TARGET = "-target=azurerm_consumption_budget_resource_group.test"
 EXTERNALSECRETS_APPLY = "kubectl apply -f deploy/kubernetes/azure/externalsecrets.yaml"
 NODE_GROUP_MAX_CHECKS = 10
-AZURE_RECIPES = ("_azure-tofu", "azure-up", "azure-down", "azure-testset")
+OUTPUT_READ = r"output -(?:raw|json)"
+AZURE_RECIPES = ("_azure-tofu", "azure-up", "azure-integration-up", "azure-down", "azure-testset")
 AMBIENT_PREFIXES = ("ARM_", "TF_VAR_", "OVH_", "AZURE_")
 AMBIENT_NAMES = ("KUBECONFIG", "SSL_CERT_FILE", "SRDP_PROJECT_ID", "DEMO_CLIENTS_FILE")
 
@@ -95,9 +96,13 @@ def write_stubs(stub_dir: Path) -> None:
         'echo "tofu $*" >> "$STUB_LOG"\n'
         'echo "tofu-env OVH_CLIENT_ID=${OVH_CLIENT_ID-unset}" >> "$STUB_LOG"\n'
         'case "$1" in -chdir=*) shift ;; esac\n'
+        'echo "tofu-switch $1 TF_VAR_integration_enabled=${TF_VAR_integration_enabled-unset}" >> "$STUB_LOG"\n'
         'case "$1" in\n'
         '  init) echo "Initializing the backend..." ;;\n'
-        '  output) if [ -f "$STUB_OUTPUTS/$3" ]; then cat "$STUB_OUTPUTS/$3"; else echo "no output $3" >&2; exit 1; fi ;;\n'
+        # Like OpenTofu 1.13: -raw on a state without outputs prints a warning on stdout and exits 0, -json exits 1.
+        '  output) if [ "$2" = -raw ] && [ -z "$(ls "$STUB_OUTPUTS")" ]; then echo "Warning: No outputs found"; exit 0; fi\n'
+        '    if [ ! -f "$STUB_OUTPUTS/$3" ]; then echo "Output \\"$3\\" not found" >&2; exit 1; fi\n'
+        '    if [ "$2" = -json ]; then jq -Rs . "$STUB_OUTPUTS/$3"; else cat "$STUB_OUTPUTS/$3"; fi ;;\n'
         '  state) if [ -f "$STUB_STATE" ]; then cat "$STUB_STATE"; fi ;;\n'
         "esac\n"
         "exit 0\n",
@@ -115,6 +120,7 @@ def write_stubs(stub_dir: Path) -> None:
         stub_dir / "helm",
         'echo "helm $*" >> "$STUB_LOG"\n'
         'case "$1 $2 $3" in "upgrade --install srdp") printf \'%s\\n\' "$@" > "$STUB_HELM_SRDP" ;; esac\n'
+        'if [ "$1" = package ]; then find -L "$2/files" -name "*.json" | sed "s|^$2/|packaged |" >> "$STUB_LOG"; fi\n'
         'case "$1 $2" in "get values") printf \'{"global":{"domain":"%s"}}\\n\' "$STUB_DOMAIN" ;; esac\n'
         "exit 0\n",
     )
@@ -142,6 +148,7 @@ def write_stubs(stub_dir: Path) -> None:
         '    echo "testset SRDP_PROJECT_ID=${SRDP_PROJECT_ID-unset} KUBECONFIG=${KUBECONFIG-unset}" >> "$STUB_LOG"\n'
         '    echo "testset DEMO_CLIENTS_FILE=${DEMO_CLIENTS_FILE-unset}" >> "$STUB_LOG"\n'
         "    exit 0 ;;\n"
+        '  *platform_release.py*) echo "uv $*" >> "$STUB_LOG" ;;\n'
         "esac\n"
         f'HOME="$REAL_HOME" exec {REAL_UV} "$@"\n',
     )
@@ -183,6 +190,12 @@ def stubs(tmp_path: Path) -> Stubs:
         STUB_DOMAIN=DOMAIN,
     )
     return Stubs(env, log, home, outputs, helm_srdp_args)
+
+
+def clear_outputs(stubs: Stubs) -> None:
+    """Leave no output in the state, like after a destroy."""
+    for path in stubs.outputs.iterdir():
+        path.unlink()
 
 
 def config_dir(stubs: Stubs) -> Path:
@@ -276,6 +289,15 @@ def test_azure_tofu_sees_ovh_credentials(stubs: Stubs, recipe: str) -> None:
     assert set(env_lines) == {f"tofu-env OVH_CLIENT_ID={DNS_SETTINGS['OVH_CLIENT_ID']}"}
 
 
+def test_azure_up_applies_crds_first(stubs: Stubs) -> None:
+    """The CRDs come from the packaged chart that helm installs, and are applied before the release."""
+    lines = run_ok(stubs, "azure-up")
+    show = first_index(lines, "helm show crds ")
+    apply = first_index(lines, "kubectl apply --server-side --force-conflicts -f -")
+    assert lines[show].removeprefix("helm show crds ") == helm_srdp_argv(stubs)[3]
+    assert max(show, apply) < first_index(lines, "helm upgrade --install srdp ")
+
+
 def test_azure_up_prepares_namespace_first(stubs: Stubs) -> None:
     """Namespace srdp and Secret srdp-oauth2-proxy exist before the ExternalSecrets are applied."""
     lines = run_ok(stubs, "azure-up")
@@ -341,16 +363,40 @@ def test_azure_up_waits_for_externalsecrets(stubs: Stubs) -> None:
 
 
 def test_azure_up_installs_chart_with_azure_layers(stubs: Stubs) -> None:
-    """The srdp release loads the five Azure layers in order, with the registry from srdp.toml."""
+    """The srdp release loads the Azure layers of the pinned chart copy in order, with the registry from srdp.toml."""
     run_ok(stubs, "azure-up")
     argv = helm_srdp_argv(stubs)
-    assert argv[3] == CHART
-    assert values_after(argv, "-f") == [f"{CHART}/{layer}" for layer in AZURE_LAYERS]
+    layers = [Path(value) for value in values_after(argv, "-f")]
+    assert [layer.name for layer in layers] == list(AZURE_LAYERS)
+    assert {layer.parent for layer in layers} == {Path(argv[3]).parent / "srdp-chart"}
     assert values_after(argv, "--namespace") == ["srdp"]
     strings = values_after(argv, "--set-string")
     assert f"global.srdpRegistry={REGISTRY}" in strings
     assert f"dagster.dagster-user-deployments.deployments[0].image.repository={REGISTRY}/cbs-example" in strings
     assert values_after(argv, "--timeout") == ["15m"]
+
+
+def test_azure_up_pins_released_images(stubs: Stubs) -> None:
+    """The chart is packaged like a platform release, so every project image has a published tag."""
+    lines = run_ok(stubs, "azure-up")
+    package = first_index(lines, "helm package")
+    version = lines[package].split("--version ")[1].split()[0]
+    assert re.fullmatch(r"\d+\.\d+\.\d+(-rc\.\d+)?", version)
+    pins = [line for line in lines[:package] if "platform_release.py pin-chart" in line]
+    assert [Path(line.split()[-2]).name for line in pins] == ["values-hr.yaml", "values-padc.yaml"]
+    assert all(line.endswith(f" {version}") for line in pins)
+    assert not any(f"pin-chart {CHART}" in line for line in pins)
+    assert Path(helm_srdp_argv(stubs)[3]).name == f"srdp-chart-{version}.tgz"
+
+
+def test_azure_up_packages_dashboards(stubs: Stubs) -> None:
+    """The chart copy that helm package reads holds every dashboard as a readable file."""
+    lines = run_ok(stubs, "azure-up")
+    packaged = {line.removeprefix("packaged ") for line in lines if line.startswith("packaged ")}
+    files = REPO_ROOT / CHART / "files"
+    expected = {f"files/dashboards/{p.name}" for p in (REPO_ROOT / "config/grafana/dashboards").glob("*.json")}
+    expected |= {f"files/dashboards-kubernetes/{p.name}" for p in (files / "dashboards-kubernetes").glob("*.json")}
+    assert packaged == expected
 
 
 def test_azure_up_sets_domain_paths(stubs: Stubs) -> None:
@@ -405,12 +451,20 @@ def test_azure_up_ends_with_oidc_and_demo_accounts(stubs: Stubs) -> None:
     """After the chart, oidc-kind and prod-demo-accounts run against the Azure kubeconfig."""
     lines = run_ok(stubs, "azure-up")
     kubeconfig = kubeconfig_path(stubs)
-    oidc = first_index(lines, f"local_secrets.py oidc-kind srdp {DOMAIN} KUBECONFIG={kubeconfig}")
+    oidc = first_index(lines, f"local_secrets.py oidc-kind srdp {DOMAIN} {config_dir(stubs)} KUBECONFIG={kubeconfig}")
     accounts = first_index(
         lines,
         f"local_secrets.py demo-accounts-kind srdp {DOMAIN} {config_dir(stubs) / 'azure'} KUBECONFIG={kubeconfig}",
     )
     assert first_index(lines, "helm upgrade --install srdp") < oidc < accounts
+
+
+def test_azure_up_keeps_entra_values_out_of_argv(stubs: Stubs) -> None:
+    """With entra.secrets present, no value from it reaches the output or the arguments."""
+    (config_dir(stubs) / "entra.secrets").write_text("ENTRA_CLIENT_SECRET_ZITADEL=entra-secret-example\n")
+    result = run_recipe(stubs.env, "azure-up")
+    assert result.returncode == 0, result.stderr
+    assert "entra-secret-example" not in result.stdout + result.stderr + stubs.log.read_text()
 
 
 def test_azure_up_waits_for_trusted_zitadel(stubs: Stubs) -> None:
@@ -442,6 +496,17 @@ def test_azure_down_runs_without_node_group(stubs: Stubs) -> None:
     (stubs.outputs / "node_resource_group").unlink()
     lines = run_ok(stubs, "azure-down")
     assert any(line.startswith("tofu ") and "destroy -auto-approve" in line for line in lines)
+    assert not any(line.startswith("az group exists") for line in lines)
+
+
+def test_azure_down_runs_on_empty_state(stubs: Stubs) -> None:
+    """A second azure-down checks no node group and names no Key Vault, because the state has no outputs."""
+    clear_outputs(stubs)
+    result = run_recipe(stubs.env, "azure-down")
+    assert result.returncode == 0, result.stderr
+    assert "Key Vault" not in result.stderr
+    lines = read_log(stubs.log)
+    assert any("destroy -auto-approve" in line for line in lines)
     assert not any(line.startswith("az group exists") for line in lines)
 
 
@@ -545,17 +610,19 @@ def sensitive_outputs() -> set[str]:
 
 def test_azure_recipes_echo_no_secret() -> None:
     """A tofu output goes to a file, a pipe or a variable, and a sensitive output only to a file."""
-    lines = [line for recipe in AZURE_RECIPES for line in show_recipe(recipe).splitlines() if "output -raw" in line]
+    lines = [
+        line for recipe in AZURE_RECIPES for line in show_recipe(recipe).splitlines() if re.search(OUTPUT_READ, line)
+    ]
     assert lines
     sensitive = sensitive_outputs()
     assert sensitive
     for line in lines:
-        match = re.search(r"output -raw (\w+)", line)
+        match = re.search(rf"{OUTPUT_READ} (\w+)", line)
         assert match, line
         name = match.group(1)
-        to_file = re.search(rf'output -raw {name} > "\$\w+"', line)
-        captured = re.search(rf'^\s*\w+="\$\([^)]*output -raw {name}[^)]*\)"', line)
-        piped = re.search(rf"output -raw {name}[^|]*\|", line)
+        to_file = re.search(rf'{OUTPUT_READ} {name} > "\$\w+"', line)
+        captured = re.search(rf'^\s*\w+="\$\([^)]*{OUTPUT_READ} {name}[^)]*\)"', line)
+        piped = re.search(rf"{OUTPUT_READ} {name}[^|]*\|", line)
         if name in sensitive:
             assert to_file, line
         else:
@@ -563,11 +630,11 @@ def test_azure_recipes_echo_no_secret() -> None:
 
 
 def test_azure_recipes_are_listed() -> None:
-    """Just --summary lists azure-up, azure-down and azure-testset, and hides _azure-tofu."""
+    """Just --summary lists the public Azure recipes and hides _azure-tofu."""
     assert JUST is not None
     # Fixed argv, no shell: every argument comes from this test module.
     summary = subprocess.run(  # noqa: S603
         [JUST, "--justfile", str(JUSTFILE), "--summary"], capture_output=True, text=True, check=True
     ).stdout.split()
-    assert {"azure-up", "azure-down", "azure-testset"} <= set(summary)
+    assert {"azure-up", "azure-integration-up", "azure-down", "azure-testset"} <= set(summary)
     assert "_azure-tofu" not in summary

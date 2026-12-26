@@ -63,18 +63,20 @@ def test_current_version_ignores_data(fake_urlopen: FakeUrlopen) -> None:
 
 
 def test_expected_paths_cover_all_owners() -> None:
-    """Platform, DNS, Entra, OpenTofu, mesh key and integration address are all listed once."""
+    """Platform, DNS, Entra, OpenTofu, mesh key and integration paths are all listed once."""
     paths = expected_paths(load_secrets())
     assert {
         "srdp/srdp-zitadel",
         "srdp/srdp-external-dns",
         "srdp/srdp-entra",
+        "srdp/srdp-dhi-pull",
         "srdp/srdp-postgres",
         "srdp/postgres-ca",
         "srdp/srdp-chart-values",
         "mesh/routes",
         "mesh/router-auth-key",
         "integration/api-address",
+        "integration/gateway-entry",
     } <= set(paths)
     assert list(paths) == sorted(set(paths))
     assert "srdp/srdp-garage" not in paths

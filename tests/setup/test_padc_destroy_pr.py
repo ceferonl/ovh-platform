@@ -106,7 +106,7 @@ def test_parse_repo_hides_userinfo_token() -> None:
 def test_read_app_ids(tmp_path: Path) -> None:
     """The two keys of the .ids file give the App and installation id."""
     path = tmp_path / "app.ids"
-    path.write_text("GITHUB_APP_ID_SRDP_HHS_AGENT=123\nGITHUB_APP_INSTALLATION_ID_SRDP_HHS_AGENT=456\n")
+    path.write_text("GITHUB_APP_ID_PLATFORM_DEPLOY_AGENT=123\nGITHUB_APP_INSTALLATION_ID_PLATFORM_DEPLOY_AGENT=456\n")
     ids = read_app_ids(path)
     assert (ids.app_id, ids.installation_id) == ("123", "456")
 
@@ -177,7 +177,7 @@ def open_answers() -> dict[tuple[str, str], object]:
     return {
         ("GET", f"/repos/{REPO}/git/ref/heads/main"): {"object": {"sha": "mainsha"}},
         ("POST", f"/repos/{REPO}/git/refs"): {},
-        ("PUT", f"/repos/{REPO}/contents/deploy/opentofu/ovhcloud/pad-c/envs/dev/DESTROY"): {
+        ("PUT", f"/repos/{REPO}/contents/deploy/opentofu/ovhcloud/lakehouse/envs/dev/DESTROY"): {
             "content": {"sha": "filesha"}
         },
         ("POST", f"/repos/{REPO}/pulls"): {"html_url": "https://github.com/example/demo/pull/10"},
@@ -211,16 +211,16 @@ def test_open_pr_body_names_apply_command() -> None:
     github, api = make_github(answers)
     open_destroy_pr(github, "dev", NOW)
     dev_body = str((api.calls[3][2] or {})["body"])
-    assert "atlantis apply -d deploy/opentofu/ovhcloud/pad-c/envs/dev" in dev_body
-    assert "atlantis plan -d deploy/opentofu/ovhcloud/pad-c/envs/dev" in dev_body
+    assert "atlantis apply -d deploy/opentofu/ovhcloud/lakehouse/envs/dev" in dev_body
+    assert "atlantis plan -d deploy/opentofu/ovhcloud/lakehouse/envs/dev" in dev_body
     assert "-p " not in dev_body
 
     prod_answers = {(m, p.replace("/dev/", "/prod/")): a for (m, p), a in answers.items()}
     github, api = make_github(prod_answers)
     open_destroy_pr(github, "prod", NOW)
     prod_body = str((api.calls[3][2] or {})["body"])
-    assert "atlantis-prod apply -d deploy/opentofu/ovhcloud/pad-c/envs/prod" in prod_body
-    assert "atlantis-prod plan -d deploy/opentofu/ovhcloud/pad-c/envs/prod" in prod_body
+    assert "atlantis-prod apply -d deploy/opentofu/ovhcloud/lakehouse/envs/prod" in prod_body
+    assert "atlantis-prod plan -d deploy/opentofu/ovhcloud/lakehouse/envs/prod" in prod_body
 
 
 def test_token_not_in_error() -> None:

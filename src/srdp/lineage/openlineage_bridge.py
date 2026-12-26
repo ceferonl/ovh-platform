@@ -3,14 +3,14 @@
 Per ADR-0003, lineage is captured at the Dagster asset boundary, not inside each
 library: this module never talks to DuckLake or Polars directly. It reads whatever
 a materialization event already carries — dataset-level dependencies from the asset
-graph, plus whatever metadata `DuckLakeIOManager` (schema, row count, null counts)
+graph, plus whatever metadata `LakeIOManager` (schema, row count, null counts)
 and `srdp.lineage.column_lineage_metadata` (opt-in column lineage) already attached
 to it — and translates that into OpenLineage `RunEvent`s for a backend like Marquez.
 
 An asset names its own dataset with the metadata keys `openlineage/namespace` and
-`openlineage/name`; without them the dataset is its DuckLake table. `dataset_identity`,
-`materialization_events` and `lineage_run_id` are public, so a sensor outside a run
-gives the same dataset name and run id as the run sensor.
+`openlineage/name`; without them the dataset is its lake table in the lineage namespace
+that the caller passes. `dataset_identity`, `materialization_events` and `lineage_run_id`
+are public, so a sensor outside a run gives the same dataset name and run id as the run sensor.
 
 Register `emit_openlineage_events` as a `@run_status_sensor(run_status=DagsterRunStatus.SUCCESS)`
 in a project's `definitions.py`; this module does not register sensors itself, since
@@ -53,14 +53,13 @@ from openlineage.client.facet_v2 import (
     schema_dataset,
 )
 
-from srdp.io.ducklake import asset_key_path_to_table_ref
+from srdp.io.lake import table_ref
 
 logger = logging.getLogger("srdp.lineage.openlineage_bridge")
 
 OPENLINEAGE_NAMESPACE_KEY = "openlineage/namespace"
 OPENLINEAGE_NAME_KEY = "openlineage/name"
-_NAMESPACE = "ducklake"
-_JOB_NAMESPACE = "srdp"
+JOB_NAMESPACE = "srdp"
 OPENLINEAGE_PRODUCER = "https://github.com/srdp-hub/srdp"
 
 
@@ -90,8 +89,8 @@ def _job_facets(kinds: AbstractSet[str]) -> dict:
     }
 
 
-def _dataset_facets(metadata: Mapping[str, MetadataValue]) -> dict:
-    """Translate `DuckLakeIOManager`'s automatic metadata into OpenLineage dataset facets."""
+def _dataset_facets(metadata: Mapping[str, MetadataValue], *, namespace: str) -> dict:
+    """Translate `LakeIOManager`'s automatic metadata into OpenLineage dataset facets."""
     facets = {}
     schema = metadata.get("dagster/column_schema")
     if isinstance(schema, TableSchemaMetadataValue):
@@ -106,8 +105,8 @@ def _dataset_facets(metadata: Mapping[str, MetadataValue]) -> dict:
             output_col: column_lineage_dataset.Fields(
                 inputFields=[
                     column_lineage_dataset.InputField(
-                        namespace=_NAMESPACE,
-                        name=asset_key_path_to_table_ref(list(dep.asset_key.path)),
+                        namespace=namespace,
+                        name=table_ref(list(dep.asset_key.path)),
                         field=dep.column_name,
                     )
                     for dep in deps
@@ -131,21 +130,22 @@ def _output_facets(metadata: Mapping[str, MetadataValue]) -> dict:
     }
 
 
-def dataset_identity(node: BaseAssetNode) -> tuple[str, str]:
+def dataset_identity(node: BaseAssetNode, *, namespace: str) -> tuple[str, str]:
     """Return the OpenLineage namespace and dataset name of an asset.
 
     Args:
         node: The asset node. With both `openlineage/namespace` and `openlineage/name`
             in its metadata, those texts are the identity.
+        namespace: The lineage namespace of the lake tables.
 
     Returns:
-        The namespace and name from the metadata, else `ducklake` and the DuckLake table reference.
+        The namespace and name from the metadata, else `namespace` and the lake table reference.
     """
-    namespace = node.metadata.get(OPENLINEAGE_NAMESPACE_KEY)
+    own_namespace = node.metadata.get(OPENLINEAGE_NAMESPACE_KEY)
     name = node.metadata.get(OPENLINEAGE_NAME_KEY)
-    if namespace is not None and name is not None:
-        return _metadata_text(namespace), _metadata_text(name)
-    return _NAMESPACE, asset_key_path_to_table_ref(list(node.key.path))
+    if own_namespace is not None and name is not None:
+        return _metadata_text(own_namespace), _metadata_text(name)
+    return namespace, table_ref(list(node.key.path))
 
 
 def _metadata_text(value: object) -> str:
@@ -165,13 +165,16 @@ def lineage_run_id(run_key: str, asset_key: AssetKey) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{run_key}:{asset_key.to_user_string()}"))
 
 
-def materialization_events(record: EventLogRecord, asset_graph: BaseAssetGraph, run_key: str) -> list[RunEvent]:
+def materialization_events(
+    record: EventLogRecord, asset_graph: BaseAssetGraph, run_key: str, *, namespace: str
+) -> list[RunEvent]:
     """Translate one materialization record into an OpenLineage RunEvent.
 
     Args:
         record: The asset materialization event log record.
         asset_graph: Used to read the asset's parents, kind tags and dataset identity.
         run_key: Key for the run id, see `lineage_run_id`.
+        namespace: The lineage namespace of the lake tables.
 
     Returns:
         One COMPLETE `RunEvent`, or an empty list when the record has no asset key or materialization.
@@ -184,7 +187,7 @@ def materialization_events(record: EventLogRecord, asset_graph: BaseAssetGraph, 
     metadata = asset_materialization.metadata
     node = asset_graph.get(asset_key)
 
-    job = Job(namespace=_JOB_NAMESPACE, name=asset_key.to_user_string(), facets=_job_facets(node.kinds))
+    job = Job(namespace=JOB_NAMESPACE, name=asset_key.to_user_string(), facets=_job_facets(node.kinds))
     run = Run(runId=lineage_run_id(run_key, asset_key))
 
     has_dataset = (
@@ -194,19 +197,19 @@ def materialization_events(record: EventLogRecord, asset_graph: BaseAssetGraph, 
     )
     outputs = None
     if has_dataset:
-        namespace, name = dataset_identity(node)
+        output_namespace, name = dataset_identity(node, namespace=namespace)
         outputs = [
             OutputDataset(
-                namespace=namespace,
+                namespace=output_namespace,
                 name=name,
-                facets=_dataset_facets(metadata),
+                facets=_dataset_facets(metadata, namespace=namespace),
                 outputFacets=_output_facets(metadata),
             ),
         ]
 
+    parents = (dataset_identity(parent, namespace=namespace) for parent in asset_graph.get_parents(node))
     inputs = [
-        InputDataset(namespace=parent_namespace, name=parent_name)
-        for parent_namespace, parent_name in (dataset_identity(parent) for parent in asset_graph.get_parents(node))
+        InputDataset(namespace=parent_namespace, name=parent_name) for parent_namespace, parent_name in parents
     ] or None
 
     return [
@@ -226,6 +229,8 @@ def build_run_events(
     dagster_run: DagsterRun,
     instance: DagsterInstance,
     repository_def: RepositoryDefinition,
+    *,
+    namespace: str,
 ) -> list[RunEvent]:
     """Translate every asset materialized in a successful run into an OpenLineage RunEvent.
 
@@ -233,6 +238,7 @@ def build_run_events(
         dagster_run: The completed run.
         instance: The Dagster instance to read materialization events from.
         repository_def: Used to read each asset's upstream dependencies and kind tags.
+        namespace: The lineage namespace of the lake tables.
 
     Returns:
         One COMPLETE `RunEvent` per materialized asset, with `eventTime` in UTC and suffix `Z`.
@@ -243,7 +249,9 @@ def build_run_events(
         of_type=DagsterEventType.ASSET_MATERIALIZATION,
     ).records
     return [
-        event for record in event_records for event in materialization_events(record, asset_graph, dagster_run.run_id)
+        event
+        for record in event_records
+        for event in materialization_events(record, asset_graph, dagster_run.run_id, namespace=namespace)
     ]
 
 
@@ -252,6 +260,8 @@ def emit_openlineage_events(
     instance: DagsterInstance,
     repository_def: RepositoryDefinition,
     marquez_url: str,
+    *,
+    namespace: str,
 ) -> None:
     """Send the OpenLineage events of a successful run to the backend.
 
@@ -260,8 +270,9 @@ def emit_openlineage_events(
         instance: The Dagster instance to read materialization events from.
         repository_def: Used to read each asset's upstream dependencies and kind tags.
         marquez_url: Base URL of the Marquez (or any OpenLineage-compatible) backend.
+        namespace: The lineage namespace of the lake tables.
     """
     client = OpenLineageClient(url=marquez_url)
-    for event in build_run_events(dagster_run, instance, repository_def):
+    for event in build_run_events(dagster_run, instance, repository_def, namespace=namespace):
         client.emit(event)
         logger.info("Emitted OpenLineage event for %s (run %s).", event.job.name, dagster_run.run_id)

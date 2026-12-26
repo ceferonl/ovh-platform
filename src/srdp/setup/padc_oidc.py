@@ -8,8 +8,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from srdp.setup.local_secrets import (
+    DemoSetup,
     ensure_demo_project,
     ensure_entra_idp,
+    env_value,
     gated_hosts,
     provision_oidc,
     secret_value,
@@ -17,11 +19,12 @@ from srdp.setup.local_secrets import (
     zitadel_admin,
     zitadel_admin_api,
 )
-from srdp.setup.okms_secrets import ENTRA_FIELDS, ENTRA_PATH, OkmsClient, SecretStore, fetch_token
+from srdp.setup.okms_secrets import ENTRA_FIELDS, ENTRA_PATH, OkmsClient, SecretStore, fetch_token, put_data
 
 logger = logging.getLogger(__name__)
 
 OIDC_PATH = "srdp/srdp-oauth2-proxy"
+UC3_CLIENT_PATH = "integration/uc3-client"
 PAT_SECRET = "iam-admin-pat"  # noqa: S105  # name of a Secret, not a value
 IDP_FIELDS = ("tenant-id", "client-id", "client-secret")
 
@@ -94,7 +97,59 @@ def stored_entra(store: SecretStore) -> EntraLogin:
             raise RuntimeError(msg)
         values[name] = value.strip()
     idp = "\n".join(f"{ENTRA_FIELDS[name]}={values[name]}" for name in IDP_FIELDS)
-    return EntraLogin(idp=idp, user=values["hr-demo-user"])
+    return EntraLogin(idp=idp, user=values["demo-user"])
+
+
+def put_uc3_client(store: SecretStore, setup: DemoSetup) -> bool:
+    """Write the Zitadel client of UC3 with the project ID, when the stored data differs.
+
+    Args:
+        store: The secret store of the integration domain.
+        setup: The project ID and the service accounts.
+
+    Returns:
+        True when the call wrote a version.
+
+    Raises:
+        RuntimeError: If the accounts hold no client ID or client secret of UC3.
+    """
+    data = {"project-id": setup.project_id}
+    for key, name in (("client-id", "CLIENT_ID_UC3"), ("client-secret", "CLIENT_SECRET_UC3")):
+        value = env_value(setup.accounts, name)
+        if not value:
+            msg = f"{name} missing in the service accounts"
+            raise RuntimeError(msg)
+        data[key] = value
+    return put_data(store, UC3_CLIENT_PATH, data)
+
+
+def accounts_file(folder: Path, env: str) -> Path:
+    """Return the accounts file of one environment, and rename a ``<prefix>-`` variant of it to that name.
+
+    Args:
+        folder: The folder of the file. It can be missing.
+        env: The environment name.
+
+    Returns:
+        The path ``folder / padc-<env>-accounts``. The file does not have to exist.
+
+    Raises:
+        RuntimeError: If the file is missing and more than one ``<prefix>-`` variant exists.
+            The message names the variants.
+    """
+    path = folder / f"padc-{env}-accounts"
+    old = sorted(folder.glob(f"*-{path.name}"))
+    if path.exists():
+        if old:
+            logger.warning("%s exists, ignored: %s", path.name, ", ".join(p.name for p in old))
+        return path
+    if len(old) > 1:
+        msg = f"more than one old accounts file in {folder}: {', '.join(p.name for p in old)}"
+        raise RuntimeError(msg)
+    if old:
+        old[0].rename(path)
+        logger.info("Renamed %s to %s.", old[0].name, path.name)
+    return path
 
 
 def main(argv: list[str]) -> None:
@@ -103,10 +158,11 @@ def main(argv: list[str]) -> None:
     The Entra values come from ``srdp/srdp-entra`` in Secret Manager, where ``just padc-secrets`` puts them.
     It sets the Zitadel IdP ``Microsoft`` from them. It also makes the demo project, gives the Entra user the role
     ``hr-reader``, writes the project ID to ConfigMap ``srdp-oeapi`` and keeps the service accounts
-    in ``~/.config/platform/hhs-padc-<env>-accounts`` with mode 600.
+    in ``~/.config/platform/padc-<env>-accounts`` with mode 600.
 
     The credentials for Secret Manager come from ``OVH_CLIENT_ID``, ``OVH_CLIENT_SECRET``, ``OKMS_ID``
     and ``OKMS_REST_ENDPOINT``. The Zitadel admin token comes from the Secret ``iam-admin-pat``.
+    With ``INTEGRATION_OKMS_ID`` and ``INTEGRATION_OKMS_REST_ENDPOINT``, the client of UC3 also goes to the integration domain.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     namespace, domain, env = argv
@@ -128,8 +184,14 @@ def main(argv: list[str]) -> None:
         logger.info("wrote %s with keys client-id, client-secret", OIDC_PATH)
     pat = (secret_value(namespace, PAT_SECRET, "pat") or "").strip()
     ensure_entra_idp(zitadel_admin_api(domain, pat), entra.idp)
-    accounts_path = Path.home() / ".config" / "platform" / f"hhs-padc-{env}-accounts"
-    ensure_demo_project(api, namespace, accounts_path, entra.user)
+    accounts_path = accounts_file(Path.home() / ".config" / "platform", env)
+    setup = ensure_demo_project(api, namespace, accounts_path, entra.user)
+    integration_id = os.environ.get("INTEGRATION_OKMS_ID")
+    integration_endpoint = os.environ.get("INTEGRATION_OKMS_REST_ENDPOINT")
+    if not integration_id or not integration_endpoint:
+        logger.info("no integration domain set, %s is not written", UC3_CLIENT_PATH)
+    elif put_uc3_client(OkmsClient(integration_endpoint, integration_id, token), setup):
+        logger.info("wrote %s with keys client-id, client-secret, project-id", UC3_CLIENT_PATH)
     sys.stdout.write(f"{client_id}\n")
 
 

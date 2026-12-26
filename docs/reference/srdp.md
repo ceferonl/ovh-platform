@@ -45,9 +45,11 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
   De uitleg staat in `oeapi-mapping.md`.
 - **IO-manager.**
   De IO-manager leidt de tabel af uit de asset key (`src/srdp/io/ducklake.py:489-510`).
+  In de demo staat die regel nu in `table_ref` (`src/srdp/io/lake.py`), en de IO-manager is `LakeIOManager` (`src/srdp/io/io_manager.py`).
   Een key met één segment gaat naar het schema `main`.
   Een key met meer segmenten gebruikt het eerste segment als schema en voegt de rest samen met `_`.
   De manager schrijft alleen `CREATE OR REPLACE TABLE` (`src/srdp/io/ducklake.py:565`, spec:21).
+  In de demo doet `DuckLakeCatalog.replace_table` dat (`src/srdp/io/ducklake.py`).
   Append-only brons kan hij niet schrijven.
 - **Database zonder catalogus.**
   `DatabaseTarget` in `src/srdp/setup/` heeft het veld `ducklake_catalog`, standaard `true`.
@@ -55,18 +57,24 @@ Een punt dat de demo nog moet aanmaken, staat als gepland met de spec-regel als 
   De demo gebruikt dat voor de database `ods` in `srdp.toml` (#96).
 - **dlt-destination.**
   Brons gebruikt de `ducklake`-destination van dlt met de catalogusinstellingen van SRDP (B9, spec:27).
+  De functie `dlt_destination` (`src/srdp/io/lake_dlt.py`) bouwt die destination uit een `LakeCatalog`.
+  Op Iceberg geeft dezelfde functie een eigen destination, die op `filesystem` van dlt voortbouwt (#382).
+- **Tabelformaat.**
+  Projecten en apps vragen de catalogus aan `get_lake_catalog` (`src/srdp/io/lake.py`).
+  De demo voegde deze interface toe (#382).
+  De [architectuurpagina](../04-architecture.md#lake-catalog-and-table-format) beschrijft de varianten en wat nog niet werkt.
 - **Lineage.**
   De run-status-sensor van `cbs-example` (`projects/cbs-example/src/etl/sensors.py`) stuurt de OpenLineage-events naar Marquez (spec:116).
-  De code location `hr` heeft de sensor `hr_openlineage_sensor` (`projects/hr/src/etl/lineage.py`).
+  De code location `hr` heeft de sensor `openlineage_sensor` (`src/srdp/lineage/sensor.py`).
   De sensor reageert op elke geslaagde run van de code location `hr`.
   De sensor leest de Marquez-URL uit `MARQUEZ_URL`.
   De assets `silver.hr_person`, `silver.hr_person_rejected`, `quarantine.hr_person`, `quarantine.hr_organisation`, `quarantine.hr_employment` en `gold.hr_organisation` hebben kolomlineage.
   Marquez bewaart kolomlineage alleen als de invoerdataset kolommen heeft, dus bronze meldt zijn kolomschema.
   `just check-lineage` meldt elke asset die niet als job en dataset in Marquez staat.
 - **Orchestration.**
-  De code location `hr` heeft de job `hr_chain_job`, de schedule `hr_chain_schedule` en de sensor `hr_run_success_sensor` (`projects/hr/src/etl/orchestration.py`).
+  De code location `hr` heeft de job `chain_job`, de schedule `chain_schedule` en de sensor `run_success_sensor` (`src/srdp/orchestration/chain.py`).
   De schedule draait elke tien minuten en staat standaard aan.
-  De schedule slaat een tick over zolang een ketenrun loopt.
+  De schedule slaat een tick over zolang een ketenrun van de code location `hr` loopt.
   `just check-orchestration` bewijst de run en de tick via de daemon.
 
 ## OpenMetadata (opt-in)
@@ -78,7 +86,7 @@ De UI staat op `https://openmetadata.<domein>`, achter de SRDP-login.
 Traefik leest de routes uit `config/traefik/dynamic/openmetadata.yml`.
 Je logt twee keer in, eerst bij Zitadel en daarna bij OpenMetadata met het admin-account.
 Het e-mailadres en het wachtwoord van dat account staan in `~/.config/platform/openmetadata.secrets`.
-De sensor `hr_openmetadata_sensor` stuurt de lineage naar OpenMetadata als `OPENMETADATA_ENABLED` op `true` staat.
+De sensor `openmetadata_sensor` stuurt de lineage naar OpenMetadata als `OPENMETADATA_ENABLED` op `true` staat.
 Het image ondertekent zijn tokens met een publiek bekende sleutel, wat de demo alleen accepteert omdat de route achter de SRDP-login zit en de data synthetisch is.
 
 ### Aanzetten
@@ -138,7 +146,95 @@ Op 22 december 2026 is SRDP-PR 208 nog open en niet gemerged, en P11 is diezelfd
 Commit `8f928a0` staat alleen op de upstream-branch `fix/ducklake-catalog-secret` en is niet toegepast in deze kopie.
 Een proef-cherry-pick op P11 botst alleen tekstueel met de constante van de pool-fix, en een 3-way-apply lost dat op.
 Daarop zijn de tests onder `tests/io`, `tests/setup`, `tests/api` en `tests/projects/hr` groen.
+
+Sinds #427 lost de demo dit zelf op in `src/srdp/io/ducklake.py`.
+De connectiestring bevat geen wachtwoord meer.
+Een tijdelijk DuckDB-secret `ducklake_catalog` levert het wachtwoord, en de `ATTACH` verwijst ernaar met `META_SECRET`.
+De load van dlt naar brons opent een eigen verbinding en gebruikt sinds #434 hetzelfde secret, via `attach_statements` in `DltDuckLakeTarget`.
 Issue #34 houdt de status en de mogelijke feedback bij.
+
+### Databestanden weg na een verloren antwoord op `COMMIT`
+
+**Oorzaak.**
+De verbinding met de catalogus valt weg nadat Postgres de `COMMIT` uitvoerde en voordat DuckDB het antwoord kreeg.
+DuckLake ziet dat als een mislukte commit en wist de Parquet-bestanden van die transactie.
+De catalogus verwijst nog naar die bestanden, dus lezen van de tabel faalt.
+De fout staat in [duckdb/ducklake#1985](https://github.com/duckdb/ducklake/issues/1985).
+
+**Versies.**
+De fout is hier nagespeeld met een Postgres-catalogus en bestanden op lokale schijf (#449).
+
+| DuckDB | DuckLake-extensie | Uitkomst |
+|:---|:---|:---|
+| 2.0.0, de versie in `uv.lock` | `417a9117f5` | wist de bestanden |
+| 2.0.1, de nieuwste release op 24 december 2026 | `08089b16dc` | wist de bestanden |
+
+De oplossing ([PR 2139](https://github.com/duckdb/ducklake/pull/2139)) staat sinds 24 december 2026 op `main` van DuckLake en zit nog in geen release.
+De test `tests/io/test_commit_reply_lost.py` speelt de fout na en staat op `xfail`.
+Met een versie die de fout oplost, wordt die test rood tot iemand de markering weghaalt.
+
+**Herkennen.**
+
+- De schrijver meldt `Failed to commit DuckLake transaction` met `server closed the connection unexpectedly`.
+- De load van dlt naar brons probeert het na die fout opnieuw en meldt daarna `loaded`.
+  De run in Dagster slaagt dan, terwijl de tabel in brons onleesbaar is.
+  Zoek daarom ook in de log van een geslaagde run naar deze melding.
+- Lezen faalt met `IO Error: Cannot open file "….parquet": No such file or directory`.
+  Op S3 is dat volgens het upstream-issue een HTTP 404.
+- `count(*)` en `min()` slagen op een getroffen tabel, want DuckLake opent daarvoor het bestand niet.
+  Gebruik ze dus niet als controle.
+
+Deze query noemt elke tabel met een ontbrekend bestand, en de snapshot die het bestand toevoegde.
+Vervang `<datapad>` door `DUCKLAKE_DATA_PATH`, of door `s3://<bucket>/<prefix>` bij opslag op S3.
+Draai de query als er geen schrijver actief is.
+
+```sql
+WITH stored AS (
+  SELECT parse_filename(file) AS name FROM glob('<datapad>/**/*.parquet')
+),
+live AS (
+  SELECT table_id, begin_snapshot, path
+  FROM __ducklake_metadata_ducklake.public.ducklake_data_file WHERE end_snapshot IS NULL
+  UNION ALL
+  SELECT table_id, begin_snapshot, path
+  FROM __ducklake_metadata_ducklake.public.ducklake_delete_file WHERE end_snapshot IS NULL
+)
+SELECT s.schema_name, t.table_name, live.begin_snapshot, live.path
+FROM live
+JOIN __ducklake_metadata_ducklake.public.ducklake_table t
+  ON t.table_id = live.table_id AND t.end_snapshot IS NULL
+JOIN __ducklake_metadata_ducklake.public.ducklake_schema s
+  ON s.schema_id = t.schema_id AND s.end_snapshot IS NULL
+WHERE parse_filename(live.path) NOT IN (SELECT name FROM stored)
+ORDER BY ALL;
+```
+
+**Oplossing.**
+Zet eerst de schedule uit, zodat er tijdens het herstel niets schrijft.
+
+1. Draai de asset opnieuw als de IO-manager de tabel schrijft.
+   De IO-manager vervangt de hele tabel, dus meer is niet nodig.
+2. Herstel een tabel in brons met de query hieronder, want dlt voegt daar alleen rijen toe.
+   Vul voor `<fout>` de `begin_snapshot` uit de vorige query in.
+   Vul voor `<laatste>` de uitkomst van `SELECT max(snapshot_id) FROM ducklake_snapshots('ducklake')` in.
+3. Draai de controlequery opnieuw.
+   Een lege uitkomst betekent dat elk bestand er weer is.
+4. Controleer of de rijen van de getroffen load in de tabel staan, en draai die load anders opnieuw.
+
+```sql
+CREATE OR REPLACE TABLE ducklake.bronze.<tabel> AS
+SELECT * FROM ducklake.bronze.<tabel> AT (VERSION => <fout> - 1)
+UNION ALL BY NAME
+SELECT * FROM ducklake_table_insertions('ducklake', 'bronze', '<tabel>', <fout> + 1, <laatste>);
+```
+
+De query neemt de tabel van vóór de fout, plus alle rijen die daarna zijn toegevoegd.
+Bij meer dan één foute snapshot in dezelfde tabel is een apart bereik per tussenliggend stuk nodig.
+Dit werkt zolang niemand de oude snapshots heeft opgeruimd.
+Herkennen en herstellen zijn getest op DuckDB 2.0.0 met lokale schijf, en niet op S3.
+
+Een zeer kleine schrijfactie (getest met vijf rijen) blijft in de catalogus staan en verliest geen data.
+De schrijver krijgt dan wel dezelfde foutmelding, dus een nieuwe poging voegt de rijen dubbel toe.
 
 ### LazyFrame-crash
 

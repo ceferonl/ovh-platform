@@ -43,8 +43,8 @@ model {
       link https://github.com/srdp-hub/srdp/blob/main/docs/adr/0003-data-catalog-lineage-and-observability.md 'ADR-0003: Data catalog, lineage and observability'
 
 
-      io-manager = component 'DuckLake IO manager' {
-        description 'The Dagster IO manager. It writes and reads Polars data in DuckLake. The dlt helper and dbt write their own schemas. Extra: ducklake.'
+      io-manager = component 'Lake IO manager' {
+        description 'The Dagster IO manager. It writes and reads Polars data in the lake, on DuckLake or Iceberg. The dlt helper and dbt write their own schemas. Extra: ducklake.'
       }
 
       connection = component 'DuckLake connection' {
@@ -430,7 +430,7 @@ model {
       }
 
       hub = container 'Hub page' {
-        description 'Landing page with links to the apps of the platform.'
+        description 'Start page with an overview of the data flow and links to the active apps.'
       }
     }
 

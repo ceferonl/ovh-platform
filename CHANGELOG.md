@@ -6,6 +6,8 @@ All notable changes to SRDP are documented here. The format follows [Keep a Chan
 
 ### Added
 
+- `ducklakeStorage.s3.keySecrets` in the chart names the Secret with the S3 key of each app (`api`, `duckdbUi`, `marimo` and `streamlit`).
+  The default is `srdp-ducklake-s3-reader` for every app, so an existing deploy does not change.
 - The local stacks generate their own credentials, so no password lives in a tracked file.
   `just docker-up` fills every empty credential in `deploy/docker/.env` once, and `just local-deploy` creates the kind Secrets once. Values that exist stay.
   `deploy/secrets.toml` lists every credential with its Secret, key, `.env` variable and format, so a new component adds its entries there.
@@ -13,9 +15,25 @@ All notable changes to SRDP are documented here. The format follows [Keep a Chan
   On an existing kind cluster, `just local-deploy` keeps each Secret whose name and key did not change.
   The renamed ones are in the table under Changed.
   A `.env` variable is now the Secret name without `srdp-` plus the key, so Compose and Kubernetes use one name for each credential.
+- Compose and the chart give the API its base domain in `SRDP_DOMAIN`, so the example on `/token` names the address of its own environment.
+  An API that runs outside Compose and the chart must set `SRDP_DOMAIN` and `DAGSTER_GRAPHQL_URL` itself, because the code holds no default hostname.
 
 ### Changed
 
+- The chart uses the Traefik chart 43.4.0.
+  Rename these keys in `values-prod.yaml` before you upgrade.
+
+  | Before | Now |
+  |:---|:---|
+  | `traefik.certResolver` | `global.certResolver` |
+  | `traefik.service.type` | `traefik.service.spec.type` |
+  | `traefik.service.loadBalancerSourceRanges` | `traefik.service.spec.loadBalancerSourceRanges` |
+  | `traefik.ports.web.redirections` | `traefik.ports.web.http.redirections` |
+
+  Helm stops with a schema error on an old key.
+  A release from before this change ignores `global.certResolver`, so deploy such a release with the old values file.
+  Helm never updates a CRD that exists, so the `just` recipes that upgrade `srdp` apply the CRDs first, and Flux uses `upgrade.crds: CreateReplace`.
+  Run `helm show crds <chart> | kubectl apply --server-side --force-conflicts -f -` before a `helm upgrade` by hand.
 - The example project's code location and image are called `cbs-example` instead of `srdp-etl`.
   The default registry in `srdp.toml` and the chart is `ghcr.io/srdp-hub`.
   Every release now publishes the example images there too (`cbs-example`, `srdp-api`, `marimo` and `streamlit`), so a fresh install from the defaults pulls every image.
@@ -97,6 +115,13 @@ All notable changes to SRDP are documented here. The format follows [Keep a Chan
 
 ### Security
 
+- Every Traefik of the Compose stack, the Helm chart, pad C and pad D runs v3.8.3 (CVE-2025-66490).
+  The Traefik of the Compose stack and the Helm chart, the public and private Traefik of pad C and the edge of pad D refuse encoded characters in the path.
+  The update alone refuses nothing, so SRDP sets `encodedCharacters`.
+  The entrypoints refuse `%5C`, `%00`, `%3B`, `%25`, `%3F` and `%23`, and the middleware `no-encoded-slash` refuses `%2F` on every route except the Marquez UI.
+  The private Traefik of pad C and the edge `gateway-edge` of pad D refuse all seven on their entrypoints.
+  The Traefik of Atlantis on the hub has no filter, because it has one router with the exact path `/events`.
+  A refused request gets `400 Bad Request`.
 - The first Zitadel admin must change the password at first login. Only `just docker-up` and `just local-deploy` skip this.
   An existing install keeps its admin, because Zitadel applies this setting only on a new database.
 - `deploy/opentofu/gcp/tofu.tfvars` is no longer tracked, because it held a real cookie secret. Rotate that secret where the GCP deploy ran.
@@ -195,6 +220,8 @@ All notable changes to SRDP are documented here. The format follows [Keep a Chan
 
 ### Fixed
 
+- A writer connects to DuckLake again when `DUCKLAKE_TARGET_FILE_SIZE` is set (#433).
+  The value is a whole number of bytes. The settings refuse any other value and name it in the error.
 - `/ingest/income` works on Kubernetes, because the API and the chart use the same code location name (#103).
 - On Kubernetes the apps get the signed-in user, email and access token, as on Compose.
   Before, oauth2-proxy set no identity headers there, and the API's `/token` page stayed empty.

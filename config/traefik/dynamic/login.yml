@@ -24,6 +24,7 @@ http:
       # Above the rule-length priority of the zitadel-login router in srdp.yml.
       priority: 1000
       middlewares:
+        - "no-encoded-slash"
         - "zitadel-login-public-host"
 
   middlewares:

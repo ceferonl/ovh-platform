@@ -12,6 +12,18 @@ applyTo:
 
 Always use `just`. Run `just` at the repo root to list all commands.
 
+Recipes and scripts run on Linux and on macOS.
+Give `sed -i` a suffix, such as `sed -i.bak`, and remove the copy after the edit.
+Do not use `\|` in a `sed` pattern, because `sed` on macOS then matches nothing and gives no error.
+Use `sed -E` or a separate `-e` for each pattern.
+Do not use `stat -c`, because macOS does not have that option.
+Do not use `realpath --relative-to`, because macOS does not have that option.
+Do not use `timeout` in the `Justfile`, because macOS does not have it. Use `{{_limit}}`.
+Set `LC_ALL=C` in a script that matches `[A-Z]` in a `case`, because `sh` on macOS can match lowercase letters.
+Give `mktemp -d` a template in `"${TMPDIR:-/tmp}"` when a test sets `TMPDIR`.
+Change a secrets file only with `put` or `edit_secrets` from `_secrets_edit` in the `Justfile`.
+These functions leave no copy of the secrets file.
+
 ### Secrets
 
 Never commit secrets. These are gitignored:
@@ -34,7 +46,7 @@ Placeholders use the `CHANGE_ME_*` prefix convention.
 - Values layering: `values.yaml` (base) → `values-local.yaml` → `values-prod.yaml` (gitignored).
 - Every template guarded by `{{- if .Values.<component>.enabled }}`.
 - Domain: `global.domain` is the single source of truth.
-- TLS: check `{{ if .Values.traefik.certResolver }}` for ACME vs local cert.
+- TLS: check `{{ if .Values.global.certResolver }}` for ACME vs local cert.
 - IngressClass: `srdp-traefik`.
 
 ### Container images
@@ -52,6 +64,7 @@ Use `*.srdp.localhost` for local domains, because `.localhost` resolves to loopb
 
 One Postgres instance serves the `zitadel`, `dagster`, `marquez` and `ducklake` databases, as a container in Compose and the Bitnami subchart (`zitadel-db`) in Kubernetes.
 The `srdp-setup` service (Compose) or Job (Kubernetes) creates every database and role from `srdp.toml` `[setup]` or `values.yaml` `setup.databases`, and resets each role's password to the configured value on every deploy.
+With Iceberg on, `srdp-setup` also creates the databases `lakekeeper` and `openfga`.
 Never delete the Postgres volume or PVC to fix a password mismatch, because that destroys all data.
 Rerun the deploy instead, as `docs/07-troubleshooting.md` describes.
 
@@ -62,8 +75,19 @@ The DuckLake catalog has two roles, with the Secrets `srdp-ducklake-pg-writer` (
 Never give an app the writer Secret or the `srdp-postgres` Secret, because the reader role can only read the catalog.
 DuckLake on S3 (`ducklakeStorage.backend: s3`) adds `srdp-ducklake-s3-writer` for Dagster and `srdp-ducklake-s3-reader` for the apps.
 Never give an app the writer Secret, because a SQL console runs with the full authority of its S3 key.
+Iceberg (`lake.format: iceberg`) adds these Secrets:
+
+- `srdp-lakekeeper` and `srdp-openfga` hold the passwords and keys of the two servers.
+- `srdp-lakekeeper-admin` holds the administrator account. Give it only to `lakekeeper-init`.
+- `srdp-lakekeeper-writer` and `srdp-iceberg-s3-writer` hold the account and the S3 key for Dagster.
+- `srdp-lakekeeper-reader` and `srdp-iceberg-s3-reader` hold the account and the S3 key for the apps.
+
+Never give an app `srdp-lakekeeper-writer` or `srdp-iceberg-s3-writer`, because an app must only read the lake.
 In kind, `just local-secrets` generates them once, from the list in `deploy/secrets.toml`.
 Elsewhere, the operator creates them by hand or from its own secret manager.
+Path C uses one Secret per service, `srdp-ducklake-s3-<service>`.
+Never give a service the bucket owner key.
+The stacks on other clouds also load `values-padc.yaml`, but they keep one writer key and one reader key.
 The Zitadel master key in `srdp-zitadel` must be exactly 32 characters.
 With an external Postgres, set `zitadel-db.enabled: false` and use `values-external-postgres.example.yaml`.
 

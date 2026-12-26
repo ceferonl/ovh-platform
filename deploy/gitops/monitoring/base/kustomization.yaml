@@ -1,0 +1,15 @@
+# The operator monitoring of one cluster: a Prometheus agent and node-exporter.
+# A leaf adds the ConfigMap monitoring-agent-config with prometheus.yml, from a
+# configMapGenerator in namespace monitoring, and the Secret dhi-pull.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - agent.yaml
+  - node-exporter.yaml
+configMapGenerator:
+  - name: monitoring-agent-scrape
+    namespace: monitoring
+    files:
+      - cluster.yml=scrape-config.yaml

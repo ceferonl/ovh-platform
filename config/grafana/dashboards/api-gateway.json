@@ -15,7 +15,7 @@
   "panels": [
     {
       "id": 1,
-      "title": "Calls per API",
+      "title": "API calls",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -40,14 +40,14 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (api) (label_replace(label_replace(rate(http_server_requests_total{path=~\"/oeapi(/.*)?|/v2/oeapi(/.*)?\"}[5m]), \"api\", \"oeapi-v1\", \"path\", \"/oeapi(/.*)?\"), \"api\", \"oeapi-v2\", \"path\", \"/v2/oeapi(/.*)?\"))",
-          "legendFormat": "{{api}}"
+          "expr": "sum(rate(http_server_requests_total{local=~\".*:8082\"}[5m]))",
+          "legendFormat": "calls"
         }
       ]
     },
     {
       "id": 2,
-      "title": "Response time per API (mean)",
+      "title": "API response time (mean)",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -72,14 +72,14 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (api) (label_replace(label_replace(rate(http_server_response_time_seconds_sum{path=~\"/oeapi(/.*)?|/v2/oeapi(/.*)?\"}[5m]), \"api\", \"oeapi-v1\", \"path\", \"/oeapi(/.*)?\"), \"api\", \"oeapi-v2\", \"path\", \"/v2/oeapi(/.*)?\")) / sum by (api) (label_replace(label_replace(rate(http_server_response_time_seconds_count{path=~\"/oeapi(/.*)?|/v2/oeapi(/.*)?\"}[5m]), \"api\", \"oeapi-v1\", \"path\", \"/oeapi(/.*)?\"), \"api\", \"oeapi-v2\", \"path\", \"/v2/oeapi(/.*)?\"))",
-          "legendFormat": "{{api}}"
+          "expr": "sum(rate(http_server_response_time_seconds_sum{local=~\".*:8082\"}[5m])) / sum(rate(http_server_response_time_seconds_count{local=~\".*:8082\"}[5m]))",
+          "legendFormat": "mean"
         }
       ]
     },
     {
       "id": 3,
-      "title": "Errors per status code",
+      "title": "API errors per status code",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -104,8 +104,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (api, code) (label_replace(label_replace(increase(http_server_requests_total{path=~\"/oeapi(/.*)?|/v2/oeapi(/.*)?\",code=~\"4..|5..\"}[5m]), \"api\", \"oeapi-v1\", \"path\", \"/oeapi(/.*)?\"), \"api\", \"oeapi-v2\", \"path\", \"/v2/oeapi(/.*)?\"))",
-          "legendFormat": "{{api}} {{code}}"
+          "expr": "sum by (code) (increase(http_server_requests_total{local=~\".*:8082\",code=~\"4..|5..\"}[5m]))",
+          "legendFormat": "{{code}}"
         }
       ]
     },
@@ -201,7 +201,7 @@
             "uid": "prometheus"
           },
           "expr": "sum(uc3_dead_letters_total{job=\"uc3-camel\"})",
-          "legendFormat": "srdp.uc3.dlt since start of uc3-camel"
+          "legendFormat": "srdp.uc3.dlt since the last start"
         }
       ]
     }

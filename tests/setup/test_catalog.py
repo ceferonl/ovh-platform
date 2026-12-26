@@ -1,15 +1,18 @@
 """Tests for the catalog step of setup: grants for the reader role and the first attach."""
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
+import duckdb
 import pytest
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from srdp.setup import catalog
 from srdp.setup.bootstrap import DatabaseTarget, SetupSettings
 
 if TYPE_CHECKING:
     from srdp.io.ducklake import DuckLakeSettings
+    from srdp.io.storage import StorageBackend
 
 TARGET = DatabaseTarget(name="ducklake", role="ducklake_writer", reader_role="ducklake_reader")
 
@@ -100,11 +103,59 @@ def test_a_target_without_a_reader_is_refused() -> None:
 def test_catalog_is_created_as_the_owner_role(monkeypatch: pytest.MonkeyPatch) -> None:
     """The first attach runs as the owner role, because the reader cannot create tables."""
     seen: list[DuckLakeSettings] = []
-    monkeypatch.setattr(catalog, "initialize_catalog", seen.append)
+
+    class _Catalog:
+        def __init__(self, settings: "DuckLakeSettings", _storage: "StorageBackend") -> None:
+            self._settings = settings
+
+        def initialize(self) -> None:
+            seen.append(self._settings)
+
+    monkeypatch.setattr(catalog, "DuckLakeCatalog", _Catalog)
 
     catalog.create_catalog(_settings(TARGET), TARGET)
 
     assert [(s.pg_user, s.pg_password, s.pg_db) for s in seen] == [("ducklake_writer", "writer-pw", "ducklake")]
+
+
+class _AttachConnection:
+    """Record the statements of the first attach."""
+
+    def __init__(self) -> None:
+        self.statements: list[str] = []
+
+    def execute(self, query: str) -> Self:
+        self.statements.append(query)
+        return self
+
+    def fetchall(self) -> list[tuple[bool]]:
+        return [(False,)]
+
+    def close(self) -> None:
+        pass
+
+
+def test_s3_catalog_needs_no_storage_key(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """With S3 storage and no key variables, setup attaches the catalog on the bucket path."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DUCKLAKE_STORAGE_BACKEND", "s3")
+    for name, value in (
+        ("BUCKET", "lake"),
+        ("PREFIX", "dev"),
+        ("ENDPOINT", "s3.nl-ams.scw.cloud"),
+        ("URL_STYLE", "path"),
+        ("REGION", "nl-ams"),
+    ):
+        monkeypatch.setenv(f"DUCKLAKE_S3_{name}", value)
+    monkeypatch.delenv("DUCKLAKE_S3_KEY_ID", raising=False)
+    monkeypatch.delenv("DUCKLAKE_S3_SECRET", raising=False)
+    conn = _AttachConnection()
+    monkeypatch.setattr(duckdb, "connect", lambda: conn)
+
+    catalog.create_catalog(_settings(TARGET), TARGET)
+
+    (attach,) = [s for s in conn.statements if s.startswith("ATTACH")]
+    assert "DATA_PATH 's3://lake/dev/'" in attach
 
 
 def test_unmanaged_databases_only_get_the_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -128,7 +179,7 @@ def test_targets_without_a_reader_are_skipped(monkeypatch: pytest.MonkeyPatch) -
 
 def test_empty_owner_password_skips_the_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     """With manage_databases off an unset password arrives empty, and setup skips the attach."""
-    monkeypatch.setattr(catalog, "initialize_catalog", lambda _s: pytest.fail("attached"))
+    monkeypatch.setattr(catalog, "DuckLakeCatalog", lambda *_a: pytest.fail("attached"))
     settings = _settings(TARGET, manage=False)
     settings.passwords["ducklake_writer"] = SecretStr("")
 
@@ -170,3 +221,24 @@ def test_grants_run_in_one_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
     assert conn.committed
     assert conn.closed
     assert not conn.autocommit
+
+
+def test_iceberg_makes_no_ducklake_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Iceberg the access step still runs, and no DuckLake tables appear."""
+    monkeypatch.setattr(catalog, "create_catalog", lambda *_a: pytest.fail("created"))
+    conn = FakeConnection()
+    monkeypatch.setattr(catalog, "_connect_with_retry", lambda *_a, **_k: conn)
+
+    catalog.setup_catalogs(_settings(TARGET), "iceberg")
+
+    assert conn.committed
+
+
+def test_iceberg_needs_no_ducklake_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Iceberg an incomplete DUCKLAKE_S3 setting does not stop setup."""
+    monkeypatch.setenv("DUCKLAKE_STORAGE_BACKEND", "s3")
+    monkeypatch.setenv("DUCKLAKE_S3_BUCKET", "lake")
+    with pytest.raises(ValidationError):
+        catalog.check_catalogs(_settings(TARGET))
+
+    catalog.check_catalogs(_settings(TARGET), "iceberg")

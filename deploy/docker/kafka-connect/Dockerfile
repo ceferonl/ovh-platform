@@ -13,6 +13,6 @@ RUN python3 -m tarfile --filter data -e /tmp/debezium-plugin.tar.gz /tmp/plugins
 FROM dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57
 
 COPY --from=debezium /tmp/plugins/debezium-connector-postgres /opt/kafka/plugins/debezium-connector-postgres
-COPY rest.sh wait.sh start.sh health.sh /usr/local/lib/kafka-connect/
+COPY rest.sh wait.sh connect-config.sh start.sh health.sh /usr/local/lib/kafka-connect/
 
 ENTRYPOINT ["bash", "/usr/local/lib/kafka-connect/start.sh"]

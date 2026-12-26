@@ -1,8 +1,8 @@
-# OCI registry that holds the SRDP chart, published by the hhs-release workflow.
+# OCI registry that holds the SRDP chart, published by the platform-release workflow.
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
 metadata:
-  name: srdp-hhs
+  name: platform
   namespace: srdp
 spec:
   type: oci

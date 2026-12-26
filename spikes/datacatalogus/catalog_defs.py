@@ -11,15 +11,16 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 import etl.definitions as hr
-from etl.openmetadata import (
+from srdp.io.lake import LakeSettings, lineage_namespace
+from srdp.lineage.openlineage_bridge import build_run_events
+from srdp.openmetadata.client import OpenMetadataClient
+from srdp.openmetadata.sensor import (
     BATCH_PATH,
     BatchSummary,
-    OpenMetadataClient,
     batch_body,
     check_batch_summary,
-    ducklake_datasets_only,
+    filter_namespace,
 )
-from srdp.lineage.openlineage_bridge import build_run_events
 
 DEFAULT_CONTRACTS_DIR = Path("/repo/projects/hr/contracts")
 OM_SENSOR_NAME = "catalog_spike_openmetadata_sensor"
@@ -56,7 +57,11 @@ def make_om_bot_sensor(base_url: str, token: str) -> dg.SensorDefinition:
         name=OM_SENSOR_NAME, run_status=dg.DagsterRunStatus.SUCCESS, default_status=dg.DefaultSensorStatus.RUNNING
     )
     def catalog_spike_openmetadata_sensor(context: dg.RunStatusSensorContext) -> None:
-        events = ducklake_datasets_only(build_run_events(context.dagster_run, context.instance, context.repository_def))
+        namespace = lineage_namespace(LakeSettings().format)
+        run_events = build_run_events(
+            context.dagster_run, context.instance, context.repository_def, namespace=namespace
+        )
+        events = filter_namespace(run_events, namespace)
         if not events:
             context.log.info("Run has no materializations, so nothing goes to OpenMetadata")
             return

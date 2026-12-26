@@ -86,7 +86,7 @@ run "kafka_defaults" {
   }
 
   assert {
-    condition     = ovh_cloud_project_database.kafka.description == "srdp-hhs-kafka-spike-kafka"
+    condition     = ovh_cloud_project_database.kafka.description == "platform-kafka-spike-kafka"
     error_message = "Kafka description must carry the spike prefix."
   }
 
@@ -279,7 +279,7 @@ run "fallback_vm" {
   }
 
   assert {
-    condition     = trimspace(yamldecode(nonsensitive(base64decode(ovh_cloud_instance.vm[0].user_data))).write_files[0].content) == trimspace(file("${path.module}/../../../../docs/research/2026-12-23-managed-kafka-ovhcloud/source.sql"))
+    condition     = trimspace(yamldecode(nonsensitive(base64decode(ovh_cloud_instance.vm[0].user_data))).write_files[0].content) == trimspace(file("${path.module}/../../../../spikes/managed-kafka/source.sql"))
     error_message = "The VM init must carry source.sql unchanged."
   }
 }

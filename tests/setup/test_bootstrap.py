@@ -119,7 +119,7 @@ def test_repo_srdp_toml_loads_next_to_its_deploy_table(monkeypatch: pytest.Monke
 
     settings = TomlSettings()  # ty: ignore[missing-argument]
 
-    assert [t.name for t in settings.databases] == ["zitadel", "dagster", "marquez", "ducklake", "ods"]
+    assert [t.name for t in settings.databases if t.enabled] == ["zitadel", "dagster", "marquez", "ducklake", "ods"]
 
 
 def test_missing_password_for_enabled_role_fails(settings_from_toml: type[SetupSettings]) -> None:
@@ -625,3 +625,218 @@ def test_monitoring_role_gets_pg_monitor(postgres_cluster: "Postgres", monkeypat
             " FROM pg_roles WHERE rolname = 'monitoring'"
         )
         assert cur.fetchone() == (True, False, True)
+
+
+def test_monitoring_role_without_pg_monitor(postgres_cluster: "Postgres", monkeypatch: pytest.MonkeyPatch) -> None:
+    """An admin that cannot grant pg_monitor sets up the role twice, and the role opens no platform database."""
+    monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
+    settings = SetupSettings(  # ty: ignore[missing-argument]
+        pg_host="127.0.0.1",
+        pg_port=postgres_cluster.port,
+        pg_user="limited_admin",
+        databases=[DatabaseTarget(name="platform_data")],
+        monitoring_role="monitoring_basic",
+        monitoring_pg_monitor=False,
+        passwords={"monitoring_basic": SecretStr("monitoring-pw")},
+    )
+    conn = psycopg2.connect(
+        host="127.0.0.1",
+        port=postgres_cluster.port,
+        user="postgres",
+        password="pw",  # noqa: S106
+    )
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            cur.execute("CREATE ROLE limited_admin LOGIN CREATEROLE CREATEDB PASSWORD 'pw'")
+
+            bootstrap_databases(settings)
+            bootstrap_databases(settings)
+
+            cur.execute(
+                "SELECT pg_has_role('monitoring_basic', 'pg_monitor', 'MEMBER'), rolsuper, rolcanlogin"
+                " FROM pg_roles WHERE rolname = 'monitoring_basic'"
+            )
+            assert cur.fetchone() == (False, False, True)
+            cur.execute("SELECT has_database_privilege('monitoring_basic', 'platform_data', 'CONNECT')")
+            assert cur.fetchone() == (False,)
+    finally:
+        with conn.cursor() as cur:
+            cur.execute("DROP DATABASE IF EXISTS platform_data")
+            cur.execute("DROP ROLE IF EXISTS monitoring_basic")
+            cur.execute("DROP ROLE IF EXISTS limited_admin")
+        conn.close()
+
+
+REPO_TOML = Path(__file__).resolve().parents[2] / "srdp.toml"
+REPO_ROLES = (
+    "ZITADEL",
+    "DAGSTER",
+    "MARQUEZ",
+    "DUCKLAKE_WRITER",
+    "DUCKLAKE_READER",
+    "ODS_WRITER",
+    "ODS_READER",
+    "MONITORING",
+)
+
+
+@pytest.fixture
+def repo_settings(monkeypatch: pytest.MonkeyPatch) -> type[SetupSettings]:
+    """SetupSettings on the srdp.toml of the repo, with a password for each role of the default deploy."""
+    for role in REPO_ROLES:
+        monkeypatch.setenv(f"SETUP_PASSWORDS__{role}", "pw")
+    return settings_class_for(REPO_TOML)
+
+
+def _enabled(settings: SetupSettings) -> set[str]:
+    return {target.name for target in settings.databases if target.enabled}
+
+
+def test_lakekeeper_db_disabled_by_default(repo_settings: type[SetupSettings]) -> None:
+    """srdp.toml keeps Lakekeeper and its two databases off, with authorization on."""
+    settings = repo_settings()
+
+    assert settings.lakekeeper.enabled is False
+    assert settings.lakekeeper.authorization is True
+    assert {"lakekeeper", "openfga"} <= {target.name for target in settings.databases}
+    assert _enabled(settings).isdisjoint({"lakekeeper", "openfga"})
+    assert not [t.name for t in settings.databases if t.name in {"lakekeeper", "openfga"} and t.ducklake_catalog]
+
+
+@pytest.mark.parametrize(("name", "value"), [("COMPOSE_PROFILES", "iceberg,s3"), ("SETUP_LAKEKEEPER__ENABLED", "true")])
+def test_lakekeeper_enables_its_databases(
+    repo_settings: type[SetupSettings], monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    """With the profile in Compose, or the switch of the chart, both databases need their password."""
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError, match="SETUP_PASSWORDS__LAKEKEEPER, SETUP_PASSWORDS__OPENFGA"):
+        repo_settings()
+    monkeypatch.setenv("SETUP_PASSWORDS__LAKEKEEPER", "pw")
+    monkeypatch.setenv("SETUP_PASSWORDS__OPENFGA", "pw")
+
+    settings = repo_settings()
+
+    assert settings.lakekeeper.enabled is True
+    assert {"lakekeeper", "openfga"} <= _enabled(settings)
+
+
+def test_other_profiles_leave_lakekeeper_off(
+    repo_settings: type[SetupSettings], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default deploy on S3 needs no new password."""
+    monkeypatch.setenv("COMPOSE_PROFILES", "s3,monitoring")
+
+    assert repo_settings().lakekeeper.enabled is False
+
+
+def test_lakekeeper_needs_its_targets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A config without the two databases fails, because nothing would create them."""
+    monkeypatch.setenv("COMPOSE_PROFILES", "iceberg,s3")
+    toml = '[[setup.databases]]\nname = "openfga"\n'
+
+    with pytest.raises(ValidationError, match=r"\[\[setup.databases\]\] has no lakekeeper"):
+        settings_class(tmp_path, toml)()
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("SETUP_LAKEKEEPER__AUTHORIZATION", "false"),
+        ("SETUP_LAKEKEEPER__AUTHORIZATION", "0"),
+        ("SETUP_LAKEKEEPER__AUTHORIZATION", ""),
+        ("setup_lakekeeper__authorization", "OFF"),
+        ("SETUP_LAKEKEEPER", '{"authorization": false}'),
+        ("SETUP_LAKEKEEPER", '{"Authorization": false}'),
+    ],
+)
+def test_authorization_off_only_from_toml(
+    repo_settings: type[SetupSettings], monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    """The environment cannot set authorization, in any spelling that pydantic accepts."""
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError, match=r"Only `authorization` in \[setup.lakekeeper\] of srdp.toml"):
+        repo_settings()
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("SETUP_LAKEKEEPER__AUTHORISATION", "false"),
+        ("SETUP_LAKEKEEPER__AUTHORIZATION__X", "false"),
+    ],
+)
+def test_misspelled_authorization_fails(
+    repo_settings: type[SetupSettings], monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    """A name that is almost the switch is an unknown key."""
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        repo_settings()
+
+
+def test_toml_turns_authorization_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The explicit setting in srdp.toml works."""
+    monkeypatch.setenv("SETUP_PASSWORDS__MARQUEZ", "pw")
+    toml = CONFIG_TOML + "\n[setup.lakekeeper]\nauthorization = false\n"
+
+    assert settings_class(tmp_path, toml)().lakekeeper.authorization is False
+
+
+ICEBERG_GARAGE_ENV = {
+    "SETUP_GARAGE__ICEBERG_WRITER_KEY_ID": "GK" + "1" * 24,
+    "SETUP_GARAGE__ICEBERG_WRITER_SECRET": "1" * 64,
+    "SETUP_GARAGE__ICEBERG_READER_KEY_ID": "GK" + "2" * 24,
+    "SETUP_GARAGE__ICEBERG_READER_SECRET": "2" * 64,
+    "SETUP_GARAGE__LAKEKEEPER_KEY_ID": "GK" + "3" * 24,
+    "SETUP_GARAGE__LAKEKEEPER_SECRET": "3" * 64,
+}
+
+
+@pytest.fixture
+def iceberg_env(repo_settings: type[SetupSettings], monkeypatch: pytest.MonkeyPatch) -> type[SetupSettings]:
+    """The environment of srdp-setup with the profiles iceberg and s3."""
+    values = {
+        **GARAGE_ENV,
+        **ICEBERG_GARAGE_ENV,
+        "SETUP_GARAGE__ENABLED": "true",
+        "SETUP_PASSWORDS__LAKEKEEPER": "pw",
+        "SETUP_PASSWORDS__OPENFGA": "pw",
+        "COMPOSE_PROFILES": "iceberg,s3",
+    }
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+    return repo_settings
+
+
+def test_iceberg_bucket_comes_from_toml(iceberg_env: type[SetupSettings]) -> None:
+    """srdp.toml names the bucket of the warehouse, apart from the one of DuckLake."""
+    garage = iceberg_env().garage
+
+    assert (garage.bucket, garage.iceberg_bucket) == ("ducklake", "iceberg")
+
+
+@pytest.mark.parametrize("name", list(ICEBERG_GARAGE_ENV))
+def test_lakekeeper_needs_its_garage_keys(
+    iceberg_env: type[SetupSettings], monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """With Lakekeeper and Garage on, an empty or malformed key names its variable, never its value."""
+    monkeypatch.setenv(name, "")
+    with pytest.raises(ValidationError, match=f"Set {name}"):
+        iceberg_env()
+
+    monkeypatch.setenv(name, "malformed-9f2c")
+    with pytest.raises(ValidationError, match=f"{name} must be") as err:
+        iceberg_env()
+    assert "malformed-9f2c" not in str(err.value)
+
+
+def test_garage_alone_ignores_iceberg_keys(iceberg_env: type[SetupSettings], monkeypatch: pytest.MonkeyPatch) -> None:
+    """DuckLake on Garage passes with the empty values that an older .env gives."""
+    monkeypatch.setenv("COMPOSE_PROFILES", "s3")
+    for name in ICEBERG_GARAGE_ENV:
+        monkeypatch.setenv(name, "")
+
+    assert iceberg_env().garage.enabled is True

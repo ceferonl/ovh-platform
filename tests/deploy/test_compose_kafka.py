@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Check the gold topic, the Kafka principals and the listener in the platform overlay."""
+"""Check the gold topic, the Kafka principals and the listener in the integration overlays."""
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -9,7 +10,15 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from tests.deploy.test_compose_login import hr_services, platform_services
+from tests.deploy.test_compose import COMPOSE_FILE, DEV_OVERRIDE_FILE, DOCKER, render_project
+from tests.deploy.test_compose_beelink import PLATFORM_REQUIRED_ENV
+from tests.deploy.test_compose_integration import (
+    hr_integration_services,
+    integration_config,
+    integration_services,
+    run_just,
+)
+from tests.deploy.test_compose_login import HR_COMPOSE, PLATFORM_COMPOSE, hr_services, platform_services
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INIT_SCRIPT = REPO_ROOT / "deploy" / "docker" / "kafka-init.sh"
@@ -22,11 +31,13 @@ GOLD_TOPIC_LINE = (
     " --config retention.ms=604800000 --config retention.bytes=67108864"
     " --config segment.ms=86400000 --config segment.bytes=16777216"
 )
+INTEGRATION_ONLY = {"kafka", "kafka-init", "gold-event-listener"}
+LAKEHOUSE_FILES = (COMPOSE_FILE, DEV_OVERRIDE_FILE, PLATFORM_COMPOSE, HR_COMPOSE)
 
 
 def jaas(service: str, listener: str) -> str:
     """Return the JAAS config of a listener of a service."""
-    env = platform_services()[service]["environment"]
+    env = integration_services()[service]["environment"]
     return env[f"KAFKA_LISTENER_NAME_{listener}_PLAIN_SASL_JAAS_CONFIG"]
 
 
@@ -50,13 +61,13 @@ def test_jaas_knows_publisher_and_subscriber() -> None:
 
 def test_broker_gets_no_loose_passwords() -> None:
     """The broker reads passwords only through its JAAS config."""
-    env = platform_services()["kafka"]["environment"]
+    env = integration_services()["kafka"]["environment"]
     assert [key for key in env if key.endswith("_PASSWORD")] == []
 
 
 def test_code_location_publishes_as_publisher() -> None:
     """The code location publishes gold events as the publisher principal."""
-    env = hr_services()["dagster-code-hr"]["environment"]
+    env = hr_integration_services()["dagster-code-hr"]["environment"]
     assert env["GOLD_EVENTS_BOOTSTRAP_SERVERS"] == "kafka:9092"
     assert env["GOLD_EVENTS_USERNAME"] == "publisher"
     assert env["GOLD_EVENTS_PASSWORD"].startswith("${KAFKA_PUBLISHER_PASSWORD:?")
@@ -64,8 +75,7 @@ def test_code_location_publishes_as_publisher() -> None:
 
 def test_listener_is_hardened() -> None:
     """The listener runs the hr image read-only without capabilities."""
-    services = platform_services()
-    listener = services["gold-event-listener"]
+    listener = integration_services()["gold-event-listener"]
     code = hr_services()["dagster-code-hr"]
     assert listener["read_only"] is True
     assert listener["cap_drop"] == ["ALL"]
@@ -73,7 +83,7 @@ def test_listener_is_hardened() -> None:
     assert "/tmp" in listener["tmpfs"]  # noqa: S108
     assert listener["restart"] == "unless-stopped"
     assert listener["networks"] == ["db"]
-    assert listener["command"] == ["python", "-m", "etl.event_listener"]
+    assert listener["command"] == ["python", "-m", "srdp.events.listener"]
     assert listener["container_name"] == "srdp-gold-event-listener"
     assert listener["image"] == code["image"]
     assert listener["build"] == code["build"]
@@ -82,19 +92,19 @@ def test_listener_is_hardened() -> None:
 
 @pytest.mark.parametrize("name", ["kafka", "kafka-init"])
 def test_kafka_services_are_hardened(name: str) -> None:
-    """Broker and init job drop capabilities and share only the db network."""
-    service = platform_services()[name]
+    """Broker and init job drop capabilities, and only the broker joins the integration network."""
+    service = integration_services()[name]
     assert service["cap_drop"] == ["ALL"]
     assert service["security_opt"] == ["no-new-privileges:true"]
     assert "/tmp" in service["tmpfs"]  # noqa: S108
-    assert service["networks"] == ["db"]
+    assert service["networks"] == (["db", "integration"] if name == "kafka" else ["db"])
     if name == "kafka-init":
         assert service["read_only"] is True
 
 
 def test_listener_reads_as_subscriber() -> None:
     """The listener gets the three event variables and no other credential."""
-    env = platform_services()["gold-event-listener"]["environment"]
+    env = integration_services()["gold-event-listener"]["environment"]
     assert set(env) == {
         "GOLD_EVENTS_BOOTSTRAP_SERVERS",
         "GOLD_EVENTS_USERNAME",
@@ -107,14 +117,15 @@ def test_listener_reads_as_subscriber() -> None:
 
 def test_nothing_depends_on_kafka() -> None:
     """No service waits for the broker, so Kafka failure stops nothing."""
-    for name, service in [*platform_services().items(), *hr_services().items()]:
+    overlays = (platform_services(), hr_services(), integration_services(), hr_integration_services())
+    for name, service in [item for services in overlays for item in services.items()]:
         depends = service.get("depends_on", {})
         assert not {"kafka", "kafka-init"} & set(depends), name
 
 
 def test_kafka_services_publish_no_port() -> None:
     """Broker, init job and listener stay inside the db network."""
-    services = platform_services()
+    services = integration_services()
     for name in ("kafka", "kafka-init", "gold-event-listener"):
         assert "ports" not in services[name], name
 
@@ -126,6 +137,52 @@ def test_init_creates_gold_topic_before_acls() -> None:
     topics = [i for i, line in enumerate(lines) if line.startswith("topic ")]
     acls = [i for i, line in enumerate(lines) if line.startswith("acl ")]
     assert max(topics) < min(acls)
+
+
+def created_topic_policies(tmp_path: Path) -> dict[str, str | None]:
+    """Run the init script against stub Kafka tools, and return the cleanup.policy per topic."""
+    calls = tmp_path / "calls"
+    stubs = {"kafka-topics.sh": f'echo "$*" >> "{calls}"', "kafka-acls.sh": "exit 0"}
+    for name, body in stubs.items():
+        stub = tmp_path / name
+        stub.write_text(f"#!/usr/bin/env bash\n{body}\n")
+        stub.chmod(0o755)
+    script = INIT_SCRIPT.read_text()
+    script = script.replace("/opt/kafka/bin", str(tmp_path))
+    script = script.replace("/tmp/admin.properties", str(tmp_path / "admin.properties"))  # noqa: S108
+    subprocess.run(  # noqa: S603
+        ["bash", "-c", script],  # noqa: S607
+        env={**os.environ, "KAFKA_ADMIN_PASSWORD": "synthetic"},
+        capture_output=True,
+        check=True,
+    )
+    policies: dict[str, str | None] = {}
+    for call in calls.read_text().splitlines():
+        args = call.split()
+        settings = [args[i + 1] for i, arg in enumerate(args) if arg == "--config"]
+        policy = [s.partition("=")[2] for s in settings if s.startswith("cleanup.policy=")]
+        policies[args[args.index("--topic") + 1]] = policy[0] if policy else None
+    return policies
+
+
+def test_every_topic_sets_cleanup_policy(tmp_path: Path) -> None:
+    """No topic falls back on the cleanup.policy default of the broker."""
+    policies = created_topic_policies(tmp_path)
+    assert policies
+    assert [name for name, policy in policies.items() if policy is None] == []
+
+
+def test_history_topics_are_never_compacted(tmp_path: Path) -> None:
+    """The CDC topics and the contract topics have the policy delete."""
+    policies = created_topic_policies(tmp_path)
+    history = [
+        "hr-cdc.public.organisation_unit",
+        "hr-cdc.public.employee",
+        "hr-cdc.public.contract",
+        "srdp.hr.contract.changed",
+        "srdp.hr.contract.changed.dlt",
+    ]
+    assert {name: policies[name] for name in history} == dict.fromkeys(history, "delete")
 
 
 def test_init_grants_publisher_and_subscriber() -> None:
@@ -202,3 +259,36 @@ def test_kafka_recipes_pass_beelink_run() -> None:
     spec.loader.exec_module(module)
     for recipe in ("events", "kafka", "check-kafka-access"):
         assert module._recipe_allowed(recipe)
+
+
+def test_lakehouse_files_name_no_kafka() -> None:
+    """The platform and HR overlays name no Kafka service, volume or variable."""
+    for path in (PLATFORM_COMPOSE, HR_COMPOSE):
+        assert "kafka" not in path.read_text().lower(), path.name
+        assert "GOLD_EVENTS" not in path.read_text(), path.name
+
+
+def test_integration_overlay_owns_kafka() -> None:
+    """The integration overlay defines the broker, the init job, the listener and the volume."""
+    services = integration_services()
+    assert all("image" in services[name] for name in INTEGRATION_ONLY)
+    assert integration_config()["volumes"]["kafka-data"] == {"name": "srdp-kafka-data"}
+
+
+@pytest.mark.skipif(DOCKER is None, reason="needs docker compose")
+def test_lakehouse_renders_without_kafka(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lakehouse needs no KAFKA_ variable and gives hr no broker."""
+    for name in PLATFORM_REQUIRED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    env = {name: value for name, value in PLATFORM_REQUIRED_ENV.items() if not name.startswith("KAFKA_")}
+    services = render_project(tmp_path, env, files=LAKEHOUSE_FILES)["services"]
+    assert not INTEGRATION_ONLY & set(services)
+    code = services["dagster-code-hr"]["environment"]
+    assert [name for name in code if name.endswith("BOOTSTRAP_SERVERS")] == []
+
+
+@pytest.mark.skipif(JUST is None, reason="needs just")
+@pytest.mark.parametrize("args", [("kafka", "stop", "kafka"), ("check-kafka-access",)])
+def test_kafka_recipes_load_integration(args: tuple[str, ...]) -> None:
+    """The Kafka recipes load the overlay that defines the broker and the listener."""
+    assert "-f docker-compose.integration.yml" in run_just("--dry-run", *args).stderr

@@ -141,7 +141,7 @@ deploy/opentofu/ovhcloud/pad-c/
     network/       vRack-koppeling, privé-netwerk, subnet, gateway
     cluster/       MKS standard, nodepool, API-IP-restrictie
     postgres/      managed PostgreSQL op het subnet, admin-gebruiker
-    storage/       DuckLake-bucket, writer- en reader-gebruiker
+    storage-per-service/  lake-bucket met een eigen eigenaar, en een S3-gebruiker per dienst (#388)
     secrets/       schrijft outputs en externe secrets naar Secret Manager
     mesh-router/   VM op het subnet, zonder publiek IP
     flux/          flux2 en flux2-sync, zoals deploy/opentofu/ovhcloud/flux.tf
@@ -165,11 +165,13 @@ Met het vaste pad van nu (`Justfile`, recept `prod-bootstrap`) zou een tweede pr
 OpenTofu geeft deze waarden als gevoelige output `okms_secrets` van `envs/<env>`, een map van pad naar data *(uitkomst #229)*:
 
 - de admin-gegevens van managed Postgres,
-- de S3-sleutels van DuckLake (writer en reader),
 - de niet-geheime outputs die de chart nodig heeft, zoals de Postgres-host en de bucketnamen,
 - `mesh/routes`, alleen als `mesh_router` aan staat.
 
-`just padc-secrets <env>` leest die output met het plan-account en schrijft de paden met het apply-account.
+De S3-sleutels per dienst staan in een eigen gevoelige output `lake_service_secrets`, met zes paden `srdp/srdp-ducklake-s3-<dienst>` *(uitkomst #388)*.
+De sleutel van de eigenaar van de bucket gaat niet naar Secret Manager.
+
+`just padc-secrets <env>` leest beide outputs met het plan-account en schrijft de paden met het apply-account.
 OpenTofu schrijft ze zelf niet, want `ovh_okms_secret` kent geen import en weigert een bestaand pad.
 Het apply-account houdt zo geen delete-recht.
 
@@ -612,26 +614,27 @@ Per omgeving:
   Het Secret bevat één PEM-certificaat, dus de waarde is niet dubbel gecodeerd.
 - Of managed Postgres van OVHcloud een rol `CREATEROLE` geeft aan de admin, zodat `srdp-setup` de rollen kan maken.
   Ja, `srdp-setup` maakte alle databases en rollen *(uitkomst #131, 2026-12-23, dev)*.
-- Of de privé load balancer van MKS op het subnet werkt met de annotaties van de Octavia-controller, en welke annotatie een vast IP geeft (§7) *(uitkomst #132, uit docs; live in #236)*.
+- Of de privé load balancer van MKS op het subnet werkt met de annotaties van de Octavia-controller, en welke annotatie een vast IP geeft (§7) *(uitkomst #132, uit docs; live in #278)*.
   De keuze is `spec.loadBalancerIP` met het vaste IP en de annotatie `service.beta.kubernetes.io/openstack-internal-load-balancer: "true"`.
   De OpenStack-controller zet `spec.loadBalancerIP` als VIP-adres van de load balancer zodra de Service intern is ([cloud-provider-openstack, `pkg/openstack/loadbalancer.go`](https://github.com/kubernetes/cloud-provider-openstack/blob/a8a25b1768f35345dbc32b4d474523206c43ecfb/pkg/openstack/loadbalancer.go#L320-L326)).
   De docs van de controller en van OVHcloud noemen `spec.loadBalancerIP` alleen als Floating IP van een publieke load balancer ([OVHcloud](https://docs.ovhcloud.com/en/guides/public-cloud/containers-orchestration/managed-kubernetes/expose-applications-using-load-balancer), [cloud-provider-openstack](https://github.com/kubernetes/cloud-provider-openstack/blob/master/docs/openstack-cloud-controller-manager/expose-applications-using-loadbalancer-type-service.md)).
   Voor een vast privé-IP noemt OVHcloud de annotatie `loadbalancer.openstack.org/port-id`, met een poort op het netwerk en subnet van het cluster.
   Die poort moet vooraf bestaan, en pad C heeft geen OpenStack-provider in OpenTofu die hem kan maken.
-  Faalt `spec.loadBalancerIP` in #236, dan is `port-id` met een poort op `ops_lb_ip` de terugvaloptie.
+  Faalt `spec.loadBalancerIP` in #278, dan is `port-id` met een poort op `ops_lb_ip` de terugvaloptie.
   Bij `disable_public_networking` is de interne annotatie niet nodig.
   Met `internal-lb` in de config van de controller is elke Service intern, en een cluster met `disable_public_networking` maakt alleen interne load balancers (uitkomst #131 hieronder).
   De annotatie houdt de Service ook privé als die instelling ooit wegvalt.
   `spec.loadBalancerSourceRanges` werkt met Octavia vanaf API-versie 2.12, en een Service zonder lijst heeft geen restrictie (OVHcloud, zelfde gids).
   De Traefik-chart 37.4.0 schrijft `service.spec` letterlijk in de Service, dus het waardenpad is `service.spec.loadBalancerIP`, en `service.loadBalancerSourceRanges` voor de bronlijst.
   Dat de VIP live op `ops_lb_ip` komt, is niet bewezen.
-  Open punt voor #236: `ops-lb-ip` is `cidrhost(subnet, -2)` en het subnet heeft geen allocation pool (`deploy/opentofu/ovhcloud/pad-c/modules/network/main.tf`, DHCP staat aan).
+  Dev gebruikt in #236 een NodePort en toetst `spec.loadBalancerIP` dus niet, en dat bewijs volgt met #278.
+  Open punt voor #278: `ops-lb-ip` is `cidrhost(subnet, -2)` en het subnet heeft geen allocation pool (`deploy/opentofu/ovhcloud/pad-c/modules/network/main.tf`, DHCP staat aan).
   Neutron kan dat adres dus aan een andere poort geven voordat de load balancer bestaat.
-  #236 controleert dit, en een smallere allocation pool is de oplossing bij een botsing.
+  #278 controleert dit, en een smallere allocation pool is de oplossing bij een botsing.
   Sinds de apply van #192 heeft het subnet van dev de pool uit #275, van `10.10.0.2` tot `10.10.11.254` (2026-12-23, dev).
   `ops_lb_ip` (`10.10.15.254`) ligt daarbuiten, en ook buiten de integratiepool `10.10.12.2` tot `10.10.15.253`.
   Sinds #236 wijkt dev hiervan af: `ops_lb_ip` is daar `10.10.15.253`, binnen de integratiepool (zie §7).
-  Open punt voor #236: `spec.loadBalancerIP` is verouderd sinds Kubernetes 1.24.
+  Open punt voor #278: `spec.loadBalancerIP` is verouderd sinds Kubernetes 1.24.
   De Octavia-controller zet de VIP alleen als hij de load balancer maakt, dus een latere wijziging van `ops-lb-ip` verplaatst de VIP niet.
 - OVHcloud host een losse DNS-zone voor een subdomein, volgens de gids "Can I create a DNS zone for a subdomain?" op docs.ovhcloud.com *(uitkomst #123)*.
   Een zone krijgt twee naamservers.
@@ -648,7 +651,7 @@ Per omgeving:
   - De opzoeking van image "Debian 12" en flavor `d2-2` werkt in `GRA11` en in `RBX-A`. De output `mesh_router_private_ip` gaf het adres van de router uit `current_state` (`10.10.0.75`).
   - De eerste create van de router in `RBX-A` faalde met `No valid host was found. There are not enough hosts available.` De tweede poging slaagde. Een gebrek aan capaciteit bij OVHcloud kan een herbouw van de router dus tijdelijk tegenhouden.
   - Na de create meldde de provider `Provider produced inconsistent result after apply` en markeerde de router als tainted, terwijl de VM `READY` was. `tofu untaint` loste dat op.
-  - Elk plan van dev toont daarna een in-place update van de router, omdat de provider `auto_assign_public_ip = false` niet in de state bewaart. Die update is niet toegepast, en wat hij bij OVHcloud doet, is open.
+  - Elk plan van dev toont daarna een in-place update van de router, omdat de provider `auto_assign_public_ip = false` niet in de state bewaart. De update eindigt op dezelfde providerfout, en de router houdt zijn VM en zijn adres (2026-12-24, dev, #236).
   - nftables op de Headscale-VM laadt bij de start, en `nftables.service` staat op `enabled`. Via IPv4 gaf alleen poort 443 antwoord, en poort 22 alleen vanaf het operator-adres. Poort 3478, 5355, 8080, 9090 en 50443 gaven geen antwoord. Via IPv6 is de weigering niet van buiten getest, want de testhost heeft geen IPv6.
   - `autoApprovers` keurde beide routes van de router goed na de policy-reload met `routed = true`. Goedkeuring met de hand was niet nodig.
   - De userspace-`tailscaled` lost de API-host via SOCKS (`socks5h`) op. curl 8.18 meldt een SOCKS-verbinding als `Opened SOCKS connection` en een weigering als `cannot complete SOCKS5 connection to … (1)` met exit 97. `just padc-mesh-probe` kent beide vormen.
@@ -656,7 +659,7 @@ Per omgeving:
   - Acceptatiecriteria 2 tot en met 4 van #125 zijn bewezen. De router staat als `tag:router-dev` in Headscale, `kubectl get nodes -o wide` werkt via de mesh met break-glass uit, en poort 22 en 10250 zijn via de mesh geweigerd.
   - Met de router gebruikt dev 3 van de 3 instances en 5 van de 6 cores in `RBX-A`. De autoscaler kan dus geen node toevoegen, en een upgrade met een extra node past niet.
 - Wat van #125 nog open is na de live run.
-  - Of de extra records buiten `base_domain` oplossen op de clients van operators. De DNS-config gebruikt nu `override_local_dns` met publieke resolvers. De probe zet `--accept-dns` niet, dus de run testte dat niet.
+  - Of de extra records buiten `base_domain` oplossen op een client met een gewone netwerkinterface. De resolver van een userspace-`tailscaled` met `--accept-dns` geeft het adres wel, maar zijn SOCKS5-poort niet (2026-12-24, dev, #236).
   - De in-place update van `ovh_okms_secret` met een nieuwe routersleutel. De run maakte de sleutel alleen voor het eerst aan.
 - Of external-dns met de OVH-provider een OAuth2-client accepteert.
   De handleiding beschrijft alleen een applicatiesleutel met consumer key.
@@ -700,7 +703,19 @@ Per omgeving:
   De OVHcloud-API en de state van OpenTofu geven alleen de VIP en het Floating IP, en het adres van de amphora kan wisselen als OVHcloud de amphora vervangt (2026-12-23, dev).
   Het restrisico is een host met een eigen adres op het subnet, zoals een node of de mesh-router, die een clientadres kan vervalsen.
   Geen publieke route gebruikt het clientadres voor toegang, dus het raakt alleen de logs en de doorgestuurde headers.
-- Of Cilium in MKS NetworkPolicy afdwingt zonder extra instellingen.
+- Of Cilium in MKS NetworkPolicy afdwingt zonder extra instellingen *(uitkomst #236)*.
+  Ja, een gewone NetworkPolicy werkt ook voor verkeer via een NodePort (2026-12-24, dev, Kubernetes 1.35.11).
+  Een pod van dev krijgt een time-out op NodePort `30444` van de private Traefik, terwijl de publieke NodePort `30443` op dezelfde node antwoordt.
+  De load balancer in demo komt er wel door, want zijn adres valt in het toegelaten bereik van demo.
+  De probes van de kubelet werken zonder eigen regel.
+- Wat de live run van de tijdelijke route via demo liet zien *(uitkomst #236)*.
+  Het bewijs staat in [de comment op #236](https://github.com/ceferonl/polder/issues/236#issuecomment-8043956341) (2026-12-24, dev, upgrade van een bestaande installatie).
+  - De listener past `allowed_cidrs` toe op een privé load balancer. Een pod van dev krijgt een time-out op `10.10.15.253:443`, en de mesh-router komt erdoor.
+  - `10.10.15.253` was vrij, en de load balancer kreeg dat adres.
+  - De 16 acties van `srdp-hhs-dev-apply-ops-lb` volstaan om de load balancer te maken en te lezen, en om een lid te maken en te verwijderen. De lijst staat in `ops_lb_apply_actions` in `deploy/opentofu/ovhcloud/pad-c/access/main.tf`. Een update of delete van de load balancer en de listener is niet live getest.
+  - Traefik kreeg via DNS-01 een wildcardcertificaat van Let's Encrypt voor `*.ops.dev.hhs.demo-platform.eu`.
+  - Na een nodewissel werkt de operator-route pas weer na `just padc-apply dev` en `just ops-lb-apply dev`.
+  - `just padc-apply dev` eindigt daarbij op de providerfout over `auto_assign_public_ip`, maar de leden en de output `node_addresses` zijn dan al bijgewerkt.
 
 ## Bronnen
 

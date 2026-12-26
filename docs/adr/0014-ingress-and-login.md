@@ -77,7 +77,7 @@ A core change can make both class filters the default of the chart, because ever
 Each deployment sets its own domain in `global.domain`.
 SRDP's own dev and demo environments use subdomains of `srdp.dev`, such as `dev.srdp.dev`.
 A customer deployment uses a subdomain of the customer's own domain, such as `data.customer.example`.
-The chart gets its certificates through the ACME resolver in `traefik.certResolver`, or it uses a certificate that the deployment provides.
+The chart gets its certificates through the ACME resolver in `global.certResolver`, or it uses a certificate that the deployment provides.
 How a deployment proves that it owns the domain is a choice of the deployment.
 
 ### Login without loops

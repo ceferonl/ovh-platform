@@ -23,6 +23,7 @@ LOG_NAME = "record.log"
 REPORT_NAME = "rapport.txt"
 SHEET_NAME = "contactvel.png"
 LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
+NOISY_LOGGERS = ("httpx", "httpcore")
 OUTPUT_ARTIFACTS = (VIDEO_NAME, SCENES_DIR_NAME, LOG_NAME, SHEET_NAME, REPORT_NAME)
 VIEWER_FILE_MODE = 0o600
 OUTPUT_DIR_MODE = 0o700
@@ -274,18 +275,19 @@ def run_tool(argv: Sequence[str], timeout_seconds: float) -> bytes:
     return done.stdout
 
 
-def media_duration(report: MediaReport) -> float:
+def media_duration(report: MediaReport, limit_seconds: float = RECORDING_LIMIT_SECONDS) -> float:
     """Return the duration in seconds and stop when it is above the limit.
 
     Args:
         report: Parsed `ffprobe` output.
+        limit_seconds: Longest duration that passes.
 
     Returns:
         Duration of the video.
 
     Raises:
         ValueError: The report has no duration, or it is not a finite number.
-        RecordingTooLongError: The duration is above `RECORDING_LIMIT_SECONDS`.
+        RecordingTooLongError: The duration is above `limit_seconds`.
     """
     if report.format.duration is None:
         msg = "ffprobe report has no format duration"
@@ -298,8 +300,8 @@ def media_duration(report: MediaReport) -> float:
     if not math.isfinite(seconds):
         msg = f"ffprobe format duration {report.format.duration!r} is not finite"
         raise ValueError(msg)
-    if seconds > RECORDING_LIMIT_SECONDS:
-        msg = f"recording lasts {seconds:.1f}s, limit {RECORDING_LIMIT_SECONDS}s"
+    if seconds > limit_seconds:
+        msg = f"recording lasts {seconds:.1f}s, limit {limit_seconds}s"
         raise RecordingTooLongError(msg)
     return seconds
 

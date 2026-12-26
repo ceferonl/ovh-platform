@@ -16,7 +16,7 @@ def padd_sandbox(tmp_path: Path) -> Sandbox:
         pytest.skip("needs just")
     for name in ("Justfile", "srdp.toml"):
         shutil.copy(REPO_ROOT / name, tmp_path / name)
-    for sub in ("pad-c/envs/dev", "pad-d/envs/dev"):
+    for sub in ("lakehouse/envs/dev", "integration/envs/dev", "integration/envs/dev-kafka"):
         (tmp_path / STACK_REL / sub).mkdir(parents=True)
     cfg = tmp_path / ".config" / "platform"
     cfg.mkdir(parents=True)
@@ -35,4 +35,6 @@ def down_sandbox(padd_sandbox: Sandbox) -> Sandbox:
         stub.write_text(f"#!/bin/sh\n{body}")
         stub.chmod(0o755)
     padd_sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + PADD_SECRETS)
+    for name in ("kubeconfig-padc-dev.yaml", "kubeconfig-padd-dev.yaml"):
+        (padd_sandbox.cfg / name).write_text("fake kubeconfig\n")
     return padd_sandbox

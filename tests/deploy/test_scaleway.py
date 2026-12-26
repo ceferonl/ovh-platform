@@ -7,11 +7,13 @@ import shutil
 import subprocess
 import tomllib
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 import yaml
+from tests.deploy.chart_schemas import helm_template
 from tests.deploy.hcl import SENSITIVE_OUTPUT_NAME, policy_actions, sensitive_outputs
-from tests.deploy.test_chart import PADC_SCALARS, find
+from tests.deploy.test_chart import PADC_FILES, PADC_SCALARS, S3_WRITER_ALIASES, find, s3_secret_names
 from tests.deploy.test_gitops import StrictLoader, chart_with_layers, kustomize_build
 from tests.deploy.test_ovhcloud import run_just, write_stub
 
@@ -197,10 +199,42 @@ def leaf_documents(built: list[dict], kind: str) -> list[dict]:
     return [d for d in built if d["kind"] == kind]
 
 
+def leaf_chart(built: list[dict]) -> dict:
+    """Return the HelmChart srdp of the built Scaleway leaf."""
+    return next(d for d in built if d["kind"] == "HelmChart" and d["metadata"]["name"] == "srdp")
+
+
+def test_leaf_chart_merges_platform_layers(leaf_build: list[dict]) -> None:
+    """The leaf merges the five layers of a platform-v* chart in the order of the chart tests."""
+    assert tuple(leaf_chart(leaf_build)["spec"]["valuesFiles"]) == PADC_FILES
+
+
+def test_leaf_chart_verifies_platform_release(leaf_build: list[dict]) -> None:
+    """Cosign accepts only the platform-release workflow of ceferonl/polder on a platform-v* tag."""
+    spec = leaf_chart(leaf_build)["spec"]
+    assert spec["verify"]["provider"] == "cosign"
+    identities = spec["verify"]["matchOIDCIdentity"]
+    assert len(identities) == 1
+    repo = "https://github.com/ceferonl/polder/.github/workflows"
+    accepted = f"{repo}/platform-release.yml@refs/tags/platform-v{spec['version']}"
+    assert re.search(identities[0]["subject"], accepted)
+    for refused in (f"{repo}/platform-release.yml@refs/heads/main", f"{repo}/images.yml@refs/tags/platform-v0.1.0"):
+        assert not re.search(identities[0]["subject"], refused), refused
+
+
+def test_scaleway_files_have_no_hhs_name() -> None:
+    """The stack, the leaf and the overlay use platform names, and Flux reads the renamed repository."""
+    roots = (SCALEWAY_DIR, SCALEWAY_CLUSTERS, OVERLAY_DIR)
+    files = [f for root in roots for f in root.rglob("*") if f.is_file() and ".terraform" not in f.parts]
+    assert files
+    assert not [f for f in files if "hhs" in f.read_text().lower()]
+    assert '"https://github.com/ceferonl/polder.git"' in (SCALEWAY_DIR / "variables.tf").read_text()
+
+
 def test_leaf_traefik_is_a_load_balancer(leaf_build: list[dict]) -> None:
     """The HelmRelease asks for a load balancer with the IP and zone from cluster-vars and the published service."""
     traefik = leaf_release(leaf_build)["spec"]["values"]["traefik"]
-    assert traefik["service"]["type"] == "LoadBalancer"
+    assert traefik["service"]["spec"]["type"] == "LoadBalancer"
     assert traefik["service"]["annotations"][LB_IP_ANNOTATION] == "${LB_IP_ID}"
     assert traefik["service"]["annotations"][LB_ZONE_ANNOTATION] == "${LB_ZONE}"
     assert traefik["providers"]["kubernetesIngress"]["publishedService"]["enabled"] is True
@@ -235,10 +269,12 @@ def test_leaf_values_from_has_no_nodeport_keys(leaf_build: list[dict]) -> None:
 def test_leaf_external_secrets_use_scaleway_store(leaf_build: list[dict]) -> None:
     """Each ExternalSecret reads the Scaleway store and the store is usable only in namespace srdp."""
     secrets = leaf_documents(leaf_build, "ExternalSecret")
-    assert {d["spec"]["target"]["name"] for d in secrets} == SECRET_MANAGER_NAMES
+    assert {d["spec"]["target"]["name"] for d in secrets} == SECRET_MANAGER_NAMES | S3_WRITER_ALIASES
     for secret in secrets:
+        name = secret["spec"]["target"]["name"]
+        source = "srdp-ducklake-s3-writer" if name in S3_WRITER_ALIASES else name
         assert secret["spec"]["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": STORE_NAME}
-        assert secret["spec"]["dataFrom"] == [{"extract": {"key": f"name:{secret['spec']['target']['name']}"}}]
+        assert secret["spec"]["dataFrom"] == [{"extract": {"key": f"name:{source}"}}], name
     assert "template" not in next(d for d in secrets if d["metadata"]["name"] == "srdp-chart-values")["spec"]["target"]
     store = leaf_documents(leaf_build, "ClusterSecretStore")[0]
     assert store["metadata"]["name"] == STORE_NAME
@@ -263,18 +299,37 @@ def test_setup_admin_matches_postgres_stack(leaf_build: list[dict]) -> None:
     assert leaf_release(leaf_build)["spec"]["values"]["setup"]["pgUser"] == user[1]
 
 
-def test_scaleway_leaf_render_has_unique_keys(tmp_path: Path, leaf_build: list[dict]) -> None:
-    """The packaged chart renders with the leaf values without a duplicate key, and Traefik is a LoadBalancer."""
+@pytest.fixture(scope="module")
+def leaf_render(tmp_path_factory: pytest.TempPathFactory, leaf_build: list[dict]) -> list[dict]:
+    """Render the packaged chart with the leaf values, and fail on a duplicate key."""
     if not shutil.which("helm"):
         pytest.skip("needs helm")
+    tmp_path = tmp_path_factory.mktemp("scaleway")
     values_file = tmp_path / "leaf-values.yaml"
     values_file.write_text(json.dumps(leaf_release(leaf_build)["spec"]["values"]))
-    args = ["helm", "template", "srdp", str(chart_with_layers(tmp_path)), "--namespace", "srdp", "-f", str(values_file)]
+    args = ["srdp", str(chart_with_layers(tmp_path)), "--namespace", "srdp", "-f", str(values_file)]
     for scalar in PADC_SCALARS:
         args += ["--set", scalar]
-    result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
-    docs = [doc for doc in yaml.load_all(result.stdout, Loader=StrictLoader) if doc]
-    assert find(docs, "Service", "srdp-traefik")["spec"]["type"] == "LoadBalancer"
+    return [doc for doc in yaml.load_all(helm_template(*args), Loader=StrictLoader) if doc]
+
+
+def test_scaleway_leaf_render_has_unique_keys(leaf_render: list[dict]) -> None:
+    """The packaged chart renders with the leaf values without a duplicate key, and Traefik is a LoadBalancer."""
+    assert find(leaf_render, "Service", "srdp-traefik")["spec"]["type"] == "LoadBalancer"
+
+
+def test_scaleway_delivers_every_s3_secret(leaf_build: list[dict], leaf_render: list[dict]) -> None:
+    """ESO delivers every S3 Secret a workload names, because a missing optional Secret leaves an empty key."""
+    delivered = {d["spec"]["target"]["name"] for d in leaf_documents(leaf_build, "ExternalSecret")}
+    names = s3_secret_names(leaf_render)
+    assert names >= S3_WRITER_ALIASES
+    assert names <= delivered, names - delivered
+
+
+def test_scaleway_up_waits_for_every_external_secret(leaf_build: list[dict]) -> None:
+    """scaleway-up counts as many ExternalSecrets as the leaf holds."""
+    expected = len(leaf_documents(leaf_build, "ExternalSecret"))
+    assert f"es_expected={expected}\n" in run_just("--show", "scaleway-up")
 
 
 PRELUDE_VARIABLE = re.compile(r"\{\{\s*(_[a-z_]+)\s*\}\}")
@@ -353,10 +408,10 @@ def scaleway_sandbox(tmp_path: Path) -> dict[str, str]:
     return {**os.environ, "HOME": str(tmp_path), "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
 
 
-def run_recipe(tmp_path: Path, recipe: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def run_recipe(tmp_path: Path, recipe: str, env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
     """Run one recipe of the copied Justfile in tmp_path, without stdin."""
     return subprocess.run(  # noqa: S603
-        ["just", recipe],  # noqa: S607
+        ["just", recipe, *args],  # noqa: S607
         cwd=tmp_path,
         env=env,
         stdin=subprocess.DEVNULL,
@@ -375,6 +430,7 @@ def down_sandbox(tmp_path: Path, api_count: int, *, ipify: bool = True, api_code
     env = scaleway_sandbox(tmp_path)
     write_stub(tmp_path / "git", "echo testbranch")
     write_stub(tmp_path / "kubectl", "exit 1")
+    write_stub(tmp_path / "helm", "exit 0")
     write_stub(tmp_path / "tofu", f'echo "$(basename "$PWD") $*" >> "{tmp_path}/tofu.log"; exit 1')
     write_stub(
         tmp_path / "curl",
@@ -407,8 +463,23 @@ REQUEST_TIMEOUT = "--request-timeout=30s"
 ZONAL_QUERIES = 5
 
 
-def down_with_cluster(tmp_path: Path) -> list[str]:
-    """Run scaleway-down with a state that holds the cluster, and return the tofu and kubectl calls in order."""
+class DownRun(NamedTuple):
+    """The result, the environment and the call log of a scaleway-down run."""
+
+    result: subprocess.CompletedProcess[str]
+    env: dict[str, str]
+    log: Path
+
+    def calls(self) -> list[str]:
+        """Return the tofu and kubectl calls in order."""
+        return self.log.read_text().splitlines()
+
+
+def run_down_with_cluster(tmp_path: Path, kubectl_cases: str = "") -> DownRun:
+    """Run scaleway-down with a state that holds the cluster.
+
+    kubectl_cases holds extra case branches of the kubectl stub.
+    """
     env = down_sandbox(tmp_path, 0)
     (tmp_path / "deploy" / "opentofu" / "scaleway" / "bootstrap").mkdir(parents=True)
     (tmp_path / ".config" / "platform" / "scaleway-bootstrap.tfstate").write_text("synthetic state")
@@ -425,11 +496,19 @@ esac""",
     write_stub(
         tmp_path / "kubectl",
         f"""echo "kubectl $*" >> "{log}"
-case " $* " in *" get pod "*) echo pod/synthetic;; esac""",
+case " $* " in
+{kubectl_cases}
+  *" get pod "*) echo pod/synthetic;;
+esac""",
     )
-    result = run_recipe(tmp_path, "scaleway-down", env)
-    assert result.returncode == 0, result.stderr
-    return log.read_text().splitlines()
+    return DownRun(run_recipe(tmp_path, "scaleway-down", env), env, log)
+
+
+def down_with_cluster(tmp_path: Path) -> list[str]:
+    """Run scaleway-down with a state that holds the cluster, and return the tofu and kubectl calls in order."""
+    run = run_down_with_cluster(tmp_path)
+    assert run.result.returncode == 0, run.result.stderr
+    return run.calls()
 
 
 def first_index(calls: list[str], part: str) -> int:
@@ -448,10 +527,52 @@ def test_down_updates_acl_before_kubectl(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
 def test_down_kubectl_has_request_timeout(tmp_path: Path) -> None:
-    """Each kubectl call of scaleway-down stops after 30 s per request."""
-    kubectl_calls = [call for call in down_with_cluster(tmp_path) if call.startswith("kubectl ")]
-    assert kubectl_calls
-    assert all(REQUEST_TIMEOUT in call.split() for call in kubectl_calls), kubectl_calls
+    """Each own kubectl call of scaleway-down stops after 30 s per request."""
+    crds = """  *" get crd "*) for type in kafkas.kafka.strimzi.io kafkatopics.kafka.strimzi.io; do
+    echo "customresourcedefinition.apiextensions.k8s.io/$type"; done;;"""
+    run = run_down_with_cluster(tmp_path, crds)
+    assert run.result.returncode == 0, run.result.stderr
+    calls = run.calls()
+    # The shared recipe has its own limits, so take its calls out of the run.
+    run.log.write_text("")
+    kubeconfig = str(tmp_path / ".config" / "platform" / "kubeconfig-scaleway.yaml")
+    Path(kubeconfig).write_text("synthetic kubeconfig")
+    alone = run_recipe(tmp_path, "_cluster-integration-down", run.env, kubeconfig)
+    assert alone.returncode == 0, alone.stderr
+    shared = run.calls()
+    start = calls.index(shared[0])
+    assert calls[start : start + len(shared)] == shared
+    own = [call for call in calls[:start] + calls[start + len(shared) :] if call.startswith("kubectl ")]
+    assert own
+    assert all(REQUEST_TIMEOUT in call.split() for call in own), own
+    deletes = [call for call in shared if " delete " in call]
+    assert deletes
+    assert all("--timeout=" in call for call in deletes), deletes
+
+
+@pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
+def test_down_removes_integration_first(tmp_path: Path) -> None:
+    """The integration layer goes after the suspend of Flux and before SRDP and the destroy."""
+    calls = down_with_cluster(tmp_path)
+    steps = [
+        "patch kustomization.kustomize.toolkit.fluxcd.io apps",
+        "delete namespace integration",
+        "delete namespace kafka-profile",
+        "delete service srdp-traefik",
+        STACK_DESTROY,
+    ]
+    indexes = [first_index(calls, step) for step in steps]
+    assert indexes == sorted(indexes)
+
+
+@pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
+def test_down_survives_failed_cleanup(tmp_path: Path) -> None:
+    """A failed cleanup prints a warning, and the destroy and the leftover count still decide."""
+    run = run_down_with_cluster(tmp_path, '  *" get crd "*) exit 1;;')
+    assert run.result.returncode == 0, run.result.stderr
+    assert "integration layer cleanup incomplete" in run.result.stderr
+    assert STACK_DESTROY in run.calls()
+    assert "k8s clusters: 0" in run.result.stdout
 
 
 @pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
@@ -461,6 +582,14 @@ def test_down_deletes_jobs_before_pod_wait(tmp_path: Path) -> None:
     jobs = first_index(calls, " delete jobs --all")
     pod_wait = first_index(calls, " wait --for=delete pod ")
     assert jobs < pod_wait < first_index(calls, " delete pvc --all")
+
+
+@pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
+def test_down_deletes_externalsecrets_first(tmp_path: Path) -> None:
+    """The ExternalSecrets go before tofu destroy, because destroy removes the controller that clears their finalizer."""
+    calls = down_with_cluster(tmp_path)
+    deleted = first_index(calls, " delete externalsecrets.external-secrets.io --all")
+    assert first_index(calls, " delete helmrelease") < deleted < first_index(calls, " destroy ")
 
 
 @pytest.mark.skipif(not (shutil.which("just") and shutil.which("jq")), reason="needs just and jq")
@@ -613,3 +742,69 @@ esac""",
     assert [call.split()[0] for call in destroys] == ["scaleway", "bootstrap"]
     assert all(call.endswith("cidr=unset") for call in destroys), destroys
     assert "k8s clusters: 0" in result.stdout
+
+
+def test_node_pool_fits_default_quota() -> None:
+    """The node pool uses the x86_64 type DEV1-L and stays within its quota of 5 without a verified identity."""
+    variables = (SCALEWAY_DIR / "variables.tf").read_text()
+    cluster = (SCALEWAY_DIR / "cluster.tf").read_text()
+    assert re.search(r'variable "node_type" \{[^}]*default\s+= "DEV1-L"', variables)
+    maximum = re.search(r"max_size\s+= (\d+)", cluster)
+    assert maximum is not None
+    assert int(maximum[1]) <= 5
+
+
+def test_integration_is_off_by_default() -> None:
+    """Without an explicit switch the stack has no integration layer."""
+    variables = (SCALEWAY_DIR / "variables.tf").read_text()
+    assert re.search(r'variable "integration_enabled" \{[^}]*type\s+= bool[^}]*default\s+= false', variables)
+
+
+def test_integration_raises_the_node_count() -> None:
+    """With the integration layer the pool starts and stays at the integration node count."""
+    variables = (SCALEWAY_DIR / "variables.tf").read_text()
+    cluster = (SCALEWAY_DIR / "cluster.tf").read_text()
+    count = "var.integration_enabled ? var.integration_node_count : 3"
+    for argument in ("size", "min_size"):
+        value = re.search(rf"^\s+{argument}\s+= (.+)$", cluster, re.MULTILINE)
+        assert value is not None
+        assert value[1] == count
+    default = re.search(r'variable "integration_node_count" \{[^}]*default\s+= (\d+)', variables)
+    maximum = re.search(r"max_size\s+= (\d+)", cluster)
+    assert default is not None
+    assert maximum is not None
+    assert default[1] == maximum[1] == "5"
+    assert "var.integration_node_count >= 3 && var.integration_node_count <= 5" in variables
+
+
+def test_integration_turns_on_logical_wal() -> None:
+    """With the integration layer the instance publishes changes through logical replication."""
+    postgres = (SCALEWAY_DIR / "postgres.tf").read_text()
+    settings = re.search(r"^\s+settings\s+= var\.integration_enabled \? \{([^}]*)\} : null$", postgres, re.MULTILINE)
+    assert settings is not None
+    assert dict(re.findall(r'"?([\w.]+)"?\s+= "(\w+)"', settings[1])) == {
+        "rdb.enable_logical_replication": "on",
+        "hot_standby_feedback": "on",
+        "sync_replication_slots": "on",
+    }
+
+
+def test_setup_admin_can_assume_new_roles(leaf_build: list[dict]) -> None:
+    """The setup Job sets createrole_self_grant, because the admin of the managed Postgres is no superuser."""
+    patch = leaf_release(leaf_build)["spec"]["postRenderers"][0]["kustomize"]["patches"][0]
+    assert patch["target"] == {"kind": "Job", "name": "srdp-setup"}
+    assert yaml.safe_load(patch["patch"]) == [
+        {
+            "op": "add",
+            "path": "/spec/template/spec/containers/0/env/-",
+            "value": {"name": "PGOPTIONS", "value": "-c createrole_self_grant=set,inherit"},
+        }
+    ]
+
+
+def test_api_keys_survive_a_second_apply() -> None:
+    """Scaleway fills in expires_at itself, so every API key ignores it. Otherwise each apply replaces the keys."""
+    stack = "\n".join(path.read_text() for path in sorted(SCALEWAY_DIR.glob("*.tf")))
+    keys = re.findall(r'^resource "scaleway_iam_api_key" "(\w+)" \{\n(.*?)^\}', stack, re.MULTILINE | re.DOTALL)
+    assert len(keys) == 3
+    assert [name for name, body in keys if "ignore_changes = [expires_at]" not in body] == []

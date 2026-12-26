@@ -9,7 +9,8 @@ import logging
 import psycopg2.extensions
 from psycopg2 import sql
 
-from srdp.io.ducklake import DuckLakeSettings, catalog_data_path, initialize_catalog
+from srdp.io.ducklake import CatalogPath, DuckLakeCatalog, DuckLakeSettings, catalog_data_path
+from srdp.io.lake import LakeFormat
 from srdp.setup.bootstrap import DatabaseTarget, SetupSettings, _connect_with_retry
 
 logger = logging.getLogger(__name__)
@@ -82,17 +83,20 @@ def _ducklake_settings(settings: SetupSettings, target: DatabaseTarget) -> DuckL
     )
 
 
-def check_catalogs(settings: SetupSettings) -> None:
+def check_catalogs(settings: SetupSettings, lake_format: LakeFormat = "ducklake") -> None:
     """Read the ``DUCKLAKE_*`` storage settings of every catalog, so a bad value stops setup before any change.
 
-    A target with ``ducklake_catalog`` off has no catalog, so it is skipped.
+    A target with ``ducklake_catalog`` off has no catalog, so it is skipped. On Iceberg no target has one.
 
     Args:
         settings: Validated setup settings.
+        lake_format: The table format of the deploy.
 
     Raises:
         pydantic.ValidationError: If a storage setting is missing or invalid.
     """
+    if lake_format != "ducklake":
+        return
     for target in settings.databases:
         if target.enabled and target.ducklake_catalog and target.reader_role is not None:
             ducklake = _ducklake_settings(settings, target)
@@ -111,18 +115,20 @@ def create_catalog(settings: SetupSettings, target: DatabaseTarget) -> None:
     if ducklake is None:
         logger.warning("No password for the owner of '%s', so setup does not create its catalog.", target.name)
         return
-    initialize_catalog(ducklake)
+    DuckLakeCatalog(ducklake, CatalogPath(catalog_data_path(ducklake))).initialize()
 
 
-def setup_catalogs(settings: SetupSettings) -> None:
+def setup_catalogs(settings: SetupSettings, lake_format: LakeFormat = "ducklake") -> None:
     """Reconcile the access and create the tables of every enabled target that has a reader role.
 
     Settings with ``manage_databases`` off skip the access step, because the operator owns the
     roles and grants then. The catalog tables are still created when the owner password is set,
     except in a target with ``ducklake_catalog`` off, which only gets the access step.
+    On Iceberg every target gets only the access step, and ``lakekeeper-init`` prepares the catalog.
 
     Args:
         settings: Validated setup settings.
+        lake_format: The table format of the deploy.
     """
     for target in settings.databases:
         if not target.enabled or target.reader_role is None:
@@ -137,5 +143,5 @@ def setup_catalogs(settings: SetupSettings) -> None:
                 conn.close()
         else:
             logger.info("manage_databases is off, so setup leaves the grants on '%s' to the operator.", target.name)
-        if target.ducklake_catalog:
+        if target.ducklake_catalog and lake_format == "ducklake":
             create_catalog(settings, target)

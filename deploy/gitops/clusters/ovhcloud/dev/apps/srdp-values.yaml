@@ -4,7 +4,7 @@ metadata:
   name: srdp
   namespace: srdp
 spec:
-  version: "0.1.0-rc.5"
+  version: "0.1.0-rc.14"
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -15,6 +15,9 @@ spec:
   values:
     global:
       domain: dev.hhs.demo-platform.eu
+    # The role hr_cdc comes from lakehouse/envs/dev.
+    hrSource:
+      cdcPublication: true
     ducklakeStorage:
       s3:
         prefix: dev

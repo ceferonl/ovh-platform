@@ -11,6 +11,15 @@ nav = [
   { "Platform Overview" = "02-platform-overview.md" },
   { "Local Configuration & Setup" = "03-configuration.md" },
   { "Architecture & Conventions" = "04-architecture.md" },
+  { "Platform Areas" = [
+    { "Architectuur" = "architecture/README.md" },
+    { "Lakehouse" = "architecture/lakehouse.md" },
+    { "Integratie" = "architecture/integration.md" },
+    { "API" = "architecture/api.md" },
+    { "Toegang" = "architecture/access.md" },
+    { "Deployment" = "architecture/deploy.md" },
+    { "HR" = "architecture/hr.md" },
+  ] },
   { "Platform Security" = "security.md" },
   { "Usage & Verification" = "05-usage.md" },
   { "Cloud Deployment" = "06-deployment.md" },
@@ -19,6 +28,7 @@ nav = [
   { "OSS Tool References" = "09-references.md" },
   { "Kubernetes Primer" = "10-kubernetes-primer.md" },
   { "Operator Mesh" = "11-operator-mesh.md" },
+  { "Leaked S3 Key" = "12-leaked-s3-key.md" },
   { "Architectural Decision Records" = [
     "adr/index.md",
     { "Platform architecture and distribution" = "adr/0001-platform-architecture-and-distribution.md" },

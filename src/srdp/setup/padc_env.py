@@ -40,8 +40,8 @@ VOLUME_CLAIM = "persistentvolumeclaims"
 KUSTOMIZATIONS = ("infra", "apps")
 APP_RELEASES = ("openmetadata", "openmetadata-search", "srdp", "srdp-traefik-private")
 DNS_RELEASES = ("external-dns-ingress", "external-dns-traefik")
-# This secret gets its client from ``just padc-oidc``, which needs a running Zitadel and so comes after ``sync``.
-OIDC_SECRET = "srdp-oauth2-proxy"  # noqa: S105
+# An ExternalSecret carries this label when a recipe makes its path after ``sync``. The value is the name of the recipe.
+MADE_BY_LABEL = "srdp-made-by"
 
 DNS_API = "https://eu.api.ovh.com/v1/domain/zone"
 EXTERNAL_DNS_MARK = "heritage=external-dns"
@@ -53,6 +53,7 @@ WAIT_TIMEOUT = f"{WAIT_ATTEMPTS * WAIT_INTERVAL_SECONDS}s"
 class _Metadata(TypedDict, total=False):
     namespace: str
     name: str
+    labels: dict[str, str]
 
 
 class _Spec(TypedDict, total=False):
@@ -93,6 +94,7 @@ class Resource:
     message: str
     handled_request: str
     synced_version: str
+    made_by: str
 
     @property
     def label(self) -> str:
@@ -112,6 +114,7 @@ def parse_resource(item: _Item) -> Resource:
         message=ready.get("message", "no status yet"),
         handled_request=status.get("lastHandledReconcileAt", ""),
         synced_version=status.get("syncedResourceVersion", ""),
+        made_by=metadata.get("labels", {}).get(MADE_BY_LABEL, ""),
     )
 
 
@@ -246,9 +249,12 @@ def _reconcile(cluster: Cluster, waiter: Waiter, kind: str, targets: list[Resour
 
 
 def _refresh_secrets(cluster: Cluster, waiter: Waiter, token: str) -> None:
-    """Let External Secrets read every path again, and wait for each Secret except ``OIDC_SECRET``."""
+    """Let External Secrets read every path again, and wait for each Secret without ``MADE_BY_LABEL``.
+
+    A Secret with that label that is not Ready gives a warning with its name and its recipe.
+    """
     secrets = cluster.list(EXTERNAL_SECRET)
-    before = {s.label: s.synced_version for s in secrets if s.name != OIDC_SECRET}
+    before = {s.label: s.synced_version for s in secrets if not s.made_by}
     for secret in secrets:
         cluster.annotate(EXTERNAL_SECRET, secret, {"force-sync": token})
 
@@ -256,7 +262,10 @@ def _refresh_secrets(cluster: Cluster, waiter: Waiter, token: str) -> None:
         found = [r for r in cluster.list(EXTERNAL_SECRET) if r.label in before]
         return [f"{r.label}: {r.message}" for r in found if not r.ready or r.synced_version == before[r.label]]
 
-    waiter.until_empty("a new read of every ExternalSecret", pending)
+    waiter.until_empty("a new read of every ExternalSecret that no later recipe makes", pending)
+    for secret in cluster.list(EXTERNAL_SECRET):
+        if secret.made_by and not secret.ready:
+            logger.warning("not ready, just %s makes it later: %s: %s", secret.made_by, secret.label, secret.message)
 
 
 def sync(cluster: Cluster, waiter: Waiter, token: str) -> None:

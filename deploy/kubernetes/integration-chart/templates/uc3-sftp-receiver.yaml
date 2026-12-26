@@ -1,0 +1,73 @@
+{{- if .Values.uc3SftpReceiver.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: uc3-sftp-receiver
+  labels:
+    app: uc3-sftp-receiver
+spec:
+  replicas: 1
+  # The volume is ReadWriteOnce, so the old pod must stop first.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: uc3-sftp-receiver
+  template:
+    metadata:
+      labels:
+        app: uc3-sftp-receiver
+    spec:
+      {{- include "integration.podSecurity" . | nindent 6 }}
+      containers:
+        - name: uc3-sftp-receiver
+          image: {{ include "integration.image" (list . "uc3-sftp-receiver") }}
+          {{- include "integration.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.uc3SftpReceiver.resources | nindent 12 }}
+          ports:
+            - containerPort: 2222
+          env:
+            {{- include "integration.secretEnv" (list "UC3_SFTP_HOST_PRIVATE_KEY" "integration-uc3" "host-private-key") | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            # sshd refuses a key file under a directory that others can write, such as the root of a Secret volume.
+            - name: authorized-keys
+              mountPath: /run/uc3-server-keys/authorized_keys
+              subPath: authorized_keys
+              readOnly: true
+            - name: data
+              mountPath: /srv/sftp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- include "integration.secretVolume" (list "authorized-keys" "integration-uc3" "authorized_keys") | nindent 8 }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: uc3-sftp-data
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: uc3-sftp-data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.uc3SftpReceiver.storage }}
+---
+# known_hosts and the default SFTP URI of UC3 hold this name and port.
+apiVersion: v1
+kind: Service
+metadata:
+  name: uc3-sftp-receiver
+spec:
+  selector:
+    app: uc3-sftp-receiver
+  ports:
+    - protocol: TCP
+      port: 2222
+      targetPort: 2222
+{{- end }}

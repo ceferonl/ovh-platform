@@ -1,15 +1,15 @@
 """Render the local flux-kustomizations chart of the pad C flux module with `helm template`."""
 
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from tests.deploy.chart_schemas import helm_template
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CHART_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "pad-c" / "modules" / "flux" / "chart"
+CHART_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "lakehouse" / "modules" / "flux" / "chart"
 LEAF = "deploy/gitops/clusters/ovhcloud/dev"
 SOURCE_REF = {"kind": "GitRepository", "name": "flux2-sync"}
 
@@ -22,10 +22,8 @@ def render(tmp_path: Path, kustomizations: list[dict[str, Any]]) -> dict[str, Ma
     """Render the chart with the values the module passes and return the manifests by name."""
     values = tmp_path / "values.yaml"
     values.write_text(yaml.safe_dump({"source": "flux2-sync", "interval": "2m", "kustomizations": kustomizations}))
-    args = ["helm", "template", "flux-kustomizations", str(CHART_DIR), "--namespace", "flux-system", "-f", str(values)]
-    # Fixed argv, no shell: every argument comes from this test module.
-    result = subprocess.run(args, capture_output=True, text=True, check=True)  # noqa: S603
-    docs = [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+    args = ["flux-kustomizations", str(CHART_DIR), "--namespace", "flux-system", "-f", str(values)]
+    docs = [doc for doc in yaml.safe_load_all(helm_template(*args)) if doc]
     return {doc["metadata"]["name"]: doc for doc in docs}
 
 

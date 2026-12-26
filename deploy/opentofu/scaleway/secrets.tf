@@ -1,10 +1,10 @@
 resource "scaleway_iam_application" "eso" {
-  name        = "srdp-hhs-lakehouse-eso"
-  description = "srdp-hhs External Secrets, reads Secret Manager"
+  name        = "platform-lakehouse-eso"
+  description = "Platform External Secrets, reads Secret Manager"
 }
 
 resource "scaleway_iam_policy" "eso" {
-  name           = "srdp-hhs-lakehouse-eso"
+  name           = "platform-lakehouse-eso"
   application_id = scaleway_iam_application.eso.id
 
   rule {
@@ -17,6 +17,11 @@ resource "scaleway_iam_api_key" "eso" {
   application_id     = scaleway_iam_application.eso.id
   default_project_id = var.project_id
   description        = "access-key and secret-key in the Secret external-secrets/scaleway-eso-key"
+
+  # Scaleway gives a key without a date an expiry of its own. Without this, every apply replaces the key.
+  lifecycle {
+    ignore_changes = [expires_at]
+  }
 }
 
 # One Secret Manager secret per Kubernetes Secret, with the same name and keys.
@@ -53,7 +58,7 @@ resource "scaleway_secret" "this" {
 
   name        = each.key
   project_id  = var.project_id
-  description = "Kubernetes Secret ${each.key} of srdp-hhs, read by External Secrets"
+  description = "Kubernetes Secret ${each.key} of the platform, read by External Secrets"
 }
 
 resource "scaleway_secret_version" "this" {

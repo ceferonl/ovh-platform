@@ -2,7 +2,7 @@
 
 Gemeten op 2026-12-23 vanaf de Beelink, tegen het project `srdp-hhs-demo` bij OVHcloud.
 Het ontwerp staat in [de spec](../specs/2026-12-23-issue-165-managed-kafka-spike-design.md).
-De recepten staan in het blok "Kafka spike (#165)" van de `Justfile`, de OpenTofu-code in `deploy/opentofu/ovhcloud/kafka-spike/` en de clients in `docs/research/2026-12-23-managed-kafka-ovhcloud/`.
+De recepten staan in het blok "Kafka spike (#165)" van de `Justfile`, de OpenTofu-code in `deploy/opentofu/ovhcloud/kafka-spike/` en de clients in `spikes/managed-kafka/`.
 Alle uitvoer in deze notitie is geredigeerd.
 Het project-ID heet `srdp-hhs-demo`, het eigen IP heet `<client-ip>` en een databasehost heet `<host>.database.cloud.ovh.net`.
 Het advies staat aan het einde, in [Samenvatting en advies](#samenvatting-en-advies).
@@ -479,6 +479,12 @@ Na de upgrade hebben alle drie de nodes een nieuw ID.
 Eén nieuwe node verdween tussen 20:37:00 en 20:38:10 uit de lijst en kreeg een opvolger met een ander ID, zonder melding in de status of de nodelijst.
 De bootstrap-host, de CA en de certificaten van de gebruikers bleven bruikbaar, want de clients draaiden met hun oude instellingen door.
 `kafka-spike-apply` schreef na de upgrade de sleutelbestanden en `spike.env` opnieuw, en de clients hadden die nieuwe bestanden niet nodig.
+
+Bij de herhaling voor video 5 op 2026-12-25 ([#447](https://github.com/ceferonl/polder/issues/447)) stopte `tofu apply` al na 41 seconden.
+De API meldde toen `READY` op versie 4.3, terwijl de brokers nog 4.2 draaiden.
+Daarna ging de dienst terug naar `UPDATING`, en de upgrade duurde in totaal 1369 seconden.
+Het recept `kafka-spike-settle` wacht daarom tot ook een broker de nieuwe versie meldt.
+Het testprogramma stuurde in die run 14.045 berichten, zonder verlies en zonder dubbele berichten.
 
 ### De fouten bij de clients
 

@@ -22,12 +22,14 @@ import duckdb
 import httpx
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from srdp.io.ducklake import setup_ducklake
+from srdp.io.lake import LAKE_ALIAS, TECHNICAL_SCHEMA, LakeSettings, get_lake_catalog
+from srdp.io.storage import sql_identifier
 
 logger = logging.getLogger("srdp.api")
 
-DAGSTER_GRAPHQL_URL = os.environ.get("DAGSTER_GRAPHQL_URL", "http://dagster-webserver:3000/graphql")
 DAGSTER_REPOSITORY_LOCATION = os.environ.get("DAGSTER_REPOSITORY_LOCATION", "cbs-example")
 DAGSTER_REPOSITORY_NAME = os.environ.get("DAGSTER_REPOSITORY_NAME", "__repository__")
 
@@ -35,6 +37,31 @@ router = APIRouter()
 
 _conn: duckdb.DuckDBPyConnection | None = None
 _conn_lock = threading.Lock()
+
+
+class PlatformSettings(BaseSettings):
+    """Base domain of the environment, set with ``SRDP_DOMAIN``. A missing or empty value fails when the settings are read."""
+
+    model_config = SettingsConfigDict(env_prefix="SRDP_")
+
+    domain: str = Field(min_length=1)
+
+
+class DagsterSettings(BaseSettings):
+    """GraphQL address of Dagster, set with ``DAGSTER_GRAPHQL_URL``. A missing or empty value fails when the settings are read."""
+
+    model_config = SettingsConfigDict(env_prefix="DAGSTER_")
+
+    graphql_url: str = Field(min_length=1)
+
+
+def open_lake() -> duckdb.DuckDBPyConnection:
+    """Open a read connection with the lake catalog attached.
+
+    Returns:
+        A DuckDB connection with the ``ducklake`` catalog attached.
+    """
+    return get_lake_catalog(LakeSettings()).connect()
 
 
 def get_connection() -> duckdb.DuckDBPyConnection:
@@ -48,21 +75,17 @@ def get_connection() -> duckdb.DuckDBPyConnection:
     global _conn  # noqa: PLW0603
     with _conn_lock:
         if _conn is None:
-            _conn = setup_ducklake()
+            _conn = open_lake()
     return _conn.cursor()
 
 
 def _table_exists(conn: duckdb.DuckDBPyConnection, schema: str, table: str) -> bool:
     rows = conn.execute(
         "SELECT 1 FROM information_schema.tables "
-        "WHERE table_catalog = 'ducklake' AND table_schema = ? AND table_name = ?",
-        [schema, table],
+        "WHERE table_catalog = ? AND table_schema <> ? AND table_schema = ? AND table_name = ?",
+        [LAKE_ALIAS, TECHNICAL_SCHEMA, schema, table],
     ).fetchall()
     return bool(rows)
-
-
-def _quote_identifier(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
 
 
 async def dagster_graphql(query: str, variables: dict | None = None) -> dict:
@@ -81,8 +104,9 @@ async def dagster_graphql(query: str, variables: dict | None = None) -> dict:
     Raises:
         HTTPException: 502 if Dagster returns GraphQL errors.
     """
+    url = DagsterSettings().graphql_url
     async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(DAGSTER_GRAPHQL_URL, json={"query": query, "variables": variables or {}})
+        response = await client.post(url, json={"query": query, "variables": variables or {}})
         response.raise_for_status()
         payload = response.json()
     if "errors" in payload:
@@ -124,7 +148,8 @@ def token_page(request: Request) -> str:
     if not token:
         body = "<p>No access token on this request. Reload after signing in via the hub.</p>"
     else:
-        example = f'curl -H "Authorization: Bearer {token}" \\\n  https://api.srdp.localhost/catalog/tables'
+        tables_url = f"https://api.{PlatformSettings().domain}/catalog/tables"
+        example = f'curl -H "Authorization: Bearer {token}" \\\n  {tables_url}'
         body = f"""
         <p>Signed in as <strong>{escape(email)}</strong>.</p>
         <p>This is your own Zitadel access token, short-lived (Zitadel's default token lifetime).
@@ -157,7 +182,9 @@ def list_schemas() -> dict:
     """
     with get_connection() as conn:
         rows = conn.execute(
-            "SELECT schema_name FROM information_schema.schemata WHERE catalog_name = 'ducklake' ORDER BY schema_name",
+            "SELECT schema_name FROM information_schema.schemata "
+            "WHERE catalog_name = ? AND schema_name <> ? ORDER BY schema_name",
+            [LAKE_ALIAS, TECHNICAL_SCHEMA],
         ).fetchall()
     return {"schemas": [r[0] for r in rows]}
 
@@ -177,13 +204,15 @@ def list_tables(schema: str | None = None) -> dict:
         if schema is not None:
             rows = conn.execute(
                 "SELECT table_schema, table_name FROM information_schema.tables "
-                "WHERE table_catalog = 'ducklake' AND table_schema = ? ORDER BY table_schema, table_name",
-                [schema],
+                "WHERE table_catalog = ? AND table_schema <> ? AND table_schema = ? "
+                "ORDER BY table_schema, table_name",
+                [LAKE_ALIAS, TECHNICAL_SCHEMA, schema],
             ).fetchall()
         else:
             rows = conn.execute(
                 "SELECT table_schema, table_name FROM information_schema.tables "
-                "WHERE table_catalog = 'ducklake' ORDER BY table_schema, table_name",
+                "WHERE table_catalog = ? AND table_schema <> ? ORDER BY table_schema, table_name",
+                [LAKE_ALIAS, TECHNICAL_SCHEMA],
             ).fetchall()
     return {"tables": [{"schema": r[0], "table": r[1]} for r in rows]}
 
@@ -207,7 +236,7 @@ def table_info(schema: str, table: str) -> dict:
         if not _table_exists(conn, schema, table):
             raise HTTPException(status_code=404, detail=f"Table {schema}.{table} not found")
 
-        ref = f"ducklake.{_quote_identifier(schema)}.{_quote_identifier(table)}"
+        ref = f"{LAKE_ALIAS}.{sql_identifier(schema)}.{sql_identifier(table)}"
         described = conn.sql(f"DESCRIBE {ref}").fetchall()
         row_count = conn.sql(f"SELECT COUNT(*) FROM {ref}").fetchall()[0]  # noqa: S608
 
@@ -238,7 +267,7 @@ def table_preview(schema: str, table: str, limit: int = 10) -> dict:
         if not _table_exists(conn, schema, table):
             raise HTTPException(status_code=404, detail=f"Table {schema}.{table} not found")
 
-        ref = f"ducklake.{_quote_identifier(schema)}.{_quote_identifier(table)}"
+        ref = f"{LAKE_ALIAS}.{sql_identifier(schema)}.{sql_identifier(table)}"
         capped_limit = min(limit, 100)
         result = conn.sql(f"SELECT * FROM {ref} LIMIT {capped_limit}")  # noqa: S608
         columns = [d[0] for d in result.description]

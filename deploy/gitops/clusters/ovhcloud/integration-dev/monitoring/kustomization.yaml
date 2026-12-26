@@ -1,0 +1,21 @@
+# The monitoring of the integration cluster of dev: only the agent and node-exporter.
+# The agent writes to the Prometheus of dev, through the ops load balancer.
+# This folder is not in ../kustomization.yaml, because it needs a Flux Kustomization of its own:
+# Flux replaces ${OPS_LB_IP} from the Secret integration-network (postBuild.substituteFrom).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../monitoring/base
+  - externalsecrets.yaml
+  - networkpolicies.yaml
+  - metrics-services.yaml
+configMapGenerator:
+  - name: monitoring-agent-config
+    namespace: monitoring
+    files:
+      - prometheus.yml
+patches:
+  - path: agent-host.yaml
+    target:
+      kind: Deployment
+      name: monitoring-agent

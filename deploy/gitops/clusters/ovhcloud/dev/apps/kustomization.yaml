@@ -4,6 +4,15 @@ resources:
   - clustersecretstore.yaml
   - ../../../../srdp/base
   - ../../../../srdp/ovhcloud
+  - ops
+components:
+  - ../../../../openmetadata/base
+  - integration-gateway
+  - monitoring
 patches:
   - path: srdp-values.yaml
   - path: external-dns-values.yaml
+  - path: openmetadata-hosts.yaml
+    target:
+      kind: Ingress
+      name: openmetadata-ops-.*

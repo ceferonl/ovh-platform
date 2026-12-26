@@ -146,6 +146,18 @@ def test_apps_attach_the_catalog_read_only(tmp_path: Path, name: str) -> None:
     assert render(tmp_path, {})[name]["environment"]["DUCKLAKE_READ_ONLY"] == "true"
 
 
+@pytest.mark.parametrize(("env", "days"), [({}, "7"), ({"LAKE_MAINTENANCE_RETENTION_DAYS": "30"}, "30")])
+def test_dagster_code_gets_retention(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: dict[str, str], days: str
+) -> None:
+    """The retention is 7 days unless .env sets it, and the apps with the read-only key do not get it."""
+    monkeypatch.delenv("LAKE_MAINTENANCE_RETENTION_DAYS", raising=False)
+    services = render(tmp_path, env)
+    assert services["dagster-code"]["environment"]["LAKE_MAINTENANCE_RETENTION_DAYS"] == days
+    for name in READERS:
+        assert "LAKE_MAINTENANCE_RETENTION_DAYS" not in services[name]["environment"], name
+
+
 @pytest.mark.parametrize(("env", "required"), [({}, "true"), ({"SRDP_DEV_PASSWORD_CHANGE_REQUIRED": "false"}, "false")])
 def test_first_admin_must_change_password(tmp_path: Path, env: dict[str, str], required: str) -> None:
     """Compose forces the change at first login, and only the dev recipe turns it off."""
@@ -160,6 +172,12 @@ def test_self_registration_is_off(tmp_path: Path, service: str, files: tuple[Pat
     env = {"ZITADEL_DEFAULTINSTANCE_LOGINPOLICY_ALLOWREGISTER": "true"}
     environment = render_project(tmp_path, env, files=files)["services"][service]["environment"]
     assert environment["ZITADEL_DEFAULTINSTANCE_LOGINPOLICY_ALLOWREGISTER"] == "false"
+
+
+def test_api_gets_the_domain(tmp_path: Path) -> None:
+    """The API gets the domain of its own environment, for the example on its token page."""
+    services = render(tmp_path, {"SRDP_DOMAIN": "dev.example.test"})
+    assert services["api"]["environment"]["SRDP_DOMAIN"] == "dev.example.test"
 
 
 def test_built_images_follow_the_version(tmp_path: Path) -> None:

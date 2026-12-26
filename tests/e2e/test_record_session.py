@@ -46,7 +46,7 @@ CLEANUP_WAIT_SECONDS = 0.2
 SIGNAL_EXIT_BASE = 128
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 PASSWORD = "pass" + "word-" + "x" * 10
-LOGIN_NAME = "hhs-demo-viewer"
+LOGIN_NAME = "demo-viewer"
 
 
 def _schedules(log: list[str]):

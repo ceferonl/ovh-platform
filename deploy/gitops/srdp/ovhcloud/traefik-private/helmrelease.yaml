@@ -20,14 +20,14 @@ spec:
   chart:
     spec:
       chart: traefik
-      version: "37.4.0" # same as the subchart in deploy/kubernetes/srdp-chart/Chart.yaml
+      version: "43.4.0" # same as the subchart in deploy/kubernetes/srdp-chart/Chart.yaml
       sourceRef:
         kind: HelmRepository
         name: traefik
   values:
     # Same image as the subchart in deploy/kubernetes/srdp-chart/values.yaml.
     image:
-      tag: "v3.6.2@sha256:aaf0f6185419a50c74651448c1a5bf4606bd2d2ddb7b8749eed505d55bf8b8ea"
+      tag: "v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09"
     ingressClass:
       enabled: true
       isDefaultClass: true
@@ -38,17 +38,46 @@ spec:
       kubernetesCRD:
         ingressClass: srdp-traefik-private
     service:
-      type: LoadBalancer
+      spec:
+        type: LoadBalancer
       # The VIP stays on the subnet and gets no Floating IP. valuesFrom sets spec.loadBalancerIP and the source range.
       annotations:
         service.beta.kubernetes.io/openstack-internal-load-balancer: "true"
+    # Traefik allows every encoded character by default (CVE-2025-66490).
+    # This Traefik has no Marquez route, so both entrypoints refuse all of them.
     ports:
       web:
-        redirections:
-          entryPoint:
-            to: websecure
-            scheme: https
-            permanent: true
+        http:
+          redirections:
+            entryPoint:
+              to: websecure
+              scheme: https
+              permanent: true
+          encodedCharacters:
+            allowEncodedSlash: false
+            allowEncodedBackSlash: false
+            allowEncodedNullCharacter: false
+            allowEncodedSemicolon: false
+            allowEncodedPercent: false
+            allowEncodedQuestionMark: false
+            allowEncodedHash: false
+      websecure:
+        http:
+          encodedCharacters:
+            allowEncodedSlash: false
+            allowEncodedBackSlash: false
+            allowEncodedNullCharacter: false
+            allowEncodedSemicolon: false
+            allowEncodedPercent: false
+            allowEncodedQuestionMark: false
+            allowEncodedHash: false
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: "1"
+        memory: 256Mi
     podSecurityContext:
       fsGroup: 65532
       runAsGroup: 65532
@@ -60,6 +89,13 @@ spec:
       initContainers:
         - name: fix-acme-perms
           image: busybox:1.36.1@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
           command:
             - sh
             - -c
@@ -108,4 +144,4 @@ spec:
     - kind: Secret
       name: srdp-traefik-private-values
       valuesKey: subnet-cidr
-      targetPath: service.loadBalancerSourceRanges[0]
+      targetPath: service.spec.loadBalancerSourceRanges[0]

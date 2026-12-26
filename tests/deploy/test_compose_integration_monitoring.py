@@ -2,12 +2,13 @@
 """Check the pad D monitoring: gateway metrics, scrape jobs and the dashboard."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 import yaml
 from tests.deploy.test_compose import DOCKER, render_project
-from tests.deploy.test_compose_beelink import BEELINK_FILE, PLATFORM_REQUIRED_ENV, mapping_value
+from tests.deploy.test_compose_beelink import BEELINK_INTEGRATION_FILE, PLATFORM_REQUIRED_ENV, mapping_value
 from tests.deploy.test_compose_integration import integration_config, integration_services
 from tests.deploy.test_compose_integration_uc3 import INTEGRATION_FILES
 from tests.deploy.test_compose_login import REPO_ROOT
@@ -18,9 +19,12 @@ DASHBOARD = GRAFANA_DIR / "dashboards" / "api-gateway.json"
 DATASOURCE = GRAFANA_DIR / "provisioning" / "datasources" / "prometheus.yml"
 CALLS_METRIC = "http_server_requests_total"
 LATENCY_METRIC = "http_server_response_time_seconds"
-LATENCY_TITLE = "Response time per API (mean)"
-API_LABEL = "api"
+CALLS_TITLE = "API calls"
+LATENCY_TITLE = "API response time (mean)"
+ERRORS_TITLE = "API errors per status code"
 STATUS_LABEL = "code"
+API_SELECTOR = 'local=~".*:8082"'
+METRICS_LABELS_PREFIX = "gravitee_services_metrics_labels_"
 NODE_AUTH_FILE = "/etc/prometheus/gravitee-node-password"
 PODMAN_SECRETS_DIR = "/run/secrets/"
 UC3_PROPERTIES = REPO_ROOT / "integration" / "uc3" / "src" / "main" / "resources" / "application.properties"
@@ -37,11 +41,11 @@ def test_gateway_exposes_prometheus() -> None:
     assert env["gravitee_services_core_http_authentication_users_admin"].startswith("${GRAVITEE_NODE_PASSWORD:?")
 
 
-def test_gateway_metrics_labels() -> None:
-    """The gateway adds the method, code and path labels."""
+def test_gateway_metrics_labels_are_bounded() -> None:
+    """A visitor chooses the path and the method of a request, so neither is a label."""
     env = integration_services()["gravitee-gateway"]["environment"]
-    labels = [env[f"gravitee_services_metrics_labels_{i}"] for i in range(3)]
-    assert labels == ["http_method", "http_code", "http_path"]
+    labels = {name: value for name, value in env.items() if name.startswith(METRICS_LABELS_PREFIX)}
+    assert labels == {f"{METRICS_LABELS_PREFIX}0": "http_code", f"{METRICS_LABELS_PREFIX}1": "local"}
 
 
 def test_prometheus_scrapes_gateway() -> None:
@@ -89,8 +93,8 @@ def test_copied_secret_avoids_run_secrets() -> None:
 
 
 def test_gateway_publishes_no_port() -> None:
-    """The gateway publishes no port in the pad D overlay or the Beelink override."""
-    beelink = mapping_value(yaml.compose(BEELINK_FILE.read_text()), "services")
+    """The gateway publishes no port in the pad D overlay or its Beelink override."""
+    beelink = mapping_value(yaml.compose(BEELINK_INTEGRATION_FILE.read_text()), "services")
     gateway = mapping_value(beelink, "gravitee-gateway")
     assert "ports" not in integration_services()["gravitee-gateway"]
     assert "ports" not in {key.value for key, _ in gateway.value}
@@ -115,12 +119,20 @@ def test_dashboard_shows_calls_latency_status() -> None:
     """The dashboard has panels for calls, latency and errors by status code."""
     dashboard = json.loads(DASHBOARD.read_text())
     exprs = panel_exprs()
-    assert set(exprs) >= {"Calls per API", LATENCY_TITLE, "Errors per status code"}
-    assert CALLS_METRIC in exprs["Calls per API"]
+    assert set(exprs) >= {CALLS_TITLE, LATENCY_TITLE, ERRORS_TITLE}
+    assert CALLS_METRIC in exprs[CALLS_TITLE]
     assert LATENCY_METRIC in exprs[LATENCY_TITLE]
-    assert STATUS_LABEL in exprs["Errors per status code"]
-    assert API_LABEL in exprs["Errors per status code"]
+    assert f"sum by ({STATUS_LABEL})" in exprs[ERRORS_TITLE]
     assert (dashboard["uid"], dashboard["title"]) == ("api-gateway", "Pad D: API gateway")
+
+
+def test_api_panels_select_the_api_port() -> None:
+    """Every gateway series in a panel is of the API port, so the scrape of the node API does not count."""
+    exprs = panel_exprs()
+    for title in (CALLS_TITLE, LATENCY_TITLE, ERRORS_TITLE):
+        selectors = re.findall(r"http_server_\w+\{([^}]*)\}", exprs[title])
+        assert len(selectors) == exprs[title].count("http_server_"), title
+        assert all(API_SELECTOR in selector for selector in selectors), title
 
 
 def test_dashboard_shows_uc3_deliveries() -> None:

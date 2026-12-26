@@ -16,7 +16,7 @@ Draai eerst `just docker-oidc` of `just beelink-oidc`, zodat project `srdp` en a
 Het recept doet het volgende:
 
 - Het zet de instellingen uit [Project en app instellen](#project-en-app-instellen).
-- Het maakt de service accounts uit [Service accounts voor de API-test](#service-accounts-voor-de-api-test) en geeft `hhs-demo-client` de rol `hr-reader`.
+- Het maakt de service accounts uit [Service accounts voor de API-test](#service-accounts-voor-de-api-test) en geeft `demo-client` de rol `hr-reader`.
 - Het zet `SRDP_PROJECT_ID` in `deploy/docker/.env` en maakt oauth2-proxy opnieuw aan.
 - Met `entra.secrets` zet het de IdP uit [De IdP in Zitadel toevoegen](#de-idp-in-zitadel-toevoegen).
 - Met `entra-user.secrets` geeft het de Entra-gebruiker de rol `hr-reader`, zodra die één keer heeft ingelogd.
@@ -25,11 +25,11 @@ Een omgeving van pad C krijgt dezelfde Entra-instellingen met twee recepten.
 `just padc-secrets <env>` zet de waarden uit `entra.secrets` en `entra-user.secrets` op `srdp/srdp-entra` in Secret Manager.
 Het recept stopt als een bestand of een key ontbreekt.
 `just padc-oidc <env>` (en dus `just padc-up <env>`) leest die waarden daar.
-Het zet de IdP `Microsoft` en geeft de Entra-gebruiker `hr-demo` de rol `hr-reader`, zodra die één keer heeft ingelogd.
+Het zet de IdP `Microsoft` en geeft de Entra-gebruiker `demo-user` de rol `hr-reader`, zodra die één keer heeft ingelogd.
 De rol komt bij de eerstvolgende run van `just padc-oidc <env>` na die eerste Microsoft-login, dus de operator draait het recept dan opnieuw.
 
 Getest op 2026-12-23 op dev van pad C, met Kubernetes `v1.35.11`, als upgrade van een bestaande omgeving (#292).
-`hr-demo` logde in via de knop Microsoft, en `just entra-check dev` vond de rol `hr-reader` in het token.
+De testgebruiker logde in via de knop Microsoft, en `just entra-check dev` vond de rol `hr-reader` in het token.
 
 De secrets van de service accounts komen in `~/.config/platform/zitadel-service-accounts.secrets`, met mode 600.
 De keys zijn `CLIENT_ID_WITH_ROLE`, `CLIENT_SECRET_WITH_ROLE`, `CLIENT_ID_NO_ROLE` en `CLIENT_SECRET_NO_ROLE`.
@@ -37,6 +37,9 @@ Een andere map geef je mee als argument, bijvoorbeeld `just demo-accounts /pad/n
 
 Het recept verandert alleen wat ontbreekt.
 Een tweede run schrijft niets.
+Het recept verwijdert een account waarvan het secrets-bestand nog de oude naam met een voorvoegsel noemt.
+Zonder dat bestand blijft het oude account staan.
+Verwijder het dan in de console onder *Users*.
 Een service account krijgt alleen een nieuw secret als het account nieuw is of als het secret niet in het bestand staat.
 Een bestaande IdP `Microsoft` houdt zijn instellingen.
 
@@ -44,6 +47,11 @@ Na de eerste Entra-login draai je het recept nog een keer, zodat de nieuwe gebru
 Log daarna opnieuw in, want het token krijgt de rol pas bij een nieuwe login.
 
 Getest op 2026-12-22 op de Beelink, met rootless Podman en Zitadel `v4.11.1`.
+
+Een testrun op Azure heeft geen Secret Manager van OVHcloud nodig.
+`just azure-up` leest `entra.secrets` uit `~/.config/platform/` en zet de IdP `Microsoft`.
+Het recept geeft de rol `hr-reader` niet aan de Entra-gebruiker.
+De secrets van de service accounts komen op Azure in `~/.config/platform/azure/`.
 
 ## Inloggen in de console
 
@@ -68,11 +76,11 @@ De optie in stap 5 heet daar "User roles inside Access Token".
 ## Service accounts voor de API-test
 
 1. Open *Users*, tab *Service Accounts*, en klik op *New*.
-2. Maak `hhs-demo-client` met **Access Token Type** `JWT`.
-3. Maak `hhs-demo-norole` met **Access Token Type** `JWT`.
+2. Maak `demo-client` met **Access Token Type** `JWT`.
+3. Maak `demo-norole` met **Access Token Type** `JWT`.
 4. Kies per account ⋮ rechtsboven en dan **Generate Client Secret**.
 5. Kopieer de client secret meteen, want Zitadel toont hem één keer.
-6. Open *Authorizations*, klik op *New* en geef `hhs-demo-client` de rol `hr-reader` op `srdp`.
+6. Open *Authorizations*, klik op *New* en geef `demo-client` de rol `hr-reader` op `srdp`.
 7. Controleer in de kolom *Roles* dat `hr-reader` staat.
 
 De client-id van een service account is zijn gebruikersnaam.
@@ -154,7 +162,7 @@ Bewaar de waarden in `~/.config/platform/entra.secrets`, met mode 600.
 | Key | Waarde |
 |:---|:---|
 | `ENTRA_TENANT_ID` | *Directory (tenant) ID* van de app-registratie |
-| `ENTRA_CLIENT_ID_ZITADEL` | *Application (client) ID* van `srdp-hhs-demo-zitadel` |
+| `ENTRA_CLIENT_ID_ZITADEL` | *Application (client) ID* van `platform-zitadel` |
 | `ENTRA_CLIENT_SECRET_ZITADEL` | de *Value* van het client secret |
 
 Gebruik de kolom *Value* van het client secret.
@@ -164,7 +172,7 @@ Entra toont de *Value* één keer, direct na het aanmaken.
 ### Entra instellen
 
 1. Log in in het Entra admin center met een beheerder van de tenant.
-2. Open *App registrations* en kies `srdp-hhs-demo-zitadel`.
+2. Open *App registrations* en kies `platform-zitadel`.
 3. Open *Authentication* en voeg het platform *Web* toe.
 4. Voeg deze twee redirect-URI's toe:
    - `https://auth.srdp.localhost/idps/callback` (Login V2)
@@ -177,6 +185,14 @@ Voeg per omgeving twee eigen redirect-URI's toe.
 
 - `https://auth.<env>.hhs.<padc_zone>/idps/callback` (Login V2)
 - `https://auth.<env>.hhs.<padc_zone>/ui/login/login/externalidp/callback` (Login V1)
+
+Een testrun op Azure gebruikt dezelfde app-registratie.
+Voeg de twee redirect-URI's voor `auth.<domein>` toe.
+De stappen staan in [Inloggen via Entra ID aanzetten](../research/2026-12-24-testrun-azure-lakehouse.md#inloggen-via-entra-id-aanzetten).
+
+Het recept `just local-oidc` op kind zet geen Entra-IdP.
+Login V2 stuurt de browser op `srdp.localhost` terug naar `http`.
+De https-fix van #56 zit alleen in Compose.
 
 De demo gebruikt de groups-claim nog niet.
 Een automatische omzetting van groepen naar rollen heeft hem nodig.
@@ -211,8 +227,8 @@ Zonder *Automatic creation* toont Zitadel het formulier *Complete your data*.
 ### Inloggen met Entra
 
 1. Open `https://auth.srdp.localhost/ui/v2/login/loginname`.
-2. Klik op *Microsoft* en kies het Entra-account, bijvoorbeeld `hr-demo@<tenant>`.
-3. Accepteer bij de eerste login de gevraagde rechten van `srdp-hhs-demo-zitadel`.
+2. Klik op *Microsoft* en kies het Entra-account, bijvoorbeeld `demo-user@<tenant>`.
+3. Accepteer bij de eerste login de gevraagde rechten van `platform-zitadel`.
 4. Vul bij de eerste login in *Complete your data* de voornaam en de achternaam in.
 5. Klik op *Continue*.
 
@@ -249,7 +265,7 @@ Zet voor pad C `SRDP_PROJECT_ID` op het Zitadel-project-ID van die omgeving.
 Dat ID staat in de ConfigMap `srdp-oeapi` in namespace `srdp`, onder de key `project-id`.
 Anders leest de check het ID uit `deploy/docker/.env`.
 Een andere waarde van `env` stopt het recept met exitcode 1.
-Het recept leest de gebruiker en het wachtwoord uit `~/.config/platform/entra-user.secrets`, met de keys `ENTRA_USER_HR_DEMO` en `ENTRA_PASSWORD_HR_DEMO`.
+Het recept leest de gebruiker en het wachtwoord uit `~/.config/platform/entra-user.secrets`, met de keys `ENTRA_USER_DEMO` en `ENTRA_PASSWORD_DEMO`.
 Het geeft één regel per stap en eindigt met het domein en de exitcode.
 Exitcode 0 betekent dat alle stappen slagen en 1 dat een stap faalt.
 Exitcode 2 betekent dat een instelling ontbreekt of niet klopt.
@@ -283,9 +299,10 @@ call -H "Authorization: Bearer $USER_TOKEN" "$API/catalog/tables"
 | Aanroep | Verwacht |
 |:---|:---|
 | Zonder token | 401 met een OEAPI-foutbody |
-| Met het token van `hhs-demo-norole` | 403 met een OEAPI-foutbody |
+| Met het token van `demo-norole` | 403 met een OEAPI-foutbody |
 | Met `USER_TOKEN` van de Entra-gebruiker met `hr-reader` | 200 |
 | Met `USER_TOKEN` op `/catalog/tables` | 200, nu, zonder rolcontrole |
 
 De aanroep op `/catalog/tables` gaf 200 op 2026-12-22 op de Beelink.
-De aanroepen op `/persons` gaven op 2026-12-22 op de Beelink 401 zonder token, 403 met het token van `hhs-demo-norole` en 200 met `USER_TOKEN` van de Entra-gebruiker.
+De aanroepen op `/persons` gaven op 2026-12-22 op de Beelink 401 zonder token, 403 met het token van `demo-norole` en 200 met `USER_TOKEN` van de Entra-gebruiker.
+Het account `demo-norole` had op 2026-12-22 nog een voorvoegsel in zijn naam.

@@ -7,12 +7,12 @@ appVersion: "0.4.0-rc.2"
 
 dependencies:
   - name: traefik
-    version: 37.4.0
+    version: 43.4.0
     repository: https://traefik.github.io/charts
     condition: traefik.enabled
 
   - name: zitadel
-    version: 9.13.0
+    version: 9.18.0
     repository: https://charts.zitadel.com
     condition: zitadel.enabled
 

@@ -5,17 +5,34 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
+from tests.deploy.test_pinning import ComposeLoader
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCKER_DIR = REPO_ROOT / "deploy" / "docker"
 TRAEFIK_DIR = REPO_ROOT / "config" / "traefik"
 DOMAIN = tomllib.loads((REPO_ROOT / "srdp.toml").read_text())["deploy"]["domain"]
+REFUSED_ON_ENTRYPOINT = {
+    "allowEncodedBackSlash": False,
+    "allowEncodedNullCharacter": False,
+    "allowEncodedSemicolon": False,
+    "allowEncodedPercent": False,
+    "allowEncodedQuestionMark": False,
+    "allowEncodedHash": False,
+}
+SLASH_ALLOWED = {"marquez"}
 
 
 def compose(name: str) -> dict[str, Any]:
     """Load a compose file from deploy/docker without interpolating it."""
-    return yaml.safe_load((DOCKER_DIR / name).read_text())
+    return yaml.load((DOCKER_DIR / name).read_text(), Loader=ComposeLoader)  # noqa: S506 -- a SafeLoader with the merge tags of Compose
+
+
+def static_configs() -> dict[str, dict[str, Any]]:
+    """Return the static configuration of local development and of production."""
+    prod = compose("docker-compose.prod.yml")["configs"]["traefik-prod"]["content"]
+    return {"local": yaml.safe_load((TRAEFIK_DIR / "traefik.yml").read_text()), "prod": yaml.safe_load(prod)}
 
 
 def test_compose_requires_srdp_domain() -> None:
@@ -79,3 +96,26 @@ def test_production_traefik_uses_its_own_static_config() -> None:
     assert static["certificatesResolvers"][resolver]["acme"]["httpChallenge"]["entryPoint"] == "web"
     # Production loads the same routing files as local development.
     assert static["providers"] == yaml.safe_load((TRAEFIK_DIR / "traefik.yml").read_text())["providers"]
+
+
+@pytest.mark.parametrize("name", ["local", "prod"])
+@pytest.mark.parametrize("entrypoint", ["web", "websecure"])
+def test_entrypoints_refuse_encoded(name: str, entrypoint: str) -> None:
+    """Only the encoded slash passes the entrypoint, because the routers refuse it."""
+    http = static_configs()[name]["entrypoints"][entrypoint]["http"]
+    assert http["encodedCharacters"] == {**REFUSED_ON_ENTRYPOINT, "allowEncodedSlash": True}
+
+
+def test_routers_refuse_encoded_slash() -> None:
+    """Every router in every routing file refuses %2F first, except Marquez."""
+    routers = {}
+    for path in (TRAEFIK_DIR / "dynamic").glob("*.yml"):
+        routers |= yaml.safe_load(path.read_text()).get("http", {}).get("routers", {})
+    first = {name: (router.get("middlewares") or [None])[0] for name, router in routers.items()}
+    assert {name for name, middleware in first.items() if middleware != "no-encoded-slash"} == SLASH_ALLOWED
+
+
+def test_encoded_slash_middleware() -> None:
+    """The middleware refuses the encoded slash explicitly."""
+    http = yaml.safe_load((TRAEFIK_DIR / "dynamic" / "srdp.yml").read_text())["http"]
+    assert http["middlewares"]["no-encoded-slash"] == {"encodedCharacters": {"allowEncodedSlash": False}}

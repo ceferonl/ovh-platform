@@ -22,21 +22,24 @@ spec:
         {{- index .Values "oauth2-proxy" "hostAliases" | toYaml | nindent 8 }}
       {{- end }}
       initContainers:
-        {{- include "srdp.waitForDucklakeDb" . | nindent 8 }}
-        {{- include "srdp.waitForDucklakeBucket" "srdp-ducklake-s3-reader" | nindent 8 }}
+        {{- include "srdp.waitForLake" (dict "root" . "app" "api") | nindent 8 }}
       containers:
         - name: api
           image: {{ include "srdp.image" (list . .Values.api.image) }}
           imagePullPolicy: {{ .Values.api.image.pullPolicy }}
           {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
           ports:
             - containerPort: 8000
           envFrom:
             {{- include "srdp.ducklakeEnvFrom" . | nindent 12 }}
           env:
-            {{- include "srdp.ducklakeEnv" . | nindent 12 }}
+            {{- include "srdp.ducklakeEnv" (dict "root" . "app" "api") | nindent 12 }}
             - name: DAGSTER_GRAPHQL_URL
               value: "http://{{ .Release.Name }}-dagster-webserver{{ if and .Values.api.dagsterReadOnlyWebserver .Values.dagster.dagsterWebserver.enableReadOnly }}-read-only{{ end }}.{{ .Release.Namespace }}.svc.cluster.local:80/graphql"
+            - name: SRDP_DOMAIN
+              value: {{ .Values.global.domain | quote }}
             - name: DAGSTER_REPOSITORY_LOCATION
               value: {{ (index (index .Values.dagster "dagster-user-deployments" "deployments") 0).name | quote }}
             {{- if .Values.api.oeapi.enabled }}

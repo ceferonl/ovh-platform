@@ -5,12 +5,12 @@ resource "random_id" "suffix" {
 }
 
 locals {
-  iceberg_bucket = "srdp-hhs-iceberg-spike-${random_id.suffix.hex}"
+  iceberg_bucket = "platform-iceberg-spike-${random_id.suffix.hex}"
 }
 
 resource "ovh_cloud_project_user" "iceberg" {
   service_name = var.service_name
-  description  = "srdp-hhs Iceberg spike (Lakekeeper and DuckDB)"
+  description  = "platform Iceberg spike (Lakekeeper and DuckDB)"
   role_names   = ["objectstore_operator"]
 }
 

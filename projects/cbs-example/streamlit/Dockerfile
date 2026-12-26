@@ -7,7 +7,7 @@ ENV UV_PYTHON_DOWNLOADS=never \
 
 WORKDIR /app
 
-# Platform library, for the DuckLake connection helper (srdp.io.ducklake).
+# Platform library, for the lake connection (srdp.io.lake).
 COPY pyproject.toml uv.lock README.md ./
 COPY src/ src/
 RUN uv sync --locked --no-dev --no-editable --extra ducklake --group streamlit
@@ -23,7 +23,8 @@ COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /opt/duckdb/extensions /opt/duckdb/extensions
 
 ENV PATH="/app/.venv/bin:${PATH}" \
-    DUCKLAKE_EXTENSION_DIRECTORY=/opt/duckdb/extensions
+    DUCKLAKE_EXTENSION_DIRECTORY=/opt/duckdb/extensions \
+    ICEBERG_EXTENSION_DIRECTORY=/opt/duckdb/extensions
 
 COPY projects/cbs-example/streamlit/app.py app.py
 

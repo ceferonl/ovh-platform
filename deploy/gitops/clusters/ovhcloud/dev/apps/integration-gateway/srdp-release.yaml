@@ -1,0 +1,104 @@
+# The release makes these objects, because it installs the Traefik CRDs.
+- op: add
+  path: /spec/valuesFrom/-
+  value:
+    kind: Secret
+    name: integration-gateway-entry
+    valuesKey: helm-values
+    optional: true
+- op: add
+  path: /spec/values/traefik/extraObjects
+  value:
+    - apiVersion: traefik.io/v1alpha1
+      kind: IngressRoute
+      metadata:
+        name: integration-gateway
+        namespace: srdp
+        annotations:
+          kubernetes.io/ingress.class: srdp-traefik
+          external-dns.kubernetes.io/target: "api.{{ .Values.global.domain }}"
+      spec:
+        entryPoints:
+          - websecure
+        routes:
+          - kind: Rule
+            match: "Host(`gateway.{{ .Values.global.domain }}`)"
+            middlewares:
+              - name: no-encoded-slash
+              - name: gateway-rate-limit
+            services:
+              - name: integration-gateway
+                port: 443
+                scheme: https
+                serversTransport: integration-gateway
+          - kind: Rule
+            match: "Host(`portal.{{ .Values.global.domain }}`)"
+            middlewares:
+              - name: no-encoded-slash
+              - name: portal-rate-limit
+            services:
+              - name: integration-gateway
+                port: 443
+                scheme: https
+                serversTransport: integration-gateway
+        # Traefik reports the expiry only of certificates that a route loads. Traefik serves this one only for the server name srdp-traefik, which no public host uses.
+        tls:
+          certResolver: le
+          secretName: integration-gateway-client
+    - apiVersion: traefik.io/v1alpha1
+      kind: ServersTransport
+      metadata:
+        name: integration-gateway
+        namespace: srdp
+      spec:
+        serverName: gateway-edge.internal
+        rootCAs:
+          - secret: integration-gateway-client
+        certificatesSecrets:
+          - integration-gateway-client
+    - apiVersion: traefik.io/v1alpha1
+      kind: Middleware
+      metadata:
+        name: gateway-rate-limit
+        namespace: srdp
+      spec:
+        rateLimit:
+          average: 120
+          period: 1m
+          burst: 60
+    - apiVersion: traefik.io/v1alpha1
+      kind: Middleware
+      metadata:
+        name: portal-rate-limit
+        namespace: srdp
+      spec:
+        rateLimit:
+          average: 20
+          period: 1s
+          burst: 100
+    - apiVersion: v1
+      kind: Service
+      metadata:
+        name: integration-gateway
+        namespace: srdp
+      spec:
+        ports:
+          - name: websecure
+            port: 443
+            protocol: TCP
+    # A string, because the addresses need a loop.
+    # Traefik skips an endpoint without a ready condition.
+    - |
+      apiVersion: discovery.k8s.io/v1
+      kind: EndpointSlice
+      metadata:
+        name: integration-gateway
+        namespace: srdp
+        labels:
+          kubernetes.io/service-name: integration-gateway
+      addressType: IPv4
+      endpoints: [{{ range $i, $address := (.Values.global.integrationNodeAddresses | default list) }}{{ if $i }}, {{ end }}{addresses: ["{{ $address }}"], conditions: {ready: true}}{{ end }}]
+      ports:
+        - name: websecure
+          port: 30445
+          protocol: TCP

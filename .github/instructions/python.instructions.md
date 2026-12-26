@@ -45,7 +45,7 @@ This file gives the rules that a linter cannot check.
 - Use one level of inheritance. Use composition to combine classes.
 - Do not write a pipeline class. Pipeline steps are Dagster assets.
 
-Example: `StorageBackend` in `src/srdp/io/storage.py` and its variants in `src/srdp/io/ducklake.py`.
+Example: `StorageBackend` and its variants in `src/srdp/io/storage.py`.
 
 ### Settings, secrets and models
 
@@ -58,7 +58,7 @@ Example: `StorageBackend` in `src/srdp/io/storage.py` and its variants in `src/s
 - Do not send a plain dict or an untyped dataclass across a boundary.
 - Use `Field` constraints and validators, so that bad data fails at the boundary.
 
-Example: `S3StorageSettings` in `src/srdp/io/ducklake.py`.
+Example: `S3StorageSettings` in `src/srdp/io/storage.py`.
 
 ### Errors and logging
 
@@ -124,3 +124,9 @@ Example: `S3StorageSettings` in `src/srdp/io/ducklake.py`.
 - Keep a test name below 50 characters. Put the conditions in a one-line docstring.
 - Use offline, synthetic data only.
 - Give each acceptance criterion of an issue at least one test.
+- Run one pytest run at a time in a worktree. This rule also applies to subagents.
+- Do not split the suite into groups that run at the same time. Use `-n auto` for a large run.
+- A second run with workers waits for the first one and reports that in one line. Do not stop it.
+- Put a stub on `PATH` for each host tool that a `just` recipe under test calls, such as `docker` or `tofu`.
+- A test fails when its recipe calls a guarded tool of the host. `tests/host_tools.py` lists the guarded tools.
+- Use `@pytest.mark.host_tools("docker")` only for a test that needs the real tool and changes nothing of another session.

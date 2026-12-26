@@ -2,13 +2,14 @@
 import io
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import TYPE_CHECKING, cast
 
 import polars as pl
 import pytest
 from report.data import (
     REPORT_COLUMNS,
-    PlatinumVersion,
     build_report,
+    load_report,
     previous_differing,
     report_totals,
     to_csv,
@@ -16,6 +17,12 @@ from report.data import (
 )
 
 from etl.platinum_columns import FTE_PER_OU_COLUMNS
+from srdp.io.lake import TableVersion
+
+if TYPE_CHECKING:
+    import duckdb
+
+    from srdp.io.lake import LakeCatalog
 
 REFERENCE_DATE = date(2027, 1, 4)
 OTHER_DATE = date(2027, 1, 5)
@@ -42,8 +49,8 @@ def _frame(reference_date: date, ict_fte: str, *, with_ict: bool = True) -> pl.D
     return pl.DataFrame(rows, schema=SCHEMA, orient="row")
 
 
-def _version(snapshot_id: int) -> PlatinumVersion:
-    return PlatinumVersion(snapshot_id=snapshot_id, snapshot_time=datetime(2027, 1, snapshot_id, tzinfo=UTC))
+def _version(snapshot_id: int) -> TableVersion:
+    return TableVersion(snapshot_id=snapshot_id, snapshot_time=datetime(2027, 1, snapshot_id, tzinfo=UTC))
 
 
 @pytest.fixture
@@ -144,3 +151,63 @@ def test_unit_only_in_previous_is_dropped(current):
     report = build_report(current, previous)
     assert report.height == current.height
     assert "OLD" not in report["org_unit_id"].to_list()
+
+
+class _Lake:
+    """Stand in for the catalog and its connection: `fte_per_ou` with its versions, and one write by another step.
+
+    That write lands right after the first query, whichever query that is.
+    """
+
+    def __init__(self, versions: list[pl.DataFrame], current: pl.DataFrame, write: pl.DataFrame | None = None) -> None:
+        self._versions = versions  # oldest first, so version n is the n-th frame
+        self._current = current
+        self._write = write
+
+    def table_versions(self, _conn: object, schema: str, table: str, limit: int) -> list[TableVersion]:
+        assert (schema, table) == ("platinum", "fte_per_ou")
+        newest_first = [_version(number) for number in range(len(self._versions), 0, -1)][:limit]
+        self._land_write()
+        return newest_first
+
+    def sql(self, query: str, params: list[int] | None = None) -> "_Result":
+        assert ("AT (VERSION => ?)" in query) == (params is not None)
+        frame = self._current if params is None else self._versions[params[0] - 1]
+        self._land_write()
+        return _Result(frame)
+
+    def _land_write(self) -> None:
+        if self._write is not None:
+            self._versions = [*self._versions, self._write]
+            self._current, self._write = self._write, None
+
+
+class _Result:
+    """The answer to a query."""
+
+    def __init__(self, frame: pl.DataFrame) -> None:
+        self._frame = frame
+
+    def pl(self) -> pl.DataFrame:
+        return self._frame
+
+
+def _load(lake: _Lake) -> tuple[Decimal, Decimal | None]:
+    """Load the report and return the current and the previous total."""
+    totals = load_report(cast("LakeCatalog", lake), cast("duckdb.DuckDBPyConnection", lake)).totals
+    return totals.total_fte, totals.previous_total_fte
+
+
+def test_newest_version_can_be_the_previous():
+    """When the current state is not in the list, the newest version is the one before it."""
+    versions = [_frame(REFERENCE_DATE, "9.0"), _frame(REFERENCE_DATE, "10.0")]
+
+    assert _load(_Lake(versions, current=_frame(REFERENCE_DATE, "10.4"))) == (Decimal("10.4"), Decimal("10.0"))
+
+
+def test_write_while_loading_is_not_previous():
+    """A write between the queries of a report never shows a newer state as the previous one."""
+    versions = [_frame(REFERENCE_DATE, "9.0"), _frame(REFERENCE_DATE, "10.0")]
+    lake = _Lake(versions, current=versions[1], write=_frame(REFERENCE_DATE, "11.0"))
+
+    assert _load(lake) == (Decimal("11.0"), Decimal("10.0"))

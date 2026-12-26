@@ -1,0 +1,11 @@
+# The start page links the portal that this entry serves.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: srdp
+  namespace: srdp
+spec:
+  values:
+    hub:
+      portal:
+        enabled: true

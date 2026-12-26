@@ -1,41 +1,25 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Report data of `platinum.fte_per_ou` with the previous differing version from DuckLake time travel."""
+"""Report data of `platinum.fte_per_ou` with the previous differing version from time travel on the lake."""
 
 import io
 from collections.abc import Iterable
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 
 import duckdb
 import polars as pl
 from pydantic import BaseModel, ConfigDict
 
-from etl.platinum_columns import FTE_PER_OU_COLUMNS, PLATINUM_SCHEMA
+from etl.platinum_columns import FTE_PER_OU_COLUMNS, MAX_LOOKBACK_VERSIONS, PLATINUM_SCHEMA
+from srdp.io.lake import LakeCatalog, TableVersion, table_ref
 
-FTE_PER_OU_TABLE = f"ducklake.{PLATINUM_SCHEMA}.fte_per_ou"
+FTE_PER_OU_TABLE = table_ref([PLATINUM_SCHEMA, "fte_per_ou"])
 CURRENT_SQL = f"SELECT {', '.join(FTE_PER_OU_COLUMNS)} FROM {FTE_PER_OU_TABLE} ORDER BY org_unit_id"  # noqa: S608
-MAX_LOOKBACK_VERSIONS = 144
 PREVIOUS_COLUMNS = ("previous_active_employees", "previous_total_fte", "total_fte_change")
 REPORT_COLUMNS: tuple[str, ...] = (*FTE_PER_OU_COLUMNS, *PREVIOUS_COLUMNS)
 COMPARED_COLUMNS = ("org_unit_id", "active_employees", "total_fte")
 
-_VERSIONS_SQL = """
-SELECT snapshot_id, snapshot_time FROM ducklake_snapshots('ducklake')
-WHERE list_contains(changes['tables_created'], ?)
-  AND snapshot_id >= (
-    SELECT coalesce(max(snapshot_id), 0) FROM ducklake_snapshots('ducklake')
-    WHERE list_contains(changes['schemas_created'], ?)
-  )
-ORDER BY snapshot_id DESC LIMIT ?
-"""
 _VERSION_SQL = CURRENT_SQL.replace("ORDER BY", "AT (VERSION => ?) ORDER BY")
-
-
-class PlatinumVersion(BaseModel):
-    """One DuckLake snapshot in which `platinum.fte_per_ou` was created."""
-
-    snapshot_id: int
-    snapshot_time: datetime
 
 
 class ReportTotals(BaseModel):
@@ -45,7 +29,7 @@ class ReportTotals(BaseModel):
     active_employees: int
     total_fte: Decimal
     previous_total_fte: Decimal | None
-    previous_version: PlatinumVersion | None
+    previous_version: TableVersion | None
 
 
 class Report(BaseModel):
@@ -57,26 +41,24 @@ class Report(BaseModel):
     totals: ReportTotals
 
 
-def platinum_versions(conn: duckdb.DuckDBPyConnection) -> list[PlatinumVersion]:
+def platinum_versions(catalog: LakeCatalog, conn: duckdb.DuckDBPyConnection) -> list[TableVersion]:
     """List the versions of `platinum.fte_per_ou` since the last platinum schema creation.
 
     Args:
-        conn: Connection with the DuckLake catalog attached as `ducklake`.
+        catalog: The lake variant of the connection.
+        conn: Connection with the lake attached.
 
     Returns:
         Versions newest first, at most `MAX_LOOKBACK_VERSIONS + 1`.
     """
-    frame = conn.sql(
-        _VERSIONS_SQL, params=[f"{PLATINUM_SCHEMA}.fte_per_ou", PLATINUM_SCHEMA, MAX_LOOKBACK_VERSIONS + 1]
-    ).pl()
-    return [PlatinumVersion(**row) for row in frame.iter_rows(named=True)]
+    return catalog.table_versions(conn, PLATINUM_SCHEMA, "fte_per_ou", MAX_LOOKBACK_VERSIONS + 1)
 
 
-def read_fte_per_ou(conn: duckdb.DuckDBPyConnection, version: PlatinumVersion | None) -> pl.DataFrame:
+def read_fte_per_ou(conn: duckdb.DuckDBPyConnection, version: TableVersion | None) -> pl.DataFrame:
     """Read `platinum.fte_per_ou` as of a version.
 
     Args:
-        conn: Connection with the DuckLake catalog attached as `ducklake`.
+        conn: Connection with the lake attached.
         version: Version to read, or None for the current state.
 
     Returns:
@@ -88,8 +70,8 @@ def read_fte_per_ou(conn: duckdb.DuckDBPyConnection, version: PlatinumVersion | 
 
 
 def previous_differing(
-    current: pl.DataFrame, candidates: Iterable[tuple[PlatinumVersion, pl.DataFrame]]
-) -> tuple[PlatinumVersion, pl.DataFrame] | None:
+    current: pl.DataFrame, candidates: Iterable[tuple[TableVersion, pl.DataFrame]]
+) -> tuple[TableVersion, pl.DataFrame] | None:
     """Pick the first candidate whose units, employees or fte differ from the current frame.
 
     Args:
@@ -131,7 +113,7 @@ def build_report(current: pl.DataFrame, previous: pl.DataFrame | None) -> pl.Dat
     )
 
 
-def report_totals(rows: pl.DataFrame, previous_version: PlatinumVersion | None) -> ReportTotals:
+def report_totals(rows: pl.DataFrame, previous_version: TableVersion | None) -> ReportTotals:
     """Take the totals from the root unit row.
 
     Args:
@@ -158,11 +140,12 @@ def report_totals(rows: pl.DataFrame, previous_version: PlatinumVersion | None) 
     )
 
 
-def load_report(conn: duckdb.DuckDBPyConnection) -> Report:
+def load_report(catalog: LakeCatalog, conn: duckdb.DuckDBPyConnection) -> Report:
     """Load the current report with the previous differing version.
 
     Args:
-        conn: Connection with the DuckLake catalog attached as `ducklake`.
+        catalog: The lake variant of the connection.
+        conn: Connection with the lake attached.
 
     Returns:
         The report rows and totals.
@@ -170,10 +153,11 @@ def load_report(conn: duckdb.DuckDBPyConnection) -> Report:
     Raises:
         ValueError: If the current state does not hold exactly one root unit.
     """
+    # List the versions first. A write between the two queries then leaves out only the newest version,
+    # and no version is newer than the current rows. The newest one can be the previous state, so keep it.
+    versions = platinum_versions(catalog, conn)
     current = read_fte_per_ou(conn, None)
-    # The first version is the current state, so it is not a candidate.
-    older = platinum_versions(conn)[1:]
-    candidates = ((version, read_fte_per_ou(conn, version)) for version in older)
+    candidates = ((version, read_fte_per_ou(conn, version)) for version in versions)
     chosen = previous_differing(current, candidates)
     previous_version, previous = chosen or (None, None)
     rows = build_report(current, previous)

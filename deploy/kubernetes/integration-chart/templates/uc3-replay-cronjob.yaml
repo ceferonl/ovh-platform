@@ -1,0 +1,21 @@
+{{- if .Values.uc3Replay.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: uc3-replay
+spec:
+  # Suspended: only a recipe starts a job from it. The schedule is a required field.
+  schedule: "0 0 1 1 *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            app: uc3-replay
+        spec:
+          restartPolicy: Never
+          {{- include "integration.uc3Pod" (dict "root" . "name" "uc3-replay" "routes" (list "common" "deliver" "replay") "env" (dict "CAMEL_MAIN_DURATIONMAXIDLESECONDS" "15")) | nindent 10 }}
+{{- end }}

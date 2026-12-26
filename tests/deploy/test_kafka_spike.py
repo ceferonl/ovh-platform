@@ -18,12 +18,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SPIKE_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "kafka-spike"
 ACCESS_DIR = SPIKE_DIR / "access"
 STATE_DIR = "$cfg"
-SPIKE_DOCS = REPO_ROOT / "docs" / "research" / "2026-12-23-managed-kafka-ovhcloud"
+SPIKE_DOCS = REPO_ROOT / "spikes" / "managed-kafka"
 COMPOSE = SPIKE_DOCS / "compose.yml"
 SECRETS_MOUNT = "${HOME}/.config/platform/kafka-spike:/secrets:ro,z"
 KAFKA_LINE_KEYS = ("brokers", "security-protocol", "sasl-mechanism", "sasl-jaas-config")
 # Split so that the detect-private-key hook does not read a PEM header in this file.
 PEM_KEY_LABEL = "PRIVATE" + " KEY"
+# A Camel env placeholder with a default, such as {{env:NAME:default}}; the default can hold a colon.
+ENV_DEFAULT = re.compile(r"\{\{env:[^:}]+:([^}]*)\}\}")
 
 
 def run_tofu(stack: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -107,9 +109,7 @@ def test_kafka_spike_tofu_tests_pass() -> None:
 
 
 TFVARS_DEFAULT = 'kafka_version = "4.2"\nkafka_flavor  = "b3-8"\nphase3        = true\nfallback_vm   = false\nconnect_egress_extra = []\n'
-WORKER_TEMPLATE = (
-    REPO_ROOT / "docs" / "research" / "2026-12-23-managed-kafka-ovhcloud" / "connect-worker.properties.tmpl"
-)
+WORKER_TEMPLATE = REPO_ROOT / "spikes" / "managed-kafka" / "connect-worker.properties.tmpl"
 
 
 def home_env(home: Path) -> dict[str, str]:
@@ -141,6 +141,7 @@ def test_tfvars_changes_one_key(tmp_path: Path) -> None:
     text = path.read_text()
     assert 'kafka_version = "4.3"' in text
     assert "phase3        = false" in text
+    assert list(path.parent.iterdir()) == [path]
 
 
 def test_tfvars_formats_egress_list(tmp_path: Path) -> None:
@@ -184,7 +185,7 @@ def test_keystore_from_pem(tmp_path: Path) -> None:
             *[openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=spike", "-days", "1"],
             *["-keyout", str(pkcs8), "-out", str(keydir / "spike-camel.cert")],
         ],
-        [openssl, "rsa", "-traditional", "-in", str(pkcs8), "-out", str(keydir / "spike-camel.key")],
+        [openssl, "pkey", "-traditional", "-in", str(pkcs8), "-out", str(keydir / "spike-camel.key")],
     ):
         subprocess.run(argv, capture_output=True, check=True)  # noqa: S603
     assert (keydir / "spike-camel.key").read_text().startswith(f"-----BEGIN RSA {PEM_KEY_LABEL}-----")
@@ -275,6 +276,76 @@ def test_login_fails_without_token(tmp_path: Path) -> None:
     assert "csecret" not in result.stderr + result.stdout
 
 
+def test_cost_hidden_calls_no_api(tmp_path: Path) -> None:
+    """With KAFKA_SPIKE_HIDE_COST=1, kafka-spike-cost prints one line without an amount and calls no API."""
+    env = stub_curl(tmp_path, f"touch {tmp_path / 'called'}; exit 1")
+    env["KAFKA_SPIKE_HIDE_COST"] = "1"
+    result = run_just("kafka-spike-cost", env=env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "cost: hidden (KAFKA_SPIKE_HIDE_COST is set)\n"
+    assert not (tmp_path / "called").exists()
+
+
+@pytest.mark.parametrize("value", ["0", "", None], ids=["zero", "empty", "unset"])
+def test_cost_not_hidden(tmp_path: Path, value: str | None) -> None:
+    """With any other value or no variable, kafka-spike-cost goes on to log in."""
+    env = stub_curl(tmp_path, f"touch {tmp_path / 'called'}; exit 1")
+    env.pop("KAFKA_SPIKE_HIDE_COST", None)
+    if value is not None:
+        env["KAFKA_SPIKE_HIDE_COST"] = value
+    result = run_just("kafka-spike-cost", env=env)
+    assert (tmp_path / "called").exists()
+    assert "hidden" not in result.stdout
+
+
+def settle_env(tmp_path: Path, broker: str) -> dict[str, str]:
+    """Return an environment whose API reports a finished upgrade to 4.3, and whose broker supports this version."""
+    env = stub_curl(
+        tmp_path,
+        'cat >/dev/null 2>&1 || true\ncase "$*" in *oauth2*) echo \'{"access_token":"t"}\';; '
+        '*/node) echo \'["a","b","c"]\';; *) echo \'{"version":"4.3","status":"READY"}\';; esac',
+    )
+    docker = tmp_path / "bin" / "docker"
+    docker.write_text(f'#!/bin/sh\nprintf "Feature: metadata.version\\tSupportedMaxVersion: {broker}\\tEpoch: 1\\n"\n')
+    docker.chmod(0o755)
+    files = tmp_path / ".config/platform/kafka-spike"
+    files.mkdir(parents=True, exist_ok=True)
+    (files / "spike.env").write_text("KAFKA_SPIKE_KAFKA_ID='abc'\n")
+    return {**env, "KAFKA_SPIKE_SETTLE_POLLS": "1"}
+
+
+@pytest.mark.parametrize(("broker", "code"), [("4.3-IV0", 0), ("4.2-IV1", 1)], ids=["new-broker", "old-broker"])
+def test_settle_asks_the_broker(tmp_path: Path, broker: str, code: int) -> None:
+    """An API that reports READY on the new version is not enough while a broker runs the old one."""
+    if shutil.which("jq") is None:
+        pytest.skip("needs jq")
+    result = run_just("kafka-spike-settle", "4.3", env=settle_env(tmp_path, broker))
+    assert result.returncode == code, result.stderr
+    assert ("settled on 4.3" in result.stdout.splitlines()) == (code == 0)
+
+
+@pytest.mark.parametrize("value", ["1", None], ids=["set", "unset"])
+def test_bg_passes_hide_cost(tmp_path: Path, value: str | None) -> None:
+    """kafka-spike-bg gives the unit KAFKA_SPIKE_HIDE_COST when it is set, and leaves it out when it is not."""
+    env = home_env(tmp_path)
+    env.pop("KAFKA_SPIKE_HIDE_COST", None)
+    if value is not None:
+        env["KAFKA_SPIKE_HIDE_COST"] = value
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "systemd-run"
+    stub.write_text(f'#!/bin/sh\nprintf "%s " "$@" > "{tmp_path / "args"}"\n')
+    stub.chmod(0o755)
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    result = run_just("kafka-spike-bg", "kafka-spike-apply", env=env)
+    assert result.returncode == 0, result.stderr
+    args = (tmp_path / "args").read_text()
+    if value is None:
+        assert "KAFKA_SPIKE_HIDE_COST" not in args
+    else:
+        assert f"--setenv=KAFKA_SPIKE_HIDE_COST={value} " in args
+
+
 def test_worker_template_is_ssl_only() -> None:
     """The worker template uses SSL for the worker and its three clients, without SASL."""
     text = WORKER_TEMPLATE.read_text()
@@ -303,7 +374,7 @@ def stub_curl(home: Path, body: str) -> dict[str, str]:
 
 
 def test_destroy_keeps_files_on_api_error(tmp_path: Path) -> None:
-    """A failing list call makes kafka-spike-destroy exit non-zero and keep the tfvars file."""
+    """A failing list call makes kafka-spike-destroy exit non-zero and keep the tfvars file, with docker stubbed."""
     if shutil.which("jq") is None:
         pytest.skip("needs jq")
     env = stub_curl(
@@ -313,12 +384,17 @@ def test_destroy_keeps_files_on_api_error(tmp_path: Path) -> None:
     tofu = tmp_path / "bin" / "tofu"
     tofu.write_text("#!/bin/sh\nexit 0\n")
     tofu.chmod(0o755)
+    docker = tmp_path / "bin" / "docker"
+    docker.write_text(f'#!/bin/sh\necho "$*" >> "{tmp_path / "docker.log"}"\n')
+    docker.chmod(0o755)
     tfvars = tfvars_path(tmp_path)
     tfvars.write_text(TFVARS_DEFAULT)
     result = run_just("kafka-spike-destroy", env=env)
     assert result.returncode != 0
     assert tfvars.exists()
     assert "no spike resource left" not in result.stdout
+    compose = COMPOSE.relative_to(REPO_ROOT)
+    assert (tmp_path / "docker.log").read_text() == f"compose -f {compose} --profile run down -v\n"
 
 
 def test_files_keep_secret_out_of_argv() -> None:
@@ -369,8 +445,9 @@ def kafka_lines(path: Path) -> dict[str, str]:
 
 
 def test_camel_kafka_lines_match_demo() -> None:
-    """The spike Camel properties hold the demo Kafka lines unchanged."""
-    demo = kafka_lines(REPO_ROOT / "integration/camel/src/main/resources/application.properties")
+    """The spike Kafka lines equal the demo lines with every env placeholder at its default."""
+    demo_lines = kafka_lines(REPO_ROOT / "integration/camel/src/main/resources/application.properties")
+    demo = {key: ENV_DEFAULT.sub(r"\1", line) for key, line in demo_lines.items()}
     spike = kafka_lines(SPIKE_DOCS / "camel/src/main/resources/application.properties")
     assert set(demo) == set(KAFKA_LINE_KEYS)
     assert spike == demo
@@ -540,7 +617,7 @@ def test_probe_cleanup_and_slot_drop() -> None:
     assert 'rm -f "$logs/probe.run"' in shown
     assert "docker container inspect kafka-spike-probe-produce" in shown
     assert "pg_drop_replication_slot" in shown
-    assert "timeout 60 docker wait kafka-spike-probe-produce" in shown
+    assert "{{ _limit }} 60 docker wait kafka-spike-probe-produce" in shown
     assert "grep '^{' | tail -n 1" in shown
 
 
@@ -645,7 +722,7 @@ def test_access_tofu_output_is_redacted(recipe: str, tmp_path: Path) -> None:
     result = run_just(recipe, env=env)
     assert result.returncode != 0
     assert "demo-project" not in result.stdout + result.stderr
-    assert "publicCloudProject:srdp-hhs-demo" in result.stdout
+    assert "publicCloudProject:platform-demo" in result.stdout
 
 
 def test_access_destroy_keeps_keys_on_tofu_error(tmp_path: Path) -> None:
@@ -693,4 +770,5 @@ def test_access_destroy_removes_empty_dir(tmp_path: Path) -> None:
     result = run_just("kafka-spike-access-destroy", env=env)
     assert result.returncode == 0, result.stderr
     assert "KAFKA_SPIKE_CLIENT_" not in (cfg / "ovhcloud-kafka-spike.secrets").read_text()
+    assert not list(cfg.glob("*.bak"))
     assert not (cfg / "kafka-spike").exists()

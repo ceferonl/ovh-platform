@@ -2,13 +2,21 @@
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import dagster as dg
+import dlt
 import pytest
+from dlt.common.schema.typing import TTableSchema
+from tests.lake_connection import connect_lake
 
-from etl.cdc import make_cdc_assets
-from etl.ingest import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
-from srdp.io.ducklake import DuckLakeSettings, ducklake_io_manager, setup_ducklake
+from etl.cdc import HR_CDC
+from srdp.cdc import make_cdc_assets
+from srdp.io.dlt_ducklake import BRONZE_IO_MANAGER_KEY, DltBronzeIOManager
+from srdp.io.ducklake import DuckLakeSettings, ducklake_catalog_from_env
+from srdp.io.io_manager import lake_io_manager
+from srdp.io.lake import LakeCatalog
+from srdp.io.lake_dlt import DltWriteTarget
 
 FIXTURES = Path(__file__).parent / "fixtures" / "debezium"
 
@@ -50,13 +58,13 @@ def consumers(fake_consumer):
 
 
 def _materialize(consumers, settings: DuckLakeSettings) -> dg.ExecuteInProcessResult:
-    assets = make_cdc_assets(consumers, settings, None)
-    resources = {"io_manager": ducklake_io_manager, BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()}
+    assets = make_cdc_assets(HR_CDC, consumers, ducklake_catalog_from_env())
+    resources = {"io_manager": lake_io_manager, BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()}
     return dg.materialize(assets, resources=resources, raise_on_error=True)
 
 
 def _rows(settings: DuckLakeSettings, query: str) -> list[tuple]:
-    with setup_ducklake(settings) as conn:
+    with connect_lake(settings) as conn:
         return conn.execute(query).fetchall()
 
 
@@ -102,3 +110,20 @@ def test_second_run_appends_nothing(consumers, ducklake_settings):
 
     assert _rows(ducklake_settings, "SELECT count(*) FROM ducklake.bronze.hr_cdc_employee") == [(4,)]
     assert _rows(ducklake_settings, "SELECT count(*) FROM ducklake.bronze.hr_cdc_contract") == [(2,)]
+
+
+def test_bronze_uses_the_table_format(consumers, monkeypatch):
+    """The bronze asset passes the table format of the destination to dlt, for each table with changes."""
+    formats = {}
+
+    @dlt.destination
+    def sink(_items: str, table: TTableSchema) -> None:
+        formats[table["name"]] = table.get("table_format")
+
+    target = DltWriteTarget(destination=sink(), table_format="iceberg")
+    monkeypatch.setattr("srdp.cdc.dlt_destination", lambda _catalog: target)
+    bronze, *_ = make_cdc_assets(HR_CDC, consumers, MagicMock(spec=LakeCatalog))
+
+    dg.materialize([bronze], resources={BRONZE_IO_MANAGER_KEY: DltBronzeIOManager()})
+
+    assert formats == {"hr_cdc_employee": "iceberg", "hr_cdc_contract": "iceberg"}

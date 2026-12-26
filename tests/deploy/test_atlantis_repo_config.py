@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-PAD_C = Path(__file__).resolve().parents[2] / "deploy/opentofu/ovhcloud/pad-c"
-ENVS_DIR = "deploy/opentofu/ovhcloud/pad-c/envs"
+PAD_C = Path(__file__).resolve().parents[2] / "deploy/opentofu/ovhcloud/lakehouse"
+ENVS_DIR = "deploy/opentofu/ovhcloud/lakehouse/envs"
 REPO_FILES = ("atlantis-nonprod.yaml", "atlantis-prod.yaml")
 
 
@@ -20,11 +20,10 @@ def load_projects(name: str) -> list[dict[str, object]]:
     return yaml.safe_load((PAD_C / name).read_text())["projects"]
 
 
-def test_nonprod_projects_dev_and_stage() -> None:
-    """The nonprod file lists dev and stage, each with its own workflow."""
+def test_nonprod_projects_dev_only() -> None:
+    """The nonprod file lists dev only, because the hub has no files for stage yet (#544)."""
     projects = load_projects("atlantis-nonprod.yaml")
-    assert {p["dir"] for p in projects} == {f"{ENVS_DIR}/dev", f"{ENVS_DIR}/stage"}
-    assert all(p["workflow"] == str(p["dir"]).rsplit("/", 1)[-1] for p in projects)
+    assert [(p["dir"], p["workflow"]) for p in projects] == [(f"{ENVS_DIR}/dev", "dev")]
 
 
 def test_prod_projects_prod_only() -> None:
@@ -47,14 +46,14 @@ def test_repo_configs_skip_hub(name: str) -> None:
     for project in load_projects(name):
         assert not str(project["dir"]).startswith(
             (
-                "deploy/opentofu/ovhcloud/pad-c/hub",
-                "deploy/opentofu/ovhcloud/pad-c/access",
+                "deploy/opentofu/ovhcloud/lakehouse/hub",
+                "deploy/opentofu/ovhcloud/lakehouse/access",
             )
         )
 
 
 AUTHZ_TEMPLATE = PAD_C / "hub/templates/atlantis-authz.sh.tftpl"
-COMMAND_USERS = ["srdp-hhs-agent[bot]", "CorneeldH"]
+COMMAND_USERS = ["platform-deploy-agent[bot]", "CorneeldH"]
 PLAN_USERS = ["github-actions[bot]"]
 
 
@@ -85,7 +84,7 @@ def run_authz(script: str, user: str, command: str = "plan") -> subprocess.Compl
     """Run the rendered script with sh for one user name and Atlantis command."""
     # Fixed argv, no shell string: the script text and user name are test constants.
     return subprocess.run(  # noqa: S603
-        ["/bin/sh", "-c", script, "atlantis-authz", command, "ceferonl/srdp-hhs-demo"],
+        ["/bin/sh", "-c", script, "atlantis-authz", command, "ceferonl/polder"],
         env={"USER_NAME": user, "PATH": "/usr/bin:/bin"},
         capture_output=True,
         text=True,
@@ -96,13 +95,13 @@ def run_authz(script: str, user: str, command: str = "plan") -> subprocess.Compl
 @pytest.mark.xdist_group("tofu")
 def test_authz_passes_listed_user() -> None:
     """A listed user, bot suffix included, gets pass as the last line."""
-    result = run_authz(render_authz(), "srdp-hhs-agent[bot]")
+    result = run_authz(render_authz(), "platform-deploy-agent[bot]")
     assert result.returncode == 0
     assert result.stdout.strip().splitlines()[-1] == "pass"
 
 
 @pytest.mark.xdist_group("tofu")
-@pytest.mark.parametrize("user", ["srdp-hhs-agentb", "mallory"])
+@pytest.mark.parametrize("user", ["platform-deploy-agentb", "mallory"])
 def test_authz_denies_other_user(user: str) -> None:
     """An unlisted user gets exit 0 and no pass line."""
     result = run_authz(render_authz(), user)

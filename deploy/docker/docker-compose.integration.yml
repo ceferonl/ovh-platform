@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 # Integration overlay (pad D): Gravitee APIM in front of the OEAPI router, see
 # docs/specs/2026-12-22-issue-97-api-gateway-design.md. It also runs Kafka Connect with
-# Debezium, see docs/specs/2026-12-22-issue-102-debezium-cdc-design.md. It also runs the SOAP
+# Debezium, see docs/specs/2026-12-22-issue-102-debezium-cdc-design.md. It owns the Kafka
+# broker, its init job and the gold event listener. It also runs the SOAP
 # integration: camel receives signed SOAP messages and writes events to Kafka, soap-stub
 # sends them, see docs/specs/2026-12-22-issue-103-soap-koppeling-design.md.
 # It also runs UC3: uc3-camel delivers the HR employees from the OEAPI as a CSV
@@ -71,6 +72,8 @@ services:
       <<: *gravitee-jdbc
       gravitee_analytics_type: none
       gravitee_jwt_secret: "${GRAVITEE_JWT_SECRET:?set it in deploy/docker/.env}"
+      # The management API encrypts the API properties with this key and the gateway decrypts them.
+      gravitee_api_properties_encryption_secret: "${GRAVITEE_PROPERTIES_ENCRYPTION_SECRET:?set it in deploy/docker/.env}"
       # config/gravitee/management-api.yml defines admin as the only in-memory user.
       gravitee_security_providers_0_users_0_password: "${GRAVITEE_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
       gravitee_installation_standalone_portal_url: "https://portal.${SRDP_DOMAIN:?set it in srdp.toml, use just integration-up}"
@@ -109,11 +112,13 @@ services:
       # Prometheus scrapes the node API; it binds on loopback by default.
       gravitee_services_core_http_host: 0.0.0.0
       gravitee_services_core_http_authentication_users_admin: "${GRAVITEE_NODE_PASSWORD:?set it in deploy/docker/.env}"
+      # The gateway decrypts the API properties that the management API encrypted with this key.
+      gravitee_api_properties_encryption_secret: "${GRAVITEE_PROPERTIES_ENCRYPTION_SECRET:?set it in deploy/docker/.env}"
       gravitee_services_metrics_enabled: "true"
       gravitee_services_metrics_prometheus_enabled: "true"
-      gravitee_services_metrics_labels_0: http_method
-      gravitee_services_metrics_labels_1: http_code
-      gravitee_services_metrics_labels_2: http_path
+      # A visitor chooses the path and the method, so as a label each new value makes new series.
+      gravitee_services_metrics_labels_0: http_code
+      gravitee_services_metrics_labels_1: local
       JAVA_TOOL_OPTIONS: "-Djavax.net.ssl.trustStore=/tmp/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit -Dvertx.disableDnsResolver=true"
     volumes:
       - "./certs/mkcert-root-ca.pem:/etc/certs/mkcert-root-ca.pem:ro"
@@ -135,7 +140,7 @@ services:
       - app
 
   # Publishes the OEAPI with its JWT plan, its OpenAPI page and the subscription
-  # of hhs-demo-client, see scripts/gravitee_setup.py. A rerun updates them.
+  # of demo-client, see scripts/gravitee_setup.py. A rerun updates them.
   gravitee-setup:
     image: dhi.io/python:3.13@sha256:43b01c42d91a2e2ae676f974778518661c2fa97cb2b85c3fc737f75545524eb9
     container_name: srdp-gravitee-setup
@@ -175,6 +180,10 @@ services:
     depends_on:
       - gravitee-gateway
 
+  hub:
+    environment:
+      HUB_COMPONENTS__PORTAL: "true"
+
   # The alias auth.<domain> lets uc3-camel fetch its token on the integration network.
   traefik:
     networks:
@@ -186,6 +195,109 @@ services:
           - "auth.${SRDP_DOMAIN:?set it in srdp.toml, use just integration-up}"
     volumes:
       - "../../config/traefik/dynamic/gateway.yml:/etc/traefik/dynamic/gateway.yml:ro"
+
+  # One KRaft node with SASL/PLAIN and ACLs, see
+  # docs/specs/2026-12-22-issue-30-kafka-eventing-design.md §6 and §8. The cdc
+  # principals, camel-soap, uc3 and lineage belong to pad D. No service
+  # depends on kafka, so a Kafka failure does not stop the rest of the demo.
+  kafka:
+    image: dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57
+    container_name: srdp-kafka
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+      - integration
+    environment:
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_NODE_ID: "1"
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,CONTROLLER://127.0.0.1:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:SASL_PLAINTEXT,CONTROLLER:SASL_PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+      KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL: PLAIN
+      KAFKA_SASL_MECHANISM_CONTROLLER_PROTOCOL: PLAIN
+      KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG: >-
+        org.apache.kafka.common.security.plain.PlainLoginModule required
+        username="admin" password="${KAFKA_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
+        user_admin="${KAFKA_ADMIN_PASSWORD}"
+        user_cdc-connect="${KAFKA_CDC_CONNECT_PASSWORD:?set it in deploy/docker/.env}"
+        user_cdc-reader="${KAFKA_CDC_READER_PASSWORD:?set it in deploy/docker/.env}"
+        user_publisher="${KAFKA_PUBLISHER_PASSWORD:?set it in deploy/docker/.env}"
+        user_subscriber="${KAFKA_SUBSCRIBER_PASSWORD:?set it in deploy/docker/.env}"
+        user_camel-soap="${KAFKA_CAMEL_SOAP_PASSWORD:?set it in deploy/docker/.env}"
+        user_uc3="${KAFKA_UC3_PASSWORD:?set it in deploy/docker/.env}"
+        user_lineage="${KAFKA_LINEAGE_PASSWORD:?set it in deploy/docker/.env}";
+      KAFKA_LISTENER_NAME_CONTROLLER_PLAIN_SASL_JAAS_CONFIG: >-
+        org.apache.kafka.common.security.plain.PlainLoginModule required
+        username="admin" password="${KAFKA_ADMIN_PASSWORD}" user_admin="${KAFKA_ADMIN_PASSWORD}";
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_SUPER_USERS: User:admin
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: "1"
+      KAFKA_LOG_DIRS: /opt/kafka/logs
+      KAFKA_HEAP_OPTS: -Xmx256m -Xms256m
+      KAFKA_LOG4J_OPTS: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
+      KAFKA_GC_LOG_OPTS: -Xlog:disable -Xlog:all=warning:stderr
+    volumes:
+      - kafka-data:/opt/kafka/logs
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/9092"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+
+  # Creates the topics, then the ACLs, as admin. It retries until the broker answers.
+  kafka-init:
+    image: dhi.io/kafka:4.4.0@sha256:2d5d8599f091fb056fb890d3fec0c006c3b181e48a2d550c1adcbe67518c5a57
+    container_name: srdp-kafka-init
+    entrypoint: ["bash", "/usr/local/bin/kafka-init.sh"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+    environment:
+      KAFKA_ADMIN_PASSWORD: "${KAFKA_ADMIN_PASSWORD:?set it in deploy/docker/.env}"
+      KAFKA_LOG4J_OPTS: -Dlog4j2.configurationFile=file:/opt/kafka/config/tools-log4j2.yaml
+    volumes:
+      - ./kafka-init.sh:/usr/local/bin/kafka-init.sh:ro
+    restart: on-failure
+
+  # Logs every gold event as the subscriber principal. It uses the hr image
+  # without extends, because it needs no database, no DuckLake and no volume.
+  # No service depends on it, and the listener keeps polling while the broker is not ready, and it restarts after an uncaught error.
+  gold-event-listener:
+    image: ${SRDP_REGISTRY:-ghcr.io/srdp-hub}/hr:${SRDP_VERSION:-dev}
+    build:
+      context: ../../
+      dockerfile: projects/hr/Dockerfile
+    container_name: srdp-gold-event-listener
+    command: ["python", "-m", "srdp.events.listener"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    networks:
+      - db
+    environment:
+      GOLD_EVENTS_BOOTSTRAP_SERVERS: kafka:9092
+      GOLD_EVENTS_USERNAME: subscriber
+      GOLD_EVENTS_PASSWORD: "${KAFKA_SUBSCRIBER_PASSWORD:?set it in deploy/docker/.env}"
+    restart: unless-stopped
 
   # Kafka Connect with the Debezium Postgres connector. The REST API listens on
   # loopback in the container only; start.sh puts the connector config.
@@ -282,10 +394,7 @@ services:
     volumes:
       - soap-sender-keys:/etc/soap/keys:ro
 
-  # UC3 (#98): Camel reaches Kafka and Postgres on the integration network, and the gateway too.
-  kafka:
-    networks:
-      - integration
+  # UC3 (#98): Postgres joins the integration network, so that Camel reaches it there.
   postgres:
     networks:
       - integration
@@ -400,6 +509,8 @@ networks:
     name: srdp-uc3-metrics
 
 volumes:
+  kafka-data:
+    name: srdp-kafka-data
   gravitee-db-data:
     name: srdp-gravitee-db-data
   soap-sender-keys:

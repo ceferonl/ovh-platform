@@ -77,14 +77,31 @@ def test_azure_state_stays_out_of_git(local_file: str) -> None:
 
 
 def test_azure_root_pins_region_and_tier() -> None:
-    """The region defaults to westeurope, and AKS uses the Free tier with Cilium."""
+    """The region and sizes default to what the live run used, and AKS uses the Free tier with Cilium."""
     variables = (AZURE_DIR / "variables.tf").read_text()
-    location = re.search(r'variable "location" \{(.*?)^\}', variables, re.DOTALL | re.MULTILINE)
-    assert location
-    assert re.search(r'default\s*=\s*"westeurope"', location[1])
+    defaults = dict(re.findall(r'variable "(\w+)" \{[^}]*?default\s*=\s*"([^"]+)"', variables))
+    assert defaults["location"] == "swedencentral"
+    assert defaults["node_vm_size"] == "Standard_D4s_v6"
+    assert defaults["postgres_sku_name"] == "GP_Standard_D2ads_v5"
     aks = (AZURE_DIR / "aks.tf").read_text()
     assert re.search(r'^\s*sku_tier\s*=\s*"Free"$', aks, re.MULTILINE)
     assert re.search(r'^\s*network_data_plane\s*=\s*"cilium"$', aks, re.MULTILINE)
+
+
+def test_postgres_size_is_a_variable() -> None:
+    """The size of the Flexible Server is a variable, because a region can run out of capacity for one size."""
+    postgres = (AZURE_DIR / "postgres.tf").read_text()
+    assert re.search(r"^  sku_name\s*= var\.postgres_sku_name$", postgres, re.MULTILINE)
+
+
+def test_second_apply_keeps_azure_defaults() -> None:
+    """Values that Azure fills in stay as they are, because a second apply that resets the zone fails."""
+    server = (AZURE_DIR / "postgres.tf").read_text()
+    subnet = (AZURE_DIR / "network.tf").read_text().split('resource "azurerm_subnet" "postgres"')[1]
+    pool = (AZURE_DIR / "aks.tf").read_text().split("default_node_pool {")[1]
+    assert re.search(r"^\s*ignore_changes\s*= \[zone\]$", server, re.MULTILINE)
+    assert re.search(r'^\s*service_endpoints\s*= \["Microsoft\.Storage"\]$', subnet, re.MULTILINE)
+    assert re.search(r'upgrade_settings \{\s*max_surge\s*= "10%"', pool)
 
 
 def test_azurerm_stays_inside_resource_group() -> None:
@@ -92,6 +109,23 @@ def test_azurerm_stays_inside_resource_group() -> None:
     versions = (AZURE_DIR / "versions.tf").read_text()
     assert 'resource_provider_registrations = "none"' in versions
     assert "purge_soft_delete_on_destroy = false" in versions
+
+
+def test_cloud_names_are_generic() -> None:
+    """No Azure resource name holds srdp or hhs. Vault secrets keep the names of their cluster Secrets."""
+    blocks = [
+        block
+        for path in sorted(AZURE_DIR.glob("*.tf"))
+        for block in re.findall(r'^resource "(\w+)" "\w+" \{(.*?)^\}', path.read_text(), re.DOTALL | re.MULTILINE)
+    ]
+    names = [
+        name
+        for kind, body in blocks
+        if kind != "azurerm_key_vault_secret"
+        for name in re.findall(r'^  (?:name|administrator_login)\s+= "(.*)"$', body, re.MULTILINE)
+    ]
+    assert names
+    assert [name for name in names if re.search("srdp|hhs", name)] == []
 
 
 def test_keyvault_secrets_match_secrets_toml() -> None:
@@ -231,6 +265,60 @@ def test_dns_variables_have_no_default() -> None:
     assert re.search(r'output "domain" \{.*?"\$\{var\.dns_subdomain\}\.\$\{var\.dns_zone\}"', outputs, re.DOTALL)
 
 
+def resource_body(file_name: str, kind: str, name: str) -> str:
+    """Return the body of one resource block of the Azure root."""
+    text = (AZURE_DIR / file_name).read_text()
+    match = re.search(rf'^resource "{kind}" "{name}" \{{(.*?)^\}}', text, re.DOTALL | re.MULTILINE)
+    assert match, (kind, name)
+    return match[1]
+
+
+def test_kafka_pool_follows_the_switch() -> None:
+    """The pool of the brokers has three nodes with label workload=kafka, only with integration_enabled."""
+    pool = resource_body("aks.tf", "azurerm_kubernetes_cluster_node_pool", "kafka")
+    assert re.search(r"^\s*count\s*=\s*var\.integration_enabled \? 1 : 0$", pool, re.MULTILINE)
+    assert re.search(r'^\s*name\s*=\s*"kafka"$', pool, re.MULTILINE)
+    assert re.search(r'^\s*mode\s*=\s*"User"$', pool, re.MULTILINE)
+    assert re.search(r"^\s*node_count\s*=\s*3$", pool, re.MULTILINE)
+    assert re.search(r"^\s*vm_size\s*=\s*var\.node_vm_size$", pool, re.MULTILINE)
+    assert re.search(r"^\s*vnet_subnet_id\s*=\s*azurerm_subnet\.aks\.id$", pool, re.MULTILINE)
+    assert re.search(r'upgrade_settings \{\s*max_surge\s*=\s*"10%"', pool)
+    assert re.search(r'node_labels\s*=\s*\{\s*workload\s*=\s*"kafka"\s*\}', pool)
+    assert "node_taints" not in pool
+
+
+def test_logical_wal_follows_the_switch() -> None:
+    """The server writes logical WAL for Debezium, only with integration_enabled."""
+    wal = resource_body("postgres.tf", "azurerm_postgresql_flexible_server_configuration", "wal_level")
+    assert re.search(r"^\s*count\s*=\s*var\.integration_enabled \? 1 : 0$", wal, re.MULTILINE)
+    assert re.search(r"^\s*server_id\s*=\s*azurerm_postgresql_flexible_server\.main\.id$", wal, re.MULTILINE)
+    assert re.search(r'^\s*name\s*=\s*"wal_level"$', wal, re.MULTILINE)
+    assert re.search(r'^\s*value\s*=\s*"logical"$', wal, re.MULTILINE)
+
+
+def test_integration_is_off_by_default() -> None:
+    """The lakehouse run of azure-up gets no node pool for Kafka."""
+    text = (AZURE_DIR / "variables.tf").read_text()
+    body = re.search(r'^variable "integration_enabled" \{(.*?)^\}', text, re.DOTALL | re.MULTILINE)
+    assert body
+    assert re.search(r"^\s*type\s*=\s*bool$", body[1], re.MULTILINE)
+    assert re.search(r"^\s*default\s*=\s*false$", body[1], re.MULTILINE)
+
+
+def test_keyvault_holds_integration_keys() -> None:
+    """Key Vault generates the CDC password and the four keys that Gravitee reads from integration-gravitee."""
+    declared = json.loads((AZURE_DIR / "keyvault-secrets.json").read_text())
+    assert "cdc-password" in declared["srdp-hr-source"]
+    gravitee = declared["srdp-gravitee"]
+    assert {"admin-password", "jwt-secret", "node-password", "properties-encryption-secret"} <= gravitee.keys()
+    # Gravitee uses the value as an AES key of 32 bytes.
+    assert gravitee["properties-encryption-secret"] == "alnum:32"
+
+
+# The code locations of path C each name their own S3 Secret. Both read the one writer key of this cloud.
+WRITER_ALIASES = {"srdp-ducklake-s3-cbs-example", "srdp-ducklake-s3-hr"}
+
+
 def externalsecrets() -> list[dict[str, Any]]:
     """Return the ExternalSecrets of the Azure test run."""
     return [d for d in yaml.safe_load_all(EXTERNALSECRETS.read_text()) if d and d["kind"] == "ExternalSecret"]
@@ -240,7 +328,7 @@ def test_externalsecrets_match_keyvault_secrets() -> None:
     """One ExternalSecret exists per Secret in keyvault-secrets.json and per Secret that secrets.tf writes."""
     declared = json.loads((AZURE_DIR / "keyvault-secrets.json").read_text())
     names = [d["metadata"]["name"] for d in externalsecrets()]
-    assert sorted(names) == sorted(declared.keys() | RESOURCE_SECRETS)
+    assert sorted(names) == sorted(declared.keys() | RESOURCE_SECRETS | WRITER_ALIASES)
 
 
 def test_externalsecrets_read_azure_key_vault() -> None:
@@ -254,7 +342,9 @@ def test_externalsecrets_read_azure_key_vault() -> None:
         assert doc["metadata"]["namespace"] == "srdp"
         assert spec["secretStoreRef"] == {"kind": "ClusterSecretStore", "name": "azure-key-vault"}
         assert spec["target"]["name"] == name
-        if name == "postgres-ca":
+        if name in WRITER_ALIASES:
+            assert spec["dataFrom"] == [{"extract": {"key": "srdp-ducklake-s3-writer"}}]
+        elif name == "postgres-ca":
             assert spec["data"] == [{"secretKey": "ca.crt", "remoteRef": {"key": name, "property": "ca\\.crt"}}]
         else:
             assert spec["dataFrom"] == [{"extract": {"key": name}}]

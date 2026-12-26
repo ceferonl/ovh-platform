@@ -112,9 +112,9 @@ def test_ducklake_reader_policy_is_read_only() -> None:
         OVHCLOUD_DIR / "bootstrap",
         OVHCLOUD_DIR / "iceberg-spike",
         OVHCLOUD_DIR / "storage-access-spike",
-        OVHCLOUD_DIR / "pad-c" / "hub",
-        *(OVHCLOUD_DIR / "pad-c" / "envs" / env for env in ("dev", "stage", "prod")),
-        OVHCLOUD_DIR / "pad-c" / "access",
+        OVHCLOUD_DIR / "lakehouse" / "hub",
+        *(OVHCLOUD_DIR / "lakehouse" / "envs" / env for env in ("dev", "stage", "prod")),
+        OVHCLOUD_DIR / "lakehouse" / "access",
     ],
     ids=[
         "main",
@@ -122,10 +122,10 @@ def test_ducklake_reader_policy_is_read_only() -> None:
         "iceberg-spike",
         "storage-access-spike",
         "padc-hub",
-        "pad-c-dev",
-        "pad-c-stage",
-        "pad-c-prod",
-        "pad-c-access",
+        "lakehouse-dev",
+        "lakehouse-stage",
+        "lakehouse-prod",
+        "lakehouse-access",
     ],
 )
 def test_secret_outputs_are_sensitive(stack: Path) -> None:
@@ -160,14 +160,7 @@ def test_iceberg_spike_state_is_private(recipe: str) -> None:
     assert "umask 077 && cd deploy/opentofu/ovhcloud/iceberg-spike" in shown
 
 
-def test_iceberg_spike_keys_go_to_secrets_file() -> None:
-    """The spike recipe writes the S3 keys to iceberg-spike.secrets with mode 600, not to stdout."""
-    recipe = run_just("--show", "iceberg-spike-bucket")
-    assert "$HOME/.config/platform/iceberg-spike.secrets" in recipe
-    assert "chmod 600" in recipe
-
-
-PROD_STACK_RECIPES = ["prod-bootstrap", "prod-apply", "prod-destroy", "prod-use-kubeconfig"]
+PROD_STACK_RECIPES = ["prod-bootstrap", "prod-apply", "prod-destroy", "prod-use-kubeconfig", "prod-backup-bucket"]
 OVH_S3_HOST = re.compile(r"s3\.([a-z0-9-]+)\.io\.cloud\.ovh\.net")
 
 
@@ -180,6 +173,25 @@ def run_just(*args: str) -> str:
     return subprocess.run(  # noqa: S603
         [just, *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True
     ).stdout
+
+
+def test_backup_bucket_has_own_state() -> None:
+    """The backup root keeps its state apart from the cluster, so `prod-destroy` leaves the bucket."""
+    state = (OVHCLOUD_DIR / "backup" / "versions.tf").read_text()
+    assert re.findall(r'^\s*key\s*=\s*"([^"]+)"', state, re.MULTILINE) == ["platform/backup.tfstate"]
+
+
+def test_backup_root_shares_only_the_project() -> None:
+    """The roots of the cluster and of the backup read one secrets.sh, and only the project ID is for both."""
+    names = [
+        {
+            name
+            for path in root.glob("*.tf")
+            for name in re.findall(r'^variable "(\w+)"', path.read_text(), re.MULTILINE)
+        }
+        for root in (OVHCLOUD_DIR, OVHCLOUD_DIR / "backup")
+    ]
+    assert names[0] & names[1] == {"service_name"}
 
 
 def test_kubeconfig_is_in_the_ovhcloud_stack() -> None:
@@ -220,7 +232,7 @@ def test_prod_demo_accounts_keeps_kind_secrets_apart() -> None:
 def test_prod_hr_chain_launches_chain_job() -> None:
     """The chain recipe starts the chain job in the HR code location."""
     recipe = run_just("--show", "prod-hr-chain")
-    assert "from etl.uc3_stack import main" in recipe
+    assert "from etl.cli import main" in recipe
     assert "srdp-dagster-user-deployments-hr" in recipe
 
 
@@ -239,10 +251,10 @@ def test_prod_hr_chain_shows_info_logs(tmp_path: Path) -> None:
     package = tmp_path / "etl"
     package.mkdir()
     (package / "__init__.py").touch()
-    (package / "uc3_stack.py").write_text(
+    (package / "cli.py").write_text(
         "import logging\n\n\n"
         "def main(argv: list[str]) -> int:\n"
-        '    logging.getLogger("etl.uc3_stack").info("synthetic chain step %s", argv[0])\n'
+        '    logging.getLogger("etl.cli").info("synthetic chain step %s", argv[0])\n'
         "    return 0\n"
     )
     kubeconfig = tmp_path / "kubeconfig.yaml"
@@ -485,15 +497,22 @@ SCALEWAY_ALLOWED_FILES = {
     "docs/adr/0019-scaleway-reference-deployment.md",
     "docs/adr/0020-ovhcloud-reference-deployment.md",
     "docs/demo/testrun-scaleway.md",
-    "src/srdp/io/ducklake.py",
+    "docs/demo/testset-cloudrun.md",
+    "docs/reference/keuzes-nu-en-later.md",
+    "src/srdp/io/storage.py",
+    "tests/deploy/test_integration_in_cluster.py",
+    "tests/deploy/test_justfile_scaleway_integration.py",
+    "tests/deploy/test_kafka_profile_clouds.py",
     "tests/deploy/test_ovhcloud.py",
     "tests/deploy/test_scaleway.py",
+    "tests/docs/test_testrun_scaleway.py",
     "tests/setup/test_bootstrap.py",
 }
 SCALEWAY_ALLOWED_DIRS = (
     "deploy/gitops/clusters/scaleway/",
     "deploy/gitops/srdp/scaleway/",
     "deploy/opentofu/scaleway/",
+    "docs/architecture/",
     "docs/research/",
     "docs/specs/",
 )

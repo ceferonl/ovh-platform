@@ -19,7 +19,7 @@ from tests.deploy.test_pad_c import ACCESS_KEYS, BOOTSTRAP_KEYS, PLAN_S3_KEYS
 pytestmark = pytest.mark.xdist_group("tofu")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-TEMPLATES = REPO_ROOT / "deploy/opentofu/ovhcloud/pad-c/hub/templates"
+TEMPLATES = REPO_ROOT / "deploy/opentofu/ovhcloud/lakehouse/hub/templates"
 SPLIT = TEMPLATES.parent / "scripts/padc-split-secrets.sh"
 UPLOAD_DIR = TEMPLATES.parent / "scripts/padc-upload-dir.sh"
 PLAN_ONLY = {"OVH_PLAN_CLIENT_ID", "OVH_PLAN_CLIENT_SECRET", *PLAN_S3_KEYS}
@@ -33,13 +33,15 @@ DROPPED = {"OKMS_ID", "OKMS_REST_ENDPOINT"}
 KNOWN_KEYS = (*ACCESS_KEYS, *PLAN_S3_KEYS, *BOOTSTRAP_KEYS)
 BOTH_OVH = "OVH_PLAN_CLIENT_ID=a\nOVH_APPLY_CLIENT_ID=b\n"
 PRIVATE_MODE = 0o600
-PAD_C_DIR = "deploy/opentofu/ovhcloud/pad-c"
+PAD_C_DIR = "deploy/opentofu/ovhcloud/lakehouse"
 ENVS_DIR = f"{PAD_C_DIR}/envs"
 PLAN_BYTES = b"PLAN\x00\xffbytes"
 SUMMARY = "Plan: 1 to add, 0 to change, 0 to destroy."
 PLAN_MAX_BYTES = 1024
 BUCKET = "module.storage.ovh_cloud_storage_object_bucket.ducklake"
+BUCKETS = (BUCKET, "module.storage_per_service.ovh_cloud_storage_object_bucket.lake")
 CREATE_BUCKET = {"resource_changes": [{"address": BUCKET, "change": {"actions": ["create"]}}]}
+CLUSTER = "module.cluster.ovh_cloud_project_kube.this"
 
 # The fake tofu logs one key=value line per item, so a test can read each call.
 # Its init starts a daemon, and it fails while the file @FAIL@ exists. Its state list
@@ -161,7 +163,7 @@ class PadcVm(NamedTuple):
 
 @pytest.fixture(scope="module")
 def pid_namespace() -> None:
-    """Skip without unprivileged user and PID namespaces, and fail in CI."""
+    """Skip without unprivileged user and PID namespaces, and fail in CI on Linux."""
     unshare = shutil.which(UNSHARE[0])
     # Fixed argv, no shell string: the arguments are constants of this module.
     usable = (
@@ -172,7 +174,7 @@ def pid_namespace() -> None:
         == 0
     )
     if not usable:
-        if os.environ.get("CI"):
+        if os.environ.get("CI") and sys.platform == "linux":
             pytest.fail("padc-tofu needs unprivileged user and PID namespaces in CI")
         pytest.skip("needs unprivileged user and PID namespaces")
 
@@ -484,6 +486,45 @@ def test_padc_tofu_exit_code_of_file(padc_vm: PadcVm, broken: str, code: int) ->
     assert log_values(padc_vm, "args") == []
 
 
+@pytest.mark.parametrize("account", ["plan", "apply"])
+def test_padc_run_names_missing_env(padc_vm: PadcVm, account: str) -> None:
+    """An environment without any file on the VM fails before tofu, with the steps to set it up."""
+    stage = project_dir(padc_vm, "stage")
+    stage.mkdir(parents=True)
+    (stage / "default.tfplan").write_bytes(PLAN_BYTES)
+    (padc_vm.etc / "stage").mkdir()
+    result = run_padc_run(padc_vm, "stage", account)
+    assert result.returncode == 1
+    assert result.stderr.decode().splitlines() == [
+        (
+            "padc-run: environment stage is not set up on this Atlantis server. "
+            'See "Add an environment to Atlantis" in docs/06-deployment.md.'
+        ),
+        f"padc-run: {account} of stage failed (rc 7)",
+    ]
+    assert log_values(padc_vm, "args") == []
+
+
+def test_padc_run_shows_plan_failure(padc_vm: PadcVm) -> None:
+    """A tofu error in an environment that is set up fails the plan, with one fixed line."""
+    padc_vm.tofu_fails.touch()
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 1
+    assert result.stderr == b"padc-run: plan of dev failed (rc 1)\n"
+    assert log_values(padc_vm, "args")
+
+
+def test_padc_run_hides_tar_errors(padc_vm: PadcVm) -> None:
+    """A file name of the pull request in an error of tar does not reach the output."""
+    unreadable = project_dir(padc_vm, "dev") / "text-of-the-pull-request.tf"
+    unreadable.write_text("x\n")
+    unreadable.chmod(0)
+    result = run_padc_run(padc_vm, "dev", "plan")
+    assert result.returncode == 1
+    assert result.stderr == b"padc-run: cannot pack the checkout\n"
+    assert result.stdout == b""
+
+
 def test_padc_tofu_missing_key_exits_3(padc_vm: PadcVm) -> None:
     """plan.secrets without OVH_PLAN_CLIENT_SECRET exits 3 before tofu."""
     secrets = padc_vm.etc / "dev/plan.secrets"
@@ -503,16 +544,18 @@ def test_padc_run_apply_failure_shows_rc(padc_vm: PadcVm) -> None:
     assert b"padc-run: apply of dev failed (rc 3)" in result.stderr
 
 
-def prepare_false_recreate(vm: PadcVm) -> None:
+def prepare_false_recreate(vm: PadcVm, bucket: str = BUCKET) -> None:
     """Give apply a plan file, a state with the bucket, and a plan that creates the bucket again."""
     plan_file(vm).write_bytes(PLAN_BYTES)
-    vm.state.write_text(f"{BUCKET}\n")
-    vm.plan_json.write_text(json.dumps(CREATE_BUCKET))
+    vm.state.write_text(f"{bucket}\n")
+    change = {"address": bucket, "change": {"actions": ["create"]}}
+    vm.plan_json.write_text(json.dumps({"resource_changes": [change]}))
 
 
-def test_padc_tofu_guard_stops_apply(padc_vm: PadcVm) -> None:
+@pytest.mark.parametrize("bucket", BUCKETS)
+def test_padc_tofu_guard_stops_apply(padc_vm: PadcVm, bucket: str) -> None:
     """A plan that creates an object of the state stops before apply, with #261."""
-    prepare_false_recreate(padc_vm)
+    prepare_false_recreate(padc_vm, bucket)
     result = run_padc_run(padc_vm, "dev", "apply")
     assert result.returncode == 1
     assert b"#261" in result.stderr
@@ -618,14 +661,49 @@ def test_padc_tofu_destroy_stops_secret_delete(padc_vm: PadcVm) -> None:
     assert not any(a.startswith("apply") for a in log_values(padc_vm, "args"))
 
 
-def test_padc_tofu_storage_guard_without_marker(padc_vm: PadcVm) -> None:
+@pytest.mark.parametrize("bucket", BUCKETS)
+def test_padc_tofu_storage_guard_without_marker(padc_vm: PadcVm, bucket: str) -> None:
     """Without DESTROY, a delete of the bucket still stops with rc 5."""
     plan_file(padc_vm).write_bytes(PLAN_BYTES)
-    padc_vm.state.write_text(f"{BUCKET}\n")
-    padc_vm.plan_json.write_text(json.dumps(delete_plan(BUCKET, "ovh_cloud_storage_object_bucket")))
+    padc_vm.state.write_text(f"{bucket}\n")
+    padc_vm.plan_json.write_text(json.dumps(delete_plan(bucket, "ovh_cloud_storage_object_bucket")))
     result = run_padc_run(padc_vm, "dev", "apply")
     assert b"(rc 5)" in result.stderr
     assert not any(a.startswith("apply") for a in log_values(padc_vm, "args"))
+
+
+def replace_plan(*resources: tuple[str, str]) -> dict[str, list[dict[str, object]]]:
+    """Return a plan JSON that replaces each managed resource, given as address and type."""
+    changes: list[dict[str, object]] = [
+        {"address": address, "type": kind, "mode": "managed", "change": {"actions": ["delete", "create"]}}
+        for address, kind in resources
+    ]
+    return {"resource_changes": changes}
+
+
+def test_padc_tofu_stops_cluster_replace(padc_vm: PadcVm) -> None:
+    """A plan that replaces the cluster stops with rc 5 before apply, and names the rename section."""
+    plan_file(padc_vm).write_bytes(PLAN_BYTES)
+    padc_vm.state.write_text(f"{CLUSTER}\n")
+    padc_vm.plan_json.write_text(json.dumps(replace_plan((CLUSTER, "ovh_cloud_project_kube"))))
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert result.returncode == 1
+    assert b"(rc 5)" in result.stderr
+    assert b'"Pad C: rename a cloud resource"' in result.stderr
+    assert not any(a.startswith("apply") for a in log_values(padc_vm, "args"))
+
+
+def test_padc_tofu_applies_router_replace(padc_vm: PadcVm) -> None:
+    """A plan that replaces only the mesh router and its cloud_init applies."""
+    cloud_init = "module.mesh_router[0].terraform_data.cloud_init"
+    router = "module.mesh_router[0].ovh_cloud_instance.this"
+    plan_file(padc_vm).write_bytes(PLAN_BYTES)
+    padc_vm.state.write_text(f"{cloud_init}\n{router}\n{CLUSTER}\n")
+    plan = replace_plan((cloud_init, "terraform_data"), (router, "ovh_cloud_instance"))
+    padc_vm.plan_json.write_text(json.dumps(plan))
+    result = run_padc_run(padc_vm, "dev", "apply")
+    assert result.returncode == 0, result.stderr
+    assert any(a.startswith("apply") for a in log_values(padc_vm, "args"))
 
 
 @pytest.mark.parametrize("kind", ["symlink", "directory"])
@@ -673,7 +751,7 @@ def test_padc_run_rejects_odd_marker(padc_vm: PadcVm, kind: str, account: str) -
     assert not padc_vm.log.exists()
 
 
-@pytest.mark.parametrize("user", [None, "", "srdp-hhs-agent[bot]", "corneeldh-other"])
+@pytest.mark.parametrize("user", [None, "", "platform-deploy-agent[bot]", "corneeldh-other"])
 def test_padc_run_prod_destroy_needs_approver(padc_vm: PadcVm, user: str | None) -> None:
     """A prod destroy by anyone outside the list stops before sudo."""
     prepare_prod_destroy(padc_vm)
@@ -697,7 +775,7 @@ def test_padc_run_dev_destroy_needs_no_approver(padc_vm: PadcVm) -> None:
     plan_file(padc_vm).write_bytes(PLAN_BYTES)
     padc_vm.state.write_text(f"{BUCKET}\n")
     padc_vm.plan_json.write_text(json.dumps(delete_plan(BUCKET, "ovh_cloud_storage_object_bucket")))
-    result = run_padc_run(padc_vm, "dev", "apply", user_name="srdp-hhs-agent[bot]")
+    result = run_padc_run(padc_vm, "dev", "apply", user_name="platform-deploy-agent[bot]")
     assert result.returncode == 0, result.stderr
     assert log_values(padc_vm, "user")[-1] == "padc-dev-apply"
 
@@ -706,7 +784,7 @@ def test_padc_run_prod_apply_without_marker(padc_vm: PadcVm) -> None:
     """A prod apply without DESTROY needs no approver."""
     add_prod(padc_vm)
     (project_dir(padc_vm, "prod") / "default.tfplan").write_bytes(PLAN_BYTES)
-    result = run_padc_run(padc_vm, "prod", "apply", user_name="srdp-hhs-agent[bot]")
+    result = run_padc_run(padc_vm, "prod", "apply", user_name="platform-deploy-agent[bot]")
     assert result.returncode == 0, result.stderr
     assert log_values(padc_vm, "user")[-1] == "padc-prod-apply"
 
@@ -849,8 +927,8 @@ def test_padc_run_leaves_no_temp(padc_vm: PadcVm) -> None:
     assert list(tmpdir.iterdir()) == []
 
 
-def split(tmp_path: Path, text: str) -> tuple[subprocess.CompletedProcess[str], Path]:
-    """Run padc-split-secrets with sh on text, into a new empty output directory."""
+def split(tmp_path: Path, text: str, locale: str = "C") -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run padc-split-secrets with sh on text in this locale, into a new empty output directory."""
     source = tmp_path / "ovhcloud-dev.secrets"
     source.write_text(text)
     out = tmp_path / "out"
@@ -858,6 +936,7 @@ def split(tmp_path: Path, text: str) -> tuple[subprocess.CompletedProcess[str], 
     # Fixed argv, no shell string: all values are test paths.
     result = subprocess.run(  # noqa: S603
         ["/bin/sh", str(SPLIT), str(source), str(out)],
+        env={**os.environ, "LC_ALL": locale},
         capture_output=True,
         text=True,
         check=False,
@@ -934,6 +1013,14 @@ def test_split_error_hides_value(tmp_path: Path, tail: str, message: str, hidden
     assert result.returncode == 1
     assert message in result.stderr
     assert hidden not in result.stderr + result.stdout
+
+
+def test_split_hides_value_in_utf8_locale(tmp_path: Path) -> None:
+    """A lowercase key stays hidden in a UTF-8 locale, where sh on macOS sorts b to z inside A-Z."""
+    result, _ = split(tmp_path, f"{BOTH_OVH}hunter2=rest\n", locale="en_US.UTF-8")
+    assert result.returncode == 1
+    assert "line 3: unknown key" in result.stderr
+    assert "hunter2" not in result.stderr + result.stdout
 
 
 def test_split_rejects_spaced_key(tmp_path: Path) -> None:

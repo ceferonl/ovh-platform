@@ -25,11 +25,11 @@ def setup_calls(monkeypatch):
     """Make the API open the stand-in catalog, and record each connection it opens."""
     calls: list[duckdb.DuckDBPyConnection] = []
 
-    def setup_ducklake() -> duckdb.DuckDBPyConnection:
+    def open_lake() -> duckdb.DuckDBPyConnection:
         calls.append(_catalog())
         return calls[-1]
 
-    monkeypatch.setattr(main, "setup_ducklake", setup_ducklake)
+    monkeypatch.setattr(main, "open_lake", open_lake)
     monkeypatch.setattr(main, "_conn", None)
     yield calls
     for conn in calls:
@@ -130,3 +130,77 @@ def test_requests_share_one_catalog_connection(setup_calls):
     assert first.json()["schemas"] == ["alpha", "beta", "main"]
     assert len(second.json()["tables"]) == sum(TABLES.values())
     assert len(setup_calls) == 1
+
+
+@pytest.fixture
+def api_lake(setup_calls) -> duckdb.DuckDBPyConnection:
+    """The API's catalog connection, with a table in the technical schema ``_lake``."""
+    main.get_connection().close()
+    conn = setup_calls[0]
+    conn.execute("CREATE SCHEMA ducklake._lake")
+    conn.execute('CREATE TABLE ducklake._lake."p__t" (i INT)')
+    return conn
+
+
+def test_catalog_lists_skip_technical_schema(api_lake):
+    """Schema list, table lists, table info and preview never show ``_lake``."""
+    schemas, tables, filtered, info, preview = _get_all(
+        [
+            ("/catalog/schemas", {}),
+            ("/catalog/tables", {}),
+            ("/catalog/tables", {"schema": "_lake"}),
+            ("/catalog/tables/_lake/p__t", {}),
+            ("/catalog/tables/_lake/p__t/preview", {}),
+        ]
+    )
+
+    assert schemas.json()["schemas"] == ["alpha", "beta", "main"]
+    assert {t["schema"] for t in tables.json()["tables"]} == set(TABLES)
+    assert filtered.json() == {"tables": []}
+    assert info.status_code == httpx.codes.NOT_FOUND
+    assert preview.status_code == httpx.codes.NOT_FOUND
+
+
+def _get_token_page() -> httpx.Response:
+    """Open the token page as a signed-in user, with a Host header that the caller chose."""
+
+    async def get() -> httpx.Response:
+        transport = httpx.ASGITransport(app=main.app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://chosen-by-caller.test") as client:
+            return await client.get("/token", headers={"X-Auth-Request-Access-Token": "synthetic-token"})
+
+    return anyio.run(get)
+
+
+def test_token_page_names_own_domain(monkeypatch):
+    """The curl example uses the configured domain, and ignores the Host header of the request."""
+    monkeypatch.setenv("SRDP_DOMAIN", "dev.example.test")
+    response = _get_token_page()
+    assert response.status_code == 200
+    assert "https://api.dev.example.test/catalog/tables" in response.text
+    assert "chosen-by-caller.test" not in response.text
+
+
+@pytest.mark.parametrize("domain", [None, ""])
+def test_token_page_fails_without_domain(monkeypatch, domain):
+    """A missing or empty domain gives an error, and no example with a wrong address."""
+    if domain is None:
+        monkeypatch.delenv("SRDP_DOMAIN", raising=False)
+    else:
+        monkeypatch.setenv("SRDP_DOMAIN", domain)
+    assert _get_token_page().status_code == 500
+
+
+def test_dagster_url_comes_from_the_setting(monkeypatch):
+    """The API sends its GraphQL queries to the configured address."""
+    urls = []
+
+    async def post(_client, url, **_kwargs) -> httpx.Response:
+        urls.append(url)
+        return httpx.Response(200, json={"data": {"assetsOrError": {"nodes": []}}}, request=httpx.Request("POST", url))
+
+    monkeypatch.setenv("DAGSTER_GRAPHQL_URL", "http://dagster.example.test/graphql")
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    [response] = _get_all([("/dagster/assets", {})])
+    assert response.json() == {"assets": []}
+    assert urls == ["http://dagster.example.test/graphql"]

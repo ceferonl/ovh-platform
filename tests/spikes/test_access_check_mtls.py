@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Spike #394: the mTLS access check mirrors etl.event_access_check."""
+"""Spike #394: the mTLS access check mirrors srdp.events.access_check."""
 
 import importlib.util
 import sys
@@ -8,11 +8,11 @@ from types import ModuleType
 
 import pytest
 
-from etl import event_access_check as eac
-from etl import events
+from srdp.events import access_check as eac
+from srdp.events import model as events
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "docs" / "research" / "2026-12-24-strimzi-profiel-ovhcloud" / "access_check_mtls.py"
+SCRIPT = REPO_ROOT / "spikes" / "strimzi-profiel" / "access_check_mtls.py"
 
 
 @pytest.fixture(scope="module")
@@ -27,8 +27,8 @@ def mtls() -> ModuleType:
     return module
 
 
-def test_constants_match_event_access_check(mtls: ModuleType) -> None:
-    """The mTLS check uses the same group, topic and expected error codes as etl.event_access_check."""
+def test_constants_match_access_check(mtls: ModuleType) -> None:
+    """The mTLS check uses the same group, topic and expected error codes as srdp.events.access_check."""
     assert mtls.CHECK_GROUP == eac.CHECK_GROUP
     assert mtls.PUBLISH_DENIED == eac.PUBLISH_DENIED
     assert mtls.GROUP_DENIED == eac.GROUP_DENIED

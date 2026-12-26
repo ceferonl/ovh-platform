@@ -5,6 +5,10 @@ SRDP is a data stack with Dagster, DuckLake and FastAPI.
 The demo runs on Docker Compose with synthetic data only.
 `DEMO-CHANGES.md` lists every change from SRDP.
 
+Start with `docs/architecture/README.md` to learn how the platform works.
+Read the document of an area before you change its code.
+Update that document in the same pull request.
+
 ## Work autonomously
 
 - Do the full task without approval between steps.
@@ -17,6 +21,14 @@ The demo runs on Docker Compose with synthetic data only.
 - Do not run `docker compose up`, `docker restart` or the `docker-*` recipes on the Beelink stack.
 - When a `beelink-*` recipe exits with 75, finish other work first.
 - Then retry with `just beelink-up 9`.
+- Clear a stuck Beelink lease yourself, when the session of its holder no longer runs. Follow `docs/demo/beelink-runbook.md`.
+
+## Test runs on a cloud
+
+- Make a demo video of every test run on a cloud. A test run without a video is not complete.
+- Use the `demo-video` skill from [cedanl/.github](https://github.com/cedanl/.github/tree/main/.claude/skills/demo-video).
+- Record the video after the test set and before the teardown.
+- Follow the section "Demo-video van de run" in `docs/demo/testset-cloudrun.md`.
 
 ## Demo secrets
 
@@ -37,7 +49,7 @@ The demo runs on Docker Compose with synthetic data only.
 - In a controller-run, use the `docker` CLI for the stack. It reaches Podman through `DOCKER_HOST`.
 - Do not use the `podman` CLI in a controller-run, because the unit sandbox blocks the Podman user namespace.
 - Run `uv run pytest tests/deploy/test_compose_beelink.py` after each Compose change.
-- Fix a red Beelink test in `docker-compose.beelink.yml`. Keep the Mac files unchanged for the Beelink.
+- Fix a red Beelink test in `docker-compose.beelink.yml`. Put the override of an integration service in `docker-compose.beelink-integration.yml`. Keep the Mac files unchanged for the Beelink.
 - Keep SRDP inside its own unit, which is the Compose host or the SRDP namespace.
 - Never commit a secret, also not as a dev example. Never hardcode credentials, IP addresses or hostnames.
 - Read every credential from its secret with a fixed name in `deploy/secrets.toml`. Put no secret in `srdp.toml`.
@@ -57,6 +69,7 @@ Claude Code imports them through the lines below.
 @.github/instructions/dagster.instructions.md
 @.github/instructions/deploy.instructions.md
 @.github/instructions/markdown.instructions.md
+@.github/instructions/names.instructions.md
 
 <!-- lighthouse:begin core -->
 ## Lighthouse: core

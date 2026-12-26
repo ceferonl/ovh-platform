@@ -16,23 +16,36 @@ Het ontwerp en de proef staan in `docs/specs/2026-12-22-issue-97-api-gateway-des
 
 Het commando `just --evaluate domain` toont het domein.
 
+Voor dev zijn `https://gateway.dev.hhs.demo-platform.eu` en `https://portal.dev.hhs.demo-platform.eu` ingesteld als adressen van de gateway en de portal.
+Beide adressen werkten op 25 december 2026 in een test op dev, met een geldig certificaat.
+De [notitie van die test](../research/2026-12-25-issue-444-publieke-ingang-dev.md) noemt de metingen en wat niet getest is.
+De router staat daar op `https://api.dev.hhs.demo-platform.eu`.
+Inloggen op de portal kan daar niet van buiten.
+De sectie [Public entry of the gateway on dev](../06-deployment.md#public-entry-of-the-gateway-on-dev) beschrijft de ingang en het beheer ervan.
+
 ## Starten
 
 1. Start op de Beelink de stack met `just beelink-up`.
-   De Beelink laadt de overlay `deploy/docker/docker-compose.integration.yml` altijd.
+   De Beelink laadt de overlay `deploy/docker/docker-compose.integration.yml` standaard.
+   Met `SRDP_STACK_PROFILE=lakehouse` laadt de Beelink die overlay niet.
 2. Start op een laptop de stack met `just integration-up -d`.
-   `just platform-up` blijft pad A, zonder gateway.
+   `just platform-up` blijft pad A, zonder gateway en zonder Kafka.
+   Stap je over van `integration-up`, draai dan eerst `just integration-down`, want `platform-up` laat de broker, de listener, Debezium en de gateway draaien.
+   Heeft een oudere versie de stack met `just platform-up` gestart, draai dan eerst `just platform-down` om de oude broker en listener te verwijderen.
 3. Wacht tot de dienst `gravitee-setup` stopt met exitcode 0.
    De dienst publiceert elke API-versie met een JWT-plan en een specificatie.
-   Daarna maakt de dienst het abonnement van `hhs-demo-client` op elke versie.
+   Daarna maakt de dienst het abonnement van `demo-client` op elke versie.
    Ten slotte zet de dienst de gateway als Access URL van elke API in de portal.
    De knop "Explore APIs" opent dan de lijst met alle API's, want de portal gebruikt geen categorieën.
 
-`just docker-secrets` maakt `GRAVITEE_DB_PASSWORD`, `GRAVITEE_ADMIN_PASSWORD` en `GRAVITEE_JWT_SECRET` in `deploy/docker/.env`.
+`just docker-secrets` maakt `GRAVITEE_DB_PASSWORD`, `GRAVITEE_ADMIN_PASSWORD`, `GRAVITEE_JWT_SECRET`, `GRAVITEE_NODE_PASSWORD` en `GRAVITEE_PROPERTIES_ENCRYPTION_SECRET` in `deploy/docker/.env`.
+De beheer-API en de gateway gebruiken `GRAVITEE_PROPERTIES_ENCRYPTION_SECRET` voor versleutelde API-eigenschappen.
+Verander die waarde niet, want Gravitee kan bestaande versleutelde eigenschappen dan niet meer lezen.
+Voer elke API-eigenschap die vóór #508 versleuteld is opnieuw in.
 
 ## Een aanroep via de gateway
 
-Haal een token op zoals `docs/reference/zitadel-entra.md` beschrijft, met het serviceaccount `hhs-demo-client`.
+Haal een token op zoals `docs/reference/zitadel-entra.md` beschrijft, met het serviceaccount `demo-client`.
 Roep daarna de gateway aan.
 Gebruik `/v2/oeapi/persons` in plaats van `/oeapi/persons` voor versie 2.
 
@@ -43,8 +56,8 @@ curl -s -H "Authorization: Bearer $TOKEN" "https://gateway.$(just --evaluate dom
 | Aanroep | Antwoord |
 |---|---|
 | zonder token | 401 van de gateway |
-| met een token van `hhs-demo-norole` | 401 van de gateway, want dit account heeft geen abonnement |
-| met een token van `hhs-demo-client` | hetzelfde antwoord als `https://api.<domein>/persons` |
+| met een token van `demo-norole` | 401 van de gateway, want dit account heeft geen abonnement |
+| met een token van `demo-client` | hetzelfde antwoord als `https://api.<domein>/persons` |
 | een pad buiten `/persons` en `/organisations` | 403 van de gateway |
 | meer dan 60 aanroepen per minuut per versie | 429 van de gateway |
 
@@ -68,9 +81,9 @@ Het dashboard heeft zes panels.
 
 | Panel | Wat het toont |
 |---|---|
-| `Calls per API` | het aantal aanroepen per seconde, per API-versie (`oeapi-v1` en `oeapi-v2`) |
-| `Response time per API (mean)` | de gemiddelde responstijd per API-versie |
-| `Errors per status code` | het aantal 4xx- en 5xx-antwoorden over 5 minuten, per API-versie en statuscode |
+| `API calls` | het aantal aanroepen per seconde op de API-poort van de gateway |
+| `API response time (mean)` | de gemiddelde responstijd van die aanroepen |
+| `API errors per status code` | het aantal 4xx- en 5xx-antwoorden over 5 minuten, per statuscode |
 | `UC3 deliveries` | het aantal leveringen van UC3 over 5 minuten, per uitkomst (`succeeded` en `failed`) |
 | `UC3 delivery time (mean)` | de gemiddelde doorlooptijd van een levering over 5 minuten |
 | `UC3 dead letters` | het totaal aan dead letters sinds de start van `uc3-camel` |
@@ -79,10 +92,13 @@ De betekenis van de drie UC3-panels staat in `docs/demo/uc3.md`, in de sectie "M
 
 De gateway geeft de responstijd als samenvatting zonder histogramklassen.
 Het panel kan daarom alleen het gemiddelde tonen en geen percentielen.
-Het dashboard leidt de API-versie af uit het pad van de aanroep.
-Een pad onder `/oeapi` is versie 1 en een pad onder `/v2/oeapi` is versie 2.
+De metrics hebben de labels `code` en `local`, en `local` is het adres met de poort die de aanroep ontving.
+De drie panels kiezen poort 8082, zodat de scrape op poort 18082 niet meetelt.
+Het dashboard splitst niet per API-versie, want de gateway heeft geen label voor de API.
+Een label met het pad of de methode geeft een nieuwe reeks voor elke waarde die een bezoeker verzint (#567).
+Aanroepen naar een onbekend pad tellen dus mee, met statuscode 404.
 
-Zo wek je fouten op voor het panel `Errors per status code`.
+Zo wek je fouten op voor het panel `API errors per status code`.
 
 1. Roep de gateway aan zonder token voor een 401.
    Gebruik het commando bij "Een aanroep via de gateway", zonder de header `Authorization`.
@@ -91,11 +107,11 @@ Zo wek je fouten op voor het panel `Errors per status code`.
    Dat duurt maximaal 15 seconden.
 
 De screenshot toont het dashboard op de Beelink op 2026-12-23, na verkeer met een 200, een 401 en een 429 op beide versies.
-De lijnen van `oeapi-v1` en `oeapi-v2` vallen samen, want beide versies kregen hetzelfde verkeer.
+De screenshot is van vóór #567 en toont nog de oude titels en een lijn per API-versie.
 
 ![Het dashboard Pad D: API gateway met de drie gateway-panels](../images/api-gateway.png)
 
-Na een herstart van de gateway verschijnen de eerste aanroepen per pad en statuscode niet in de panels.
+Na een herstart van de gateway verschijnt de eerste aanroep per statuscode niet in de panels.
 De gateway maakt een reeks pas bij de eerste aanroep, dus Prometheus ziet in die reeks geen toename.
 Herhaal stap 1 en 2 na de eerste scrape, zodat de panels de fouten tonen.
 
@@ -107,7 +123,8 @@ Prometheus bewaart geen gegevens ouder dan 7 dagen.
 De beheer-API van Gravitee heeft geen route via Traefik.
 De beheer-API draait in de dienst `gravitee-management-api` op poort 8083.
 Gebruik voor beheer de gebruiker `admin` met `GRAVITEE_ADMIN_PASSWORD`, vanuit het Docker-netwerk.
-Elke `just integration-up` of `just beelink-up` draait `gravitee-setup` opnieuw.
+Elke `just integration-up` draait `gravitee-setup` opnieuw.
+`just beelink-up` doet dat alleen met de integratielaag.
 De dienst werkt dan het plan en de specificatie van elke versie bij.
 
 ## Versies
@@ -151,6 +168,9 @@ De header `Deprecation` volgt RFC 9745 en de header `Sunset` volgt RFC 8594.
 
 `gravitee-setup` verwijdert nooit een API.
 Een versie die alleen uit `VERSIONS` verdwijnt, blijft dus op de gateway staan.
+De dienst verwijdert wel een applicatie met een voorvoegsel vóór de naam van een afnemer.
+Vanaf dat moment weigert de gateway het oude account.
+Gebruik daarna het account met de nieuwe naam.
 
 Roep de beheer-API aan met `curl` in de container `srdp-gravitee-management-api`, als gebruiker `admin`.
 De functie leest het wachtwoord van `admin` in de container.

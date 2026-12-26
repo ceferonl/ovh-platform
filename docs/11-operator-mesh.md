@@ -24,8 +24,11 @@ The run proved these items.
 These items are still open.
 
 - The refusal of other ports on IPv6.
-- Name resolution of the extra records on operator clients.
+- Name resolution of the extra records on a client with a normal network interface.
 - The in-place update of `ovh_okms_secret` with a new router key.
+
+On 2026-12-24 the operator route of Dagster worked through the mesh in dev (#236).
+The resolver of a userspace `tailscaled` gave the address of the extra record.
 
 On 2026-12-24 the dev router got a new VM on another hypervisor.
 After that, 2 series of 100 calls of `/version` through the mesh gave 0 time-outs (#323).
@@ -45,6 +48,8 @@ The full list is in section 12 of the [path C spec](specs/2026-12-22-pad-c-ovhcl
 - Run each `headscale` command on the hub VM, for example `ssh -i ~/.config/platform/padc-hub-ssh debian@<hub-ip> sudo headscale users list`.
 - Never put a pre-auth key in a shell argument that stays in history.
   Write it to a file with mode 600.
+- Most hub plans in this file leave out the DNS policy with `-exclude=ovh_iam_policy.dns`.
+  Do not leave it out when a change renames that policy, as [Pad C: build and remove an environment](06-deployment.md#pad-c-build-and-remove-an-environment) describes.
 
 ## Check the firewall on a VM
 
@@ -124,17 +129,82 @@ Do not change the system `tailscaled`, because that cuts the other tailnet.
 3. Send traffic through the SOCKS5 port.
    For example, run `kubectl` with the `HTTPS_PROXY` variable set to `socks5h://localhost:<port>`.
 
+The SOCKS5 port of a userspace `tailscaled` does not know the extra records, such as `dagster.ops.<domain>`.
+A request by name then fails with `no such host`.
+Do these steps for such a host.
+
+1. Run `tailscale --socket=<socket> dns query <host>` and read the address.
+2. Run `curl --socks5 localhost:<port> --resolve <host>:443:<address> https://<host>/`.
+
 The recipe `just padc-mesh-probe <env>` does the same for a test.
 It uses a private `tailscaled` with `--socket` and never the system daemon.
 
+### Run a command in a temporary mesh session
+
+The script `scripts/padc-mesh-session.sh` runs one command inside a temporary session on the mesh.
+`just padc-mesh-probe` and `just demo-record-platform` use it.
+The host needs `tailscale`, `tailscaled`, `tofu`, `jq`, `curl`, SSH access to the hub and a free port 1055 on `localhost`.
+
+```bash
+SRDP_DOMAIN=<env>.hhs.<zone> scripts/padc-mesh-session.sh <env> <command> [args...]
+```
+
+The session has its own Headscale user `probe`, with a key that expires after 10 minutes.
+It has its own userspace `tailscaled`, so the system daemon stays untouched.
+The ACL gives `probe` access to the operator hosts only while `TF_VAR_operators` holds it.
+
+The command gets these variables.
+
+| Variable | Value |
+|---|---|
+| `MESH_PROXY` | The SOCKS5 proxy into the mesh, as `host:port`. |
+| `MESH_OPS_ADDRESS` | The address of `dagster.ops.<domain>`. It is empty when the mesh has no such record. It is also empty when the lookup fails, and the script then prints a warning. |
+| `MESH_SOCKET` | The socket for `tailscale --socket`. |
+| `MESH_HUB_ADDRESS` | The public address of the Headscale VM. Do not log it or show it. |
+| `MESH_WORK_DIR` | A private folder that the session removes at the end. |
+
+The command gets no input on stdin, and it runs in its own process group.
+At every exit the script removes the node, the user, the key and the folder.
+It cannot clean up after `SIGKILL` or a power failure.
+The private `tailscaled` can then keep running and hold port 1055, so the next session stops at its port check.
+The command of the session can also keep running.
+Do these steps.
+
+1. Run `pgrep -af 'padc-mesh-session|padc-atlantis-probe'`.
+   A live session or a live `just padc-atlantis-probe` uses the same port.
+   If the command prints a process, wait until that process ends.
+2. Stop the command of the killed session if it still runs.
+   For `just demo-record-platform`, this is `record_platform.py`.
+   For `just padc-mesh-probe`, this is `_padc-mesh-probe-checks`.
+3. Run `pgrep -af 'socks5-server=localhost:1055'`.
+   It shows the leftover `tailscaled`.
+4. Write down the path after `--statedir=`.
+5. Stop the leftover `tailscaled`.
+6. Remove the parent folder of the `--statedir` path.
+7. Start a session of the same environment.
+   It removes the node and the user with its keys from the hub.
+
+When a cleanup call fails, the script prints the command to run by hand.
+
 ## Reach the Dagster webserver
 
-An operator reaches `dagster.ops.<domain>` over the mesh, through the private Traefik of the environment.
-The hub already holds the DNS record of that host, in `deploy/opentofu/ovhcloud/pad-c/hub/headscale.tf`.
-The record points to the fixed address `ops-lb-ip`.
-The public Traefik answers 404 on this host.
-The route is not live yet, because no leaf lists the folder `apps/ops/`.
+An operator reaches `dagster.ops.<domain>` and `openmetadata.ops.<domain>` over the mesh, through the private Traefik of the environment.
+The file `deploy/opentofu/ovhcloud/lakehouse/hub/headscale.tf` defines the DNS records of these hosts.
+The records point to the fixed address `ops-lb-ip`.
+The host of OpenMetadata works only after the steps in [Pad C: OpenMetadata](06-deployment.md#pad-c-openmetadata).
+The public Traefik answers 404 on the Dagster host.
+The Dagster route is live in dev since 2026-12-24.
+The leaves of stage and prod do not list the folder `apps/ops/` yet.
 See [Pad C: private Traefik for operator routes](06-deployment.md#pad-c-private-traefik-for-operator-routes) for the rollout.
+
+1. Join the mesh, as in the section "Join the mesh".
+2. Open `https://dagster.ops.<domain>`.
+3. Log in with your account of the environment.
+
+![The read-write Dagster of dev through the mesh, with the Reload buttons of the code locations](images/ovhcloud-dagster-ops.png)
+
+To test the route, put `probe` in `TF_VAR_operators` as steps 4 to 6 and 8 to 9 of "Reach the Atlantis UI" describe.
+The live proof is in [#236](https://github.com/ceferonl/polder/issues/236#issuecomment-8043956341).
 
 ## Reach the Atlantis UI
 
@@ -195,7 +265,7 @@ The policy has empty owner lists in `tagOwners`, so no user can tag a node as a 
 5. Check the plan.
 6. Run `just padc-hub-apply`.
    This writes the key to the OKMS of the environment.
-7. Apply `pad-c/envs/<env>` again.
+7. Apply `lakehouse/envs/<env>` again.
    The environment reads the new key from its OKMS and passes it to the router.
    Check that the plan shows `ovh_cloud_instance.this will be replaced due to changes in replace_triggered_by`.
 8. Delete the old node of the router.
@@ -255,8 +325,11 @@ OpenTofu then marks the router as tainted.
 1. Check that the router is online with `headscale nodes list`.
 2. Run `just _padc-tofu <env> APPLY untaint 'module.mesh_router[0].ovh_cloud_instance.this'`.
 
-After that, each plan shows an in-place update of the router for `auto_assign_public_ip`.
-The provider does not store that value in the state.
+The provider does not store `auto_assign_public_ip` in the state.
+The router module ignores changes to that value, so the next plan does not show an update for it (#447).
+The plan of dev showed `No changes` on 2026-12-24.
+A change of the network or the subnet still shows in the plan.
+The module sets the value to `false` when it creates a router.
 
 ## Connections through the mesh time out
 
@@ -301,7 +374,7 @@ A hub plan with `routed = true` and no key file fails on purpose.
    With no routed environment, the policy denies all traffic.
 2. Run `just padc-mesh-key <env>`.
    Run `just padc-hub-apply` after you check the plan.
-3. Apply `pad-c/envs/<env>` with `TF_VAR_mesh_router=true`.
+3. Apply `lakehouse/envs/<env>` with `TF_VAR_mesh_router=true`.
    Then run `just padc-secrets <env>`, because the hub reads `mesh/routes`.
 4. Set `routed = true` for the environment and apply the hub again.
 
@@ -313,8 +386,8 @@ It writes `TF_VAR_okms_id` to `~/.config/platform/ovhcloud-<env>.secrets`.
 `just padc-secrets <env>` writes the address of the integration API to `mesh/routes`, and the hub reads only `mesh/routes`.
 After path D, apply the roots in this order.
 
-1. `pad-d/envs/<env>`.
-2. Set `TF_VAR_integration_api=true` and apply `pad-c/envs/<env>`.
+1. `integration/envs/<env>`.
+2. Set `TF_VAR_integration_api=true` and apply `lakehouse/envs/<env>`.
 3. Run `just padc-secrets <env>`.
 4. `hub/`.
 
@@ -322,12 +395,148 @@ After path D, apply the roots in this order.
 
 Break-glass gives one address direct access to the Kubernetes API, without the mesh.
 Use it only when the mesh does not work.
+Close it after each use in every environment, also in dev.
+
+The steps to open and close break-glass cover the data cluster only.
+The integration cluster of path D (`integration/envs/<env>`) reads the same variable, but it needs its own apply.
+See [Close break-glass of the integration cluster](#close-break-glass-of-the-integration-cluster).
+
+### Open break-glass
 
 1. Set `TF_VAR_break_glass_cidr=<cidr>` in `~/.config/platform/ovhcloud-<env>.secrets`.
-2. Run `just padc-plan <env>` and check the plan.
-3. Run `just padc-apply <env>`.
-4. After use, remove the key in stage and prod, and apply again.
-   This follows §3.3 of the path C spec.
+2. Save a plan of the cluster.
+
+   ```bash
+   f="$HOME/.config/platform/ovhcloud-padc-<env>-access"
+   (umask 077; just _padc-tofu <env> APPLY plan -input=false -target=module.cluster -out="$f.tfplan")
+   ```
+
+3. [Apply the saved access plan](#apply-a-saved-access-plan).
+
+A full plan reads the nodes over the API, so step 2 plans the cluster only.
+Opening a closed API with these steps was not tested live.
+
+Atlantis keeps the old value until a hub apply.
+An Atlantis apply can therefore close the access again while you use it.
+
+### Close break-glass
+
+Do not use `just padc-apply <env>` to close the access.
+It applies two plans without a check, and the second plan needs the API that the first one closed.
+
+The mesh probe needs `probe` in `TF_VAR_operators` in `~/.config/platform/ovhcloud-hub.secrets`.
+If you stop after step 1, [remove `probe` from the mesh](#remove-probe-from-the-mesh).
+
+1. Add `probe` to `TF_VAR_operators`, if it is not there.
+2. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
+3. Check that the plan changes only the [expected addresses](#expected-addresses-in-the-hub-plan), or nothing.
+   Stop at any other address.
+   After such a stop, run `rm ~/.config/platform/ovhcloud-padc-hub.tfplan`.
+4. If the plan has a change, run `just padc-hub-apply`.
+5. Run `just padc-mesh-probe <env>`.
+6. Continue only if the output shows steps 1 to 4 and only one error.
+   That error is `API reachable without the mesh: break-glass still open`.
+   Stop at every other error.
+7. Write down the value of `TF_VAR_break_glass_cidr`.
+   Keep it until step 11 passes.
+8. Set `TF_VAR_break_glass_cidr=` with an empty value.
+   Keep the key, because each environment requires the variable.
+9. Save the plan while the access is still open.
+
+   ```bash
+   f="$HOME/.config/platform/ovhcloud-padc-<env>-access"
+   (umask 077; just _padc-tofu <env> APPLY plan -input=false -out="$f.tfplan")
+   ```
+
+10. [Apply the saved access plan](#apply-a-saved-access-plan).
+    If you stop after step 8 and before the apply, restore the old value.
+11. Run `just padc-mesh-probe <env>` again.
+    It must show steps 1 to 4 and no error.
+12. If step 11 fails, [open break-glass](#open-break-glass) with the old value.
+    This uses the OVHcloud API, which the restriction does not cover.
+    This recovery was not tested live.
+13. [Remove `probe` from the mesh](#remove-probe-from-the-mesh).
+
+### Close break-glass of the integration cluster
+
+Do these steps after step 11 of [Close break-glass](#close-break-glass), while `probe` is still in the ACL.
+`TF_VAR_break_glass_cidr` is then empty.
+
+1. Send a request to `/version` of the integration API over the mesh, with [a separate `tailscaled`](#use-a-separate-tailscaled).
+   Continue only if it answers HTTP 200.
+2. Save a plan of the cluster only.
+
+   ```bash
+   f="$HOME/.config/platform/ovhcloud-padd-<env>-access"
+   (umask 077; just _padd-tofu <env> APPLY plan -input=false -target=module.cluster -out="$f.tfplan")
+   ```
+
+3. [Apply the saved access plan](#apply-a-saved-access-plan), with `_padd-tofu` instead of `_padc-tofu`.
+4. Run the plan of the whole root over the mesh.
+   It must give `No changes`.
+
+   ```bash
+   SRDP_DOMAIN=<env>.hhs.<zone> scripts/padc-mesh-session.sh <env> \
+     env HTTPS_PROXY=socks5://localhost:1055 just padd-plan <env>
+   ```
+
+Do not apply a plan of the whole root to close the access.
+That plan also shows an update of `ovh_okms_secret.gateway_entry`, because the root reads the nodes after the change of the cluster.
+The apply would then read the nodes over the API that it just closed.
+
+These steps closed the access in dev on 2026-12-25.
+Each later `just padd-plan <env>` and `just padd-apply <env>` needs the mesh.
+An apply over the mesh was not tested.
+
+### Apply a saved access plan
+
+Use the shell that saved the plan, because it holds `f`.
+
+1. Show the changes of the plan.
+
+   ```bash
+   (umask 077; just _padc-tofu <env> APPLY show -json "$f.tfplan" > "$f.json")
+   jq -r '.resource_changes[] | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | "\(.change.actions | join(",")) \(.address)"' "$f.json"
+   ```
+
+2. Continue only if the output is `update module.cluster.ovh_cloud_project_kube_iprestrictions.this`.
+   Stop at any other line.
+3. Run `just _padc-tofu <env> APPLY apply -input=false "$f.tfplan"`.
+4. Run `rm "$f.tfplan" "$f.json"`, also after a stop.
+   Both files hold secrets in readable text.
+
+### Remove probe from the mesh
+
+1. Remove `probe` from `TF_VAR_operators`.
+2. Run `just padc-hub-plan -exclude=ovh_iam_policy.dns`.
+3. Check that the plan changes only the [expected addresses](#expected-addresses-in-the-hub-plan).
+4. If the plan is good, run `just padc-hub-apply`.
+5. If you stop, run `rm ~/.config/platform/ovhcloud-padc-hub.tfplan`.
+   A later `just padc-hub-apply` then cannot apply the rejected plan.
+
+### Expected addresses in the hub plan
+
+- `terraform_data.headscale_files` changes when you add or remove `probe`.
+- `terraform_data.atlantis_env["<server>/<env>"]` changes when `ovhcloud-<env>.secrets` changed after the last hub apply.
+  The server is `nonprod` for dev and stage, and `prod` for prod.
+  Atlantis keeps a copy of that file, so opening and closing break-glass both cause this change.
+
+See [Pad C: build and remove an environment](06-deployment.md#pad-c-build-and-remove-an-environment).
+
+### Plan with break-glass closed
+
+With break-glass closed, `just padc-plan <env>` and `just padc-apply <env>` need the mesh, because the root reads the nodes.
+Run the plan in a [temporary mesh session](#run-a-command-in-a-temporary-mesh-session).
+The session needs `probe` in the ACL, so do steps 1 to 4 of [Close break-glass](#close-break-glass) first.
+After the plan, [remove `probe` from the mesh](#remove-probe-from-the-mesh).
+
+```bash
+SRDP_DOMAIN=<env>.hhs.<zone> scripts/padc-mesh-session.sh <env> \
+  env HTTPS_PROXY=socks5://localhost:1055 just padc-plan <env>
+```
+
+On 2026-12-25 this command gave `No changes` in dev.
+An apply over the mesh was not tested.
 
 ## Version bump of Headscale
 

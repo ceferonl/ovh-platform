@@ -10,13 +10,19 @@ from typing import Protocol
 import polars as pl
 from pydantic import BaseModel, ConfigDict, Field
 
-from etl.freshness import FRESHNESS_SENSOR_NAME
-from etl.orchestration import ACTIVE_RUN_STATUSES, CHAIN_JOB_NAME, CHAIN_SCHEDULE_NAME
-from etl.orchestration_check import CODE_LOCATION_NAME, REPOSITORY_NAME
+from etl.location import CODE_LOCATION_NAME
+from srdp.orchestration.chain import (
+    ACTIVE_RUN_STATUSES,
+    CHAIN_JOB_NAME,
+    CHAIN_SCHEDULE_NAME,
+    REPOSITORY_NAME,
+    REPOSITORY_TAG_KEY,
+    repository_tag_value,
+)
+from srdp.orchestration.freshness import FRESHNESS_SENSOR_NAME
 
 DAGSTER_CONTAINER = "srdp-dagster-code-hr"
 API_CONTAINER = "srdp-api"
-REPOSITORY_TAG = ".dagster/repository"
 SENSOR_TAG = "dagster/sensor_name"
 RUN_WINDOW = 100
 ERROR_PREFIX = b"ERROR "
@@ -32,10 +38,10 @@ import json, os, sys
 out = os.fdopen(os.dup(1), "wb")
 os.dup2(2, 1)
 import pyarrow as pa
-from srdp.io.ducklake import setup_ducklake
+from srdp.io.lake import LakeSettings, get_lake_catalog
 try:
     request = json.load(sys.stdin)
-    conn = setup_ducklake()
+    conn = get_lake_catalog(LakeSettings()).connect()
     table = conn.execute(request["sql"], request["params"]).to_arrow_table()
     with pa.ipc.new_stream(out, table.schema) as writer:
         writer.write_table(table)
@@ -66,12 +72,13 @@ runpy.run_module("seed", run_name="__main__")
 
 CDC_OFFSETS_SCRIPT = """
 from confluent_kafka import TopicPartition
-from etl.cdc import BROKER_TIMEOUT_SECONDS, TABLES, CdcSettings, kafka_consumer, topic_name
-consumer = kafka_consumer(CdcSettings())
+from etl.cdc import HR_CDC, cdc_settings
+from srdp.cdc import BROKER_TIMEOUT_SECONDS, kafka_consumer
+consumer = kafka_consumer(cdc_settings(), HR_CDC.consumer_group)
 try:
     total = 0
-    for table in TABLES:
-        topic = topic_name(table)
+    for table in HR_CDC.keys:
+        topic = HR_CDC.topic_name(table)
         metadata = consumer.list_topics(topic, BROKER_TIMEOUT_SECONDS)
         for partition in metadata.topics[topic].partitions:
             _, high = consumer.get_watermark_offsets(
@@ -81,6 +88,25 @@ try:
     print(total)
 finally:
     consumer.close()
+"""
+
+# A reset drops the source tables, and a publication FOR TABLE then stays empty. The script publishes empty tables,
+# so that the rows of a later `seed init` reach the CDC topics. It does nothing for a publication FOR ALL TABLES.
+PUBLISH_EMPTY_SOURCE_SCRIPT = """
+from contextlib import closing
+import psycopg2
+from seed import source
+from seed.generate import SourceTables, generate
+from seed.settings import SourceSettings
+with closing(psycopg2.connect(SourceSettings().dsn.get_secret_value())) as conn:
+    with conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM pg_publication WHERE pubname = %s AND NOT puballtables", (source.CDC_PUBLICATION,)
+        )
+        table_list = cur.fetchone() is not None
+    if table_list:
+        source.load(conn, SourceTables(*(frame.head(0) for frame in generate())))
+        source.ensure_cdc_publication(conn)
 """
 
 NOW_SCRIPT = "from datetime import UTC, datetime; print(datetime.now(UTC).isoformat())"
@@ -305,9 +331,12 @@ def docker_runner(timeout_seconds: float = 120) -> Runner:
     return command_runner("docker", timeout_seconds)
 
 
+def _exit_code(err: StackError) -> int | str:
+    return err.exit_code if isinstance(err, CommandError) else "timeout"
+
+
 def _seed_failure(command: str, err: StackError) -> StackError:
-    code = err.exit_code if isinstance(err, CommandError) else "timeout"
-    msg = f"seed {command} failed with exit code {code}. Run `just hr-seed {command}` to see the error."
+    msg = f"seed {command} failed with exit code {_exit_code(err)}. Run `just hr-seed {command}` to see the error."
     return StackError(msg)
 
 
@@ -424,6 +453,40 @@ def wait_for_cdc(runner: Runner, clock: Clock, before: int) -> None:
         clock.sleep(CDC_POLL_SECONDS)
 
 
+def publish_empty_source(runner: Runner) -> None:
+    """Create the source tables without rows and publish them, if the CDC publication has a list of tables.
+
+    Args:
+        runner: Runner that calls `docker`.
+
+    Raises:
+        StackError: The script failed. The message names the exit code only.
+    """
+    try:
+        runner(["exec", DAGSTER_CONTAINER, "python", "-c", PUBLISH_EMPTY_SOURCE_SCRIPT], None)
+    except StackError as err:
+        msg = f"publish_empty_source failed with exit code {_exit_code(err)}"
+        raise StackError(msg) from err
+
+
+def seed_with_cdc(runner: Runner, clock: Clock, command: str) -> None:
+    """Run a seed command and wait until its changes are in the CDC topics.
+
+    Args:
+        runner: Runner that calls `docker`.
+        clock: Clock that waits between the polls.
+        command: Seed command, such as `init`.
+
+    Raises:
+        StackError: The publication or the seed command failed, or the topics did not grow and settle in time.
+    """
+    before = cdc_offsets(runner)
+    if command == "init":
+        publish_empty_source(runner)
+    seed(runner, command)
+    wait_for_cdc(runner, clock, before)
+
+
 def docker_graphql(runner: Runner) -> GraphQL:
     """Build a GraphQL caller that posts from inside the Dagster code container.
 
@@ -465,7 +528,7 @@ class Chain:
 
     @staticmethod
     def _location_filter() -> dict[str, object]:
-        return {"tags": [{"key": REPOSITORY_TAG, "value": f"{REPOSITORY_NAME}@{CODE_LOCATION_NAME}"}]}
+        return {"tags": [{"key": REPOSITORY_TAG_KEY, "value": repository_tag_value(CODE_LOCATION_NAME)}]}
 
     @staticmethod
     def _schedule_selector(name: str) -> dict[str, str]:

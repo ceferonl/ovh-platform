@@ -1,0 +1,26 @@
+# The metrics host of dev resolves to the ops load balancer, which has only a private address.
+# An empty OPS_LB_IP is an invalid address, so the API server rejects the Deployment.
+- op: add
+  path: /spec/template/spec/hostAliases
+  value:
+    - ip: ${OPS_LB_IP}
+      hostnames:
+        - metrics.ops.dev.hhs.demo-platform.eu
+# The password for remote write, as /etc/prometheus/write/password.
+- op: add
+  path: /spec/template/spec/volumes/0/projected/sources/-
+  value:
+    secret:
+      name: monitoring-write
+      items:
+        - key: password
+          path: write/password
+# The password of the gateway metrics, as /etc/prometheus/gravitee/node-password.
+- op: add
+  path: /spec/template/spec/volumes/0/projected/sources/-
+  value:
+    secret:
+      name: gravitee-node
+      items:
+        - key: node-password
+          path: gravitee/node-password

@@ -14,17 +14,27 @@ from pathlib import Path
 import pytest
 
 from srdp.setup.local_secrets import load_secrets
-from srdp.setup.okms_secrets import SKIPPED_SECRETS
+from srdp.setup.okms_secrets import LAKE_SERVICES, SKIPPED_SECRETS
 
 # `tofu init` writes .terraform into a directory of the repo, so the tofu tests share one
 # pytest-xdist worker (`--dist loadgroup` in CI).
 pytestmark = pytest.mark.xdist_group("tofu")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PAD_C_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "pad-c"
+PAD_C_DIR = REPO_ROOT / "deploy" / "opentofu" / "ovhcloud" / "lakehouse"
 MODULES_DIR = PAD_C_DIR / "modules"
 ENVS = ("dev", "stage", "prod")
-OPENTOFU_SECRETS = frozenset({"srdp-postgres", "srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader"})
+GITOPS_DIR = REPO_ROOT / "deploy" / "gitops" / "clusters" / "ovhcloud"
+PROTECTED_BUCKETS = (
+    "module.storage.ovh_cloud_storage_object_bucket.ducklake",
+    "module.storage_per_service.ovh_cloud_storage_object_bucket.lake",
+)
+SHARED_KEY_OUTPUTS = tuple(
+    f"ducklake_{role}_{part}" for role in ("writer", "reader") for part in ("access_key_id", "secret_access_key")
+)
+OPENTOFU_SECRETS = frozenset({"srdp-postgres"})
+# deploy/secrets.toml keeps these two for the other environments.
+SHARED_S3_SECRETS = frozenset({"srdp-ducklake-s3-writer", "srdp-ducklake-s3-reader"})
 MKS_INTERNAL = (ipaddress.ip_network("10.2.0.0/16"), ipaddress.ip_network("10.3.0.0/16"))
 SHARED_OUTPUTS = ("network_id", "region", "gateway_ip", "kubernetes_version", "subnet_cidr")
 OUTPUTS_FOR_INTEGRATION = {
@@ -74,10 +84,10 @@ def test_postgres_module_tests_pass() -> None:
 
 
 def test_secrets_module_tests_pass() -> None:
-    """The secrets module outputs five paths with their keys and the optional ops-lb-source-cidr key."""
+    """The secrets module outputs three paths."""
     result = run_module_tests("secrets")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b7 passed\b", result.stdout)
+    assert re.search(r"\b6 passed\b", result.stdout)
 
 
 def test_secrets_output_is_sensitive() -> None:
@@ -99,8 +109,8 @@ def test_secrets_module_has_toml_keys() -> None:
 
 
 def test_okms_secrets_skips_opentofu_secrets() -> None:
-    """okms_secrets skips the OpenTofu secrets and srdp-garage."""
-    assert SKIPPED_SECRETS - {"srdp-garage"} == OPENTOFU_SECRETS
+    """okms_secrets skips the OpenTofu secrets, the shared S3 keys, srdp-garage and the key of the backup bucket."""
+    assert SKIPPED_SECRETS - {"srdp-garage", "srdp-backup-s3-writer"} == OPENTOFU_SECRETS | SHARED_S3_SECRETS
 
 
 def test_flux_module_points_at_leaf() -> None:
@@ -114,7 +124,14 @@ def test_public_lb_module_tests_pass() -> None:
     """The public-lb module puts a Floating IP on the VIP and every node on the NodePorts with a PROXY header."""
     result = run_module_tests("public-lb")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b11 passed\b", result.stdout)
+    assert re.search(r"\b12 passed\b", result.stdout)
+
+
+def test_storage_per_service_module() -> None:
+    """Each service has its own user, key and policy on its own layers, and a separate user owns the bucket."""
+    result = run_module_tests("storage-per-service")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert re.search(r"\b10 passed\b", result.stdout)
 
 
 @pytest.mark.parametrize("env", ENVS)
@@ -175,14 +192,63 @@ def test_env_manages_no_okms_secret(env: str) -> None:
     assert re.search(r"sensitive\s*=\s*true", block.group())
 
 
+def hcl_block(env: str, file: str, header: str) -> str:
+    """Return the top-level block of a root file that starts with the header."""
+    text = (PAD_C_DIR / "envs" / env / file).read_text()
+    block = re.search(rf"^{re.escape(header)} \{{.*?\n\}}", text, re.DOTALL | re.MULTILINE)
+    assert block, f"envs/{env}/{file} has no {header}"
+    return block.group()
+
+
 @pytest.mark.parametrize("env", ENVS)
-def test_env_maps_ducklake_roles(env: str) -> None:
-    """Each root maps every writer and reader S3 key to the same role of the storage module."""
-    text = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
-    block = re.search(r'module "secrets" \{(.*?)\n\}', text, re.DOTALL)
-    assert block, f"envs/{env}/main.tf has no module secrets"
-    pattern = r"(writer|reader)_(access_key_id|secret_access_key)\s*=\s*module\.storage\.ducklake_\1_\2\b"
-    assert len(re.findall(pattern, block.group(1))) == 4
+def test_env_lake_prefix_matches_leaf(env: str) -> None:
+    """The lake prefix of each root is the DuckLake S3 prefix of its GitOps leaf."""
+    values = (GITOPS_DIR / env / "apps" / "srdp-values.yaml").read_text()
+    (prefix,) = re.findall(r"ducklakeStorage:\s*\n\s*s3:\s*\n\s*prefix: (\S+)", values)
+    module = hcl_block(env, "main.tf", 'module "storage_per_service"')
+    assert re.search(rf'lake_prefix\s*=\s*"{prefix}"', module)
+    assert re.search(rf'value\s*=\s*"{prefix}"', hcl_block(env, "outputs.tf", 'output "lake_prefix"'))
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_chart_reads_lake_bucket(env: str) -> None:
+    """The chart gets the bucket with one S3 key per service."""
+    block = hcl_block(env, "main.tf", 'module "secrets"')
+    assert re.search(r"ducklake_bucket\s*=\s*module\.storage_per_service\.bucket\b", block)
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_env_service_secrets_need_only_storage(env: str) -> None:
+    """The service secrets come from the storage module alone and are sensitive."""
+    block = hcl_block(env, "outputs.tf", 'output "lake_service_secrets"')
+    assert set(re.findall(r"\bmodule\.(\w+)\.", block)) == {"storage_per_service"}
+    assert re.search(r"sensitive\s*=\s*true", block)
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_env_owner_key_stays_out_of_okms(env: str) -> None:
+    """No root puts the key of the bucket owner in a Secret Manager path."""
+    assert "owner_" not in (PAD_C_DIR / "envs" / env / "main.tf").read_text()
+    for name in ("okms_secrets", "lake_service_secrets"):
+        assert "owner_" not in hcl_block(env, "outputs.tf", f'output "{name}"')
+
+
+def test_no_env_has_shared_keys() -> None:
+    """No root has the shared storage module or its bucket, writer and reader outputs."""
+    for env in ENVS:
+        main = (PAD_C_DIR / "envs" / env / "main.tf").read_text()
+        outputs = (PAD_C_DIR / "envs" / env / "outputs.tf").read_text()
+        assert 'module "storage" {' not in main, env
+        assert not set(re.findall(r'^output "(\w+)"', outputs, re.MULTILINE)) & {*SHARED_KEY_OUTPUTS, "ducklake_bucket"}
+        assert "ducklake_s3" not in main, env
+
+
+def test_dev_forgets_shared_storage() -> None:
+    """The dev root removes module.storage from its state and keeps the bucket."""
+    assert re.search(
+        r"removed \{\s*from\s*=\s*module\.storage\s*lifecycle \{\s*destroy\s*=\s*false\s*\}\s*\}",
+        (PAD_C_DIR / "envs" / "dev" / "main.tf").read_text(),
+    )
 
 
 def test_network_rejects_overlap() -> None:
@@ -196,7 +262,7 @@ def test_mesh_router_checks_inputs() -> None:
     """A default route, no routes and a public interface fail."""
     result = run_module_tests("mesh-router")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b12 passed\b", result.stdout)
+    assert re.search(r"\b13 passed\b", result.stdout)
 
 
 def test_mesh_router_new_user_data_replaces() -> None:
@@ -255,6 +321,16 @@ def test_dev_pool_leaves_integration_quarter() -> None:
     assert "end   = cidrhost(cidrsubnet(local.subnet_cidr, 2, 2), -2)" in text
 
 
+def test_dev_postgres_has_replication_user() -> None:
+    """lakehouse/envs/dev makes hr_cdc with the role replication."""
+    text = (PAD_C_DIR / "envs" / "dev" / "main.tf").read_text()
+    block = re.search(r'resource "ovh_cloud_project_database_postgresql_user" "hr_cdc" \{(.*?)\n\}', text, re.DOTALL)
+    assert block, "envs/dev/main.tf has no user hr_cdc"
+    assert re.search(r"cluster_id\s*=\s*module\.postgres\.cluster_id\b", block.group(1))
+    assert re.search(r'\bname\s*=\s*"hr_cdc"', block.group(1))
+    assert re.search(r'\broles\s*=\s*\["replication"\]', block.group(1))
+
+
 def test_dev_root_tests_pass() -> None:
     """The atlantis, mesh and network runs of the dev root pass offline."""
     stack = PAD_C_DIR / "envs" / "dev"
@@ -281,7 +357,7 @@ def test_access_grants_least_privilege() -> None:
     assert init.returncode == 0, init.stderr
     result = run_tofu(stack, "test")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"\b18 passed\b", result.stdout)
+    assert re.search(r"\b19 passed\b", result.stdout)
 
 
 STACK_REL = Path("deploy") / "opentofu" / "ovhcloud"
@@ -329,6 +405,10 @@ fi
 if [ "$1 $2 $3" = "output -json okms_secrets" ]; then
   [ -n "${TOFU_JSON+x}" ] || exit 1
   printf '%s' "$TOFU_JSON"
+fi
+if [ "$1 $2 $3" = "output -json lake_service_secrets" ]; then
+  [ -n "${LAKE_JSON+x}" ] || exit 1
+  printf '%s' "$LAKE_JSON"
 fi
 exit 0
 """
@@ -397,7 +477,7 @@ def sandbox(tmp_path: Path) -> Sandbox:
         pytest.skip("needs just")
     for name in ("Justfile", "srdp.toml"):
         shutil.copy(REPO_ROOT / name, tmp_path / name)
-    for sub in ("bootstrap", "pad-c/access", "pad-c/envs/dev"):
+    for sub in ("bootstrap", "lakehouse/access", "lakehouse/envs/dev"):
         (tmp_path / STACK_REL / sub).mkdir(parents=True)
     (tmp_path / STACK_REL / "secrets.sh").touch()
     (tmp_path / ".config" / "platform").mkdir(parents=True)
@@ -425,9 +505,9 @@ def test_padc_bootstrap_has_own_state(sandbox: Sandbox) -> None:
     """A project gets its own state file and loads its secrets with set -a."""
     install_stub_uv(sandbox)
     sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
-    result = sandbox.just("prod-bootstrap", "srdp-hhs-dev")
+    result = sandbox.just("prod-bootstrap", "platform-dev")
     assert result.returncode == 0, result.stderr
-    assert f"-backend-config=path={sandbox.cfg}/ovhcloud-bootstrap-srdp-hhs-dev.tfstate" in sandbox.log
+    assert f"-backend-config=path={sandbox.cfg}/ovhcloud-bootstrap-platform-dev.tfstate" in sandbox.log
     assert not [line for line in sandbox.log if line.endswith("/ovhcloud-bootstrap.tfstate")]
     assert "service_name=test-project" in sandbox.log
 
@@ -447,6 +527,7 @@ def test_padc_bootstrap_writes_state_bucket(sandbox: Sandbox) -> None:
     assert key_lines(secrets, "TF_VAR_break_glass_cidr") == ["TF_VAR_break_glass_cidr=203.0.113.7/32"]
     backend = sandbox.cfg / "ovhcloud-dev-backend.hcl"
     assert 'bucket = "fake-state_bucket"' in backend.read_text()
+    assert f"-backend-config=path={sandbox.cfg}/ovhcloud-bootstrap-platform-dev.tfstate" in sandbox.log
     assert stat.S_IMODE(backend.stat().st_mode) == 0o600
     assert stat.S_IMODE(secrets.stat().st_mode) == 0o600
     assert "fake-state_access_key_id" not in result.stdout + result.stderr
@@ -467,6 +548,7 @@ def test_padc_access_keeps_other_keys(sandbox: Sandbox) -> None:
     for key in (*ACCESS_KEYS, *PLAN_S3_KEYS):
         assert len(key_lines(secrets, key)) == 1, key
     assert stat.S_IMODE(secrets.stat().st_mode) == 0o600
+    assert not list(sandbox.cfg.glob("*.bak"))
     (plan,) = {line.removeprefix("-out=") for line in sandbox.log if line.endswith(".tfplan")}
     assert not Path(plan).parent.exists()
 
@@ -563,6 +645,8 @@ OKMS_SECRETS = f"OKMS_ID=okms-test\nOKMS_REST_ENDPOINT=https://okms.example\nTF_
 
 
 CA_JSON = '{"srdp/postgres-ca":{"ca.crt":"fake-ca"}}'
+LAKE_JSON = '{"srdp/srdp-ducklake-s3-hr":{"key-id":"fake-id","secret":"fake-lake-key"}}'
+SECRET_OUTPUTS = {"TOFU_JSON": CA_JSON, "LAKE_JSON": LAKE_JSON}
 
 
 def install_stub_uv(sandbox: Sandbox) -> None:
@@ -573,23 +657,27 @@ def install_stub_uv(sandbox: Sandbox) -> None:
 
 
 def test_padc_secrets_uses_apply_account(sandbox: Sandbox) -> None:
-    """padc-secrets reads the output with the plan keys and writes with the apply keys, without leaking the value."""
+    """padc-secrets reads both outputs with the plan keys and writes with the apply keys, without leaking a value."""
     install_stub_uv(sandbox)
     sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + OKMS_SECRETS)
-    result = sandbox.just("padc-secrets", "dev", extra_env={**AMBIENT, "TOFU_JSON": CA_JSON})
+    result = sandbox.just("padc-secrets", "dev", extra_env={**AMBIENT, **SECRET_OUTPUTS})
     assert result.returncode == 0, result.stderr
-    (read,) = sandbox.calls("output")
-    assert (read["client"], read["aws"], read["other"]) == (PLAN_ID, PLAN_S3, "|||")
-    assert read["ambient"] == ""
+    reads = sandbox.calls("output")
+    assert len(reads) == 2
+    for read in reads:
+        assert (read["client"], read["aws"], read["other"]) == (PLAN_ID, PLAN_S3, "|||")
+        assert read["ambient"] == ""
     (line,) = [line for line in sandbox.log if "srdp.setup.okms_secrets" in line]
     args, _, stdin = line.partition(" stdin=")
-    assert stdin == CA_JSON
+    assert json.loads(stdin) == {**json.loads(CA_JSON), **json.loads(LAKE_JSON)}
     assert f"{sandbox.cfg}/ovhcloud-padc-dns.secrets" in args
     assert f"{sandbox.cfg}/entra.secrets" in args
     assert f"{sandbox.cfg}/entra-user.secrets" in args
+    assert f"{sandbox.cfg}/dhi.secrets" in args
     assert "-m srdp.setup.okms_secrets dev " in args
     assert f"client={APPLY_ID} okms=okms-test other=||| ieso=" in args
-    assert "fake-ca" not in args + result.stdout + result.stderr
+    for value in ("fake-ca", "fake-lake-key"):
+        assert value not in args + result.stdout + result.stderr
 
 
 def test_secret_paths_env_is_apply_only(sandbox: Sandbox) -> None:
@@ -608,20 +696,33 @@ def test_padc_secrets_hides_integration_token(sandbox: Sandbox) -> None:
     install_stub_uv(sandbox)
     secrets = KEYED_SECRETS + OKMS_SECRETS + "TF_VAR_integration_eso_okms_token=eso-integration\n"
     sandbox.write_secrets("ovhcloud-dev.secrets", secrets)
-    result = sandbox.just("padc-secrets", "dev", extra_env={"TOFU_JSON": CA_JSON})
+    result = sandbox.just("padc-secrets", "dev", extra_env=SECRET_OUTPUTS)
     assert result.returncode == 0, result.stderr
     (line,) = [line for line in sandbox.log if "srdp.setup.okms_secrets" in line]
     assert "other=||| ieso= " in line + " "
     assert "eso-integration" not in line
 
 
-def test_padc_secrets_needs_output(sandbox: Sandbox) -> None:
-    """Without the okms_secrets output the recipe fails before the module runs."""
+@pytest.mark.parametrize("missing", ["TOFU_JSON", "LAKE_JSON"])
+def test_padc_secrets_needs_output(sandbox: Sandbox, missing: str) -> None:
+    """Without one of the two secret outputs the recipe fails before the module runs."""
     install_stub_uv(sandbox)
     sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS + OKMS_SECRETS)
-    result = sandbox.just("padc-secrets", "dev")
+    outputs = {name: value for name, value in SECRET_OUTPUTS.items() if name != missing}
+    result = sandbox.just("padc-secrets", "dev", extra_env=outputs)
     assert result.returncode != 0
     assert not [line for line in sandbox.log if "srdp.setup.okms_secrets" in line]
+
+
+def test_lake_service_names_agree() -> None:
+    """The Python list, the OpenTofu module and the header of secrets.toml name the same services."""
+    module = (REPO_ROOT / STACK_REL / "lakehouse/modules/storage-per-service/main.tf").read_text()
+    block = re.search(r"^  services = \{\n(.*?)^  \}", module, re.MULTILINE | re.DOTALL)
+    assert block
+    assert sorted(re.findall(r'"([^"]+)"\s*=\s*\{', block.group(1))) == list(LAKE_SERVICES)
+    header = (REPO_ROOT / "deploy/secrets.toml").read_text().split("[[secret]]")[0]
+    for name in LAKE_SERVICES:
+        assert f"srdp-ducklake-s3-{name}" in header
 
 
 def test_padc_access_uses_admin_and_own_state(sandbox: Sandbox) -> None:
@@ -632,12 +733,91 @@ def test_padc_access_uses_admin_and_own_state(sandbox: Sandbox) -> None:
     result = sandbox.just("padc-access", "dev", extra_env=AMBIENT)
     assert result.returncode == 0, result.stderr
     assert "-reconfigure" in sandbox.log
-    assert f"-backend-config=path={sandbox.cfg}/ovhcloud-access-srdp-hhs-dev.tfstate" in sandbox.log
+    assert f"-backend-config=path={sandbox.cfg}/ovhcloud-access-platform-dev.tfstate" in sandbox.log
     for call in sandbox.calls("init", "apply"):
         assert call["client"] == "admin-test", call
         assert call["tfenv"] == "dev", call
         assert call["aws"] == "", call
         assert call["ambient"] == "", call
+
+
+def test_padc_access_refuses_old_state(sandbox: Sandbox) -> None:
+    """With only the access state under its old name, access stops before tofu and names the new file."""
+    sandbox.write_secrets("ovhcloud-admin.secrets", "OVH_CLIENT_ID=admin-test\n")
+    sandbox.write_secrets("ovhcloud-dev.secrets", "TF_VAR_service_name=test-project\nTF_VAR_vrack_id=pn-0000\n")
+    (sandbox.cfg / "ovhcloud-access-srdp-hhs-dev.tfstate").write_text("{}")
+    result = sandbox.just("padc-access", "dev")
+    assert result.returncode != 0
+    assert "ovhcloud-access-platform-dev.tfstate" in result.stderr
+    assert not sandbox.log
+
+
+@pytest.mark.parametrize("args", [("prod-bootstrap", "platform-dev"), ("padc-bootstrap", "dev")])
+def test_bootstrap_refuses_old_state(sandbox: Sandbox, args: tuple[str, ...]) -> None:
+    """With only the bootstrap state under its old name, bootstrap stops before tofu and names the new file."""
+    secrets = sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
+    (sandbox.cfg / "ovhcloud-bootstrap-srdp-hhs-dev.tfstate").write_text("{}")
+    result = sandbox.just(*args)
+    assert result.returncode != 0
+    assert "ovhcloud-bootstrap-platform-dev.tfstate" in result.stderr
+    assert not sandbox.log
+    assert secrets.read_text() == KEYED_SECRETS
+
+
+def test_bootstrap_runs_next_to_old_state(sandbox: Sandbox) -> None:
+    """With the state under both names, bootstrap uses the new file."""
+    install_stub_uv(sandbox)
+    sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
+    for name in ("srdp-hhs", "platform"):
+        (sandbox.cfg / f"ovhcloud-bootstrap-{name}-dev.tfstate").write_text("{}")
+    result = sandbox.just("prod-bootstrap", "platform-dev")
+    assert result.returncode == 0, result.stderr
+    assert f"-backend-config=path={sandbox.cfg}/ovhcloud-bootstrap-platform-dev.tfstate" in sandbox.log
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_env_has_own_state_key(env: str) -> None:
+    """The backend key of each root is lakehouse/<env>.tfstate."""
+    text = (PAD_C_DIR / "envs" / env / "versions.tf").read_text()
+    assert re.findall(r'^\s*key\s*=\s*"([^"]+)"', text, re.MULTILINE) == [f"lakehouse/{env}.tfstate"]
+
+
+def test_bootstrap_uses_platform_names() -> None:
+    """The bootstrap names its state bucket and state user after the platform."""
+    text = (REPO_ROOT / "deploy/opentofu/ovhcloud/bootstrap/main.tf").read_text()
+    assert re.search(r'state_bucket\s*=\s*"platform-tfstate-\$\{random_id\.suffix\.hex\}"', text)
+    assert re.search(r'description\s*=\s*"platform OpenTofu state"', text)
+
+
+@pytest.mark.parametrize("name", ["lakehouse/modules/network/.terraform.lock.hcl"])
+def test_module_lock_file_is_ignored(name: str) -> None:
+    """Git ignores the lock file that `tofu init` writes in a module."""
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("needs git")
+    # Fixed argv, no shell: the path comes from this test module.
+    result = subprocess.run([git, "check-ignore", "-q", f"{STACK_REL}/{name}"], cwd=REPO_ROOT, check=False)  # noqa: S603
+    assert result.returncode == 0
+
+
+@pytest.mark.parametrize(
+    "args", [("padc-plan", "dev"), ("_ops-lb-tofu", "dev", "APPLY", "plan")], ids=["lakehouse", "ops-lb"]
+)
+def test_stack_init_reconfigures(sandbox: Sandbox, args: tuple[str, ...]) -> None:
+    """A stack init takes a new state bucket without `Backend configuration changed`."""
+    (sandbox.root / STACK_REL / "ops-lb/envs/dev").mkdir(parents=True)
+    (sandbox.cfg / "ovhcloud-dev-backend.hcl").write_text(
+        'bucket = "state-test"\nregion = "gra"\nendpoints = {\n  s3 = "https://s3.gra.example"\n}\n'
+    )
+    sandbox.write_secrets(
+        "ovhcloud-dev.secrets",
+        KEYED_SECRETS
+        + "OKMS_ID=okms-data\nINTEGRATION_OKMS_ID=okms-integration\nTF_VAR_integration_service_name=demo-project\n",
+    )
+    result = sandbox.just(*args)
+    assert result.returncode == 0, result.stderr
+    assert sandbox.log[: sandbox.log.index("-input=false")] == ["init", "-reconfigure"]
+    assert "-migrate-state" not in sandbox.log
 
 
 def test_padc_access_needs_vrack_id(sandbox: Sandbox) -> None:
@@ -650,10 +830,11 @@ def test_padc_access_needs_vrack_id(sandbox: Sandbox) -> None:
     assert not sandbox.calls("init", "apply")
 
 
-@pytest.mark.parametrize("project", ["dev", "srdp-hhs-test", "srdp-hhs-dev2"])
+@pytest.mark.parametrize("project", ["dev", "platform-test", "platform-dev2", "srdp-hhs-dev"])
 def test_prod_bootstrap_rejects_unknown_project(sandbox: Sandbox, project: str) -> None:
-    """A project outside srdp-hhs-dev, -stage and -prod stops before tofu and writes no state."""
-    sandbox.write_secrets(f"ovhcloud-{project.removeprefix('srdp-hhs-')}.secrets", KEYED_SECRETS)
+    """A project outside platform-dev, -stage and -prod stops before tofu and writes no state."""
+    env = project.removeprefix("platform-").removeprefix("srdp-hhs-")
+    sandbox.write_secrets(f"ovhcloud-{env}.secrets", KEYED_SECRETS)
     result = sandbox.just("prod-bootstrap", project)
     assert result.returncode != 0
     assert not sandbox.log
@@ -664,7 +845,7 @@ def test_prod_bootstrap_needs_apply_key(sandbox: Sandbox, missing: str) -> None:
     """Without an apply key the project bootstrap stops before tofu runs."""
     lines = [line for line in KEYED_SECRETS.splitlines() if not line.startswith(f"{missing}=")]
     sandbox.write_secrets("ovhcloud-dev.secrets", "\n".join(lines) + "\n")
-    result = sandbox.just("prod-bootstrap", "srdp-hhs-dev", extra_env={"OVH_CLIENT_ID": "ambient-id"})
+    result = sandbox.just("prod-bootstrap", "platform-dev", extra_env={"OVH_CLIENT_ID": "ambient-id"})
     assert result.returncode != 0
     assert "padc-access" in result.stderr
     assert not sandbox.log
@@ -687,7 +868,7 @@ def test_failed_kubeconfig_leaves_no_tmp(sandbox: Sandbox) -> None:
 
 def test_hub_plan_loads_router_keys(sandbox: Sandbox) -> None:
     """padc-hub-plan hands every router key file to tofu in TF_VAR_router_auth_keys, not in argv."""
-    hub = sandbox.root / STACK_REL / "pad-c" / "hub"
+    hub = sandbox.root / STACK_REL / "lakehouse" / "hub"
     hub.mkdir(parents=True)
     sandbox.write_secrets("ovhcloud-hub.secrets", "")
     sandbox.write_secrets("ovhcloud-padc-router-dev.key", "ROUTER_DEV_AUTH_KEY=hskey-test-1\n")
@@ -706,7 +887,7 @@ def test_hub_plan_loads_router_keys(sandbox: Sandbox) -> None:
 
 def test_hub_plan_passes_extra_args(sandbox: Sandbox) -> None:
     """padc-hub-plan hands extra arguments to tofu plan."""
-    hub = sandbox.root / STACK_REL / "pad-c" / "hub"
+    hub = sandbox.root / STACK_REL / "lakehouse" / "hub"
     hub.mkdir(parents=True)
     sandbox.write_secrets("ovhcloud-hub.secrets", "")
     stub = sandbox.root / "tofu"
@@ -725,7 +906,7 @@ def test_env_postgres_allows_destroy(env: str) -> None:
     assert re.search(r"deletion_protection\s*=\s*false", block.group(1))
 
 
-GUARDED = ("_ovhcloud-guarded-apply", "pad-c", "dev", "-target=module.cluster")
+GUARDED = ("_ovhcloud-guarded-apply", "lakehouse", "dev", "-target=module.cluster")
 
 
 def tofu_subcommands(sandbox: Sandbox) -> list[str]:
@@ -744,7 +925,7 @@ def test_guarded_apply_order(sandbox: Sandbox) -> None:
     assert [line for line in sandbox.log if line.endswith(".tfplan")]
     (guard,) = [line for line in sandbox.log if "srdp.setup.plan_guard" in line]
     assert "just padc-apply dev" in guard
-    assert "module.storage." in guard
+    assert guard.split(" client=")[0].endswith(" module.storage")
 
 
 def test_guarded_apply_stops_on_guard(sandbox: Sandbox) -> None:
@@ -776,12 +957,13 @@ def test_guarded_apply_fresh_state(sandbox: Sandbox) -> None:
     assert [line for line in sandbox.log if "srdp.setup.plan_guard" in line]
 
 
-def test_guarded_apply_feeds_state_to_guard(sandbox: Sandbox) -> None:
-    """The real guard stops a plan that creates an address from the state list."""
+@pytest.mark.parametrize("bucket", PROTECTED_BUCKETS)
+@pytest.mark.parametrize("action", ["create", "delete"])
+def test_guarded_apply_feeds_state_to_guard(sandbox: Sandbox, bucket: str, action: str) -> None:
+    """The real guard stops a plan that creates a state address again or deletes a bucket."""
     install_stub_uv(sandbox)
     sandbox.write_secrets("ovhcloud-dev.secrets", KEYED_SECRETS)
-    bucket = "module.storage.ovh_cloud_storage_object_bucket.ducklake"
-    plan = json.dumps({"resource_changes": [{"address": bucket, "change": {"actions": ["create"]}}]})
+    plan = json.dumps({"resource_changes": [{"address": bucket, "change": {"actions": [action]}}]})
     result = sandbox.just(
         *GUARDED,
         extra_env={
@@ -807,10 +989,10 @@ def test_guarded_apply_removes_plan(sandbox: Sandbox) -> None:
     assert not Path(plan).parent.exists()
 
 
-def test_guarded_apply_pad_d(sandbox: Sandbox) -> None:
-    """Pad D runs through _padd-tofu and the check has no protected prefix."""
+def prepare_integration(sandbox: Sandbox) -> None:
+    """Install the stub uv and write the stack directory, backend file and secrets of integration dev."""
     install_stub_uv(sandbox)
-    (sandbox.root / STACK_REL / "pad-d/envs/dev").mkdir(parents=True)
+    (sandbox.root / STACK_REL / "integration/envs/dev").mkdir(parents=True)
     (sandbox.cfg / "ovhcloud-dev-backend.hcl").write_text(
         'bucket = "state-test"\nregion = "gra"\nendpoints = {\n  s3 = "https://s3.gra.example"\n}\n'
     )
@@ -819,18 +1001,49 @@ def test_guarded_apply_pad_d(sandbox: Sandbox) -> None:
         KEYED_SECRETS
         + "OKMS_ID=okms-data\nINTEGRATION_OKMS_ID=okms-integration\nTF_VAR_integration_service_name=demo-project\n",
     )
-    result = sandbox.just("_ovhcloud-guarded-apply", "pad-d", "dev")
+
+
+def test_guarded_apply_pad_d(sandbox: Sandbox) -> None:
+    """Pad D runs through _padd-tofu and the check has no protected prefix."""
+    prepare_integration(sandbox)
+    result = sandbox.just("_ovhcloud-guarded-apply", "integration", "dev")
     assert result.returncode == 0, result.stderr
     (guard,) = [line for line in sandbox.log if "srdp.setup.plan_guard" in line]
     assert "just padd-apply dev  client=" in guard
 
 
+@pytest.mark.parametrize(
+    "recipe",
+    [GUARDED, ("_ovhcloud-guarded-apply", "integration", "dev")],
+    ids=["lakehouse", "integration"],
+)
+def test_guarded_apply_stops_cluster_replace(sandbox: Sandbox, recipe: tuple[str, ...]) -> None:
+    """The real guard stops a plan that replaces the cluster, with and without a protected prefix."""
+    prepare_integration(sandbox)
+    cluster = "module.cluster.ovh_cloud_project_kube.this"
+    change = {"actions": ["delete", "create"]}
+    resource = {"address": cluster, "type": "ovh_cloud_project_kube", "mode": "managed", "change": change}
+    result = sandbox.just(
+        *recipe,
+        extra_env={
+            "STATE_LIST": cluster,
+            "PLAN_JSON": json.dumps({"resource_changes": [resource]}),
+            "REAL_PY": sys.executable,
+            "REAL_SRC": str(REPO_ROOT / "src"),
+        },
+    )
+    assert result.returncode != 0
+    assert not sandbox.calls("apply")
+    assert f"{cluster} (delete/create)" in result.stderr
+    assert '"Pad C: rename a cloud resource" in docs/06-deployment.md' in result.stderr
+
+
 def test_guarded_apply_rejects_stack(sandbox: Sandbox) -> None:
     """An unknown stack stops the recipe before any tofu call."""
-    result = sandbox.just("_ovhcloud-guarded-apply", "pad-x", "dev")
+    result = sandbox.just("_ovhcloud-guarded-apply", "pad-c", "dev")
     assert result.returncode != 0
-    assert "unknown stack 'pad-x'" in result.stderr
-    assert "use pad-c, pad-d or ops-lb" in result.stderr
+    assert "unknown stack 'pad-c'" in result.stderr
+    assert "use lakehouse, integration, integration-kafka or ops-lb" in result.stderr
     assert not sandbox.log
 
 
@@ -859,7 +1072,8 @@ def test_bootstrap_access_guarded_order(sandbox: Sandbox, recipe: str, arg: str,
     assert result.returncode == 0, result.stderr
     assert tofu_subcommands(sandbox)[:4] == ["state", "plan", "show", "apply"]
     (guard,) = [line for line in sandbox.log if "srdp.setup.plan_guard" in line]
-    assert f"{retry}  client=" in guard
+    prefix = "" if recipe == "padc-access" else "ovh_cloud_storage_object_bucket."
+    assert f"{retry} {prefix} client=" in guard
     assert "-auto-approve" not in sandbox.log
 
 
@@ -921,6 +1135,42 @@ def test_bootstrap_access_stops_on_state(sandbox: Sandbox, recipe: str, arg: str
     result = sandbox.just(recipe, arg, extra_env={"TOFU_FAIL": "state"})
     assert result.returncode != 0
     assert not sandbox.calls("plan")
+
+
+STATE_BUCKET = "ovh_cloud_storage_object_bucket.state"
+BOOTSTRAP_ROOTS = [("prod-bootstrap",), ("prod-bootstrap", "platform-dev")]
+
+
+def real_guard_env(plan_actions: dict[str, list[str]]) -> dict[str, str]:
+    """Return the environment that runs the real plan guard on a plan with these changes."""
+    changes = [{"address": address, "change": {"actions": actions}} for address, actions in plan_actions.items()]
+    return {
+        "PLAN_JSON": json.dumps({"resource_changes": changes}),
+        "REAL_PY": sys.executable,
+        "REAL_SRC": str(REPO_ROOT / "src"),
+    }
+
+
+@pytest.mark.parametrize("args", BOOTSTRAP_ROOTS, ids=["pad-b", "platform-dev"])
+@pytest.mark.parametrize("actions", [["delete", "create"], ["create", "delete"], ["delete"]])
+def test_bootstrap_keeps_state_bucket(sandbox: Sandbox, args: tuple[str, ...], actions: list[str]) -> None:
+    """A plan that replaces or deletes the state bucket stops before apply."""
+    prepare_bootstrap_access(sandbox, "padc-bootstrap")
+    result = sandbox.just(*args, extra_env={"STATE_LIST": STATE_BUCKET, **real_guard_env({STATE_BUCKET: actions})})
+    assert result.returncode != 0
+    assert not sandbox.calls("apply")
+    assert STATE_BUCKET in result.stderr
+    assert "OpenTofu state bucket" in result.stderr
+
+
+@pytest.mark.parametrize("args", BOOTSTRAP_ROOTS, ids=["pad-b", "platform-dev"])
+def test_first_bootstrap_passes_guard(sandbox: Sandbox, args: tuple[str, ...]) -> None:
+    """A first bootstrap that only creates, with an empty state, applies."""
+    prepare_bootstrap_access(sandbox, "padc-bootstrap")
+    creates = {STATE_BUCKET: ["create"], "ovh_cloud_project_user.state": ["create"]}
+    result = sandbox.just(*args, extra_env={"STATE_MISSING": "1", **real_guard_env(creates)})
+    assert result.returncode == 0, result.stderr
+    assert sandbox.calls("apply")
 
 
 def test_padc_access_removes_plan(sandbox: Sandbox) -> None:

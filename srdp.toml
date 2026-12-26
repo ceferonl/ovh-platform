@@ -50,6 +50,29 @@ role = "ods_writer"
 reader_role = "ods_reader"
 ducklake_catalog = false
 
+# Lakekeeper, the Iceberg catalog, and OpenFGA, which keeps its privileges. Setup turns both on with Lakekeeper.
+[[setup.databases]]
+name = "lakekeeper"
+role = "lakekeeper"
+enabled = false
+ducklake_catalog = false
+
+[[setup.databases]]
+name = "openfga"
+role = "openfga"
+enabled = false
+ducklake_catalog = false
+
+# The Iceberg catalog of LAKE_FORMAT=iceberg. Compose turns it on with the profile
+# iceberg in COMPOSE_PROFILES, the chart with lakekeeper.enabled.
+[setup.lakekeeper]
+enabled = false
+# Lakekeeper checks the privileges of every user. false allows LAKEKEEPER_AUTHZ_BACKEND=allowall,
+# and then every client can write. Only this file can turn it off, an environment variable is refused.
+authorization = true
+url = "http://lakekeeper:8181"
+warehouse = "lake"
+
 # The optional Garage step, the bundled S3 server for testing DuckLake on S3.
 # It creates the bucket and imports the writer and reader key, which come from
 # SETUP_GARAGE__* env vars. Compose turns it on with SETUP_GARAGE_ENABLED=true
@@ -60,3 +83,5 @@ ducklake_catalog = false
 enabled = false
 admin_url = "http://garage:3903"
 bucket = "ducklake"
+# The bucket of the Iceberg warehouse, only made with Lakekeeper. Compose sets it from ICEBERG_S3_BUCKET.
+iceberg_bucket = "iceberg"

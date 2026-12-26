@@ -53,7 +53,7 @@ The decisive reason is single-node operational simplicity. SRDP's design point i
 
 ### Write path: Dagster IO manager
 
-The IO manager (`srdp.io.ducklake`) is the default write path into DuckLake. Asset code contains no storage logic; the IO manager handles persistence and catalog registration automatically. The asset-key-to-catalog mapping is specified in [ADR-0004](./0004-data-organization-and-ingestion.md), and the catalog dimension (project) in [ADR-0006](./0006-deployment-and-project-isolation-model.md).
+The IO manager (`srdp.io.io_manager`) is the default write path into DuckLake. Asset code contains no storage logic; the IO manager handles persistence and catalog registration automatically. The asset-key-to-catalog mapping is specified in [ADR-0004](./0004-data-organization-and-ingestion.md), and the catalog dimension (project) in [ADR-0006](./0006-deployment-and-project-isolation-model.md).
 
 Other writers, such as dbt or dlt, are only permitted explicitly, each with its own decision (for dlt, [ADR-0012](./0012-dlt-alongside-dagster.md)).
 A permitted writer runs inside Dagster, writes through DuckLake's catalog with the platform's catalog settings, and keeps the catalog and lineage complete.
@@ -106,6 +106,20 @@ Grafana Alloy reads the container logs and pushes them to Loki, and Grafana show
 Grafana sits behind the SRDP login, and every logged-in user is a Grafana Viewer.
 A Viewer can query Prometheus and Loki directly, so the logs must hold no secret.
 Traefik and oauth2-proxy log the full OIDC callback URI, so Alloy redacts the values of `code` and `state` before it pushes a line to Loki.
+DuckDB repeats the libpq connection string in a Postgres error, so Alloy also redacts the value of a `password=` field.
+
+The redaction covers Loki only, and the raw container output keeps the full line.
+The platform accepts that for the access logs of Traefik and oauth2-proxy.
+Both log the callback after oauth2-proxy has exchanged the `code`, and a `code` and `state` work only once.
+Traefik 3.6 cannot drop the query string from its access log, and dropping the whole path would make that log useless.
+In Compose only the operator of the host reads the raw output, and that operator can already read the secrets.
+In Kubernetes the right to read pod logs needs the same care as the right to read Secrets.
+Since issue #427 the connection string of the DuckLake `ATTACH` holds no password, so an error of that connection no longer shows it in the raw output either.
+A temporary DuckDB secret supplies the password, and DuckDB redacts it when a user lists the secrets.
+A libpq `passfile` would also keep the password out of the string, but every user of a SQL console could read that file with `read_text`.
+The dlt load into bronze opens its own connection, and since issue #434 that connection uses the same secret.
+dlt has no setting for `META_SECRET`, so its `statements` setting attaches the catalog first, and the catalog URL that dlt gets holds no password.
+dlt then runs its own `ATTACH IF NOT EXISTS`, which finds the attached catalog and does nothing.
 
 The sovereignty score of Grafana is 10 / 60 / 65 (see `docs/reference/keuzes-nu-en-later.md`).
 Loki and Alloy come from the same company, Grafana Labs, so they carry the same score.
@@ -116,11 +130,22 @@ The demo already used Grafana for dashboards, so Loki adds no new vendor.
 Two other options were dropped.
 Promtail is no longer maintained, and Alloy replaces it.
 The Loki Docker log driver needs a Docker logging plugin, and Podman does not support those plugins.
-The Beelink runs rootless Podman, so Alloy reads the logs through the Docker-compatible socket with `loki.source.docker`.
+The Beelink runs rootless Podman, so Alloy reads the logs through the Docker-compatible API with `loki.source.docker`.
 In Kubernetes, Alloy reads them with `loki.source.kubernetes`, limited to the namespace by a Role.
 
-The socket gives Alloy full access to the container API, and a read-only mount does not limit the API.
-This is a known risk, and #392 plans a socket proxy in front of Alloy.
+The container socket gives full access to the container API, and a read-only mount does not limit the API.
+Since issue #392 Alloy therefore has no socket and reads the API through a HAProxy socket proxy.
+Only the proxy mounts the socket.
+The proxy passes `GET` on `/_ping`, `/networks`, `/containers/json`, `/containers/{id}/json` and `/containers/{id}/logs`, with an optional version prefix such as `/v1.44`.
+Here `{id}` is the full 64-character container ID, so a request with a container name gets 403.
+It answers 403 to every other request.
+
+The proxy asks for no login, and the `inspect` data of a container shows its environment variables, including secrets.
+Since issue #459 the proxy is therefore only on the internal network `srdp-socket`, and Alloy is the only other container on it.
+Alloy is also on `srdp-monitoring` to reach Loki.
+The other containers on `srdp-monitoring` cannot reach the proxy.
+Starting, stopping and removing containers and mounting volumes is no longer possible through the proxy.
+
 Host metrics from node-exporter exist only in Compose.
 In Kubernetes the host metrics belong to the operator of the cluster, and the Postgres metrics come from the Bitnami subchart with `zitadel-db.metrics.enabled=true`.
 Alertmanager and tracing stay outside this decision.

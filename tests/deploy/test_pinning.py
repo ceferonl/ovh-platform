@@ -12,8 +12,12 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKIPPED_DIRS = {".venv", "node_modules", ".git", ".claude", "site", "charts"}
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}")
+CHART_VERSION = re.compile(r"\d+\.\d+\.\d+")
+GITOPS_OPENMETADATA = REPO_ROOT / "deploy/gitops/openmetadata"
 # The images SRDP builds are tagged with the release version or dev, never by digest.
-OWN_IMAGE = re.compile(r"\$\{SRDP_(PLATFORM_)?REGISTRY|^local-|^ghcr\.io/srdp-hub/|^srdp-(camel|flink|registry)-spike/")
+OWN_IMAGE = re.compile(
+    r"\$\{SRDP_(PLATFORM_)?REGISTRY|^local-|^ghcr\.io/srdp-hub/|^srdp-(camel|flink|registry)-spike/|^kafka-spike/"
+)
 
 
 # Structured chart images that SRDP builds, which follow the release version.
@@ -150,19 +154,67 @@ def chart_images(node: object, trail: str = "") -> list[tuple[str, str]]:
     return found
 
 
+def unpinned_images(values: object) -> list[str]:
+    """Return the images of a values tree without a digest that SRDP does not build."""
+    return [
+        f"{where}: {reference}"
+        for where, reference in chart_images(values)
+        if not (
+            "release-tag" in reference
+            or reference == "tag=dev"
+            or DIGEST.search(reference)
+            or OWN_CHART_IMAGE.search(reference)
+        )
+    ]
+
+
 def test_every_chart_image_has_a_digest() -> None:
     """Images with a literal reference in a values file carry a digest, except the ones SRDP builds."""
+    unpinned = [
+        f"{path.relative_to(REPO_ROOT)} {image}"
+        for path in repo_files("deploy/kubernetes/*-chart/values*.yaml")
+        for image in unpinned_images(yaml.safe_load(path.read_text()))
+    ]
+    assert not unpinned, unpinned
+
+
+def test_every_gitops_release_image_has_a_digest() -> None:
+    """An image in spec.values of a HelmRelease carries a digest, except the ones SRDP builds."""
+    releases = [
+        (path, document)
+        for path in repo_files("deploy/gitops/**/*.yaml")
+        for document in yaml.safe_load_all(path.read_text())
+        if isinstance(document, dict) and document.get("kind") == "HelmRelease"
+    ]
+    values = [(path, release.get("spec", {}).get("values")) for path, release in releases]
+    assert [image for _, tree in values for image in chart_images(tree)], "no image found, so nothing was checked"
+    unpinned = [f"{path.relative_to(REPO_ROOT)} {image}" for path, tree in values for image in unpinned_images(tree)]
+    assert not unpinned, unpinned
+
+
+def helm_releases(folder: Path) -> list[dict]:
+    """Return the HelmRelease documents in the yaml files below a folder."""
+    documents = [
+        document
+        for path in sorted([*folder.rglob("*.yaml"), *folder.rglob("*.yml")])
+        for document in yaml.safe_load_all(path.read_text())
+    ]
+    return [document for document in documents if isinstance(document, dict) and document.get("kind") == "HelmRelease"]
+
+
+def test_every_gitops_openmetadata_image_has_a_digest() -> None:
+    """Each HelmRelease in the OpenMetadata folder has an image tag with a digest and a chart version, and there is one."""
+    releases = helm_releases(GITOPS_OPENMETADATA)
+    assert releases, "no HelmRelease found in deploy/gitops/openmetadata"
     unpinned = []
-    for path in repo_files("deploy/kubernetes/srdp-chart/values*.yaml"):
-        for where, reference in chart_images(yaml.safe_load(path.read_text())):
-            if (
-                "release-tag" in reference
-                or reference == "tag=dev"
-                or DIGEST.search(reference)
-                or OWN_CHART_IMAGE.search(reference)
-            ):
-                continue
-            unpinned.append(f"{path.name} {where}: {reference}")
+    for release in releases:
+        name = release["metadata"]["name"]
+        tag = release["spec"].get("values", {}).get("image", {}).get("tag", "")
+        if not DIGEST.search(tag):
+            unpinned.append(f"{name} image.tag: {tag!r}")
+        version = str(release["spec"]["chart"]["spec"]["version"])
+        if not CHART_VERSION.fullmatch(version):
+            unpinned.append(f"{name} chart version: {version!r}")
     assert not unpinned, unpinned
 
 
@@ -248,3 +300,17 @@ def test_ignored_by_git_fails_outside_repo(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     with pytest.raises(RuntimeError, match="git check-ignore failed"):
         ignored_by_git([tmp_path / "values.yaml"], tmp_path)
+
+
+def test_traefik_pins_are_equal() -> None:
+    """Every pinned Traefik under deploy/ has one version, the mirror source included."""
+    text = "\n".join(p.read_text() for p in (REPO_ROOT / "deploy").rglob("*.y*ml") if "charts" not in p.parts)
+    versions = set(re.findall(r"traefik:v?(\d[\d.]*)@", text))
+    versions |= {v.lstrip("v") for v in re.findall(r'tag: "?(v3\.\d+\.\d+)"?', text)}
+    tofu = "\n".join(
+        p.read_text() for p in (REPO_ROOT / "deploy/opentofu").rglob("*.tf") if ".terraform" not in p.parts
+    )
+    vm_pins = re.findall(r'traefik_version\s*=\s*"([^"]+)"', tofu)
+    assert vm_pins, "no traefik_version found under deploy/opentofu"
+    versions |= set(vm_pins)
+    assert versions == {"3.8.3"}

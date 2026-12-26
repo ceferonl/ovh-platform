@@ -10,7 +10,7 @@ import tempfile
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import quote
@@ -23,6 +23,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from record_session import (
     LOG_FORMAT,
     LOG_NAME,
+    NOISY_LOGGERS,
     REPORT_NAME,
     SCENES_DIR_NAME,
     SHEET_NAME,
@@ -72,14 +73,16 @@ from secret_guard import (
     check_debug_env,
     check_media_metadata,
     check_navigation,
+    labelled_uuid,
     load_known_secrets,
     probe_page,
     probe_value,
+    raise_findings,
 )
 
-from etl.orchestration import CHAIN_JOB_NAME
-from etl.quarantine import CHECK_NAME
-from oeapi import ENV_FILE_PATH, DemoSettings, demo_http_client, fetch_token, load_accounts
+from oeapi import ENV_FILE_PATH, ROLE_ACCOUNT, DemoSettings, demo_http_client, fetch_token, load_accounts
+from srdp.orchestration.chain import CHAIN_JOB_NAME
+from srdp.quarantine import CHECK_NAME
 from stack import (
     Chain,
     Clock,
@@ -118,6 +121,7 @@ QUERY_RESULT_TEXT = {
     "Q3": ("employment_id", QUERY_ROW),
     "Q4": ("valid_from", QUERY_ROW),
     "Q5": ("rejection_rule", "cost_centre_unknown"),
+    "Q7": ("_kafka_offset", QUERY_ROW),
 }
 LAYER_QUERIES = ("Q2", "Q3", "Q4")
 DUCKDB_NEW_NOTEBOOK = "/notebooks/create"
@@ -130,14 +134,28 @@ LOGIN_NAME_FIELD = "input[name=loginName]"
 PASSWORD_FIELD = "input[name=password]"  # noqa: S105  # a CSS selector, not a password
 RUN_SUCCESS_TEXT = "Success"
 SCREEN_HOSTS = ("dagster", "duckdb", "marquez")
-TOKEN_NAME = "token:hhs-demo-client"  # noqa: S105  # name of a guard entry, not a secret
-NOISY_LOGGERS = ("httpx", "httpcore")
+TOKEN_NAME = f"token:{ROLE_ACCOUNT}"
 
-# Reads what the screen shows: the visible text and the values of input fields.
-SCAN_SCRIPT = """() => ({
-  text: document.body ? document.body.innerText : "",
-  inputs: Array.from(document.querySelectorAll("input, textarea"), (field) => field.value),
-})"""
+# Reads what the screen shows: the visible text and the value or placeholder of each field, also in open shadow roots.
+SCAN_SCRIPT = """() => {
+  const texts = [document.body ? document.body.innerText : ""];
+  const inputs = [];
+  const shown = (node) => node.nodeType === Node.TEXT_NODE ? node.textContent : node.innerText ?? node.textContent;
+  const visit = (root) => {
+    for (const field of root.querySelectorAll("input, textarea")) inputs.push(field.value || field.placeholder);
+    for (const element of root.querySelectorAll("*")) {
+      const shadow = element.shadowRoot;
+      if (!shadow) continue;
+      for (const node of shadow.childNodes) {
+        if ([Node.ELEMENT_NODE, Node.TEXT_NODE].includes(node.nodeType) && !["STYLE", "SCRIPT"].includes(node.nodeName))
+          texts.push(shown(node));
+      }
+      visit(shadow);
+    }
+  };
+  visit(document);
+  return { text: texts.join("\\n"), inputs };
+}"""
 TEXT_SCRIPT = "() => document.body ? document.body.innerText : ''"
 # A result grid of the DuckDB UI that was there before a run gets a mark, so that only a new grid counts.
 MARK_STALE_GRIDS = "() => document.querySelectorAll('[role=grid]').forEach((grid) => grid.dataset.stale = '1')"
@@ -158,14 +176,14 @@ class RecordSettings(BaseSettings):
     Attributes:
         record_environment: Name of the environment on the title page.
         output_root: Folder that holds one folder per recording.
-        viewer_file: File with the login of `hhs-demo-viewer`.
+        viewer_file: File with the login of `demo-viewer`.
         ca_file: CA certificate of the stack, from `SSL_CERT_FILE`.
     """
 
     model_config = SettingsConfigDict(env_prefix="SRDP_", hide_input_in_errors=True)
 
     record_environment: str = "Compose"
-    output_root: Path = Field(default_factory=lambda: Path.home() / ".local/share/srdp-hhs/opname")
+    output_root: Path = Field(default_factory=lambda: Path.home() / ".local/share/platform/opname")
     viewer_file: Path = Field(default_factory=lambda: Path.home() / ".config/platform/demo-viewer.secrets")
     ca_file: Path = Field(validation_alias="SSL_CERT_FILE")
 
@@ -180,6 +198,10 @@ class SystemClock:
     def monotonic(self) -> float:
         """Return a monotonic time in seconds."""
         return time.monotonic()
+
+    def now(self) -> datetime:
+        """Return the current moment in UTC."""
+        return datetime.now(tz=UTC)
 
 
 class Segment(BaseModel):
@@ -237,15 +259,32 @@ class Screens:
         return f"{self.host('gateway')}{GATEWAY_PATH}"
 
 
-def raise_findings(findings: Sequence[Finding]) -> None:
-    """Stop when there is a finding.
+def scan_frame(frame: Frame, find: Callable[[str, str], list[Finding]], place: str) -> bool:
+    """Scan the visible text and the field values of one frame.
+
+    Args:
+        frame: The frame to read.
+        find: Returns the findings of a text at a place.
+        place: Where the scan happens, used in a finding.
+
+    Returns:
+        False when the frame navigated, so its text was not read.
 
     Raises:
-        SecretLeakError: There is at least one finding. The message names keys and places only.
+        SecretLeakError: There is a finding.
     """
-    if findings:
-        msg = "secret found: " + "; ".join(str(finding) for finding in findings)
-        raise SecretLeakError(msg)
+    try:
+        raw = frame.evaluate(SCAN_SCRIPT)
+    except PlaywrightError:
+        return False
+    shown = ScreenText.model_validate(raw)
+    findings = find(shown.text, f"{place} text")
+    for value in shown.inputs:
+        findings.extend(find(value, f"{place} field"))
+        if joined := labelled_uuid(value, shown.text):
+            findings.extend(find(joined, f"{place} field"))
+    raise_findings(findings)
+    return True
 
 
 class Watch:
@@ -296,16 +335,7 @@ class Watch:
         complete = True
         for frame in self._page.frames:
             self.check_url(frame.url, f"{place} url")
-            try:
-                raw = frame.evaluate(SCAN_SCRIPT)
-            except PlaywrightError:
-                complete = False
-                continue
-            shown = ScreenText.model_validate(raw)
-            findings = self._guard.scan(shown.text, f"{place} text")
-            for value in shown.inputs:
-                findings.extend(self._guard.scan(value, f"{place} field"))
-            raise_findings(findings)
+            complete = scan_frame(frame, self._guard.scan, place) and complete
         return complete
 
     def hold(self, seconds: float, place: str) -> int:
@@ -419,6 +449,8 @@ def login(context: BrowserContext, viewer: ViewerLogin, screens: Screens, domain
 
     def steps() -> None:
         page.goto(dagster, timeout=SCREEN_TIMEOUT_MS)
+        # The login page loses what is typed before its scripts are loaded.
+        page.wait_for_load_state("networkidle", timeout=SCREEN_TIMEOUT_MS)
         name_field = page.locator(LOGIN_NAME_FIELD)
         name_field.fill(viewer.login_name)
         name_field.press("Enter")

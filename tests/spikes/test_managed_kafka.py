@@ -14,7 +14,7 @@ import pytest
 from pydantic import ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SPIKE = REPO_ROOT / "docs" / "research" / "2026-12-23-managed-kafka-ovhcloud"
+SPIKE = REPO_ROOT / "spikes" / "managed-kafka"
 NOTE = REPO_ROOT / "docs" / "research" / "2026-12-23-managed-kafka-ovhcloud.md"
 CHOICES = REPO_ROOT / "docs" / "reference" / "keuzes-nu-en-later.md"
 HEADINGS = [

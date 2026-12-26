@@ -1,0 +1,27 @@
+# The component is outside the namespace transformer of the base, so the namespace is explicit.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: verify
+  namespace: kafka-profile
+  labels:
+    strimzi.io/cluster: srdp-kafka
+spec:
+  authentication:
+    type: tls
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: srdp.hr.contract.changed
+          patternType: literal
+        operations:
+          - Read
+          - Describe
+      - resource:
+          type: group
+          name: console-consumer-
+          patternType: prefix
+        operations:
+          - Read

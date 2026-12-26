@@ -1,0 +1,100 @@
+# Make role hr_cdc for Debezium in database hr. `just _cluster-integration-up` replaces the Job on each run, so a new password reaches the role.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: hr-cdc-role
+  namespace: srdp
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 280
+  template:
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: hr-cdc-role
+          image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+          command:
+            - sh
+            - -c
+            - |
+              # The change of wal_level restarts the server.
+              for i in $(seq 1 60); do
+                psql -XtAc "SELECT 1" >/dev/null && break
+                echo "waiting for the server ($i/60)..."
+                if [ "$i" -eq 60 ]; then exit 1; fi
+                sleep 2
+              done
+              psql -X <<'SQL'
+              \set ON_ERROR_STOP on
+              \getenv cdc_password HR_SOURCE_CDC_PASSWORD
+              -- A managed server can ask this before the admin can give REPLICATION to a role.
+              -- It can also give the right already and refuse this change. CREATE ROLE fails when the right is missing.
+              \set ON_ERROR_STOP off
+              ALTER ROLE CURRENT_USER WITH REPLICATION;
+              \set ON_ERROR_STOP on
+              SELECT format('CREATE ROLE hr_cdc LOGIN REPLICATION PASSWORD %L', :'cdc_password')
+              WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'hr_cdc') \gexec
+              SELECT format('ALTER ROLE hr_cdc LOGIN REPLICATION PASSWORD %L', :'cdc_password') \gexec
+              -- The owner of database hr does not always own schema public, so the admin gives this right.
+              GRANT USAGE ON SCHEMA public TO hr_cdc;
+              SQL
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 70
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: PGHOST
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-postgres
+                  key: host
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-postgres
+                  key: username
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-postgres
+                  key: password
+            - name: PGPORT
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-chart-values
+                  key: postgres-port
+            - name: PGDATABASE
+              value: hr
+            - name: PGCONNECT_TIMEOUT
+              value: "5"
+            - name: HR_SOURCE_CDC_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-hr-source
+                  key: cdc-password
+            - name: PGSSLMODE
+              value: verify-full
+            - name: PGSSLROOTCERT
+              value: /db-ssl-ca-crt/ca.crt
+          volumeMounts:
+            - name: db-ssl-ca-crt
+              mountPath: /db-ssl-ca-crt
+              readOnly: true
+      volumes:
+        - name: db-ssl-ca-crt
+          secret:
+            secretName: postgres-ca

@@ -1,0 +1,82 @@
+{{- /*
+postgres-exporter of the monitoring component for an external Postgres, the
+counterpart of the postgres-exporter service in docker-compose.yml. It logs in
+as the monitoring role, which srdp-setup gives pg_monitor when
+monitoring.postgresExporter.pgMonitor is true. The bundled Postgres has the
+exporter of the zitadel-db subchart instead.
+*/ -}}
+{{- if and .Values.monitoring.enabled .Values.monitoring.postgresExporter.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: monitoring-postgres-exporter
+  labels:
+    app: monitoring-postgres-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: monitoring-postgres-exporter
+  template:
+    metadata:
+      labels:
+        app: monitoring-postgres-exporter
+    spec:
+      automountServiceAccountToken: false
+      {{- include "srdp.imagePullSecrets" . | nindent 6 }}
+      {{- include "srdp.podSecurityContext" . | nindent 6 }}
+      containers:
+        - name: postgres-exporter
+          image: "{{ .Values.monitoring.postgresExporter.image.repository }}:{{ .Values.monitoring.postgresExporter.image.tag }}@{{ .Values.monitoring.postgresExporter.image.digest }}"
+          imagePullPolicy: {{ .Values.monitoring.postgresExporter.image.pullPolicy }}
+          {{- include "srdp.containerSecurityContext" . | nindent 10 }}
+          {{- if not .Values.monitoring.postgresExporter.pgMonitor }}
+          args:
+            - --no-collector.database
+            - --no-collector.wal
+          {{- end }}
+          env:
+            - name: DATA_SOURCE_URI
+              {{- $uri := printf "%s:%v/%s" .Values.global.postgresqlHost (.Values.global.postgresqlPort | default 5432) .Values.setup.pgDatabase }}
+              {{- with .Values.global.postgresqlSslMode }}
+              {{- $uri = printf "%s?sslmode=%s&sslrootcert=/etc/srdp/postgres-ca/ca.crt" $uri . }}
+              {{- end }}
+              value: {{ $uri | quote }}
+            - name: DATA_SOURCE_USER
+              value: monitoring
+            - name: DATA_SOURCE_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: srdp-postgres-monitoring
+                  key: password
+          resources:
+            {{- toYaml .Values.monitoring.postgresExporter.resources | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 9187
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+          {{- if .Values.global.postgresqlSslMode }}
+          volumeMounts:
+            {{- include "srdp.postgresCaVolumeMount" . | nindent 12 }}
+          {{- end }}
+      {{- if .Values.global.postgresqlSslMode }}
+      volumes:
+        {{- include "srdp.postgresCaVolume" . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: monitoring-postgres-exporter
+spec:
+  type: ClusterIP
+  selector:
+    app: monitoring-postgres-exporter
+  ports:
+    - name: http
+      port: 9187
+      targetPort: http
+{{- end }}

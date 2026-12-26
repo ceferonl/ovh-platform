@@ -1,0 +1,39 @@
+# Headless Services, so the agent finds each pod that serves metrics through DNS.
+apiVersion: v1
+kind: Service
+metadata:
+  name: gravitee-gateway-metrics
+  namespace: integration
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: apim
+    app.kubernetes.io/instance: gravitee
+    app.kubernetes.io/component: gateway
+  ports:
+    - port: 18082
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: uc3-metrics
+  namespace: integration
+spec:
+  clusterIP: None
+  selector:
+    app: uc3
+  ports:
+    - port: 9876
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway-edge-metrics
+  namespace: gateway-edge
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: traefik
+    app.kubernetes.io/instance: gateway-edge-gateway-edge
+  ports:
+    - port: 9100

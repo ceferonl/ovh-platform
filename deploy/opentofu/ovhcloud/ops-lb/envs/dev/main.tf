@@ -1,7 +1,7 @@
 # Temporary root: #278 removes it when the operator Traefik moves to its own design (#132).
 
 locals {
-  name = "srdp-hhs-dev-ops"
+  name = "platform-dev-ops"
   padc = data.terraform_remote_state.padc.outputs
   padd = data.terraform_remote_state.padd.outputs
   # OpenTofu does not store an output with the value null, so the key is absent without a mesh router.
@@ -15,7 +15,7 @@ data "terraform_remote_state" "padc" {
 
   config = {
     bucket                      = var.state_bucket
-    key                         = "pad-c/dev.tfstate"
+    key                         = "lakehouse/dev.tfstate"
     region                      = var.state_s3_region
     endpoints                   = { s3 = var.state_s3_endpoint }
     skip_credentials_validation = true
@@ -31,7 +31,7 @@ data "terraform_remote_state" "padd" {
 
   config = {
     bucket                      = var.state_bucket
-    key                         = "pad-d/dev.tfstate"
+    key                         = "integration/dev.tfstate"
     region                      = var.state_s3_region
     endpoints                   = { s3 = var.state_s3_endpoint }
     skip_credentials_validation = true
@@ -56,7 +56,8 @@ resource "ovh_cloud_loadbalancer" "this" {
   }
 }
 
-# Behind the SNAT of the mesh router the client is always the router, so the pool sends no PROXY header.
+# The clients are the mesh router, which hides the laptops behind SNAT, and the nodes of the integration cluster.
+# No route on the private Traefik filters on the client address, so the pool sends no PROXY header.
 resource "ovh_cloud_loadbalancer_pool" "this" {
   service_name    = var.integration_service_name
   loadbalancer_id = ovh_cloud_loadbalancer.this.id
@@ -82,9 +83,10 @@ resource "ovh_cloud_loadbalancer_listener" "this" {
   protocol        = "TCP"
   protocol_port   = 443
   default_pool_id = ovh_cloud_loadbalancer_pool.this.id
+  # The mesh router serves the operators, and the monitoring agent of the integration cluster writes from integration_range.
   # The pre-destroy refresh evaluates this list also without a router, and the precondition below stops every other plan.
   # The fallback is the limited broadcast address, which is never the source of a TCP connection, so it fails closed.
-  allowed_cidrs = ["${coalesce(local.mesh_router_ip, "255.255.255.255")}/32"]
+  allowed_cidrs = ["${coalesce(local.mesh_router_ip, "255.255.255.255")}/32", local.padc.integration_range]
   # The API sets these versions also on a TCP listener. Without them an update fails with an inconsistent result.
   tls_versions = ["TLSv1.2", "TLSv1.3"]
 

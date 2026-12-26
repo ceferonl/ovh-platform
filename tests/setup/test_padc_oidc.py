@@ -9,10 +9,13 @@ from pathlib import Path
 import pytest
 
 from srdp.setup import padc_oidc
+from srdp.setup.local_secrets import DemoSetup
 from srdp.setup.okms_secrets import ENTRA_PATH
-from srdp.setup.padc_oidc import OIDC_PATH, put_oidc_client, stored_client
+from srdp.setup.padc_oidc import OIDC_PATH, UC3_CLIENT_PATH, put_oidc_client, put_uc3_client, stored_client
 
-ENTRA = {"tenant-id": "t1", "client-id": "e1", "client-secret": "s3cr3t", "hr-demo-user": "hr-demo@tenant.test"}
+ENTRA = {"tenant-id": "t1", "client-id": "e1", "client-secret": "s3cr3t", "demo-user": "demo-user@tenant.test"}
+SETUP = DemoSetup(project_id="p1", accounts="CLIENT_ID_UC3=uc3-id\nCLIENT_SECRET_UC3=uc3-s3cr3t\n")
+UC3_CLIENT = {"client-id": "uc3-id", "client-secret": "uc3-s3cr3t", "project-id": "p1"}
 
 
 @dataclass
@@ -106,7 +109,14 @@ def edges(
     monkeypatch.setattr(padc_oidc, "secret_value", lambda *_a: "pat")
     monkeypatch.setattr(padc_oidc, "zitadel_admin", lambda *_a: object())
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(padc_oidc, "ensure_demo_project", lambda *a: demo_calls.append(a))
+    monkeypatch.delenv("INTEGRATION_OKMS_ID", raising=False)
+    monkeypatch.delenv("INTEGRATION_OKMS_REST_ENDPOINT", raising=False)
+
+    def fake_demo_project(*args: object) -> DemoSetup:
+        demo_calls.append(args)
+        return SETUP
+
+    monkeypatch.setattr(padc_oidc, "ensure_demo_project", fake_demo_project)
     monkeypatch.setattr(padc_oidc, "ensure_entra_idp", lambda *a: idp_calls.append(a))
     monkeypatch.setattr(padc_oidc, "zitadel_admin_api", lambda domain, token: ("admin", domain, token))
 
@@ -158,8 +168,8 @@ def test_main_creates_demo_project_with_private_accounts(
     assert len(demo_calls) == 1
     _api, namespace, accounts, entra_user = demo_calls[0]
     assert namespace == "srdp"
-    assert accounts == tmp_path / ".config" / "platform" / "hhs-padc-dev-accounts"
-    assert entra_user == "hr-demo@tenant.test"
+    assert accounts == tmp_path / ".config" / "platform" / "padc-dev-accounts"
+    assert entra_user == "demo-user@tenant.test"
 
 
 def test_main_sets_entra_idp(edges: None, monkeypatch: pytest.MonkeyPatch, idp_calls: list[tuple[object, ...]]) -> None:
@@ -180,7 +190,7 @@ def test_main_passes_entra_user(
     """The demo accounts step gets the Entra user from Secret Manager."""
     store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}, ENTRA_PATH: dict(ENTRA)})
     _run_main(monkeypatch, store, None)
-    assert demo_calls[0][3] == "hr-demo@tenant.test"
+    assert demo_calls[0][3] == "demo-user@tenant.test"
 
 
 def test_main_ignores_local_entra_file(
@@ -189,10 +199,10 @@ def test_main_ignores_local_entra_file(
     """A local entra-user.secrets does not change the user that comes from Secret Manager."""
     cfg = tmp_path / ".config" / "platform"
     cfg.mkdir(parents=True)
-    (cfg / "entra-user.secrets").write_text("ENTRA_USER_HR_DEMO=local@tenant.test\n")
+    (cfg / "entra-user.secrets").write_text("ENTRA_USER_DEMO=local@tenant.test\n")
     store = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}, ENTRA_PATH: dict(ENTRA)})
     _run_main(monkeypatch, store, None)
-    assert demo_calls[0][3] == "hr-demo@tenant.test"
+    assert demo_calls[0][3] == "demo-user@tenant.test"
 
 
 def test_main_stops_without_entra_path(edges: None, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -204,9 +214,9 @@ def test_main_stops_without_entra_path(edges: None, monkeypatch: pytest.MonkeyPa
 
 
 def test_stored_entra_rejects_empty_field() -> None:
-    """An empty hr-demo-user raises with the field and no secret value."""
-    store = FakeStore({ENTRA_PATH: {**ENTRA, "hr-demo-user": ""}})
-    with pytest.raises(RuntimeError, match="hr-demo-user") as err:
+    """An empty demo-user raises with the field and no secret value."""
+    store = FakeStore({ENTRA_PATH: {**ENTRA, "demo-user": ""}})
+    with pytest.raises(RuntimeError, match="demo-user") as err:
         padc_oidc.stored_entra(store)
     assert "s3cr3t" not in str(err.value)
 
@@ -214,6 +224,59 @@ def test_stored_entra_rejects_empty_field() -> None:
 def test_entra_login_hides_secret() -> None:
     """The repr of the Entra settings does not show the client secret."""
     assert "s3cr3t" not in repr(padc_oidc.stored_entra(FakeStore({ENTRA_PATH: dict(ENTRA)})))
+
+
+def test_put_uc3_client_writes_once() -> None:
+    """The first call writes the client with the project ID, and the second call writes nothing."""
+    store = FakeStore()
+    assert UC3_CLIENT_PATH == "integration/uc3-client"
+    assert put_uc3_client(store, SETUP) is True
+    assert store.data == {UC3_CLIENT_PATH: UC3_CLIENT}
+    assert put_uc3_client(store, SETUP) is False
+    assert len(store.writes) == 1
+
+
+def test_put_uc3_client_needs_both_values() -> None:
+    """Accounts without the client ID stop with the key name and without the secret."""
+    store = FakeStore()
+    with pytest.raises(RuntimeError, match="CLIENT_ID_UC3") as err:
+        put_uc3_client(store, DemoSetup(project_id="p1", accounts="CLIENT_SECRET_UC3=uc3-s3cr3t\n"))
+    assert "uc3-s3cr3t" not in str(err.value)
+    assert store.writes == []
+
+
+def _run_main_with_domains(monkeypatch: pytest.MonkeyPatch) -> dict[str, FakeStore]:
+    """Run main with one store per OKMS domain and return the stores by domain ID."""
+    platform = FakeStore({OIDC_PATH: {"client-id": "keep", "client-secret": "s"}, ENTRA_PATH: dict(ENTRA)})
+    stores = {"okms": platform, "okms-i": FakeStore()}
+    monkeypatch.setattr(padc_oidc, "provision_oidc", lambda *_a: None)
+    monkeypatch.setattr(padc_oidc, "OkmsClient", lambda _endpoint, okms_id, _token: stores[okms_id])
+    padc_oidc.main(["srdp", "dev.example", "dev"])
+    return stores
+
+
+def test_uc3_client_goes_to_integration_domain(
+    edges: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The client goes only to the integration domain, and stdout holds only the ID of oauth2-proxy."""
+    monkeypatch.setenv("INTEGRATION_OKMS_ID", "okms-i")
+    monkeypatch.setenv("INTEGRATION_OKMS_REST_ENDPOINT", "https://okms-i.example")
+    stores = _run_main_with_domains(monkeypatch)
+    assert stores["okms-i"].data == {UC3_CLIENT_PATH: UC3_CLIENT}
+    assert stores["okms"].writes == []
+    captured = capsys.readouterr()
+    assert captured.out == "keep\n"
+    assert "uc3-s3cr3t" not in captured.err
+
+
+@pytest.mark.parametrize("name", [None, "INTEGRATION_OKMS_ID", "INTEGRATION_OKMS_REST_ENDPOINT"])
+def test_uc3_client_skipped_without_domain(edges: None, monkeypatch: pytest.MonkeyPatch, name: str | None) -> None:
+    """Without both settings of the integration domain, main writes no UC3 client."""
+    if name:
+        monkeypatch.setenv(name, "okms-i")
+    stores = _run_main_with_domains(monkeypatch)
+    assert stores["okms-i"].writes == []
+    assert stores["okms"].writes == []
 
 
 def test_setup_modules_need_no_project() -> None:
@@ -227,3 +290,47 @@ def test_setup_modules_need_no_project() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_old_accounts_file_gets_the_new_name(tmp_path: Path) -> None:
+    """The one file with a prefix moves to the new name with its content and mode."""
+    old = tmp_path / "old-padc-dev-accounts"
+    old.write_text("CLIENT_ID_UC3=old-uc3-camel\n")
+    old.chmod(0o600)
+    path = padc_oidc.accounts_file(tmp_path, "dev")
+    assert path == tmp_path / "padc-dev-accounts"
+    assert path.read_text() == "CLIENT_ID_UC3=old-uc3-camel\n"
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert not old.exists()
+
+
+def test_new_accounts_file_is_kept(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """An existing new file is never overwritten, and the log names the ignored old one."""
+    (tmp_path / "padc-dev-accounts").write_text("new")
+    (tmp_path / "old-padc-dev-accounts").write_text("old")
+    assert padc_oidc.accounts_file(tmp_path, "dev").read_text() == "new"
+    assert (tmp_path / "old-padc-dev-accounts").read_text() == "old"
+    assert "old-padc-dev-accounts" in caplog.text
+
+
+def test_missing_folder_creates_nothing(tmp_path: Path) -> None:
+    """A folder that does not exist gives the new path and stays absent."""
+    folder = tmp_path / "absent"
+    assert padc_oidc.accounts_file(folder, "dev") == folder / "padc-dev-accounts"
+    assert not folder.exists()
+
+
+def test_two_old_accounts_files_are_refused(tmp_path: Path) -> None:
+    """Two candidates raise an error that names both files."""
+    for prefix in ("a", "b"):
+        (tmp_path / f"{prefix}-padc-dev-accounts").write_text("x")
+    with pytest.raises(RuntimeError, match=r"a-padc-dev-accounts.*b-padc-dev-accounts"):
+        padc_oidc.accounts_file(tmp_path, "dev")
+
+
+def test_accounts_file_ignores_other_envs(tmp_path: Path) -> None:
+    """A file of stage stays when dev is provisioned."""
+    other = tmp_path / "old-padc-stage-accounts"
+    other.write_text("x")
+    assert not padc_oidc.accounts_file(tmp_path, "dev").exists()
+    assert other.exists()

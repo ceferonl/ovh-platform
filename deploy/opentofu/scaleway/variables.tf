@@ -34,7 +34,7 @@ variable "tofu_access_key" {
 variable "git_url" {
   description = "Repository that Flux reads. It is public, so Flux needs no deploy key."
   type        = string
-  default     = "https://github.com/ceferonl/srdp-hhs-demo.git"
+  default     = "https://github.com/ceferonl/polder.git"
 }
 
 variable "git_branch" {
@@ -49,9 +49,26 @@ variable "kube_version" {
 }
 
 variable "node_type" {
-  description = "Instance type of the nodes."
+  description = "Instance type of the nodes, x86_64 because the Marquez image has no arm64 build. Without a verified identity the quota is 0 for PRO2-S and 5 for DEV1-L."
   type        = string
-  default     = "PRO2-S"
+  default     = "DEV1-L"
+}
+
+variable "integration_enabled" {
+  description = "Prepares the stack for the integration layer: more nodes and logical WAL on the database, set as TF_VAR_integration_enabled."
+  type        = bool
+  default     = false
+}
+
+variable "integration_node_count" {
+  description = "Number of nodes with the integration layer, set as TF_VAR_integration_node_count. Three brokers need a node each, and the DEV1-L quota is 5."
+  type        = number
+  default     = 5
+
+  validation {
+    condition     = var.integration_node_count >= 3 && var.integration_node_count <= 5
+    error_message = "integration_node_count must be from 3 to 5."
+  }
 }
 
 variable "postgres_engine" {

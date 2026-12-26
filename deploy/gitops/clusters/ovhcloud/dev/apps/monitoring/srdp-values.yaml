@@ -1,0 +1,62 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: srdp
+  namespace: srdp
+spec:
+  values:
+    # Alloy keeps every pod in memory, also a finished run. Loki keeps the logs of a run.
+    dagster:
+      runLauncher:
+        config:
+          k8sRunLauncher:
+            runK8sConfig:
+              jobSpecConfig:
+                ttlSecondsAfterFinished: 3600
+    global:
+      # The login for dhi.io. The kubelet uses it for no other registry.
+      imagePullSecrets:
+        - name: dhi-pull
+    monitoring:
+      enabled: true
+      retention: 7d
+      # On dev, Alloy and Grafana use more than 80% of the memory limit of the chart.
+      alloy:
+        resources:
+          limits:
+            memory: 256Mi
+      grafana:
+        resources:
+          limits:
+            memory: 512Mi
+      prometheus:
+        remoteWriteReceiver: true
+        alertGroups:
+          - name: gateway-certificates
+            rules:
+              # The newest date per pod counts, because Traefik can keep the series of a replaced certificate.
+              - alert: GatewayCertificateExpiresSoon
+                expr: >-
+                  max by (cluster, instance, cn)
+                  (traefik_tls_certs_not_after{cn=~"gateway-edge[.]internal|srdp-traefik"})
+                  - time() < 30 * 86400
+                for: 15m
+                labels:
+                  severity: warning
+                annotations:
+                  summary: "Certificate {{ $labels.cn }} of the gateway entry expires within 30 days"
+                  runbook: docs/06-deployment.md#renew-the-certificates
+              - alert: GatewayCertificateMetricMissing
+                expr: >-
+                  absent(traefik_tls_certs_not_after{cn="gateway-edge.internal"})
+                  or absent(traefik_tls_certs_not_after{cn="srdp-traefik"})
+                for: 1h
+                labels:
+                  severity: warning
+                annotations:
+                  summary: "Prometheus has no expiry date of certificate {{ $labels.cn }}"
+                  runbook: docs/06-deployment.md#renew-the-certificates
+      # OVHcloud does not let avnadmin give pg_monitor to the role monitoring (#564).
+      postgresExporter:
+        enabled: true
+        pgMonitor: false

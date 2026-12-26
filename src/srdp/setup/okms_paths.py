@@ -12,6 +12,7 @@ from typing import Protocol
 
 from srdp.setup.local_secrets import LocalSecret, load_secrets
 from srdp.setup.okms_secrets import (
+    DHI_PATH,
     DNS_PATH,
     ENTRA_PATH,
     OPTIONAL_TOFU_PATHS,
@@ -23,6 +24,7 @@ from srdp.setup.okms_secrets import (
 
 MESH_AUTH_KEY_PATH = "mesh/router-auth-key"
 INTEGRATION_API_PATH = "integration/api-address"
+GATEWAY_ENTRY_PATH = "integration/gateway-entry"
 
 
 class VersionStore(Protocol):
@@ -43,7 +45,7 @@ def expected_paths(specs: tuple[LocalSecret, ...]) -> tuple[str, ...]:
         The sorted paths.
     """
     platform = {f"srdp/{s.secret}" for s in platform_secrets(specs)}
-    others = {DNS_PATH, ENTRA_PATH, MESH_AUTH_KEY_PATH, INTEGRATION_API_PATH}
+    others = {DNS_PATH, ENTRA_PATH, DHI_PATH, MESH_AUTH_KEY_PATH, INTEGRATION_API_PATH, GATEWAY_ENTRY_PATH}
     return tuple(sorted(platform | others | REQUIRED_TOFU_PATHS | OPTIONAL_TOFU_PATHS))
 
 

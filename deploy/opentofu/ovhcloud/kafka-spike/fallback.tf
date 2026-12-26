@@ -33,7 +33,7 @@ resource "ovh_cloud_instance" "vm" {
     client_ip      = split("/", var.client_cidr)[0]
     connect_egress = local.connect_egress
     pg_password    = random_password.vm_pg[0].result
-    source_sql     = file("${path.module}/../../../../docs/research/2026-12-23-managed-kafka-ovhcloud/source.sql")
+    source_sql     = file("${path.module}/../../../../spikes/managed-kafka/source.sql")
   }))
 
   networks = [{ auto_assign_public_ip = true }]
