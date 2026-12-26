@@ -12,6 +12,17 @@ In beide runs waren na het herstel alle 25 tabellen met 2189 rijen gelijk aan de
 Inloggen met het oude wachtwoord, een nieuwe run van de HR-keten en de OEAPI werkten.
 Zonder de bewaarde geheimen start de loginpagina niet, dus de geheimen horen bij de back-up.
 
+### Wat de controle van de eerste run bewees
+
+- Alle 8 runs van Dagster, 17 jobs van Marquez en 7 gebruikers van Zitadel uit de back-up waren terug.
+- Precies de zes schedules en sensors die voor de back-up aan stonden, stonden na de controle weer aan.
+- Een run van voor de back-up was zichtbaar met de status `SUCCESS`.
+- Een nieuwe run van de HR-keten slaagde, en de nieuwe databucket ging van 38 naar 45 objecten.
+- De OEAPI gaf 401 zonder token, 403 zonder rol en 200 met de rol, met de serviceaccounts van voor het verlies.
+- De testgebruiker logde in een browser in met het oude wachtwoord en kwam op Dagster uit.
+- De controle slaagde in één poging.
+- Een verzoek zonder sleutel op de back-upbucket werd geweigerd.
+
 ## Omgeving
 
 De eerste run begon op 24 december 2026 om 23:48 UTC en was op 25 december 2026 om 01:23 UTC opgeruimd.
@@ -69,8 +80,22 @@ Ook verdween één run van Dagster van na de back-up.
 Marquez en Zitadel verloren niets.
 In de tweede run zat er 5 min 58 s tussen de dump en het verlies, en gingen ook 5 rijen verloren.
 
-Van de 25 tabellen hadden er 10 een andere inhoud.
-Vijf daarvan hadden evenveel rijen en toch een andere inhoud, namelijk `hr.public.contract`, `lake.gold.hr_employee`, `lake.platinum.fte_per_ou`, `ods.public.hr_contract` en `ods.public.hr_employee`.
+Van de 25 tabellen hadden er in de eerste run 10 een andere inhoud.
+
+| Tabel | Rijen bij de back-up | Rijen bij het verlies | Verschil |
+|---|---|---|---|
+| `hr.public.contract` | 212 | 212 | 0 |
+| `lake.bronze._dlt_loads` | 1 | 2 | 1 |
+| `lake.bronze._dlt_pipeline_state` | 1 | 2 | 1 |
+| `lake.bronze.hr_contract` | 212 | 213 | 1 |
+| `lake.gold.hr_contract` | 212 | 213 | 1 |
+| `lake.gold.hr_employee` | 200 | 200 | 0 |
+| `lake.platinum.fte_per_ou` | 21 | 21 | 0 |
+| `lake.silver.hr_employment` | 212 | 213 | 1 |
+| `ods.public.hr_contract` | 212 | 212 | 0 |
+| `ods.public.hr_employee` | 200 | 200 | 0 |
+
+Vijf van deze tabellen hadden evenveel rijen en toch een andere inhoud.
 Een vergelijking met alleen rijtellingen had die vijf gemist.
 Een `count(*)` op DuckLake kan bovendien uit de catalogus komen en verbergt dan een ontbrekend bestand.
 De test vergelijkt daarom per tabel de rijtelling en een checksum over alle kolommen, zodat elk databestand echt wordt gelezen.
@@ -84,6 +109,9 @@ De eerste run bewaarde 21 Secrets en twee bestanden.
 De lijst van wat je nu moet bewaren staat in het [runbook](../06-deployment.md#save-the-secrets) en is langer, onder meer door de Secrets van Iceberg.
 
 ### Getest door ze weg te laten
+
+De test herstelde eerst verkennend zonder deze Secrets, en daarna gemeten met alle geheimen vanaf dezelfde back-up.
+Het verkennende herstel wachtte 10 minuten op pods die nooit klaar werden.
 
 Alleen de drie Secrets die Zitadel zelf maakt, zijn in een test weggelaten.
 De setup-Job van de Zitadel-chart maakt ze bij de eerste installatie, en op een herstelde database maakt hij geen van drie opnieuw.
@@ -129,6 +157,10 @@ De certificaten van PostgreSQL en van Let's Encrypt ontstaan opnieuw in het nieu
   De platformcode zet `OVERRIDE_DATA_PATH` en draait dus ook met het oude pad.
   Een DuckLake-client zonder die optie weigert met `does not match existing data path in the catalog`.
   Pas daarom `data_path` aan, zoals de [herstelstappen](../06-deployment.md#restore-in-an-empty-environment) beschrijven.
+- Het script `local_secrets.py kind` maakt elk Secret dat ontbreekt, ook een nieuwe `masterkey`.
+  Zet daarom de bewaarde Secrets terug voordat je dat script draait.
+- Dagster bewaart de stand van schedules en sensors in zijn database, en de dump zet die stand terug.
+  De nachtelijke back-up zet ze niet stil, dus na een herstel kunnen ze meteen draaien en de data wijzigen voordat je die hebt vergeleken.
 - De volle installatie draait de Job `hr-source-seed`, die een lege HR-bron vult met synthetische data.
   Een mislukt herstel van `hr` valt dan niet op, dus vergelijk `hr` en `ods` met de back-up voordat je de rest installeert.
 - Helm 4.3 wacht niet tot de API-server nieuwe CRD's aanbiedt, en de installatie faalde daardoor op `IngressRoute`.
