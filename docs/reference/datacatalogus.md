@@ -16,14 +16,15 @@ De tick faalt als het antwoord `failedEvents` of `unresolvedDatasets` bevat.
 De lijnen tussen tabellen verwijzen daardoor niet naar een Dagster-job.
 
 OpenMetadata zoekt een tabel op als `<service>.<database>.<schema>.<tabel>`.
-Een event noemt de tabel met een namespace en de naam `<catalogus>.<schema>.<tabel>`.
+Een event noemt de tabel met een namespace en de naam `ducklake.<schema>.<tabel>`.
+Het eerste deel van die naam is ook op Iceberg `ducklake`.
 De namespace is `ducklake` of `iceberg`, naar het formaat van het lake.
 De instelling `openLineageSettings` koppelt die namespace aan de databaseservice `srdp_ducklake`.
 De setup zet deze instelling.
 
 | Bron | Naam in OpenMetadata |
 |---|---|
-| Een event voor de tabel `gold.hr_contract` in het lake | `srdp_ducklake.<catalogus>.gold.hr_contract` |
+| Een event voor de tabel `gold.hr_contract` in het lake | `srdp_ducklake.ducklake.gold.hr_contract` |
 | De brontabel `contract` in de bron-Postgres | `hr_source.hr.public.contract` |
 
 OpenMetadata kan met `autoCreateEntities` een ontbrekende tabel zelf maken.
@@ -32,11 +33,15 @@ Dit is gezien in een spike op 19 december 2026 met OpenMetadata 2.1.2 en nagelez
 De bronslaag heeft geen upstream in Dagster, dus haar events hebben geen inputs.
 OpenMetadata slaat zo'n event over.
 Brons moet daarom al in de catalogus staan voordat zilver ernaar kan verwijzen.
-De setup registreert om die reden elke tabel en view van het lake, behalve de tabellen die met `_dlt_` beginnen.
+De setup registreert om die reden de tabellen en views van het lake.
+Zij slaat de tabellen die met `_dlt_` beginnen over, net als het schema `_lake` en views die niet meer werken.
 Zij legt ook zelf de lijnen van elke brontabel naar `bronze.hr_<tabel>`, omdat OpenLineage die niet levert.
+Die lijnen passen alleen bij de route zonder CDC.
+De CDC-route schrijft brons als `bronze.hr_cdc_<tabel>`.
+Ontbreken de tabellen `bronze.hr_<tabel>`, dan meldt de setup ze met `MISSING:`, legt zij geen enkele lijn en eindigt zij met code 1.
 
 De bridge schrijft `eventTime` met het achtervoegsel `Z`.
-OpenMetadata weigert dezelfde tijd met `+00:00` met HTTP 400.
+Een spike op 19 december 2026 liet zien dat OpenMetadata 2.1.2 dezelfde tijd met `+00:00` weigert met HTTP 400.
 
 Dagster schuift de cursor van een run-status-sensor ook na een fout door (gelezen in de broncode van 1.13.20).
 Een run die tijdens een storing van OpenMetadata slaagt, komt dus niet vanzelf alsnog aan.
@@ -51,17 +56,17 @@ Elke schrijfactie van de setup is een `PUT`, dus een tweede uitvoering mag.
 | Keuze | Reden |
 |---|---|
 | Geen ingestion-container | Hij is niet nodig en valt onder een andere licentie dan de server. |
-| Eigen Postgres-container in Compose | Het profiel laat zo geen sporen na in `srdp.toml` en belast de gedeelde Postgres niet. |
+| Eigen Postgres-container in Compose | Het profiel laat zo geen sporen na in `srdp.toml`. De verbindingspool van OpenMetadata mag tot 100 verbindingen groeien, en de gedeelde Postgres heeft er 200. |
 | Elasticsearch 9.3.0 in Compose | De eerste spike is met Elasticsearch gedaan en het is de standaard van upstream. |
 | Een aparte sensor per ontvanger | De ontvangers raken elkaars fouten niet. |
 | Het batch-endpoint | Eén antwoord noemt alle datasets die niet gevonden zijn. |
 | Tabellen registreren met een eigen commando | OpenMetadata 2.1.2 heeft geen DuckLake-connector, en brons komt niet uit de events. |
-| Alle tabellen van het lake behalve `_dlt_*` | Het is een regel zonder lijst die iemand moet bijhouden. |
+| Alle tabellen van het lake, met de uitzonderingen hierboven | Het is een regel zonder lijst die iemand moet bijhouden. |
 | Vaste lijnen van bron naar brons | De lineage is dan compleet zonder een nep-upstream in Dagster. |
 | Basic-login achter de SRDP-login | OIDC tussen OpenMetadata en Zitadel vraagt een extra client. |
 | Dagster logt in als admin | Een eigen rol met minder rechten is veiliger, maar vraagt extra beheer van gebruikers en policies. |
 
-De twee laatste keuzes leunen op het feit dat de catalogus alleen metadata van synthetische data bevat.
+Het inloggen als admin leunt ook op het feit dat de catalogus alleen metadata van synthetische data bevat.
 
 Een `CompositeTransport` van `openlineage-python` is afgewezen (gelezen in de broncode van 1.55.0).
 Met `continue_on_failure=True` slikt hij een fout van Marquez in zodra OpenMetadata slaagt.
@@ -71,7 +76,7 @@ Een fout van Marquez moet zichtbaar zijn, en een fout van OpenMetadata mag Marqu
 De server heeft de licentie Apache-2.0, en de ingestion-code valt onder de Collate Community License (`LICENSE` en `ingestion/LICENSE` op 2.1.2).
 Deze repo gebruikt daarom alleen het server-image en gewone REST-aanroepen.
 De standaarddistributie van Elasticsearch valt volgens Elastic onder de Elastic License 2.0.
-Voor een eis van open source is OpenSearch de vervanger.
+Voor een eis van open source is OpenSearch 3.4 of hoger de vervanger.
 Pad C gebruikt OpenSearch, en in Compose is dat niet getest.
 
 ## Beveiliging
@@ -92,8 +97,9 @@ Voor een publieke URL moet eerst een eigen RSA-sleutel in de container komen.
 De Component van pad C mount een eigen sleutelpaar uit het Secret `srdp-openmetadata-jwt`.
 Het Compose-profiel doet dat niet.
 
-De zoekindex van het Compose-profiel draait zonder eigen beveiliging.
-Zij staat daarom met de database op een eigen netwerk.
+De zoekindex draait in beide omgevingen zonder eigen beveiliging.
+In Compose staat zij daarom met de database op een eigen netwerk.
+Op pad C is een NetworkPolicy haar enige grens, die alleen pods van OpenMetadata toelaat op poort 9200.
 
 ## Vergeleken met DataHub
 
@@ -104,15 +110,17 @@ Het advies is OpenMetadata te houden.
 | Punt | OpenMetadata 2.1.2 | DataHub v1.10.0 |
 |---|---|---|
 | Geheugen van de catalogus | Ongeveer 3,6 GiB in twee diensten | Ongeveer 5,3 GiB in vijf diensten |
-| Extra onderdelen naast de PostgreSQL van het platform | Elasticsearch | OpenSearch, Kafka en MySQL |
+| Extra onderdelen naast de PostgreSQL van het platform | Elasticsearch, en in Compose een eigen Postgres-container | OpenSearch, Kafka en MySQL |
 | Steward beschrijft, geeft een eigenaar en koppelt een term | Werkt, de beheerder maakt de term aan | Werkt, de steward maakt de term zelf aan |
 | Rollen uit Zitadel | Met de hand | Met de hand |
-| Datacontracten en asset checks | Komen niet aan | Komen niet aan |
+| Datacontracten | Import van ODCS tot v3.1.0, dus onze v3.2.0 komt niet aan | Geen import voor ODCS |
+| Asset checks | Komen niet aan | Komen niet aan |
 | Koppeling met Dagster | Eigen registratie en sensor | Plugin 1.9.0.7 met een eigen converter voor de asset keys |
 | Beschrijving van de steward na een nieuwe ingestion | Blijft, terwijl de ingestion een eigen beschrijving stuurde | Blijft, maar de ingestion schreef geen overlappend veld |
 
 Het geheugen komt uit een keer `docker stats` aan het eind van een run, op een machine zonder geheugenlimiet.
-De waarden tellen de database niet mee.
+De 5,3 GiB van DataHub telt zijn database MySQL mee, en de 3,6 GiB van OpenMetadata telt zijn PostgreSQL niet mee.
+Zonder MySQL (381,9 MiB) komt DataHub op ongeveer 4,97 GiB, een berekende waarde die wel vergelijkbaar is.
 De server van OpenMetadata gebruikte 1,506 GiB en Elasticsearch 2,084 GiB.
 De spike werkte via de API, dus de schermen van beide catalogi zijn niet getest.
 
