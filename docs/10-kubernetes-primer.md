@@ -137,9 +137,9 @@ Kubernetes adds a node when the pods do not fit, and removes it when the room is
 
 ### Load balancer and nip.io
 
-As soon as Traefik gets its `LoadBalancer` Service, OVHcloud creates a load balancer with a public IP address, for example `51.15.1.2`.
+As soon as Traefik gets its `LoadBalancer` Service, OVHcloud creates a load balancer with a public IP address, for example `192.0.2.10`.
 `nip.io` is a free service that makes any name containing an IP point to that IP.
-So `dagster.51.15.1.2.nip.io` automatically goes to `51.15.1.2`.
+So `dagster.192.0.2.10.nip.io` automatically goes to `192.0.2.10`.
 This gives us web addresses without having to arrange our own domain.
 
 ## The OVHcloud stack

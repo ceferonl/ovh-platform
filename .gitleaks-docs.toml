@@ -1,0 +1,78 @@
+title = "Sensitive value patterns in the docs"
+
+[[allowlists]]
+description = "Temporary: the old specs and research reports, until #598 removes both directories."
+paths = ['''^docs/(specs|research)/''']
+
+[[rules]]
+id = "docs-ipv4-address"
+description = "IPv4 address"
+# `\b` sees `_` as a word character. The group holds the bare value for the exceptions.
+regex = '''(?:\b|_)((?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d))(?:\b|_)'''
+[[rules.allowlists]]
+description = "Loopback and the any address point to no machine."
+regexes = ['''^127\.0\.0\.1$''', '''^0\.0\.0\.0$''']
+[[rules.allowlists]]
+description = "RFC 5737 reserves these ranges for documentation."
+regexes = ['''^192\.0\.2\.\d+$''', '''^198\.51\.100\.\d+$''', '''^203\.0\.113\.\d+$''']
+
+[[rules]]
+id = "docs-home-path"
+description = "Path in a home directory"
+regex = '''(?:/var/home|/home|/Users)/[A-Za-z0-9._-]+'''
+[[rules.allowlists]]
+description = "The home directory of the user in the hardened images, not of a person."
+regexes = ['''^/home/nonroot$''']
+
+[[rules]]
+id = "docs-email-address"
+description = "Email address"
+regex = '''[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}'''
+[[rules.allowlists]]
+description = "RFC 2606 reserves example.com for documentation."
+regexes = ['''^[^@]+@example\.com$''']
+[[rules.allowlists]]
+description = "The SSH user of GitHub, not a mailbox."
+regexes = ['''^git@github\.com$''']
+[[rules.allowlists]]
+description = "Example addresses in the pinned copy of the OEAPI specification."
+regexes = [
+  '''^admin@universiteitvanharderwijk\.nl$''',
+  '''^info@oeapi\.eu$''',
+  '''^info@openonderwijsapi\.nl$''',
+  '''^poekie@xyz\.nl$''',
+  '''^s1234567@student\.roc\.nl$''',
+  '''^vandamme\.mcw@student\.roc\.nl$''',
+  '''^vandamme\.mcw@universiteitvanharderwijk\.nl$''',
+]
+[[rules.allowlists]]
+description = "The default login that OpenMetadata ships with."
+regexes = [
+  '''^admin@open-metadata\.org$''',
+]
+[[rules.allowlists]]
+description = "A login name on the local domain srdp.localhost, not a mailbox."
+regexes = [
+  '''^zitadel-admin@zitadel\.auth\.srdp\.localhost$''',
+]
+
+[[rules]]
+id = "docs-cloud-account-id"
+description = "Project, tenant, network or ticket number of a cloud account"
+regex = '''(?:\b|_)([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|pn-\d{5,}|CS\d{6,})(?:\b|_)'''
+[[rules.allowlists]]
+description = "Example UUIDs in the pinned copy of the OEAPI specification."
+regexes = [
+  '''^12345678-1234-1234-1234-123456789012$''',
+  '''^123e4567-e89b-12d3-a456-122564174000$''',
+  '''^123e4567-e89b-12d3-a456-123514174000$''',
+  '''^123e4567-e89b-12d3-a456-134564174000$''',
+  '''^123e4567-e89b-12d3-a456-331214174000$''',
+  '''^123e4567-e89b-12d3-a456-332114174000$''',
+  '''^123e4567-e89b-12d3-a456-426614174000$''',
+  '''^223e4567-e89b-12d3-a456-426614174000$''',
+  '''^452c1a86-a0af-475b-b03f-724878b0f387$''',
+]
+[[rules.allowlists]]
+description = "The id of a public document in a download URL of the European Commission, not an account number."
+regexes = ['''^2ad80a48-166f-4c77-a513-80c53ca2a128$''']
