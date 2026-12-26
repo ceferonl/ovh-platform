@@ -1,0 +1,135 @@
+"""Tests for the architecture documents per area under docs/architecture/."""
+
+import shutil
+import subprocess
+import tomllib
+from collections.abc import Iterable
+from pathlib import Path
+
+import pytest
+import yaml
+from pydantic import BaseModel
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+ARCHITECTURE_DIR = REPO_ROOT / "docs" / "architecture"
+AREAS: tuple[str, ...] = ("lakehouse", "integration", "api", "access", "deploy", "hr")
+# Section 4.3 of the design in issue #464: code that has no area on purpose.
+EXCEPTIONS: tuple[str, ...] = (
+    "tests",
+    "e2e",
+    "spikes",
+    "demo",
+    "docs/demo",
+    "projects/cbs-example",
+    "architecture",
+    ".lighthouse",
+    ".claude",
+    ".agents",
+)
+# Tracked files that are documents, media, forms or pinned schemas.
+NOT_CODE: tuple[str, ...] = (
+    "docs/assets",
+    "docs/images",
+    "docs/stylesheets",
+    "docs/reference/oeapi-v6",
+    "docs/specs",
+    "docs/research",
+    ".github/ISSUE_TEMPLATE",
+    ".github/CODEOWNERS",
+)
+
+
+class AreaPath(BaseModel):
+    """One entry of `paths` in the front matter of an area document."""
+
+    path: str
+    affects: bool = True
+
+
+class FrontMatter(BaseModel):
+    """The front matter of an area document."""
+
+    paths: list[AreaPath]
+
+
+def area_paths() -> set[str]:
+    """Return the paths of all area documents, without entries with `affects: false`."""
+    paths: set[str] = set()
+    for area in AREAS:
+        text = (ARCHITECTURE_DIR / f"{area}.md").read_text(encoding="utf-8")
+        front_matter = FrontMatter.model_validate(yaml.safe_load(text.split("---\n")[1]))
+        paths.update(entry.path.rstrip("/") for entry in front_matter.paths if entry.affects)
+    return paths
+
+
+def tracked_files() -> list[str]:
+    """Return the repo paths of all files that git tracks."""
+    git = shutil.which("git")
+    assert git
+    # Fixed argv, no shell: every argument comes from this test module.
+    return subprocess.run(  # noqa: S603
+        [git, "ls-files"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+
+
+def uncovered(files: Iterable[str], covered: Iterable[str]) -> list[str]:
+    """Return the code files that lie under no area, exception or non-code path.
+
+    Files in the root and Markdown files do not count.
+
+    Args:
+        files: Repo paths with `/` as separator.
+        covered: Area paths, each a directory or a file.
+
+    Returns:
+        The uncovered files, sorted.
+    """
+    known = (*covered, *EXCEPTIONS, *NOT_CODE)
+    prefixes = tuple(f"{path}/" for path in known)
+    return sorted(
+        file
+        for file in files
+        if "/" in file and not file.endswith(".md") and file not in known and not file.startswith(prefixes)
+    )
+
+
+def test_area_doc_per_area() -> None:
+    """The folder holds the README and exactly one document per area."""
+    assert {p.name for p in ARCHITECTURE_DIR.glob("*.md")} == {"README.md", *(f"{a}.md" for a in AREAS)}
+
+
+def test_lighthouse_knows_the_folder() -> None:
+    """The key [paths] architecture in lighthouse.toml points to the folder."""
+    config = tomllib.loads((REPO_ROOT / "lighthouse.toml").read_text(encoding="utf-8"))
+    assert config["paths"]["architecture"] == "docs/architecture"
+
+
+def test_code_has_an_area_or_exception() -> None:
+    """Every tracked folder with code is in an area or in the exceptions."""
+    assert uncovered(tracked_files(), area_paths()) == []
+
+
+def test_unknown_dir_is_reported() -> None:
+    """A code folder outside every area is reported, also under docs."""
+    files = ["services/new/app.py", "docs/tools/run.py", "docs/tools/README.md"]
+    assert uncovered(files, {"services/hub"}) == ["docs/tools/run.py", "services/new/app.py"]
+
+
+def test_prefix_needs_a_slash() -> None:
+    """A folder name that starts like an area path is not covered."""
+    assert uncovered(["src/srdp/api_v2/a.py"], {"src/srdp/api"}) == ["src/srdp/api_v2/a.py"]
+
+
+def test_loose_module_is_reported() -> None:
+    """A module next to covered modules is reported by its own path."""
+    assert uncovered(["src/srdp/cdc.py", "src/srdp/x.py"], {"src/srdp/cdc.py"}) == ["src/srdp/x.py"]
+
+
+@pytest.mark.parametrize("path", EXCEPTIONS)
+def test_readme_names_exceptions(path: str) -> None:
+    """The README names each exception, so a reader knows it has no area."""
+    assert f"`{path}/`" in (ARCHITECTURE_DIR / "README.md").read_text(encoding="utf-8")
