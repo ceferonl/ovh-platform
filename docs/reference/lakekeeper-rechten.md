@@ -4,7 +4,7 @@ Deze pagina legt de uitkomsten vast van spike #389 over login via Zitadel en rec
 Lakekeeper is de catalogus voor Apache Iceberg, en OpenFGA is de dienst die voor Lakekeeper de rechten bewaart en controleert.
 De spike bouwde geen synchronisatie van rollen of rechten van Zitadel naar Lakekeeper.
 De metingen liepen op 24 december 2026 op de demo-host, met lokale S3-opslag en synthetische data.
-Twee runs, elk met een verse installatie, gaven dezelfde uitkomsten.
+Twee runs van de code in `spikes/lakekeeper-authz/`, elk met een verse installatie, gaven dezelfde uitkomsten.
 
 De versies waren Lakekeeper v0.15.3, OpenFGA v1.14.0, Zitadel v4.11.1, DuckDB 2.0.1 en PyIceberg 0.12.0.
 De demo heeft een andere opzet, en [de probe met Garage](iceberg-probe.md) beschrijft wat daar is gemeten.
