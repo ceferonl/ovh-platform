@@ -59,12 +59,24 @@ Twee redenen gaven de doorslag.
 - Met Strimzi neemt het team het beheer van de operator, de brokers en de schijven over.
 
 Voor Strimzi pleiten de prijs, die ongeveer € 405 tot € 471 per maand lager is, en de snellere upgrade.
+Die prijs telt geen extra ruimte voor de pods van de operator en van Kafka Connect.
 Weeg de keuze opnieuw als het quotum groeit (#264), of als de maandprijs de grens wordt.
 De maintainer heeft die grens nog niet gekozen.
 Voor de clients wijzigt een overstap alleen het bootstrap-adres, de certificaten en de rechten op consumer groups.
 
 Op andere clouds draait Kafka met Strimzi in hetzelfde cluster als het lakehouse.
 De overlays staan in `deploy/kubernetes/kafka-profile/overlays/`.
+Voor de overlays van die andere clouds gelden deze keuzes.
+
+- Er is geen externe listener, omdat alle clients in hetzelfde cluster draaien en de interne listener op poort 9093 genoeg is.
+  Komt er toch een client van buiten, kies dan het type `loadbalancer`, omdat de nodes daar geen publiek IP hebben.
+  Volgens de documentatie maakt Strimzi dan één load balancer per broker en één voor de bootstrap, dus vier in totaal.
+- De clients krijgen een kopie van hun certificaat via External Secrets.
+  Strimzi zet de Secrets van de gebruikers in de namespace `kafka-profile`, en een pod kan geen Secret uit een andere namespace koppelen.
+- Er zijn minstens drie nodes nodig, omdat de base elke broker op een eigen node eist.
+  Met twee nodes blijft de derde broker op `Pending` staan (afgeleid uit de `podAntiAffinity`).
+- De component `integration-layer` geeft de topic operator en de user operator elk een request van 50m CPU en 256Mi geheugen.
+  Zonder request houdt de scheduler geen ruimte voor ze vrij, en in de meting op 2026-12-24 gebruikten ze 206 en 219 MiB.
 
 ### Plannen en prijzen
 
@@ -86,6 +98,8 @@ Een nieuwe opbouw geeft nieuwe certificaten en lege topics.
 - De API kan `READY` op de nieuwe versie melden terwijl de brokers nog de oude draaien.
   Dat gebeurde op 2026-12-25, en `tofu apply` stopte toen na 41 s.
   `just kafka-spike-settle` wacht daarom tot ook een broker de nieuwe versie meldt.
+- Tijdens de upgrade op 2026-12-23 gaf Kafka Connect tien waarschuwingen met `NOT_LEADER_OR_FOLLOWER`.
+  Ze horen bij de verhuizing van een partitieleider, en Connect herstelde zonder herstart.
 - Of OVHcloud de extra nodes tijdens een upgrade rekent, is niet bekend.
 - Kafka 4.1 stond op `END_OF_SALE`, terwijl 3.9, 4.2 en 4.3 te bestellen waren.
   Daaruit is afgeleid, uit één lijst, dat een kleine versie elke paar maanden omhoog moet.
@@ -272,6 +286,9 @@ Deze stappen zijn op papier bedacht en niet getest.
 3. Herstart de taak van de connector.
 4. Zet de regel terug.
 
+Een beheerder kan de nieuwe versie van het schema ook registreren voordat de bron wijzigt.
+Dat vraagt een vaste afspraak tussen de beheerder van de bron en die van het platform.
+
 De wijziging in de bron terugdraaien helpt niet voor events die al in de WAL staan.
 `errors.tolerance=all` slaat de events over die de converter niet kan schrijven, en dat is dataverlies.
 Zolang de taak stilstaat, houdt Postgres de WAL vast.
@@ -294,6 +311,9 @@ Apicurio gebruikte 527 tot 546 MiB geheugen, na een korte run zonder belasting e
 Geef een CloudEvent zijn schema via het attribuut `dataschema`, als header `ce_dataschema` (op papier).
 Met het prefix is de value geen gewone JSON meer, en stuurt Camel het prefix mee naar de ontvanger.
 
+Test bij elke upgrade van Apicurio of de converter opnieuw welke wijzigingen de registry weigert.
+De compatibiliteitscheck van Apicurio bepaalt dat gedrag, en elke registry heeft een eigen check.
+
 Alleen JSON Schema is getest.
 `ExtJsonConverter` van Apicurio valt op papier af, omdat het type `KCONNECT` geen compatibiliteitscheck heeft.
 Avro is het alternatief als de licentietoets negatief uitvalt, of als een kolom met `NULL` zonder beheerder weg moet kunnen.
@@ -301,7 +321,8 @@ De `AvroConverter` komt van Apicurio zelf, maar vraagt een nieuwe leesweg met `f
 Protobuf heeft voor CDC geen voordeel boven Avro, omdat zijn deserializer gegenereerde klassen verwacht.
 
 De managed Kafka van OVHcloud kan volgens de documentatie ook een schema registry leveren.
-De software, de formaten, de regels en de prijs staan daar niet in, en hij is niet getest.
+Elke Kafka-gebruiker heeft daarvoor een eigen ACL nodig, en zonder die ACL geeft elk verzoek `401 Unauthorized`.
+De software, de formaten, de regels en de prijs staan niet in die documentatie, en hij is niet getest.
 Test dan eerst of hij een gesloten JSON Schema onder `BACKWARD` net zo beoordeelt.
 
 ## Flink
@@ -321,6 +342,8 @@ Flink gaf op Iceberg dezelfde versies en dezelfde quarantaine als de Polars-rege
 - Flink houdt het geheugen vast, ook als er niets gebeurt.
 - De kwaliteitsregels staan dan in Polars en in SQL, of verhuizen helemaal naar SQL.
   Alleen een vergelijking van de uitkomsten bewaakt dat ze gelijk blijven.
+  PyFlink met de Polars-regels houdt één bron voor de regels, maar viel op papier af.
+  Elke batch gaat dan heen en weer naar Polars, en de Python-workers vragen extra geheugen.
 - De bron vraagt `REPLICA IDENTITY FULL`, anders faalt een `UPDATE` in `debezium-json`.
 - Debezium vraagt `decimal.handling.mode=string`, want `debezium-json` leest de base64 van nu niet.
   Die wijziging raakt ook `parse_change`.
@@ -345,6 +368,14 @@ Flink vervangt de integratie-engine niet, dus SFTP en SOAP blijven daar.
 - De Iceberg-catalogus van Flink heeft Hadoop-jars nodig, ook voor een REST-catalogus.
 - Flink schrijft lege snapshots, standaard na tien checkpoints zonder data.
   Een sensor in Dagster moet die overslaan.
+- `debezium-json` zet een event om in wijzigingen op de sleutel, en de losse gebeurtenis verdwijnt.
+  Lees een topic voor de historie en de quarantaine daarom met gewone `json`.
+- De Iceberg-sink doet in upsert-modus niets met een losse `UPDATE_BEFORE`, volgens de broncode van versie 1.12.0.
+  Een rij die een tabel moet verlaten, vraagt dus een `DELETE`.
+  De query van de spike groepeert op alle kolommen, zodat Flink die `DELETE` stuurt.
+- De SQL van de spike vergelijkt offsets, en klopt dus alleen bij één partitie per topic.
+- De Iceberg-connector loopt achter op Flink.
+  Op 2026-12-23 bestond Flink 2.4.0 al, zonder Iceberg-connector.
 - Flink 2.3 kon de sleutel van de versietabel niet zelf afleiden.
   `ON CONFLICT DO DEDUPLICATE` loste dat op, en houdt per sleutel extra state bij.
 - De OpenLineage-listener geeft de Iceberg-tabellen een lege namespace.

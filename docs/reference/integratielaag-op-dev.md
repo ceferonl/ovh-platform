@@ -154,6 +154,10 @@ Een tweede node kost € 37,38 per maand.
 
 - Flux probeerde de HelmRelease `gravitee` vier keer en gaf op, omdat zijn Secrets nog niet op het cluster stonden.
   Eén geforceerde reconcile was daarna genoeg.
+- De management-API van Gravitee maakt bij de eerste start het databaseschema met Liquibase.
+  Stopt de pod in die tijd, dan kan de lock van Liquibase in de database achterblijven.
+  Een volgende start wacht dan op `DATABASECHANGELOGLOCK`.
+  In deze test gebeurde dat niet.
 - De webserver van Dagster toonde na de herstart van `hr` nog de oude lijst met sensoren.
   [Het runbook](../06-deployment.md#turn-on-kafka) beschrijft de reload.
 

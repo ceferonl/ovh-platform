@@ -130,6 +130,9 @@ Een levering zonder rijen geeft een bestand met alleen de kopregel, zodat elk ev
 
 De runtime-image van Camel heeft geen shell.
 Camel krijgt de clientsleutel daarom als bytes via `privateKey`, en leest de lokale CA met `PemTrust` in plaats van met `keytool`.
+`PemTrust` vertrouwt precies één certificaat, en leest van een bundel alleen het eerste.
+Op Kubernetes is dat het rootcertificaat ISRG Root X1 van Let's Encrypt, uit `deploy/kubernetes/integration-chart/files/uc3-ca.pem`.
+Komt het certificaat van Zitadel van een andere CA, dan krijgt UC3 geen token tot dat bestand of `uc3.caFile` wijzigt.
 De regel in `known_hosts` heeft de vorm `[host]:2222`, omdat de poort geen 22 is.
 De SFTP-ontvanger is een testvoorziening van de demo.
 Zijn image houdt een shell, omdat `sshd` bij de start zijn sleutels moet klaarzetten.
