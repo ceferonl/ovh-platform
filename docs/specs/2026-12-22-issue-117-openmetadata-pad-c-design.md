@@ -3,7 +3,7 @@
 Issue: #117, milestone 1 "Pad C: productie-inrichting op OVHcloud".
 Status: goedgekeurd, ontworpen op 22 december 2026.
 De afwijkingen bij de bouw staan in §15.
-Bouwt voort op de [spec van pad C](2026-12-22-pad-c-ovhcloud-productie-design.md) en op de [spec van #31](2026-12-22-issue-31-openmetadata-design.md), die OpenMetadata in Compose zet.
+Bouwt voort op de [spec van pad C](2026-12-22-pad-c-ovhcloud-productie-design.md) en op #31, dat [OpenMetadata als datacatalogus](../reference/datacatalogus.md) in Compose zet.
 
 ## 1. Doel en afbakening
 
@@ -65,6 +65,7 @@ Beweringen over OpenMetadata en OpenSearch komen uit de documentatie en de bronc
 Beide charts zijn op 22 december 2026 met Helm 3.19.0 en de waarden uit dit ontwerp gerenderd.
 Ze zijn niet op MKS uitgevoerd, dus §11 noemt wat de bouwer eerst moet bewijzen.
 Verwijzingen `PC` gaan naar de spec van pad C en `S31` naar die van #31.
+De spec van #31 staat niet meer in de repo.
 
 ## 4. Flux en Helm
 

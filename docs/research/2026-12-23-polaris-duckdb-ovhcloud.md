@@ -69,7 +69,8 @@ Aan het eind toont het recept het geheugen van de containers met `docker stats -
 ## Uitkomsten op OVHcloud
 
 De eerste tabel vergelijkt de route met eigen sleutels, de tweede de route met STS.
-De kolom Lakekeeper komt uit [spike #94](2026-12-22-iceberg-duckdb-ovhcloud.md), varianten eigen-sleutels en sts.
+De kolom Lakekeeper komt uit spike #94, varianten eigen-sleutels en sts.
+[De vergelijking van tabelformaten](../reference/tabelformaten.md) vat die spike samen.
 
 | Operatie, eigen sleutels | Polaris 1.9.1 | Lakekeeper v0.15.3 (#94) |
 |---|---|---|

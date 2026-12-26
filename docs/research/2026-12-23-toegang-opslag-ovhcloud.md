@@ -7,7 +7,7 @@ DuckLake werkt met de sleutel van silver op `silver/`, en een verbinding met all
 Een ingetrokken S3-credential las nog ongeveer 1540 s na het intrekken, en pas nadat de gebruikers verwijderd waren, weigerde S3 de oude sleutels binnen 34 s en 177 s.
 
 Deze notitie hoort bij #164.
-Ze bouwt voort op de Iceberg-spike van #94, die in [een eigen notitie](2026-12-22-iceberg-duckdb-ovhcloud.md) staat.
+Ze bouwt voort op de Iceberg-spike van #94, waarvan de uitkomsten in [de vergelijking van tabelformaten](../reference/tabelformaten.md) staan.
 Alle runs zijn gedaan op 23 december 2026, alle tijden in deze notitie zijn UTC.
 Elke run van `spike-access-run` begon met lege containers en volumes.
 De data is synthetisch, met de vier rijen van #94 en tekstbestanden `seed.txt`.
