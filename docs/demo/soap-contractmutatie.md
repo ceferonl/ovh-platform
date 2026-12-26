@@ -149,7 +149,7 @@ De faultcode is de SOAP-faultcode die de afzender krijgt.
 | `transform_failed` | `transform` | De omzetting of een latere stap in de route faalt. | `Server` |
 | `soap_invalid` | `transport` | Elke andere fout vóór de route, zoals XML die niet parst of een `DOCTYPE`. | `Client` |
 
-De code van WSS4J is een algemene melding, zodat de afzender niets over de controle leert.
+Bij een code van WSS4J krijgt de afzender alleen de algemene foutmelding van WSS4J, zodat hij uit die melding niets over de controle leert.
 De echte oorzaak staat alleen op de dead-letter-topic.
 
 Een fout binnen de route geeft de afzender ook een vaste melding, via `doCatch` en `RouteFaultProcessor`.
@@ -169,7 +169,9 @@ Het record heeft deze headers.
 | `dlt_source` | `/srdp/integration/soap/contractmutatie` |
 
 Het record heeft geen `ce_`-headers, omdat er geen geldig event is.
-De topic bewaart 7 dagen en hoogstens 64 MiB, en er is geen replay.
+De bewaartijd van de topic staat op 7 dagen en de maximale grootte op 64 MiB, en er is geen replay.
+Kafka verwijdert alleen hele segmenten, en op tijd pas als ook het nieuwste record in het segment ouder is dan de bewaartijd.
+Deze topic heeft geen eigen instelling voor segmenten, dus een record kan er langer dan 7 dagen staan.
 
 Een fout bij het publiceren naar Kafka geeft geen record.
 Het bericht is dan goed, en de afzender krijgt een `Server`-fault met de vraag om het opnieuw te proberen.

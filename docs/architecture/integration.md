@@ -53,7 +53,7 @@ Elke client meldt zich aan met SASL/PLAIN of met mTLS, en `src/srdp/kafka_auth.p
 In Compose maakt `deploy/docker/kafka-init.sh` de topics, en geeft het elk account alleen rechten op de topics en groepen die het nodig heeft.
 Elk topic heeft één partitie, zodat de events van een run op volgorde blijven.
 De CDC-topics bewaren alles, zodat brons opnieuw op te bouwen is.
-`srdp.gold.materialized` bewaart zeven dagen en hoogstens 64 MiB, met segmenten van een dag.
+`srdp.gold.materialized` bewaart zeven dagen en hoogstens 64 MiB, in Compose en met Strimzi in segmenten van een dag.
 De redenen achter de broker, de client en de login staan in [Keuzes rond Kafka](../reference/kafka-keuzes.md).
 
 ### Wijzigingen uit een bron
@@ -122,7 +122,7 @@ Een domein kan ook eigen zilverassets op brons bouwen, zoals [HR](hr.md#twee-rou
 ### Van goud naar een CSV-bestand
 
 1. De route `uc3-gold-event` reageert alleen op het event van `gold/hr_employee`.
-2. Zij haalt de personen die sinds de vorige levering zijn gewijzigd op bij de OEAPI-API, in Compose via de gateway.
+2. Zij haalt de personen die sinds de vorige levering zijn gewijzigd op bij de OEAPI-API, via de gateway.
 3. Zij schrijft het CSV-bestand via SFTP en legt de levering vast in de eigen database.
 4. Zij meldt de levering op `srdp.uc3.delivered`.
 5. De leveringssensor in Dagster leest dat topic en legt de materialisatie vast.

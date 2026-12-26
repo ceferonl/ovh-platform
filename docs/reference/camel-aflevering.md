@@ -35,12 +35,12 @@ De namen zijn die van Camel, en UC3 zet ze in `application.properties` en in de 
 
 UC3 probeert na de eerste poging nog vier keer, met wachttijden van 2, 4, 8 en 16 seconden.
 Dat is 30 seconden wachten bovenop de duur van vijf pogingen.
-De SFTP-verbinding heeft een `connectTimeout` van 10 seconden, zodat een onbereikbare ontvanger ongeveer 80 seconden kost.
+De SFTP-verbinding heeft een `connectTimeout` van 10 seconden, zodat een onbereikbare ontvanger ongeveer 80 seconden kost (berekend).
 UC3 zet `max.poll.interval.ms` niet, dus de standaard van 300 seconden geldt.
 Een langere retry-policy of een tragere levering moet daaronder blijven.
 
 Een configuratiefout probeert UC3 niet opnieuw, omdat een retry die niet oplost.
-Dat geldt voor HTTP 400, 401 en 403 van de API en voor een goud-event dat niet te lezen is.
+Dat geldt onder meer voor HTTP 400, 401 en 403 van de API en voor een goud-event dat niet te lezen is.
 
 De idempotent consumer staat in de route die leest, vóór de aanroep van de sub-route `direct:uc3-deliver`.
 Die sub-route heeft `noErrorHandler`, zodat een redelivery haar in zijn geheel opnieuw draait.
@@ -72,17 +72,17 @@ De route en de test staan in [`spikes/camel-kafka`](../../spikes/camel-kafka) en
 
 | Nr | Testgeval | Instelling | Leveringen | DLT | Na herstart of rebalance |
 |---|---|---|---:|---:|---|
-| T1 | 5 events, ontvanger gezond | standaard | 5 | 0 | niet getest |
-| T2 | storing van 4 s | standaard | 1 | 0 | niet getest, minstens één geweigerde poging |
-| T3 | storing van 120 s | standaard | 0 | 1 | niet getest |
+| T1 | 5 events, ontvanger gezond | standaard | 5 | 0 | niet van toepassing |
+| T2 | storing van 4 s | standaard | 1 | 0 | niet van toepassing, minstens één geweigerde poging |
+| T3 | storing van 120 s | standaard | 0 | 1 | niet van toepassing |
 | T4 | storing van 7 s, `max.poll.interval.ms=5000` | idempotent | 1 | 0 | De commit faalt, en na de rebalance houdt de repository het record tegen. |
 | T4 | idem | zonder idempotente consumer | 2 | 0 | De commit faalt, en na de rebalance levert Camel opnieuw. |
 | T5 | `SIGKILL` op Camel tijdens een storing van 20 s | `eager=false` | 1 | 0 | Camel leest het record opnieuw en levert na de storing. |
 | T5 | idem | `eager=true` | 0 | 0 | Het record is verloren, omdat de `ce_id` al in de repository stond. |
-| T6 | eerst T3, dan twee replays via het hoofdtopic, de tweede vanaf offset 0 | standaard | 1 | 1 | niet getest |
-| T7 | 3 events, dan het hoofdtopic opnieuw lezen vanaf offset 0 en vanaf een tijdstip | standaard | 3 | 0 | niet getest |
-| T8 | hetzelfde event twee keer | standaard | 1 | 0 | niet getest |
-| T9 | event met `ce_id`, `ce_type` en `traceparent` | standaard | 1 | 0 | niet getest |
+| T6 | eerst T3, dan twee replays via het hoofdtopic, de tweede vanaf offset 0 | standaard | 1 | 1 | niet van toepassing |
+| T7 | 3 events, dan het hoofdtopic opnieuw lezen vanaf offset 0 en vanaf een tijdstip | standaard | 3 | 0 | niet van toepassing |
+| T8 | hetzelfde event twee keer | standaard | 1 | 0 | niet van toepassing |
+| T9 | event met `ce_id`, `ce_type` en `traceparent` | standaard | 1 | 0 | niet van toepassing |
 
 T6 werd rood met een route zonder idempotente consumer, omdat de tweede replay dan opnieuw leverde.
 T6 bleef groen met `removeOnFailure=false`, omdat de `ce_id` met `eager=false` pas na een geslaagde levering in de repository komt.
@@ -185,7 +185,8 @@ De tekst van de exception gaat niet mee, omdat die een token of een pad naar een
 Daarna legt Camel de offset vast, zodat de partitie verder kan.
 Lukt het schrijven naar de dead-letter-topic niet, dan blijft de offset staan en komt het record terug.
 De topic bewaart 30 dagen en hoogstens 64 MiB, zodat een beheerder tijd heeft om de ontvanger te herstellen.
-Zij heeft `segment.ms` van een dag, omdat Kafka alleen een afgesloten segment verwijdert.
+In Compose en met Strimzi heeft zij `segment.ms` van een dag, omdat Kafka alleen hele segmenten verwijdert.
+De topics op dev hebben geen eigen instelling voor segmenten, dus daar kan een record langer blijven staan.
 
 De replay van UC3 is de route `uc3-replay` in een eigen, eenmalige container met de consumer group `uc3-replay`.
 Camel Main kan een route in een lopend proces niet starten zonder JMX of een CLI.

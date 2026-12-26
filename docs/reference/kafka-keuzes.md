@@ -135,6 +135,9 @@ De maintainer besloot op die dag om Stackable niet als basis te nemen, zonder li
 - Een instelling krijgt twee loketten voor ondersteuning.
   Bij een storing moet iemand eerst uitzoeken of de fout in een operator of in onze integratie zit.
 - De CRD's van Stackable komen in onze chart, terwijl het contract maar een deel van de stack dekt.
+- Alles wat wij anders doen dan Stackable blijft onze eigen ondersteuning, zoals Zitadel in plaats van Keycloak, geharde images op `dhi.io`, DuckLake en Dagster.
+- De secret-operator heeft geen backend voor een externe kluis, dus External Secrets blijft nodig.
+- De betaalde ondersteuning had op 2026-12-24 geen openbare prijs.
 - Voor Kafka doen de managed Kafka of Strimzi het dagelijkse beheer al.
 
 Voor Kafka zelf vond de beoordeling op papier nog drie punten.
@@ -160,7 +163,7 @@ De metingen in deze sectie zijn van 2026-12-22 op `demo-host`, onder rootless Po
 | Eigen topics `srdp.*` met alleen punten | Een punt en een underscore botsen in de metrics van Kafka. `hr-cdc.public.organisation_unit` is de uitzondering, omdat Debezium de tabelnaam overneemt. |
 | `cleanup.policy=delete` op de topics met events | Elk event is een feit. Compactie zou oudere events met dezelfde key weggooien. |
 | De tabel of het contract als key | Met later meer partities blijft de volgorde per tabel of per contract behouden. |
-| Segmenten van een dag op `srdp.gold.materialized` | Kafka verwijdert alleen hele segmenten. Met de standaard van 1 GiB per segment ruimt het bij dit kleine volume nooit iets op. |
+| Segmenten van een dag op `srdp.gold.materialized` | Kafka verwijdert alleen hele segmenten. Met de standaard van 1 GiB of 7 dagen per segment ruimt het bij dit kleine volume pas laat iets op. |
 
 De Python-client is `confluent-kafka`.
 Een sensor van Dagster is een gewone functie, en `flush` met een tijdslimiet past daarbij zonder `asyncio`.
@@ -297,7 +300,8 @@ Dat vraagt een vaste afspraak tussen de beheerder van de bron en die van het pla
 De wijziging in de bron terugdraaien helpt niet voor events die al in de WAL staan.
 `errors.tolerance=all` slaat de events over die de converter niet kan schrijven, en dat is dataverlies.
 Zolang de taak stilstaat, houdt Postgres de WAL vast.
-De demo begrenst dat op 1 GB, en daarna vervalt het replicatieslot (`deploy/docker/docker-compose.hr.yml`).
+In Compose is de grens 1 GB, en daarna vervalt het replicatieslot (`deploy/docker/docker-compose.hr.yml`).
+Op de managed Postgres is die grens er niet, en groeit de WAL tot de schijf vol is.
 
 ### Converter en formaat
 
