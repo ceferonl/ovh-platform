@@ -35,3 +35,5 @@ afd68a32ad9e98f95a76d34f0ae7bd869d08bb71:tests/deploy/test_chart.py:generic-api-
 842768007df4f79f2f18524878a569a27a89e7e3:zensical.toml:generic-api-key:22
 # Name of the Kubernetes Secret of UC3, no secret (scripts/cluster_integration_secrets.py).
 a32071078facfaf22d9b1ca8e4f9fcc7a32c777c:scripts/cluster_integration_secrets.py:generic-api-key:25
+# Name of a test function in the docs, no secret (docs/architecture/api.md).
+40fe2f33a8bd4200de6e717c7e799614d17cc7c0:docs/architecture/api.md:generic-api-key:69
