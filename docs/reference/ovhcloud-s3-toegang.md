@@ -54,7 +54,8 @@ Alle metingen hieronder lazen met een sleutel van bronze.
 | gebruiker verwijderd, tweede sleutel | 78 s en 119 s | `HTTP 404 NoSuchBucket` |
 | gebruiker verwijderd, tweede sleutel | 177 s | `HTTP 403 SignatureDoesNotMatch` |
 
-Alleen `SignatureDoesNotMatch` betekent dat S3 de sleutel weigert.
+`SignatureDoesNotMatch` betekent dat S3 de sleutel weigert.
+Het [runbook](../12-leaked-s3-key.md) telt ook `InvalidAccessKeyId` als weigering.
 Bij `NoSuchBucket` neemt S3 de sleutel nog aan en vindt het de verwijderde bucket niet.
 Na het verwijderen van de gebruiker weigerde S3 dus binnen 34 s en binnen 177 s, met één meting per sleutel.
 De eerste sleutel was toen al ongeveer 25 minuten ingetrokken.
