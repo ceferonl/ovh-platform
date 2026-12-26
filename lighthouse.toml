@@ -12,6 +12,7 @@ status = "labels"
 labels = "docs/developer/labels.md"
 specs = ".lighthouse/work/specs"
 glossary = "docs/glossary.md"
+architecture = "docs/architecture"
 plans = ".lighthouse/work/plans"
 
 [labels]
