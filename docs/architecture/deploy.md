@@ -153,6 +153,7 @@ Een map zonder manifest is geen bruikbare back-up.
 - De chart rendert geen secret van het platform zelf, met de basiswaarden, de lokale waarden en een externe Postgres: `tests/deploy/test_chart.py:test_chart_renders_no_platform_secret`.
 - De setupstap ontneemt `PUBLIC` het recht om met de catalogusdatabase te verbinden, en geeft dat recht aan de schrijfrol en de leesrol: `tests/setup/test_bootstrap.py:test_only_the_target_roles_may_connect`.
 - De back-up maakt eerst de dump, dan de kopie van het lake en als laatste het manifest: `tests/backup/test_job.py:test_order_is_dump_then_lake_then_manifest`.
+- De docs bevatten geen IPv4-adres, home-pad, e-mailadres of accountnummer, op benoemde uitzonderingen en `docs/specs` en `docs/research` na: `tests/docs/test_docs_patterns.py:test_docs_hold_no_sensitive_pattern`.
 
 ## Waar je begint met lezen
 
@@ -178,3 +179,4 @@ Een map zonder manifest is geen bruikbare back-up.
 - Een load balancer of een bucket met objecten [houdt `tofu destroy` tegen](../07-troubleshooting.md#load-balancer-or-bucket-blocks-tofu-destroy).
 - De status Ready van de HelmRelease zegt niet dat de pods draaien, want Flux wacht daar niet op.
 - De back-up [bevat geen Secrets](../06-deployment.md#what-the-backup-does-not-hold), en de Compose-stack heeft geen back-up.
+- `gitleaks dir` geeft exit 0 op een pad dat niet bestaat, dus `scripts/check_docs_patterns.py` controleert elk pad zelf.

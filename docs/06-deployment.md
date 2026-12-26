@@ -68,7 +68,9 @@ The recipe keeps the bootstrap state outside the repository, in `~/.config/platf
 That state holds the S3 keys of the state user, so keep the file on your machine.
 
 The recipe names a new state bucket `platform-tfstate-<suffix>`.
-The recipe cannot rename an existing bucket `srdp-hhs-tfstate-<suffix>`.
+The recipe cannot rename an existing bucket `<old-prefix>-tfstate-<suffix>`.
+`<old-prefix>` is the prefix from before #356.
+The variable `old_state` in the `Justfile` shows it between `ovhcloud-bootstrap-` and `-$env`.
 For such a bucket, a new run plans a new bucket in place of the old one.
 The recipe then stops before it changes anything.
 Do not run the recipe again for such a bucket.
@@ -381,7 +383,9 @@ Write these keys in `~/.config/platform/ovhcloud-<env>.secrets` before the first
 - `TF_VAR_okms_id=<okms>` is the ID of the OKMS of the environment. `just padc-access <env>` writes it.
 - `TF_VAR_mesh_router=true` adds the mesh router to the environment.
   Leave it off until `just padc-mesh-key <env>` made the router key.
-- `TF_VAR_mesh_login_server=https://mesh.hhs.<zone>` is the address of the Headscale hub.
+- `TF_VAR_mesh_login_server=https://mesh.<platform-zone>` is the address of the Headscale hub.
+  `<platform-zone>` is the domain of the environment without its first label.
+  That domain is the value of `global.domain` in `deploy/gitops/clusters/ovhcloud/<env>/apps/srdp-values.yaml`.
 - `TF_VAR_integration_api=true` is optional. Set it after path D wrote the address of the integration API.
 
 The mesh and its operator steps are in the [operator mesh runbook](11-operator-mesh.md).
@@ -405,7 +409,9 @@ Run the recipes in this order.
 
 The `padc-access` recipe stops with a clear message when `TF_VAR_vrack_id` is missing.
 The recipe writes the plan and apply keys to the same secrets file.
-The `padc-bootstrap` recipe stops when only the old state file `ovhcloud-bootstrap-srdp-hhs-<env>.tfstate` exists, because an empty state gives a second state bucket.
+The `padc-bootstrap` recipe stops when only the old state file `ovhcloud-bootstrap-<old-prefix>-<env>.tfstate` exists, because an empty state gives a second state bucket.
+`<old-prefix>` is the prefix from before #356.
+The variable `old_state` in the `Justfile` shows it between `ovhcloud-bootstrap-` and `-$env`.
 Rename that file to `ovhcloud-bootstrap-platform-<env>.tfstate`.
 A bucket with the old name stays in that state, so [section 2](#2-create-the-state-bucket) also applies to it.
 
@@ -498,7 +504,9 @@ The Atlantis UI on port 4141 is reachable only over the mesh.
 The VM joins the mesh as `atlantis-<server>`, and the firewall opens port 4141 on `tailscale0` only.
 Users in `TF_VAR_operators` open `http://atlantis-<server>.nodes.mesh.internal:4141`.
 See [Reach the Atlantis UI](11-operator-mesh.md#reach-the-atlantis-ui).
-The public name `atlantis.<zone>` still passes only `POST /events`, and every other path answers 404.
+The public name `atlantis.<domain>` still passes only `POST /events`, and every other path answers 404.
+In this section, `<domain>` is the domain of `dev` for the server `nonprod` and the domain of `prod` for the server `prod`.
+Each of these is the value of `global.domain` in `deploy/gitops/clusters/ovhcloud/<env>/apps/srdp-values.yaml`.
 The links to the UI in the comments of Atlantis on a pull request point to the public name, so they give 404.
 Open the UI through the mesh name instead.
 
@@ -569,7 +577,7 @@ Subscribe each App to these webhook events.
 
 The manifest also asks for Check run, Create, Delete, Issues, Pull request review, Pull request review comment and Push.
 The events handler of Atlantis v0.50.0 ignores these events, so this demo does not subscribe to them.
-Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own server.
+Set the webhook URL of each App to `https://atlantis.<domain>/events` of its own server.
 
 ### Secrets that come later
 
@@ -732,7 +740,7 @@ Use `atlantis-prod` instead of `atlantis` for prod.
    To see the addresses, run `just _padc-tofu <env> PLAN plan -destroy -input=false` on your own machine.
 4. Comment `atlantis apply -d deploy/opentofu/ovhcloud/lakehouse/envs/<env>`.
    For prod, only an approver from `atlantis_destroy_approvers` can apply.
-   The hub variable defaults to `["CorneeldH"]`.
+   The hub variable defaults to the account of the maintainer.
    Each name must match `^[A-Za-z0-9-]+$`, so a `[bot]` name or a glob is refused.
 5. Merge the pull request after the apply.
    Delete the branch `padc-destroy-<env>`, because the repository does not delete a head branch at the merge.
@@ -784,7 +792,7 @@ The APPLY key of dev also runs on the Atlantis server of nonprod, so that server
 The smaller pool of dev must be live before the cluster uses an address.
 Run `just padc-apply dev` before `just padd-apply dev`.
 A smaller pool does not move a dev port that already has an address in the top quarter.
-Issue #246 checks that no port of dev has an address in `10.10.12.0/22` before `just padd-apply dev`.
+Issue #246 checks that no port of dev has an address in `integration_range`, an output of `lakehouse/envs/dev`, before `just padd-apply dev`.
 Issue #246 ran these steps live on 2026-12-24.
 The target was the dev integration cluster in the project `platform-demo`.
 The run was a fresh install on Kubernetes 1.35.11 (MKS 1.35.11-1) in region RBX-A, with one node of flavor b3-8.
@@ -929,7 +937,9 @@ The resource `ovh_okms.integration` is in the root `deploy/opentofu/ovhcloud/lak
 2. Run `set -a; . ~/.config/platform/ovhcloud-admin.secrets; . ~/.config/platform/ovhcloud-<env>.secrets; set +a`.
 3. Run `export OVH_ENDPOINT=ovh-eu TF_VAR_env=<env>`.
 4. Go to `deploy/opentofu/ovhcloud/lakehouse/access`.
-5. If only `~/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate` exists, first rename it to `ovhcloud-access-platform-<env>.tfstate`.
+5. If only `~/.config/platform/ovhcloud-access-<old-prefix>-<env>.tfstate` exists, first rename it to `ovhcloud-access-platform-<env>.tfstate`.
+   `<old-prefix>` is the prefix from before #356.
+   The variable `old_state` in the `Justfile` shows it between `ovhcloud-access-` and `-$env`.
    The recipe `padc-access` refuses to run without this rename.
    Then run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-platform-<env>.tfstate"`.
 6. Run `tofu state rm ovh_okms.integration`.
@@ -1065,9 +1075,10 @@ The [design](https://github.com/ceferonl/polder/blob/main/docs/specs/2026-12-25-
 On 2026-12-25, an upgrade of dev with this entry was tested through the public hosts.
 The [test note](https://github.com/ceferonl/polder/blob/main/docs/research/2026-12-25-issue-444-publieke-ingang-dev.md) gives the results and the parts that are not tested.
 
+In this section, `<domain>` is the value of `global.domain` in `deploy/gitops/clusters/ovhcloud/dev/apps/srdp-values.yaml`.
 A call passes these steps.
 
-1. DNS points `gateway.dev.hhs.demo-platform.eu` and `portal.dev.hhs.demo-platform.eu` to the public load balancer of dev.
+1. DNS points `gateway.<domain>` and `portal.<domain>` to the public load balancer of dev.
 2. The public Traefik of the data cluster ends TLS with a certificate of Let's Encrypt.
 3. The public Traefik limits the calls of each client address.
 4. It calls NodePort 30445 of the integration nodes with mutual TLS (mTLS).
@@ -1078,8 +1089,8 @@ The public Traefik refuses `%2F` with the middleware `no-encoded-slash` and the 
 
 | Host | Open |
 |:---|:---|
-| `gateway.dev.hhs.demo-platform.eu` | The gateway of Gravitee |
-| `portal.dev.hhs.demo-platform.eu` | The developer portal and its API under `/portal/` |
+| `gateway.<domain>` | The gateway of Gravitee |
+| `portal.<domain>` | The developer portal and its API under `/portal/` |
 
 The edge has no route for `/management`, `/_node` or the console.
 The edge removes `Cookie` on both hosts, and `Authorization` on the portal host.
@@ -1113,11 +1124,12 @@ Traefik does not try again at a fixed time.
 This occurred on dev on 2026-12-25, and one restart was necessary.
 
 1. Show the issuer of the certificate of both hosts.
+   `<domain>` is the value of `global.domain` in `deploy/gitops/clusters/ovhcloud/dev/apps/srdp-values.yaml`.
    Continue only if a host shows `TRAEFIK DEFAULT CERT`.
 
    ```bash
    for h in gateway portal; do
-     openssl s_client -connect $h.dev.hhs.demo-platform.eu:443 -servername $h.dev.hhs.demo-platform.eu </dev/null 2>/dev/null |
+     openssl s_client -connect $h.<domain>:443 -servername $h.<domain> </dev/null 2>/dev/null |
        openssl x509 -noout -issuer
    done
    ```
@@ -1126,8 +1138,8 @@ This occurred on dev on 2026-12-25, and one restart was necessary.
    Each command must show an address.
 
    ```bash
-   dig +short gateway.dev.hhs.demo-platform.eu
-   dig +short portal.dev.hhs.demo-platform.eu
+   dig +short gateway.<domain>
+   dig +short portal.<domain>
    ```
 
 3. Find the time after `retry after` in the log of Traefik.
@@ -1247,7 +1259,7 @@ Until then, the public entry can fail.
 
 #### Troubleshoot the public entry
 
-First check that `https://api.dev.hhs.demo-platform.eu/persons` answers 401 without a token.
+First check that `https://api.<domain>/persons` answers 401 without a token.
 A different result points to a fault in the public Traefik or the load balancer.
 
 | Symptom | Cause | Action |
@@ -1724,7 +1736,9 @@ Do these steps. They are not tested live.
    - Kafka: `just _padd-kafka-tofu dev APPLY state rm <address>`
    - Ops load balancer: `just _ops-lb-tofu <env> APPLY state rm <address>`
    - Hub: `tofu state rm <address>` in `deploy/opentofu/ovhcloud/lakehouse/hub`
-   - Access: if only `~/.config/platform/ovhcloud-access-srdp-hhs-<env>.tfstate` exists, first rename it to `ovhcloud-access-platform-<env>.tfstate`.
+   - Access: if only `~/.config/platform/ovhcloud-access-<old-prefix>-<env>.tfstate` exists, first rename it to `ovhcloud-access-platform-<env>.tfstate`.
+     `<old-prefix>` is the prefix from before #356.
+     The variable `old_state` in the `Justfile` shows it between `ovhcloud-access-` and `-$env`.
      Go to `deploy/opentofu/ovhcloud/lakehouse/access`.
      Run `tofu init -reconfigure -input=false -backend-config="path=$HOME/.config/platform/ovhcloud-access-platform-<env>.tfstate"`.
      Then run `tofu state rm <address>`.
@@ -1776,7 +1790,7 @@ The OpenTofu root is `deploy/opentofu/ovhcloud/ops-lb/envs/dev`, with the state 
 The route is this.
 
 1. The laptop joins the mesh, and the mesh router replaces the source address with its own.
-2. The mesh router connects to port 443 of the load balancer at `10.10.15.253`.
+2. The mesh router connects to port 443 of the load balancer at `ops_lb_ip`, an output of `lakehouse/envs/dev`.
 3. The load balancer sends the connection to NodePort `30444` of a node of dev.
 4. The private Traefik on that node serves the request, and `oauth2-proxy` asks for a login.
 
@@ -1843,11 +1857,11 @@ Do these steps in this order.
     Merge `ops` last, in a separate change.
 11. Run `just padd-netcheck dev` again, which now checks the NodePort.
 
-Step 4 can fail because another port in demo already has `10.10.15.253`.
+Step 4 can fail because another port in demo already has the address in `ops_lb_ip`.
 
 1. Choose a free address in the integration pool.
 2. Change `ops_lb_ip` in `deploy/opentofu/ovhcloud/lakehouse/envs/dev/mesh.tf` through a pull request.
-   Change the tests that expect `10.10.15.253` in the same pull request.
+   Change the tests that expect the old address in the same pull request.
 3. Do "Build it the first time" again from step 2.
 
 `just padd-down dev` needs `just ops-lb-down dev` first.
@@ -2297,8 +2311,9 @@ They do not show the traffic of the node.
 The agent of dev writes to `http://monitoring-prometheus.srdp.svc:9090/api/v1/write` in the cluster.
 The agent of `integration-dev` writes to dev through this route.
 
-1. The agent connects to `metrics.ops.dev.hhs.demo-platform.eu` on port 443.
+1. The agent connects to `metrics.ops.<domain>` on port 443.
    A host alias in the pod gives this name the address of the ops load balancer.
+   `<domain>` is the value of `global.domain` in `deploy/gitops/clusters/ovhcloud/dev/apps/srdp-values.yaml`.
 2. The load balancer sends the connection to the private Traefik of dev.
 3. Traefik serves only the exact path `/api/v1/write` on this host, and it asks for basic auth.
 4. Traefik sends the request to Prometheus.
@@ -2451,8 +2466,9 @@ Then check the pods, the logs and the access.
 
 1. Check that each Deployment in `srdp` is available.
 2. Open the dashboard "SRDP logs per pod" and check that it lists each running pod of `srdp`.
-3. Open `https://dev.hhs.demo-platform.eu/grafana/` without a cookie.
+3. Open `https://<domain>/grafana/` without a cookie.
    It must send you to the login.
+   `<domain>` is the value of `global.domain` in `deploy/gitops/clusters/ovhcloud/dev/apps/srdp-values.yaml`.
 4. Connect to the mesh and get the address of the ops load balancer.
    It is the output `ops_lb_ip` of OpenTofu, which the recipe `padd-netcheck` reads in the same way.
 
@@ -2464,8 +2480,8 @@ Then check the pods, the logs and the access.
    The host name does not resolve on your machine, so `--resolve` gives `curl` the address.
 
    ```bash
-   curl -i --resolve "metrics.ops.dev.hhs.demo-platform.eu:443:$ops_lb_ip" \
-     https://metrics.ops.dev.hhs.demo-platform.eu/api/v1/write
+   curl -i --resolve "metrics.ops.<domain>:443:$ops_lb_ip" \
+     https://metrics.ops.<domain>/api/v1/write
    ```
 
    It must answer HTTP 401.
@@ -2698,7 +2714,7 @@ The switch moved the data files to the new lake bucket.
 - The writers stood still from 11:14 to 11:29 UTC.
 - The copy held 1281 objects and 13552255 bytes, with equal checksums.
 - The 27 lake tables were equal before and after the switch.
-- The job `chain_job` of `hr` succeeded in run `f2836096-8ff5-4415-abcb-58e859e050be`.
+- The job `chain_job` of `hr` succeeded.
 - `just padc-s3-key-check dev` passed after the switch.
 
 Stage and prod did not run live.
@@ -2948,8 +2964,8 @@ The chart fails the render when it does.
 ### Upgrade to the new Dagster names
 
 Follow these steps once, when a cluster upgrades to the first release with the job `chain_job`.
-Older releases have the schedule `hr_chain_schedule`, and the oldest releases have `hhs_hr_chain_schedule`.
-The sensor names of an older release have the same prefix, `hr_` or `hhs_hr_`.
+Older releases have the schedule `hr_chain_schedule`, and the oldest releases have a schedule name that ends in `_hr_chain_schedule`.
+On the oldest releases, the sensor names in the steps below have the same extra text in front of `hr_` as the schedule.
 These steps matter because a new run-status sensor starts at the latest event, and `chain_schedule` does not see a run of the old job.
 
 1. Write down which sensors are on and which are off in the Dagster UI.
@@ -3009,12 +3025,18 @@ Two chains can then load the same rows.
 
 Check the signature of an image or of a chart.
 The identity is the release workflow at the release tag.
-A release `hhs-v*` was signed in the repository `ceferonl/srdp-hhs-demo`, before it became `ceferonl/polder`.
 A release `platform-v*` is signed by `platform-release.yml` in `ceferonl/polder`.
+Each older release was signed under the old name of the repository.
+Look up the names of an older release for the first command.
+
+- `<old-tag>` is a tag on the [tags page](https://github.com/ceferonl/polder/tags) that ends in `-v<version>` and does not start with `platform-`.
+- `<old-repo>` is the value of `repo` in `lighthouse.toml` at that tag.
+- `<old-workflow>` is the file in `.github/workflows/` at that tag with a name that ends in `-release.yml`.
+- `<old-image>` is a name from the list of images under `env` in that workflow.
 
 ```bash
-cosign verify ghcr.io/ceferonl/hhs-hr:<version> \
-  --certificate-identity https://github.com/ceferonl/srdp-hhs-demo/.github/workflows/hhs-release.yml@refs/tags/hhs-v<version> \
+cosign verify ghcr.io/ceferonl/<old-image>:<version> \
+  --certificate-identity https://github.com/<old-repo>/.github/workflows/<old-workflow>@refs/tags/<old-tag> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 cosign verify ghcr.io/ceferonl/<image>:<version> \
@@ -3028,7 +3050,7 @@ helm show chart oci://ghcr.io/ceferonl/charts/integration-chart --version <versi
 A release `platform-v*` has the eleven images and the two charts of [What the workflow publishes](#what-the-workflow-publishes).
 The image `platform-hub` exists from the first release after `0.1.0-rc.10`.
 The release `platform-v0.1.0-rc.7` has only `hr`, `srdp-oeapi-api`, `srdp-hr-dashboard`, `srdp-platform-setup` and `charts/srdp-chart`.
-A release `hhs-v*` has the images `hhs-hr`, `srdp-hhs-api`, `srdp-hhs-streamlit` and `srdp-hhs-setup`.
+A release `<old-tag>` has only the images that its `<old-workflow>` lists.
 Use the same `cosign verify` call for `charts/srdp-chart` and `charts/integration-chart`.
 The `helm show chart` output has the `name` of the chart and `version: <version>`.
 The log of the `verify` job is the evidence of a release.
@@ -3573,7 +3595,7 @@ Do this test each year.
 The recipes work only in the project `platform-demo`, on a cluster that they build themselves.
 Start at most two new tests per week.
 Each new test has a new run ID and asks Let's Encrypt for about eight certificates.
-Let's Encrypt gives 50 certificates per week for `demo-platform.eu`, for all environments together.
+Let's Encrypt gives 50 certificates per week for the domain in `padc_zone` in the `Justfile`, for all environments together.
 
 #### Before you start
 
@@ -3582,7 +3604,8 @@ Let's Encrypt gives 50 certificates per week for `demo-platform.eu`, for all env
 2. Make sure that the files in the table below are in `~/.config/platform/` with mode 600.
 3. Make sure that GRA11 is empty in `platform-demo`, also its quota.
    The test needs the only gateway and the only load balancer of that region.
-4. Make sure that the zone `stage.hhs.demo-platform.eu` holds only its own `NS` and `SOA` records.
+4. Make sure that the zone `<domain>` holds only its own `NS` and `SOA` records.
+   `<domain>` is the value of `global.domain` in `deploy/gitops/clusters/ovhcloud/stage/apps/srdp-values.yaml`.
 5. Make sure that the state bucket in `ovhcloud-backend.hcl` exists, because the test cluster keeps its state there.
 
 The project `platform-demo` has no permanent state bucket since #356.
@@ -3801,11 +3824,13 @@ The same change then stops each later run of the recipe.
    Never delete these resources, because they are not of this test:
 
     - The state user `platform OpenTofu state` and the state bucket `platform-tfstate-<suffix>`.
-      Before the rename of #356, their names were `srdp-hhs OpenTofu state` and `srdp-hhs-tfstate-<suffix>`.
+      Before the rename of #356, their names were `<old-prefix> OpenTofu state` and `<old-prefix>-tfstate-<suffix>`.
+      `<old-prefix>` is the prefix from before #356.
+      The variable `old_state` in the `Justfile` shows it between `ovhcloud-bootstrap-` and `-$env`.
     - The users `platform backup` and `platform backup writer` and the bucket `platform-backup-<suffix>`.
       This bucket holds the [nightly backups](#nightly-backup-outside-the-cluster) of the platform.
     - The integration cluster of dev, its network and its gateway.
-      Their name is `platform-dev-integration`, or `srdp-hhs-dev-integration` before the rename of #356.
+      Their name is `platform-dev-integration`, or `<old-prefix>-dev-integration` before the rename of #356.
 
 3. If the item belongs to this test, delete it by hand.
 4. If the item does not belong to this test, change `before.json` as the table below shows.
