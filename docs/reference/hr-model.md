@@ -14,12 +14,13 @@ De laagnamen zijn `bronze`, `silver`, `gold`, `platinum` en `quarantine`.
 Een tabel heet `hr_<entiteit>` in het schema van de laag, bijvoorbeeld `gold.hr_contract`.
 De assetsleutel `["gold", "hr", "contract"]` van het HR-gold-model §1 wijkt daarvan af.
 De keten gebruikt sleutels als `["bronze", "hr_<entiteit>"]`, dus de tabelnaam staat in de sleutel.
-Alleen platinum gebruikt de vorm `hr_<entiteit>` niet, want die tabel heet `fte_per_ou`.
+Platinum wijkt af, want die tabel heet `fte_per_ou`.
+In pad D heten de CDC-tabellen in brons en zilver `hr_cdc_<tabel>`.
 Brons en quarantaine gebruiken de bronentiteit, zilver gebruikt `hr_person`, `hr_employment` en `hr_organisation`, en goud gebruikt `hr_employee`, `hr_contract` en `hr_organisation`.
 
-| Laag | Inhoud | Bron |
+| Laag | Inhoud | Code |
 |:---|:---|:---|
-| `bronze` | Bronrecords zoals geleverd, append-only, met de laadkolommen `_dlt_load_id` en `_dlt_id`. Dlt schrijft de laag, de IO-manager niet. | `etl/ingest.py` en `etl/cdc.py` |
+| `bronze` | Bronrecords zoals geleverd, append-only, met de laadkolommen `_dlt_load_id` en `_dlt_id`. Dlt schrijft de laag, de IO-manager niet. | `etl/ingest.py` en `src/srdp/cdc.py` |
 | `silver` | Getypeerd en geschoond, één rij per bronrecordversie. OEAPI-namen voor persoon en organisatie, eigen klasse `hr_employment` voor het dienstverband. | `etl/silver.py` en `etl/cdc_silver.py` |
 | `gold` | Canoniek HR-model met HORA-termen, afleidingen en historie (SCD2). Eén ODCS-contract per tabel. | `etl/gold.py` en `projects/hr/contracts/` |
 | `platinum` | Dataproduct per vraag: actieve medewerkers en fte per organisatieonderdeel op een peildatum. | `etl/platinum.py` |
