@@ -1,7 +1,7 @@
 # Spike: rollen uit groepen in Entra ID
 
 Dit is testcode voor #167.
-De uitkomsten staan in `docs/research/2026-12-23-entra-groepen-naar-rollen.md`.
+De uitkomsten staan in `docs/reference/zitadel-entra.md`, onder *Rollen uit groepen in Entra*.
 
 De spike heeft [mkcert](https://github.com/FiloSottile/mkcert), Docker en Google Chrome nodig.
 
