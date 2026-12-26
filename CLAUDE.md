@@ -8,6 +8,7 @@
   - `docs/reference/hr-model.md`: lagen, entiteiten en HR2Day uit het HR-gold-model
   - `docs/reference/iceberg-probe.md`: wat DuckDB, dlt en Lakekeeper doen op Iceberg met Garage, met login, rechten en foutmeldingen
   - `docs/reference/keuzes-nu-en-later.md`: per onderwerp wat de demo nu doet en wat beter past bij een platform in productie
+  - `docs/reference/lakekeeper-rechten.md`: login via Zitadel, rollen en rechten per tabel in Lakekeeper met OpenFGA
   - `docs/reference/ovhcloud-programmas.md`: Startup Program en Partner Program van OVHcloud, met tegoed, niveaus, supportprijzen en open vragen
   - `docs/reference/ovhcloud-s3-toegang.md`: welke S3-toegang op OVHcloud werkt, en hoe snel een ingetrokken sleutel stopt
   - `docs/reference/ontsluitingslaag.md`: platen en tekst van de stromen tussen bron en platform, met beslistabel
