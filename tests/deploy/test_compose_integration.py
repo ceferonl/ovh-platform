@@ -226,7 +226,7 @@ def test_soap_secrets_come_from_env() -> None:
 
 
 def test_kafka_init_creates_soap_topics() -> None:
-    """Both topics get the retention of the eventing spec and camel-soap may only write."""
+    """Both topics get the retention of #30 and camel-soap may only write."""
     text = KAFKA_INIT.read_text()
     for topic in SOAP_TOPICS:
         assert f"--topic {topic} " in text or f"--topic {topic}\n" in text, topic

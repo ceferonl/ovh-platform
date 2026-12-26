@@ -218,7 +218,7 @@ Over leveringen (#98):
 - Een replay die terugschrijft naar het hoofdtopic viel af, omdat Camel dan schrijfrecht op een gedeeld topic krijgt.
   Andere afnemers zien het event dan ook nog eens.
 - Een directe koppeling als standaard viel af, zoals [Ontsluitingslaag](../reference/ontsluitingslaag.md#wanneer-gaat-een-koppeling-via-het-lakehouse-en-wanneer-direct) uitlegt.
-- Camel die zelf brons schrijft viel af, zoals [dezelfde pagina](../reference/ontsluitingslaag.md#hoe-gaat-één-wijziging-naar-bronze-en-naar-de-servicebus) uitlegt.
+- Camel die zelf brons schrijft viel af, zoals [dezelfde pagina](../reference/ontsluitingslaag.md) uitlegt.
 
 Over de gateway:
 

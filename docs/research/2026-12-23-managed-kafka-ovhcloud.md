@@ -26,7 +26,7 @@ Op Kafka staan vijf topics, elk met replicatie 3, `min_insync_replicas` 2 en é�
 Dat zijn `spike.gold.events`, `spike.camel`, `spike.probe`, `spike.hr-cdc.public.employee` en `spike.hr-cdc-managed.public.employee`.
 Er zijn vier gebruikers met een eigen certificaat: `spike-connect`, `spike-dagster`, `spike-camel` en `spike-probe`.
 De API nam alle zes ACL's aan, ook `admin` voor `spike-connect` op het patroon `spike.connect-*`.
-De terugval uit de spec voor die ACL was dus niet nodig, en de worker maakt zijn interne topics zelf.
+De terugval uit #165 voor die ACL was dus niet nodig, en de worker maakt zijn interne topics zelf.
 Een integratie van het type `kafkaConnect` koppelt de managed Connect aan de managed Kafka.
 
 ### Beschikbaarheid
@@ -58,13 +58,13 @@ De regels verschillen per versie en per netwerk (`public` of `private`), en het 
 De ruwe lijst geeft Kafka `production` `b3-8` in RBX voor de versies 3.9, 4.2 en 4.3 met `STABLE`, en voor 4.1 met `END_OF_SALE`.
 Kafka Connect is in RBX te bestellen in de versies 3.9 en 4.3.
 
-De beschikbaarheid week op twee punten af van de spec.
+De beschikbaarheid week op twee punten af van #165.
 Kafka Connect heeft in RBX geen flavor `b3-4`, en het kleinste plan is `discovery` `b3-8`.
-De spike gebruikt dat plan, zoals de spec voor fase 3 voorschrijft ("het kleinste plan dat `availability` toont").
+De spike gebruikt dat plan, zoals #165 voor fase 3 voorschrijft ("het kleinste plan dat `availability` toont").
 Postgres 18 `essential` `db1-4` is niet te bestellen in RBX.
 In RBX kent Postgres alleen `discovery`, `production` en `advanced`.
-De spike houdt plan en flavor van de spec aan en zet Postgres in GRA, de dichtstbijzijnde regio met `essential` `db1-4`.
-De spec noemt geen regio voor Postgres, en GRA ligt vlak bij RBX.
+De spike houdt plan en flavor van #165 aan en zet Postgres in GRA, de dichtstbijzijnde regio met `essential` `db1-4`.
+Issue #165 noemt geen regio voor Postgres, en GRA ligt vlak bij RBX.
 De OpenTofu-code van de spike legt beide keuzes vast, met een tofu-test en een prijs voor `discovery` `b3-8` in `PRICES`.
 Sindsdien toont `kafka-spike-availability` ook de regio's van Postgres `essential` `db1-4`.
 
@@ -109,7 +109,7 @@ De schatting per maand rekent met 730 uur:
 | Totaal fase 1 en 3 | | | € 1,1101 | € 810,37 |
 | Terugval-VM `d2-2`, standaard uit | € 0,0104 | 1 | € 0,0104 | € 7,59 |
 
-De spec rekende voor Kafka Connect met `discovery` `b3-4` à € 77 per maand.
+Issue #165 rekende voor Kafka Connect met `discovery` `b3-4` à € 77 per maand.
 Het kleinste plan dat nu te bestellen is, kost dus ongeveer het dubbele.
 Opslag en verkeer komen er nog bij.
 
@@ -452,7 +452,7 @@ Vóór de upgrade toonde `just _kafka-spike-tofu plan` met `-var kafka_version=4
 Plan: 0 to add, 1 to change, 0 to destroy.
 ```
 
-De spike nam daarom de eerste route uit de spec, `just kafka-spike-bg kafka-spike-apply kafka_version=4.3`.
+De spike nam daarom de eerste route uit #165, `just kafka-spike-bg kafka-spike-apply kafka_version=4.3`.
 De flavorwissel en de `maintenanceApply` waren niet nodig.
 De apply gaf `Modifications complete after 23m49s` en daarna `Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`
 `kafka-spike-bg-wait` gaf twee keer 75 en daarna 0, met `duration: 1440 s`.

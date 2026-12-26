@@ -65,7 +65,7 @@ Elke bewering heeft een bron.
 
 De spec van #98 meldde een levering met `POST /report_asset_materialization` aan de Dagster-webserver.
 Dat botst met criterium 3 van #104, omdat de webserver ook de Dagster-UI serveert.
-De spec van #98 publiceert nu een leverevent op `srdp.uc3.delivered`, en een sensor in Dagster maakt er een materialisatie van (code, #98, §10.2).
+De spec van #98 publiceert nu een leverevent op `srdp.uc3.delivered`, en een sensor in Dagster maakt er een materialisatie van (code, #98).
 De tekst van issue #98 is daarop aangepast, en PR #137 heeft de spec bijgewerkt.
 
 ## 3. Netwerk

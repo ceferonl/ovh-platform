@@ -38,7 +38,7 @@ def event() -> GoldMaterializedEvent:
 
 
 def test_headers_are_exactly_seven(event):
-    """The headers are the seven CloudEvents attributes in spec order."""
+    """The headers are the seven CloudEvents attributes in the order of #30."""
     headers = event_headers(event, MATERIALIZED_AT, SOURCE)
     assert [name for name, _ in headers] == [
         "ce_specversion",

@@ -1063,7 +1063,8 @@ The start page of dev shows the portal when dev pins a chart release that has th
 The [design](reference/integratielaag-op-dev.md#publieke-ingang-van-de-gateway) gives the reasons.
 
 On 2026-12-25, an upgrade of dev with this entry was tested through the public hosts.
-The [test note](reference/integratielaag-op-dev.md#test-van-de-publieke-ingang-op-25-december-2026) gives the results and the parts that are not tested.
+The [test note](reference/integratielaag-op-dev.md#test-van-de-publieke-ingang-op-25-december-2026) gives the results.
+The section [Niet getest](reference/integratielaag-op-dev.md#niet-getest) lists the parts that are not tested.
 
 A call passes these steps.
 
