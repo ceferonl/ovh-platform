@@ -734,9 +734,11 @@ Use `atlantis-prod` instead of `atlantis` for prod.
    The workflow `Atlantis plan` then posts the plan comment, as [When the plan runs](#when-the-plan-runs) describes.
 2. If no plan appears, comment `atlantis plan -d deploy/opentofu/ovhcloud/lakehouse/envs/<env>`.
 3. Read the plan in the pull request.
-   The destroy guard accepts only delete, forget, no-op and read of a data source.
-   It stops the plan on a delete of `ovh_okms_secret`.
-   When the guard stops a destroy plan, the pull request shows only a generic message, because `padc-run` drops the error output of `padc-tofu`.
+   The destroy guard did not check this plan yet.
+   It checks the saved plan at the apply step.
+   The guard accepts only delete, forget, no-op and read of a data source.
+   It stops the apply on a delete of `ovh_okms_secret`.
+   When the guard stops a destroy apply, the pull request shows only a generic message, because `padc-run` drops the error output of `padc-tofu`.
    To see the addresses, run `just _padc-tofu <env> PLAN plan -destroy -input=false` on your own machine.
 4. Comment `atlantis apply -d deploy/opentofu/ovhcloud/lakehouse/envs/<env>`.
    For prod, only an approver from `atlantis_destroy_approvers` can apply.
@@ -755,7 +757,7 @@ Copy the objects back into the bucket, as step 5 of [Restore in an empty environ
 That step was tested on the cluster of the recovery test.
 Nobody has tested it for path C.
 
-If the guard stops the plan on a delete of `ovh_okms_secret`, run `tofu state rm <address>` for each secret on your own machine.
+If the guard stops the apply on a delete of `ovh_okms_secret`, run `tofu state rm <address>` for each secret on your own machine.
 Then comment `atlantis plan -d deploy/opentofu/ovhcloud/lakehouse/envs/<env>` on the pull request again.
 Use `atlantis-prod` for prod.
 
@@ -770,7 +772,7 @@ Finish the destroy with `-target=module.network`.
 
 The apply account of stage and prod has no delete action on Secret Manager.
 The apply account of dev has that action, because `padd-kafka-down` deletes the Kafka paths.
-The guard stops a destroy plan of this root that deletes `ovh_okms_secret`, also on dev.
+The guard stops the apply of a destroy plan that deletes `ovh_okms_secret`, also on dev.
 For that reason each path stays in place after the destroy, and the destroy does not remove any value.
 Run `just padc-secret-paths <env>` to list each known path with its current version, without data.
 Run it before and after the destroy and compare the versions.
@@ -3175,7 +3177,7 @@ The second run used the current recipes, and it made the [film of the test](#fil
 
 The restore time starts at `just restore-test-restore`.
 It does not include the time to find the loss, to decide, or to clean up the old cluster.
-The [research note](research/2026-12-25-hersteltest-platform.md) gives all times, the data loss and the Secrets.
+The [measurements of the recovery test](reference/hersteltest.md), in Dutch, give the times, the data loss and the Secrets.
 
 The test does not cover these cases:
 

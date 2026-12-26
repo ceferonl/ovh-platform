@@ -50,7 +50,7 @@ The backend file `deploy/opentofu/ovhcloud/backend.hcl` is a symlink to `~/.conf
 The OVH provider logs in with an OAuth2 service account.
 An IAM policy limits that account to one Public Cloud project.
 The real values live outside the repository in `~/.config/platform/ovhcloud.secrets` with mode 600, and `deploy/opentofu/ovhcloud/secrets.sh` is a symlink to that file.
-The project ID is in `TF_VAR_service_name`, which differs from the `OVH_CLOUD_PROJECT_SERVICE` of spec §2.2, because every resource reads the project from `var.service_name`.
+The project ID is in `TF_VAR_service_name`, which differs from the `OVH_CLOUD_PROJECT_SERVICE` of the original design, because every resource reads the project from `var.service_name`.
 `secrets.sh.example` and `backend.hcl.example` only hold `CHANGE_ME_*` values.
 
 ### DuckLake storage
@@ -161,4 +161,4 @@ The list below uses current names; in that release the job, the setup image and 
 
 This ADR supersedes [ADR-0019](./0019-scaleway-reference-deployment.md).
 It builds on [ADR-0013](./0013-platform-state-and-network-needs.md) (platform state and network needs), [ADR-0014](./0014-ingress-and-login.md) (ingress and login), [ADR-0015](./0015-operator-access.md) (operator access), [ADR-0016](./0016-releases-and-delivery.md) (releases and delivery) and [ADR-0017](./0017-core-platform-and-reference-deployments.md) (core and reference deployments).
-The design is in `docs/specs/2026-12-21-issue-55-ovhcloud-deployment-design.md`.
+The design is in the [deployment architecture](../architecture/deploy.md).
