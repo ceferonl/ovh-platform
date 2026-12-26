@@ -230,6 +230,7 @@ Entra geeft een client secret een vervaldatum.
 Na die datum mislukt de login via Entra.
 Alle omgevingen delen één app-registratie, `platform-zitadel`, en dus één secret.
 Verwijder het oude secret daarom pas als elke omgeving het nieuwe heeft.
+Verwijder een gelekt secret wel meteen, en accepteer dat de login via Entra mislukt tot elke omgeving het nieuwe heeft.
 Deze stappen zijn niet als geheel getest.
 
 1. Log in in het Entra admin center en open *App registrations*, `platform-zitadel`, *Certificates & secrets*.
@@ -239,22 +240,22 @@ Deze stappen zijn niet als geheel getest.
 4. Zet de *Value* op `ENTRA_CLIENT_SECRET_ZITADEL` in `~/.config/platform/entra.secrets`.
    Doe dit op elke machine die recepten draait, ook op de demo-host.
    Een machine met het oude bestand zet met `just padc-secrets` de oude waarde terug.
-5. Open `https://auth.<domein>/ui/console` en log in als beheerder.
-   Doe stap 5 tot en met 7 voor elke omgeving met een bestaande Zitadel-database.
-   Start een stilstaande stack daarvoor eerst, want die houdt het oude secret.
+5. Start elke stilstaande stack met een bestaande Zitadel-database, want die houdt het oude secret.
+   Doe daarna stap 6 tot en met 8 voor elke omgeving met een bestaande Zitadel-database.
+6. Open `https://auth.<domein>/ui/console` en log in als beheerder.
    Voor pad C is `<domein>` gelijk aan `<env>.hhs.<padc_zone>`.
-6. Open daar *Default settings*, *Identity Providers*, `Microsoft`.
-7. Vervang het *Client Secret* door de nieuwe *Value* en sla de provider op.
+7. Open daar *Default settings*, *Identity Providers*, `Microsoft`.
+8. Vervang het *Client Secret* door de nieuwe *Value* en sla de provider op.
    Geen recept doet dit, want `ensure_entra_idp` in `src/srdp/setup/local_secrets.py` wijzigt een bestaande IdP niet.
-8. Draai `just padc-secrets <env>` voor elke omgeving van pad C, met `dev`, `stage` of `prod` als `<env>`.
+9. Draai `just padc-secrets <env>` voor elke opgebouwde omgeving van pad C, met `dev`, `stage` of `prod` als `<env>`.
    Het recept zet de nieuwe waarde op `srdp/srdp-entra` in Secret Manager.
    `just padc-oidc <env>` leest het secret daar als Zitadel nog geen IdP `Microsoft` heeft.
    Voor een omgeving die je later opbouwt, draait `just padc-up <env>` het recept `padc-secrets` zelf.
-9. Controleer de login op de demo-host met `just beelink-run entra-check`.
-10. Controleer de login op pad C met `SRDP_PROJECT_ID=<project-id> just entra-check <env>`.
+10. Controleer de login op de demo-host met `just beelink-run entra-check`.
+11. Controleer de login op pad C met `SRDP_PROJECT_ID=<project-id> just entra-check <env>`.
     [Het token van de Entra-gebruiker controleren](#het-token-van-de-entra-gebruiker-controleren) zegt waar het project-id staat.
-11. Log in een andere omgeving met de hand in via de knop *Microsoft*.
-12. Verwijder daarna het oude secret in Entra.
+12. Log in elke andere omgeving met de hand in via de knop *Microsoft*.
+13. Verwijder daarna het oude secret in Entra.
 
 ### Inloggen met Entra
 
@@ -362,11 +363,19 @@ Intrekken werkt alleen bij een nieuwe login via Entra.
 Na verwijdering uit de groep verdwijnt de rol bij de eerstvolgende login via Entra.
 In de meting zat tussen de laatste login met de rol en de eerste zonder hooguit 40 seconden.
 Een bestaand token werkt tot zijn `exp`, het vervalmoment in het token, standaard 12 uur na uitgifte.
-De HR-API controleert het token zelf en vraagt Zitadel niet of het nog geldig is.
-Een lopende sessie van Zitadel geeft ook na uitschakelen nieuwe tokens met de rol.
+De OEAPI-API controleert het token zelf en vraagt Zitadel niet of het nog geldig is.
+Een lopende sessie van Zitadel geeft ook na het uitschakelen van het Entra-account nieuwe tokens met de rol.
 De sessie gaat standaard 10 dagen mee, volgens de instelling `externalLoginCheckLifetime`.
 Die 10 dagen komen uit de instellingen en zijn niet uitgezeten.
 Met de instelling op 8 seconden weigerde Zitadel na 10 seconden een stille login.
+
+De apps achter oauth2-proxy hebben daarnaast een derde vorm van toegang, de eigen sessie van oauth2-proxy in een cookie.
+In de chart duurt die sessie 168 uur, met `cookie-expire` in `deploy/kubernetes/srdp-chart/values.yaml`.
+Compose stelt geen duur in, en de [standaard van oauth2-proxy `v7.13.0`](https://github.com/oauth2-proxy/oauth2-proxy/blob/v7.13.0/docs/docs/configuration/overview.md) is ook 168 uur.
+Geen van beide zet `cookie-refresh`, en zonder die instelling controleert oauth2-proxy een lopende sessie niet opnieuw bij Zitadel.
+Een gebruiker die in Entra of Zitadel is uitgeschakeld, kan de apps daarom waarschijnlijk blijven openen tot de cookie verloopt.
+Een nieuw cookiesecret en een herstart van oauth2-proxy met dat secret horen alle sessies te beëindigen, ook die van andere gebruikers.
+Het gedrag van deze sessie en het vervangen van het cookiesecret zijn niet getest.
 
 ### Voorwaarden voor pad C
 
@@ -374,7 +383,8 @@ Het verslag van de spike raadt deze aanpak aan voor pad C, met deze voorwaarden:
 
 1. Zet `externalLoginCheckLifetime` op de duur van een werkdag of korter.
 2. Zet de levensduur van het access token op maximaal een uur.
-   Tel beide duren op voor de langste tijd dat iemand toegang houdt.
+   Tel beide duren op voor de langste tijd dat iemand toegang tot de OEAPI-API houdt.
+   De sessie van oauth2-proxy telt hierin niet mee.
    Refresh tokens zijn niet getest, omdat de testclient ze niet aanvroeg.
 3. Draai de webhook met meer dan één replica (kopie) en bewaak hem, want Zitadel breekt de login via Entra af als de webhook faalt.
 4. Kies bij veel groepen in Entra voor *Groups assigned to the application*.
@@ -382,6 +392,8 @@ Het verslag van de spike raadt deze aanpak aan voor pad C, met deze voorwaarden:
 5. Deactiveer bij spoed de gebruiker in Zitadel en beëindig diens sessies.
    Deze route is niet getest.
    Een al uitgegeven token blijft geldig tot `exp`.
+   De sessie van oauth2-proxy eindigt hier niet mee, dus de apps kunnen open blijven tot de cookie verloopt.
+   Vervang daarom daarna ook het cookiesecret en herstart oauth2-proxy, zoals [Hoe lang toegang blijft](#hoe-lang-toegang-blijft) beschrijft.
 
 Voor een instelling zonder P1 is er een alternatief dat niet is getest.
 De webhook kan bij een ontbrekende lijst aan Microsoft Graph vragen of de gebruiker in de groep zit, met [`checkMemberGroups`](https://learn.microsoft.com/en-us/graph/api/directoryobject-checkmembergroups).

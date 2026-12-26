@@ -14,6 +14,9 @@ De metingen liepen op 23 december 2026 voor spike #164, in de regio `GRA`, met s
 
 ## Uitkomst per route
 
+STS (Security Token Service) is een dienst die tijdelijke S3-sleutels uitgeeft, en vended credentials zijn zulke sleutels die Lakekeeper aan een engine uitdeelt.
+Bij remote signing ondertekent Lakekeeper elke S3-aanvraag, zodat de engine geen sleutel krijgt.
+
 | Route | Uitkomst | Beslissende melding |
 |---|---|---|
 | STS, losse aanroep met boto3 | faalt | HTTP 400 `AuthorizationHeaderMalformed` |
@@ -46,12 +49,14 @@ Een nieuwe sleutel naast de oude werkte binnen ongeveer een minuut, en de contro
 Het intrekken van alleen het credential stopte de oude sleutel niet, ook al toonde de API van OVHcloud het credential niet meer.
 Daarna zijn de S3-gebruikers verwijderd.
 Alle metingen hieronder lazen met een sleutel van bronze.
+De eerste sleutel is de oude, waarvan het credential al was ingetrokken.
+De tweede sleutel is de nieuwe, waarvan het credential nooit is ingetrokken.
 
 | Stap | Tijd na de stap | Uitkomst |
 |---|---|---|
-| credential ingetrokken | ongeveer 372 s | de sleutel leest nog |
-| credential ingetrokken | 1203 s | de sleutel leest nog |
-| credential ingetrokken | ongeveer 1540 s | de sleutel leest nog |
+| credential ingetrokken, eerste sleutel | ongeveer 372 s | de sleutel leest nog |
+| credential ingetrokken, eerste sleutel | 1203 s | de sleutel leest nog |
+| credential ingetrokken, eerste sleutel | ongeveer 1540 s | de sleutel leest nog |
 | gebruiker verwijderd, eerste sleutel | 34 s | `HTTP 403 SignatureDoesNotMatch` |
 | gebruiker verwijderd, tweede sleutel | 78 s en 119 s | `HTTP 404 NoSuchBucket` |
 | gebruiker verwijderd, tweede sleutel | 177 s | `HTTP 403 SignatureDoesNotMatch` |

@@ -88,7 +88,8 @@ Het auditlog noemt de gebruiker als `oidc~<sub>`, zonder naam.
 
 Rechten in Lakekeeper schermen de catalogus af en de bestanden in de bucket niet.
 In de spike had de lezer dezelfde S3-sleutel als de schrijver.
-De engine schreef de bestanden daarom eerst, en Lakekeeper weigerde daarna de commit.
+Een engine schrijft de bestanden altijd vóór de commit, en met die gedeelde sleutel lukte dat ook voor de lezer.
+Lakekeeper weigerde pas daarna de commit.
 De geweigerde schrijfacties lieten per ronde, vóór en na de herstart, 7 losse objecten in de bucket achter.
 De ingebouwde opruimtaak voor zulke objecten [hoort bij Lakekeeper Plus](https://github.com/lakekeeper/lakekeeper/blob/v0.15.3/docs/docs/table-maintenance.md).
 Een S3-beleid op een prefix kan grover zijn dan een recht op één tabel, dus een sleutel per rol vervangt dat recht niet.
@@ -108,7 +109,10 @@ Elke server gebruikte ten hoogste 60 MiB.
 PostgreSQL voor de catalogus en de rechten gebruikte daarnaast 137 tot 141 MiB.
 
 Neem de databases `lakekeeper` en `openfga` samen op in de back-up.
-Na een herstel van verschillende momenten herstelt [`lakekeeper openfga reconcile`](https://github.com/lakekeeper/lakekeeper/blob/v0.15.3/docs/docs/authorization-openfga.md) alleen de structuur.
+Na een herstel van back-ups van verschillende momenten kunnen de twee databases van elkaar verschillen.
+Het commando [`lakekeeper openfga reconcile`](https://github.com/lakekeeper/lakekeeper/blob/v0.15.3/docs/docs/authorization-openfga.md) herstelt dan alleen de structuur, en geen rechten of lidmaatschappen.
+Controleer de rechten en lidmaatschappen daarom zelf na een herstel.
+Een lidmaatschap dat na de back-up is verwijderd, kan door het herstel terugkomen, en dat gevolg is niet getest.
 Een verloren database van OpenFGA betekent dat alle rechten en lidmaatschappen opnieuw gezet moeten worden.
 
 ## Niet getest

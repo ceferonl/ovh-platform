@@ -44,7 +44,7 @@ paths:
 ## Wat het doet
 
 Dit gebied regelt drie dingen: het inloggen, de rollen en de sleutels per dienst.
-De tabel hierboven noemt de bestanden die alleen over toegang gaan.
+De tabel hierboven noemt de belangrijkste bestanden voor toegang.
 De inlogstap van Traefik en de verdeling van de secrets over de diensten staan in de configuratie van Compose en de chart, en die horen bij het gebied [deploy](deploy.md).
 Pad C is de productieopzet op OVHcloud, met de omgevingen dev, stage en prod.
 
@@ -54,7 +54,8 @@ Zitadel beheert de accounts en geeft de tokens uit.
 Traefik vraagt oauth2-proxy bij elke aanroep van een app of er een geldige sessie is.
 Zonder sessie stuurt Traefik de gebruiker door naar het inlogscherm.
 De app krijgt daarna de identiteit en het e-mailadres van de gebruiker in headers, en die zijn alleen bedoeld om te tonen.
-[Security](../security.md#who-can-sign-in) beschrijft wie er mag inloggen.
+oauth2-proxy controleert geen rol, dus elke actieve gebruiker van Zitadel opent elke app achter deze login, ook Dagster en de SQL-console.
+Met de Entra-koppeling kan elk account van de Entra-tenant zo'n gebruiker worden, zoals [Security](../security.md#who-can-sign-in) beschrijft.
 
 Entra ID is een optionele bron van identiteiten.
 Zitadel blijft dan de uitgever van de tokens, zodat de diensten niets van Entra hoeven te weten.
@@ -74,7 +75,8 @@ De controle staat los van de demotest in `e2e/`, zodat die niet van de Entra-ten
 
 De OEAPI-API vraagt de rol `hr-reader`, en leest die uit het token van Zitadel.
 `src/srdp/setup/local_secrets.py` maakt de rol aan, en ook een demo-account met de rol en een zonder.
-Een beheerder of het setupscript kent de rol toe in Zitadel, ook aan een gebruiker die via Entra inlogt.
+Van de gebruikers die via Entra inloggen, geeft het script de rol alleen aan de ingestelde demogebruiker, in een run na diens eerste login.
+Een beheerder kent de rol in Zitadel toe aan elke andere gebruiker.
 De rol afleiden uit Entra-groepen is in een spike gemeten en niet gebouwd, zoals [Rollen uit groepen in Entra](../reference/zitadel-entra.md#rollen-uit-groepen-in-entra) beschrijft.
 [API](api.md#oeapi) beschrijft de API zelf.
 
@@ -86,7 +88,7 @@ In de meting gaf een rol uit het token van Zitadel daar geen recht, en een synch
 
 Dagster schrijft in het lake, en de apps lezen alleen.
 Daarom heeft de catalogus twee databaserollen, en de opslag een schrijfsleutel en een leessleutel.
-De ODS heeft op dezelfde manier een schrijfrol en een leesrol.
+De ODS, de PostgreSQL-database met de actuele goudrijen voor de OEAPI-API, heeft op dezelfde manier een schrijfrol en een leesrol.
 Met Iceberg krijgen Dagster en de apps ook elk een eigen account in Lakekeeper.
 `deploy/secrets.toml` noemt elk secret met zijn sleutels.
 
@@ -98,6 +100,7 @@ Een zevende gebruiker is eigenaar van de bucket, want volgens OVHcloud geldt een
 Zijn sleutel gaat niet naar Secret Manager en staat alleen in de state en de outputs van OpenTofu.
 De twee databaserollen van de catalogus blijven op pad C gedeeld.
 Elke dienst met een login op de catalogus ziet daarom de namen, de kolommen en de statistieken van alle tabellen.
+Zo'n dienst kan ook de rijen van kleine tabellen lezen, want [die staan in de catalogus zelf](../12-leaked-s3-key.md#what-an-s3-key-does-not-open).
 
 ### Rechten voor de uitrol op OVHcloud
 
@@ -119,7 +122,7 @@ Deze opzet geldt alleen voor de roots in `lakehouse/envs/`.
 De integratielaag (`deploy/opentofu/ovhcloud/integration/envs/*`) en de hub (`deploy/opentofu/ovhcloud/lakehouse/hub/router-keys.tf`) beheren de paden met waarden uit OpenTofu nog zelf met de resource `ovh_okms_secret`.
 De andere paden van de integratielaag vullen twee recepten.
 `just padd-secrets` kopieert of maakt de waarden voor Gravitee, SFTP, SOAP, de databaserollen, de pull-login van dhi.io en het schrijven van metrics.
-`just padc-oidc` schrijft de Zitadel-client van UC3.
+`just padc-oidc` schrijft de Zitadel-client van UC3, de levering van gewijzigde medewerkers als CSV-bestand.
 
 Deze paden met `ovh_okms_secret` staan in het domein van het dataplatform:
 
@@ -180,7 +183,9 @@ Deze paden met `ovh_okms_secret` staan in het domein van het dataplatform:
 - Een leesfout bij het vullen van Secret Manager stopt het script voordat het iets schrijft: `tests/setup/test_okms_secrets.py:test_read_error_writes_nothing`.
 - Bij het vervangen van een sleutel keurt de controle een plan af dat de bucket wijzigt, of dat de gebruiker, het credential of de policy uit de state niet vervangt: `tests/setup/test_padc_s3_key_replace.py:test_other_plan_is_refused`.
 - De plancontrole van een gewone apply meldt het verwijderen van de S3-gebruiker van een dienst: `tests/setup/test_plan_guard.py:test_per_service_user_delete_stops`.
-- Het setupscript maakt de Entra-koppeling zonder automatisch aanmaken van gebruikers: `tests/setup/test_local_secrets.py:test_entra_idp_is_made_without_auto_creation`.
+- Het setupscript zet `isAutoCreation` uit in een nieuwe Entra-koppeling: `tests/setup/test_local_secrets.py:test_entra_idp_is_made_without_auto_creation`.
+  Zitadel toont bij de eerste login daarom eerst een formulier, en daarna kan de gebruiker het account nog steeds zelf aanmaken.
+  Het script zet daarvoor `isCreationAllowed` aan, en de test controleert die instelling niet.
 - Een geldig token zonder de rol `hr-reader` krijgt 403 van de tokencontrole van de OEAPI-API: `tests/oeapi/test_auth.py:test_token_without_role_is_403`.
 
 ## Waar je begint met lezen
@@ -213,8 +218,8 @@ Deze paden met `ovh_okms_secret` staan in het domein van het dataplatform:
 - Een S3-sleutel per laag en per dienst viel af, omdat een gelekte pod van `hr` dan nog steeds alle sleutels geeft.
 - Een code location per laag geeft de sterkste scheiding, maar viel af omdat de HR-keten dan in vijf processen moet.
 - Een eigen S3-gebruiker voor het onderhoud van het lake viel af, omdat die job met de omgeving van `hr` draait en de scheiding dan niets extra beschermt.
-- Tijdelijke S3-sleutels kunnen niet, omdat OVHcloud geen STS heeft.
-  Remote signing viel af, omdat DuckDB 2.0.1 dat niet kent, zoals [Toegang tot S3 op OVHcloud](../reference/ovhcloud-s3-toegang.md#uitkomst-per-route) laat zien.
+- Tijdelijke S3-sleutels kunnen niet, omdat OVHcloud geen STS heeft, de dienst die zulke sleutels uitgeeft.
+  Remote signing, waarbij Lakekeeper elke S3-aanvraag ondertekent en de sleutel zelf houdt, viel af, omdat DuckDB 2.0.1 dat niet kent, zoals [Toegang tot S3 op OVHcloud](../reference/ovhcloud-s3-toegang.md#uitkomst-per-route) laat zien.
 - De controle van de Entra-login als pytest-test in `e2e/` viel af, omdat de demotest dan van de Entra-tenant afhangt.
 - De Entra-koppeling met de hand maken in de console van Zitadel viel af, omdat dat na elke herbouw van een omgeving opnieuw moet.
 - Een eigen app-registratie in Entra per omgeving viel af, omdat elk extra client secret een eigen vervaldatum heeft.
@@ -246,4 +251,9 @@ Deze paden met `ovh_okms_secret` staan in het domein van het dataplatform:
 - Een account uitschakelen in Entra blokkeert alleen een nieuwe login via Entra.
   Een lopende sessie van Zitadel [gaf in de spike nog nieuwe tokens](../reference/zitadel-entra.md#hoe-lang-toegang-blijft).
   Een token blijft geldig tot `exp`, want de OEAPI-API vraagt Zitadel niet per aanroep of het nog geldig is.
+- De apps achter de login hebben naast de sessie van Zitadel een eigen sessie, in de cookie van oauth2-proxy.
+  Die duurt in de chart 168 uur, en `cookie-refresh` staat nergens aan.
+  De gebruiker deactiveren en diens sessies in Zitadel beëindigen, stopt deze sessie daarom niet.
+  Een nieuw cookiesecret en een herstart van oauth2-proxy horen alle sessies te beëindigen, zoals [Hoe lang toegang blijft](../reference/zitadel-entra.md#hoe-lang-toegang-blijft) beschrijft.
+  Dit gedrag is niet getest.
 - Lakekeeper meldt een ontbrekend leesrecht op een tabel als [HTTP 404](../reference/lakekeeper-rechten.md#lezen-en-weigeren), alsof de tabel niet bestaat.
