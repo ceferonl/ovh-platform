@@ -71,7 +71,7 @@ A namespace on the data cluster shares the control plane, the upgrades and the n
   The addresses come from Secret Manager through an ExternalSecret and Flux `postBuild.substituteFrom` on the Kustomization `network` only.
   The Kustomization `apps` has no `postBuild`, so a `${...}` in a later HelmRelease stays as it is.
 - In dev, the public Traefik of the data cluster reaches NodePort 30445 on the integration nodes over mutual TLS.
-  This is the public entry of the API gateway and the portal ([#444](https://github.com/ceferonl/polder/issues/444), [spec](../specs/2026-12-25-issue-444-publieke-ingang-gateway-design.md)).
+  This is the public entry of the API gateway and the portal ([#444](https://github.com/ceferonl/polder/issues/444), [design](../reference/integratielaag-op-dev.md#publieke-ingang-van-de-gateway)).
   The integration cluster gets no new path to the data cluster.
 - The Flux leaf is `integration-<env>` next to `<env>`, with the Kustomizations `infra`, `config`, `network` and `apps`.
 - The managed Postgres of each environment lets the integration subnet connect by default (`postgres_allow_integration_subnet = true`).

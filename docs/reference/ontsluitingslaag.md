@@ -1,7 +1,6 @@
 # Ontsluitingslaag tussen bron en platform
 
 Deze pagina beschrijft hoe data van een bron het platform bereikt, en welk onderdeel de bron daarvoor uitleest of haar berichten ontvangt.
-Het ontwerp staat in `docs/specs/2026-12-23-issue-157-ontsluitingslaag-design.md`.
 Een verwijzing naar code noemt een pad vanaf de root van de repo en de naam van een functie, test of route.
 Code die alleen in een open pull request staat, krijgt het nummer van die pull request en geen pad.
 

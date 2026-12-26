@@ -2,7 +2,7 @@
 
 Status: ontwerp, 2026-12-23.
 Issue: #150, milestone Pad D.
-Bouwt voort op [#102](2026-12-22-issue-102-debezium-cdc-design.md) en [#74](2026-12-22-issue-74-zilver-randgevallen-design.md).
+Bouwt voort op #102 en [#74](2026-12-22-issue-74-zilver-randgevallen-design.md).
 Regelnummers gelden voor commit `578dd43`.
 Bestandsnamen zonder map staan in `projects/hhs-hr/src/etl/`.
 "Gemeten" verwijst naar een wegwerpprototype van 2026-12-23 op de seed, met de bestaande functies uit `silver.py`, `gold.py` en `platinum.py` en nagebootste events, zonder Kafka of database.

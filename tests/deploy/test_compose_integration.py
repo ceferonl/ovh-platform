@@ -303,7 +303,7 @@ def test_soap_send_rejects_unknown_case(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(JUST is None, reason="needs just")
 def test_soap_send_passes_known_cases() -> None:
-    """The recipe accepts every case of spec section 10 and passes it to the sender."""
+    """The recipe accepts every sender test case and passes it to the sender."""
     cases = [
         "valid",
         "xsd-invalid",

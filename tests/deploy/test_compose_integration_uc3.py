@@ -208,7 +208,7 @@ def test_pad_d_setup_has_one_uc3_database() -> None:
 
 
 def test_init_creates_uc3_topics_before_acls() -> None:
-    """Both UC3 topics exist before the first ACL, with the configs of the spec."""
+    """Both UC3 topics exist before the first ACL, with the configs of #98."""
     lines = init_lines()
     first_acl = next(i for i, line in enumerate(lines) if line.startswith("acl "))
     dlt = next(i for i, line in enumerate(lines) if line.startswith("topic --topic srdp.uc3.dlt "))
@@ -226,7 +226,7 @@ def test_init_creates_uc3_topics_before_acls() -> None:
 
 
 def test_init_grants_uc3_and_lineage() -> None:
-    """The ACLs of uc3 and lineage match the tables of the spec, and uc3 cannot write gold events."""
+    """The ACLs of uc3 and lineage match the tables of #98, and uc3 cannot write gold events."""
     lines = init_lines()
     expected = [
         "--allow-principal User:uc3 --operation Read --operation Describe --topic srdp.gold.materialized",

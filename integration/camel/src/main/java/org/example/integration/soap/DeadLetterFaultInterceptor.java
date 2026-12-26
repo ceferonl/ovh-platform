@@ -18,7 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Sends the raw request of a rejected message to the dead-letter route (spec section 7.4).
+ * Sends the raw request of a rejected message to the dead-letter route.
  *
  * <p>Runs in the out-fault chain of the endpoint, so every fault passes here once. A failed write
  * logs one line and keeps the fault for the sender.
