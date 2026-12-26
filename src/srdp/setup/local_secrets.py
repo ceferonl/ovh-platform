@@ -904,7 +904,7 @@ def ensure_compose_demo_accounts(env_path: Path, domain: str, secrets_dir: Path)
     api = zitadel_admin(lambda: _read_private(pat), missing, domain)
     accounts_path = secrets_dir / DEMO_ACCOUNTS_FILE
     stored = _read_private(accounts_path) or ""
-    entra_user = env_value(_read_private(secrets_dir / "entra-user.secrets") or "", "ENTRA_USER_HR_DEMO")
+    entra_user = env_value(_read_private(secrets_dir / "entra-user.secrets") or "", "ENTRA_USER_DEMO")
     setup = provision_demo_accounts(api, stored, entra_user)
     if setup.accounts != stored:
         _write_private(accounts_path, setup.accounts)

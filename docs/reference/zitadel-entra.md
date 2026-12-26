@@ -25,11 +25,11 @@ Een omgeving van pad C krijgt dezelfde Entra-instellingen met twee recepten.
 `just padc-secrets <env>` zet de waarden uit `entra.secrets` en `entra-user.secrets` op `srdp/srdp-entra` in Secret Manager.
 Het recept stopt als een bestand of een key ontbreekt.
 `just padc-oidc <env>` (en dus `just padc-up <env>`) leest die waarden daar.
-Het zet de IdP `Microsoft` en geeft de Entra-gebruiker `hr-demo` de rol `hr-reader`, zodra die één keer heeft ingelogd.
+Het zet de IdP `Microsoft` en geeft de Entra-gebruiker `demo-user` de rol `hr-reader`, zodra die één keer heeft ingelogd.
 De rol komt bij de eerstvolgende run van `just padc-oidc <env>` na die eerste Microsoft-login, dus de operator draait het recept dan opnieuw.
 
 Getest op 2026-12-23 op dev van pad C, met Kubernetes `v1.35.11`, als upgrade van een bestaande omgeving (#292).
-`hr-demo` logde in via de knop Microsoft, en `just entra-check dev` vond de rol `hr-reader` in het token.
+De testgebruiker logde in via de knop Microsoft, en `just entra-check dev` vond de rol `hr-reader` in het token.
 
 De secrets van de service accounts komen in `~/.config/platform/zitadel-service-accounts.secrets`, met mode 600.
 De keys zijn `CLIENT_ID_WITH_ROLE`, `CLIENT_SECRET_WITH_ROLE`, `CLIENT_ID_NO_ROLE` en `CLIENT_SECRET_NO_ROLE`.
@@ -227,7 +227,7 @@ Zonder *Automatic creation* toont Zitadel het formulier *Complete your data*.
 ### Inloggen met Entra
 
 1. Open `https://auth.srdp.localhost/ui/v2/login/loginname`.
-2. Klik op *Microsoft* en kies het Entra-account, bijvoorbeeld `hr-demo@<tenant>`.
+2. Klik op *Microsoft* en kies het Entra-account, bijvoorbeeld `demo-user@<tenant>`.
 3. Accepteer bij de eerste login de gevraagde rechten van `platform-zitadel`.
 4. Vul bij de eerste login in *Complete your data* de voornaam en de achternaam in.
 5. Klik op *Continue*.
@@ -265,7 +265,7 @@ Zet voor pad C `SRDP_PROJECT_ID` op het Zitadel-project-ID van die omgeving.
 Dat ID staat in de ConfigMap `srdp-oeapi` in namespace `srdp`, onder de key `project-id`.
 Anders leest de check het ID uit `deploy/docker/.env`.
 Een andere waarde van `env` stopt het recept met exitcode 1.
-Het recept leest de gebruiker en het wachtwoord uit `~/.config/platform/entra-user.secrets`, met de keys `ENTRA_USER_HR_DEMO` en `ENTRA_PASSWORD_HR_DEMO`.
+Het recept leest de gebruiker en het wachtwoord uit `~/.config/platform/entra-user.secrets`, met de keys `ENTRA_USER_DEMO` en `ENTRA_PASSWORD_DEMO`.
 Het geeft één regel per stap en eindigt met het domein en de exitcode.
 Exitcode 0 betekent dat alle stappen slagen en 1 dat een stap faalt.
 Exitcode 2 betekent dat een instelling ontbreekt of niet klopt.

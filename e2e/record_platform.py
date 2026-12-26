@@ -118,7 +118,7 @@ class PlatformSettings(BaseSettings):
         domain: Base domain of that environment.
         mesh_proxy: SOCKS5 proxy into the mesh as `host:port`, from `MESH_PROXY`.
         mesh_ops_address: Address of `dagster.ops.<domain>` in the mesh, from `MESH_OPS_ADDRESS`.
-        entra_user_file: File with the Entra account of the HR demo user.
+        entra_user_file: File with the Entra account of the demo user.
         output_root: Folder that holds one folder per recording.
     """
 

@@ -491,7 +491,7 @@ demo-record:
 demo-record-full:
 	SRDP_DOMAIN='{{domain}}' PYTHONPATH=projects/hr/src:e2e uv run --group recording --extra api --extra ducklake --extra platform --extra openlineage sh -c 'playwright install chromium && export SSL_CERT_FILE="$(mkcert -CAROOT)/rootCA.pem" && exec python e2e/record_full.py'
 
-# Log in as hr-demo through the Microsoft button, check hr-reader in the token and GET /catalog/tables. Run it through beelink-run, see docs/reference/zitadel-entra.md.
+# Log in as demo-user through the Microsoft button, check hr-reader in the token and GET /catalog/tables. Run it through beelink-run, see docs/reference/zitadel-entra.md.
 # The env is beelink (default, mkcert CA), dev, stage or prod. A pad C env uses <env>.hhs.<padc_zone> and sets no CA, so Python trusts the system store.
 # Only Python gets the stack CA, so that uv and the Chromium download keep the system trust store.
 entra-check env="beelink":
@@ -2302,7 +2302,7 @@ padc-s3-key-replace env service:
 	echo "  just padc-s3-key-check $env $old_key"
 	finished=yes
 
-# Pad C (#131, #287): create the oauth2-proxy OIDC client in Zitadel, put it in Secret Manager and restart oauth2-proxy. It also sets the Entra IdP and gives hr-demo the role hr-reader. Needs the mesh or the break-glass address.
+# Pad C (#131, #287): create the oauth2-proxy OIDC client in Zitadel, put it in Secret Manager and restart oauth2-proxy. It also sets the Entra IdP and gives demo-user the role hr-reader. Needs the mesh or the break-glass address.
 padc-oidc env:
 	#!/usr/bin/env bash
 	env={{quote(env)}}

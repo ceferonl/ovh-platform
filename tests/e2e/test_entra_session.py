@@ -33,7 +33,7 @@ from pydantic import SecretStr, ValidationError
 
 PROJECT_ID = "42"
 ROLES_CLAIM = f"urn:zitadel:iam:org:project:{PROJECT_ID}:roles"
-USER = "hr-demo@example.test"
+USER = "demo-user@example.test"
 
 
 def make_jwt(payload: Mapping[str, object]) -> str:
@@ -65,10 +65,10 @@ def test_entra_user_from_secrets_file(tmp_path: Path) -> None:
     """A 600 file with both keys gives the user and the password."""
     path = _write_secrets(
         tmp_path / "entra-user.secrets",
-        "ENTRA_USER_HR_DEMO=hr-demo@example.test\nENTRA_PASSWORD_HR_DEMO=synthetic-pw\n",
+        "ENTRA_USER_DEMO=demo-user@example.test\nENTRA_PASSWORD_DEMO=synthetic-pw\n",
     )
     user = load_entra_user(path)
-    assert user.user == "hr-demo@example.test"
+    assert user.user == "demo-user@example.test"
     assert user.password.get_secret_value() == "synthetic-pw"
 
 
@@ -81,7 +81,7 @@ def test_entra_user_rejects_open_mode(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setattr("entra_session.read_env_file", fail_read)
     path = _write_secrets(
         tmp_path / "entra-user.secrets",
-        "ENTRA_USER_HR_DEMO=u\nENTRA_PASSWORD_HR_DEMO=p\n",
+        "ENTRA_USER_DEMO=u\nENTRA_PASSWORD_DEMO=p\n",
         mode=0o644,
     )
     with pytest.raises(PermissionError):
@@ -96,8 +96,8 @@ def test_entra_user_missing_file(tmp_path: Path) -> None:
 
 def test_entra_user_names_missing_key(tmp_path: Path) -> None:
     """A file without the password raises KeyError with the key name."""
-    path = _write_secrets(tmp_path / "entra-user.secrets", "ENTRA_USER_HR_DEMO=u\n")
-    with pytest.raises(KeyError, match="ENTRA_PASSWORD_HR_DEMO"):
+    path = _write_secrets(tmp_path / "entra-user.secrets", "ENTRA_USER_DEMO=u\n")
+    with pytest.raises(KeyError, match="ENTRA_PASSWORD_DEMO"):
         load_entra_user(path)
 
 
@@ -175,15 +175,15 @@ def test_settings_failure_report() -> None:
 
 def test_settings_reason_for_key_error() -> None:
     """A KeyError reason names the key."""
-    assert settings_reason(KeyError("ENTRA_PASSWORD_HR_DEMO")) == "missing key ENTRA_PASSWORD_HR_DEMO in secrets file"
+    assert settings_reason(KeyError("ENTRA_PASSWORD_DEMO")) == "missing key ENTRA_PASSWORD_DEMO in secrets file"
 
 
 def test_token_page_gives_user_and_token() -> None:
     """The page text gives the signed-in user and the JWT."""
     jwt = make_jwt({"sub": "1"})
-    text = f"SRDP API\nSigned in as HR-Demo@example.test.\nThis is your own token.\n{jwt}\n"
+    text = f"SRDP API\nSigned in as Demo-User@example.test.\nThis is your own token.\n{jwt}\n"
     page = parse_token_page(text)
-    assert page.signed_in_as == "HR-Demo@example.test"
+    assert page.signed_in_as == "Demo-User@example.test"
     assert page.token.get_secret_value() == jwt
 
 
@@ -202,15 +202,15 @@ def test_token_page_without_user() -> None:
 
 def test_signed_in_ignores_case() -> None:
     """The user check ignores case."""
-    page = TokenPage(signed_in_as="HR-Demo@Example.test", token=SecretStr("t"))
-    assert check_signed_in(page, USER) == "signed in as HR-Demo@Example.test"
+    page = TokenPage(signed_in_as="Demo-User@Example.test", token=SecretStr("t"))
+    assert check_signed_in(page, USER) == "signed in as Demo-User@Example.test"
 
 
 def test_signed_in_other_user_fails() -> None:
     """Another user fails the login step."""
     page = TokenPage(signed_in_as="other@example.test", token=SecretStr("t"))
     with pytest.raises(
-        StepFailedError, match=re.escape("signed in as other@example.test, expected hr-demo@example.test")
+        StepFailedError, match=re.escape("signed in as other@example.test, expected demo-user@example.test")
     ):
         check_signed_in(page, USER)
 
@@ -326,7 +326,7 @@ def test_run_steps_other_user_fails() -> None:
 
     results = run_steps(lambda: _page("other@example.test"), USER, [Check("role", action), Check("catalog", action)])
     assert results[0].status is StepStatus.FAIL
-    assert results[0].reason == "signed in as other@example.test, expected hr-demo@example.test"
+    assert results[0].reason == "signed in as other@example.test, expected demo-user@example.test"
     assert [(r.status, r.reason) for r in results[1:]] == [(StepStatus.SKIP, "login failed")] * 2
     assert called == []
     assert exit_code(results) == EXIT_FAILED
@@ -336,7 +336,7 @@ def test_report_lines_format() -> None:
     """Each step gets one line; the last line names domain and exit."""
     lines = report_lines(
         [
-            StepResult(name="login", status=StepStatus.OK, reason="signed in as hr-demo@example.test"),
+            StepResult(name="login", status=StepStatus.OK, reason="signed in as demo-user@example.test"),
             StepResult(name="role", status=StepStatus.FAIL, reason="hr-reader missing from roles"),
             StepResult(name="catalog", status=StepStatus.SKIP, reason="role failed"),
         ],
@@ -344,7 +344,7 @@ def test_report_lines_format() -> None:
         1,
     )
     assert lines == [
-        "login: ok - signed in as hr-demo@example.test",
+        "login: ok - signed in as demo-user@example.test",
         "role: FAIL - hr-reader missing from roles",
         "catalog: SKIP - role failed",
         "entra-check srdp.example.test: exit 1",

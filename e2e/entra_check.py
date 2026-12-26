@@ -1,4 +1,4 @@
-"""Log in as the HR demo user through the Zitadel Microsoft button and check the token.
+"""Log in as the demo user through the Zitadel Microsoft button and check the token.
 
 The checks run in `entra_session`. This module is the only one that imports Playwright.
 """
