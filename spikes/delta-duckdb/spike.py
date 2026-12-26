@@ -200,7 +200,9 @@ def duckdb_first(rec: Recorder, target: Target, uri: str) -> None:
     table = "person (DuckDB eerst)"
     con = duckdb_connection(target)
     con.execute(f"ATTACH '{uri}' AS person (TYPE delta)")
-    create = "CREATE TABLE person.person (person_id BIGINT, org VARCHAR, name VARCHAR, scale INTEGER) PARTITIONED BY (org)"
+    create = (
+        "CREATE TABLE person.person (person_id BIGINT, org VARCHAR, name VARCHAR, scale INTEGER) PARTITIONED BY (org)"
+    )
     if not rec.attempt(table, "create table (partitioned), DuckDB", lambda: con.execute(create) and None):
         return
     rec.attempt(
@@ -209,7 +211,7 @@ def duckdb_first(rec: Recorder, target: Target, uri: str) -> None:
         lambda: DeltaTable(uri, storage_options=storage_options(target)).metadata().partition_columns,
         ok="info",
     )
-    if not rec.attempt(table, "insert, DuckDB", lambda: con.execute(f"INSERT INTO person VALUES {SEED_ROWS}") and None):
+    if not rec.attempt(table, "insert, DuckDB", lambda: con.execute(f"INSERT INTO person VALUES {SEED_ROWS}") and None):  # noqa: S608 - fixed spike values
         return
     merge = (
         f"MERGE INTO person AS t USING (VALUES {MERGE_ROWS}) AS s(person_id, org, name, scale) "
@@ -223,10 +225,14 @@ def duckdb_first(rec: Recorder, target: Target, uri: str) -> None:
         rec.attempt(
             table,
             "delete, delta-rs",
-            lambda: DeltaTable(uri, storage_options=storage_options(target)).delete("person_id = 2")["num_deleted_rows"],
+            lambda: DeltaTable(uri, storage_options=storage_options(target)).delete("person_id = 2")[
+                "num_deleted_rows"
+            ],
             ok="werkt met omweg",
         )
-    rec.attempt(table, "update, DuckDB", lambda: con.execute("UPDATE person SET scale = 10 WHERE person_id = 1") and None)
+    rec.attempt(
+        table, "update, DuckDB", lambda: con.execute("UPDATE person SET scale = 10 WHERE person_id = 1") and None
+    )
 
 
 def merge_with_delta_rs(target: Target, uri: str) -> str:
@@ -275,7 +281,7 @@ def delta_classic(rec: Recorder, target: Target, uri: str) -> None:
             "create table, delta_classic",
             "CREATE TABLE lake.spike.person (person_id BIGINT, org VARCHAR, name VARCHAR, scale INTEGER)",
         ),
-        ("insert, delta_classic", f"INSERT INTO lake.spike.person VALUES {SEED_ROWS}"),
+        ("insert, delta_classic", f"INSERT INTO lake.spike.person VALUES {SEED_ROWS}"),  # noqa: S608 - fixed spike values
         ("delete, delta_classic", "DELETE FROM lake.spike.person WHERE person_id = 2"),
     )
     for operation, sql in steps:
@@ -289,7 +295,10 @@ def read_engines(rec: Recorder, target: Target, uri: str, table: str) -> None:
     rec.attempt(table, "versie volgens delta-rs", lambda: DeltaTable(uri, storage_options=options).version(), ok="info")
     con = duckdb_connection(target)
     check_state(
-        rec, table, "lezen, DuckDB delta_scan", lambda: con.execute(f"SELECT count(*), sum(scale) FROM delta_scan('{uri}')").fetchone()
+        rec,
+        table,
+        "lezen, DuckDB delta_scan",
+        lambda: con.execute(f"SELECT count(*), sum(scale) FROM delta_scan('{uri}')").fetchone(),  # noqa: S608 - fixed spike values
     )
     check_state(
         rec,
@@ -301,7 +310,7 @@ def read_engines(rec: Recorder, target: Target, uri: str, table: str) -> None:
     rec.attempt(
         table,
         "lezen, DuckDB delta_scan met URL_STYLE vhost",
-        lambda: vhost.execute(f"SELECT count(*) FROM delta_scan('{uri}')").fetchone(),
+        lambda: vhost.execute(f"SELECT count(*) FROM delta_scan('{uri}')").fetchone(),  # noqa: S608 - fixed spike values
     )
 
 
@@ -399,7 +408,9 @@ def stale_writer(rec: Recorder, target: Target, uri: str) -> None:
     first = DeltaTable(uri, storage_options=options)
     second = DeltaTable(uri, storage_options=options)
     rec.attempt(table, "schrijver A: delete person 1 op versie 0", lambda: first.delete("person_id = 1") and None)
-    rec.attempt(table, "schrijver B: delete person 1 op versie 0 (verouderd)", lambda: second.delete("person_id = 1") and None)
+    rec.attempt(
+        table, "schrijver B: delete person 1 op versie 0 (verouderd)", lambda: second.delete("person_id = 1") and None
+    )
     history = [entry["operation"] for entry in DeltaTable(uri, storage_options=options).history()]
     rec.add(table, "commitlog na beide schrijvers", "info", f"history = {history}")
 
@@ -409,7 +420,9 @@ def parallel_appends(rec: Recorder, target: Target, uri: str, extra: dict[str, s
     table = f"concurrent_append (delta-rs, {label})"
     options = storage_options(target, extra)
     if not rec.attempt(
-        table, "create table", lambda: write_deltalake(uri, pa.Table.from_pylist(SEED[:1], schema=SCHEMA), storage_options=options)
+        table,
+        "create table",
+        lambda: write_deltalake(uri, pa.Table.from_pylist(SEED[:1], schema=SCHEMA), storage_options=options),
     ):
         return
     barrier = threading.Barrier(PARALLEL_WRITERS)
@@ -430,7 +443,9 @@ def parallel_appends(rec: Recorder, target: Target, uri: str, extra: dict[str, s
         thread.join()
     final = DeltaTable(uri, storage_options=options)
     rows = final.to_pyarrow_dataset().count_rows()
-    detail = f"versie {final.version()}, rijen {rows}, verwacht versie {PARALLEL_WRITERS} en rijen {PARALLEL_WRITERS + 1}"
+    detail = (
+        f"versie {final.version()}, rijen {rows}, verwacht versie {PARALLEL_WRITERS} en rijen {PARALLEL_WRITERS + 1}"
+    )
     if errors:
         detail += f", fouten: {errors[0]}"
     ok = not errors and rows == PARALLEL_WRITERS + 1 and final.version() == PARALLEL_WRITERS
@@ -514,7 +529,9 @@ def main(argument: str) -> int:
     raw_conditional_put(rec, target, f"{base.split('/', 3)[3]}/probe")
     stale_writer(rec, target, f"{base}/concurrent_stale")
     parallel_appends(rec, target, f"{base}/concurrent_append", None, "standaard")
-    parallel_appends(rec, target, f"{base}/concurrent_append_disabled", {"aws_conditional_put": "disabled"}, "conditional put uit")
+    parallel_appends(
+        rec, target, f"{base}/concurrent_append_disabled", {"aws_conditional_put": "disabled"}, "conditional put uit"
+    )
     duckdb_concurrent_inserts(rec, target, f"{base}/concurrent_duckdb")
     return 0
 

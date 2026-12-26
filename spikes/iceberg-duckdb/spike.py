@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ID = "00000000-0000-0000-0000-000000000000"
 ERROR_LENGTH = 400
+HTTP_OK_LIMIT = 300
 SEED_ROWS = "(1, 'HHS-ICT', 'Ada', 10), (2, 'HHS-ICT', 'Bas', 11), (3, 'HHS-FIN', 'Cor', 9), (4, 'HHS-HRM', 'Dee', 12)"
 MERGE_ROWS = "(3, 'HHS-FIN', 'Cor', 10), (5, 'HHS-HRM', 'Eef', 8)"
 # After the merge and the delete of person 2: persons 1, 3, 4 and 5.
@@ -176,7 +177,7 @@ def create_warehouse(base_url: str, target: Target, variant: Variant, run_id: st
         "delete-profile": {"type": "hard"},
     }
     status, text = post_json(f"{base_url}/management/v1/warehouse", body)
-    ok = status < 300
+    ok = status < HTTP_OK_LIMIT
     detail = f"HTTP {status}" if ok else f"HTTP {status} {short(text)}"
     return name, Result(target.name, variant.name, "warehouse", "werkt" if ok else "faalt", detail)
 
@@ -216,16 +217,20 @@ def run_duckdb(base_url: str, target: Target, variant: Variant, warehouse: str) 
         ("create schema", "CREATE SCHEMA IF NOT EXISTS lake.spike"),
         (
             "create table (partitioned)",
-            "CREATE TABLE lake.spike.person (person_id BIGINT, org VARCHAR, name VARCHAR, scale INTEGER) "
-            "PARTITIONED BY (org)",
+            (
+                "CREATE TABLE lake.spike.person (person_id BIGINT, org VARCHAR, name VARCHAR, scale INTEGER) "
+                "PARTITIONED BY (org)"
+            ),
         ),
-        ("insert", f"INSERT INTO lake.spike.person VALUES {SEED_ROWS}"),
+        ("insert", f"INSERT INTO lake.spike.person VALUES {SEED_ROWS}"),  # noqa: S608 - fixed spike values
         (
             "merge into",
-            f"MERGE INTO lake.spike.person AS t USING (VALUES {MERGE_ROWS}) AS s(person_id, org, name, scale) "
-            "ON t.person_id = s.person_id "
-            "WHEN MATCHED THEN UPDATE SET scale = s.scale "
-            "WHEN NOT MATCHED THEN INSERT VALUES (s.person_id, s.org, s.name, s.scale)",
+            (
+                f"MERGE INTO lake.spike.person AS t USING (VALUES {MERGE_ROWS}) AS s(person_id, org, name, scale) "
+                "ON t.person_id = s.person_id "
+                "WHEN MATCHED THEN UPDATE SET scale = s.scale "
+                "WHEN NOT MATCHED THEN INSERT VALUES (s.person_id, s.org, s.name, s.scale)"
+            ),
         ),
         ("delete", "DELETE FROM lake.spike.person WHERE person_id = 2"),
     )

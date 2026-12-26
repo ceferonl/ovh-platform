@@ -2961,11 +2961,11 @@ iceberg-spike-destroy:
 
 # Iceberg spike (#94): run spike.py against the local S3 store or the OVHcloud bucket (target local or ovh)
 iceberg-spike-run target:
-	cd docs/research/2026-12-22-iceberg-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/platform/iceberg-spike.secrets" --profile local up -d --wait && docker compose --env-file "$HOME/.config/platform/iceberg-spike.secrets" --profile run run --rm runner {{target}}
+	cd spikes/iceberg-duckdb && docker compose --env-file "$HOME/.config/platform/iceberg-spike.secrets" --profile local up -d --wait && docker compose --env-file "$HOME/.config/platform/iceberg-spike.secrets" --profile run run --rm runner {{target}}
 
 # Iceberg spike (#94): stop the spike containers and remove their volumes
 iceberg-spike-down:
-	cd docs/research/2026-12-22-iceberg-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/platform/iceberg-spike.secrets" --profile local --profile run down -v
+	cd spikes/iceberg-duckdb && docker compose --env-file "$HOME/.config/platform/iceberg-spike.secrets" --profile local --profile run down -v
 
 # Netwerkproef (#274): shared prelude. Reads ~/.config/platform/ovhcloud-netproef.secrets and refuses the dev project.
 _netproef_prelude := '''
@@ -3172,7 +3172,7 @@ kafka-spike-cost:
 	done
 	item=$(api GET "$base/instance" | jq -c '.[] | select((.name // "") | startswith("platform-kafka-spike-")) | {kind: "instance", plan: "", flavor: "d2-2", nodes: 1, created_at: .created}')
 	items+="$item"$'\n'
-	printf '%s' "$items" | jq -s . | (cd docs/research/2026-12-23-managed-kafka-ovhcloud && uv run --no-project --python 3.13 --with pydantic==2.13.4 python cost.py) | redact
+	printf '%s' "$items" | jq -s . | (cd spikes/managed-kafka && uv run --no-project --python 3.13 --with pydantic==2.13.4 python cost.py) | redact
 
 # Kafka spike (#165): run tofu in kafka-spike with the spike client. Owner recipe of the other kafka-spike recipes.
 _kafka-spike-tofu *args:
@@ -3292,7 +3292,7 @@ _kafka-spike-client-env bootstrap:
 	} > "$env_new"
 	chmod 600 "$env_new"
 	mv "$env_new" "$dir/spike.env"
-	sed -e "s|@BOOTSTRAP@|$bootstrap|g" -f <(printf 's|@KEYSTORE_PASSWORD@|%s|g\n' "$keystore_password") docs/research/2026-12-23-managed-kafka-ovhcloud/connect-worker.properties.tmpl > "$dir/connect-worker.properties"
+	sed -e "s|@BOOTSTRAP@|$bootstrap|g" -f <(printf 's|@KEYSTORE_PASSWORD@|%s|g\n' "$keystore_password") spikes/managed-kafka/connect-worker.properties.tmpl > "$dir/connect-worker.properties"
 	chmod 600 "$dir/connect-worker.properties"
 
 # Kafka spike (#165): create the spike resources, write the key files and print the cost estimate. Output goes through redact into the logs directory.
@@ -3320,7 +3320,7 @@ kafka-spike-settle version:
 	[ -n "$id" ] || { echo "KAFKA_SPIKE_KAFKA_ID missing in spike.env, run kafka-spike-apply" >&2; exit 1; }
 	path="/cloud/project/$TF_VAR_service_name/database/kafka/$id"
 	# Print the highest metadata.version that a broker supports, such as 4.3-IV0.
-	broker_version() { docker compose -f docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml --env-file "$dir/spike.env" exec -T connect bash -c 'c=$(mktemp); grep -E "^(security|ssl)" /secrets/connect-worker.properties > "$c"; /opt/kafka/bin/kafka-features.sh --bootstrap-server "$(sed -n "s/^bootstrap.servers=//p" /secrets/connect-worker.properties)" --command-config "$c" describe; rm -f "$c"' 2>/dev/null | sed -n 's/^Feature: metadata.version.*SupportedMaxVersion: \([^[:space:]]*\).*/\1/p'; }
+	broker_version() { docker compose -f spikes/managed-kafka/compose.yml --env-file "$dir/spike.env" exec -T connect bash -c 'c=$(mktemp); grep -E "^(security|ssl)" /secrets/connect-worker.properties > "$c"; /opt/kafka/bin/kafka-features.sh --bootstrap-server "$(sed -n "s/^bootstrap.servers=//p" /secrets/connect-worker.properties)" --command-config "$c" describe; rm -f "$c"' 2>/dev/null | sed -n 's/^Feature: metadata.version.*SupportedMaxVersion: \([^[:space:]]*\).*/\1/p'; }
 	last=""
 	for ((i = 0; i < ${KAFKA_SPIKE_SETTLE_POLLS:-180}; i++)); do
 		[ "$i" = 0 ] || sleep 20
@@ -3341,7 +3341,7 @@ kafka-spike-destroy:
 	#!/usr/bin/env bash
 	umask 077
 	{{_kafka_spike_prelude}}
-	compose=docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml
+	compose=spikes/managed-kafka/compose.yml
 	if [ -f "$compose" ]; then
 		if [ -f "$dir/spike.env" ]; then
 			docker compose -f "$compose" --env-file "$dir/spike.env" --profile run down -v || echo "compose down failed" >&2
@@ -3392,7 +3392,7 @@ kafka-spike-availability:
 kafka-spike-build:
 	#!/usr/bin/env bash
 	set -euo pipefail
-	KAFKA_SPIKE_LOCAL_PG_PASSWORD=unused KAFKA_SPIKE_BOOTSTRAP=unused KAFKA_SPIKE_KEYSTORE_PASSWORD=unused DOCKER_BUILDKIT=0 COMPOSE_BAKE=false docker compose -f docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml --profile run build connect camel
+	KAFKA_SPIKE_LOCAL_PG_PASSWORD=unused KAFKA_SPIKE_BOOTSTRAP=unused KAFKA_SPIKE_KEYSTORE_PASSWORD=unused DOCKER_BUILDKIT=0 COMPOSE_BAKE=false docker compose -f spikes/managed-kafka/compose.yml --profile run build connect camel
 
 # Kafka spike (#165): run the clients of one target against the managed Kafka (local, managed, vm, probe-start or probe-stop). Output goes through redact into the logs directory.
 kafka-spike-run target:
@@ -3404,8 +3404,8 @@ kafka-spike-run target:
 		*) echo "unknown target '$target', use local, managed, vm, probe-start or probe-stop" >&2; exit 1;;
 	esac
 	{{_kafka_spike_prelude}}
-	compose=docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml
-	spike_dir=docs/research/2026-12-23-managed-kafka-ovhcloud
+	compose=spikes/managed-kafka/compose.yml
+	spike_dir=spikes/managed-kafka
 	[ -f "$dir/spike.env" ] || { echo "$dir/spike.env not found, run kafka-spike-apply" >&2; exit 1; }
 	docker image inspect kafka-spike/connect:dev kafka-spike/camel:dev > /dev/null 2>&1 || { echo "images missing, run just kafka-spike-build" >&2; exit 1; }
 	run=$(date -u +%Y%m%d%H%M%S)
@@ -3716,7 +3716,7 @@ _kafka-spike-probe-seq:
 	#!/usr/bin/env bash
 	umask 077
 	{{_kafka_spike_prelude}}
-	docker compose -f docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml --env-file "$dir/spike.env" exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -At -c "SELECT probe_seq FROM employee WHERE id = 1"
+	docker compose -f spikes/managed-kafka/compose.yml --env-file "$dir/spike.env" exec -T source psql -v ON_ERROR_STOP=1 -U postgres -d hr -At -c "SELECT probe_seq FROM employee WHERE id = 1"
 
 # Kafka spike (#165): start a spike recipe (kafka-spike-apply, kafka-spike-settle, kafka-spike-destroy, kafka-spike-build or kafka-profile-spike-up, -down, -upgrade, -fault) in its own user unit, outside the session
 [positional-arguments]
@@ -4020,7 +4020,7 @@ kafka-profile-spike-down:
 	pdir="$cfg/kafka-profile-spike"
 	{{_kafka_profile_spike_lib}}
 	log="$logs/profile-down-$(date -u +%Y%m%dT%H%M%SZ).log"
-	compose=docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml
+	compose=spikes/managed-kafka/compose.yml
 	uv_cache=kafka-profile-spike-uv-cache
 	# remove_uv_cache: remove the volume of kafka-profile-spike-access-check. An absent volume is fine.
 	remove_uv_cache() {
@@ -4243,8 +4243,8 @@ kafka-profile-spike-access-check:
 	pdir="$cfg/kafka-profile-spike"
 	{{_kafka_profile_spike_lib}}
 	log="$logs/profile-access-check-$(date -u +%Y%m%dT%H%M%SZ).log"
-	compose=docs/research/2026-12-23-managed-kafka-ovhcloud/compose.yml
-	spike_dir="$PWD/docs/research/2026-12-24-strimzi-profiel-ovhcloud"
+	compose=spikes/managed-kafka/compose.yml
+	spike_dir="$PWD/spikes/strimzi-profiel"
 	[ -f "$dir/spike.env" ] || { echo "$dir/spike.env not found, run kafka-profile-spike-up" >&2; exit 1; }
 	# The runner image of the #165 spike, so that the digest lives in one place.
 	image=$(awk '/^  runner:/ { r = 1 } r && $1 == "image:" { print $2; exit }' "$compose")
@@ -4419,15 +4419,15 @@ netproef-empty:
 
 # Delta Lake spike (#248): run spike.py against the local S3 store or the prefix delta-spike/ in the bucket of #94 (target local or ovh)
 delta-spike-run target:
-	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/platform/iceberg-spike.secrets" --profile local up -d --wait && docker compose --env-file "$HOME/.config/platform/iceberg-spike.secrets" --profile run run --rm runner {{target}}
+	cd spikes/delta-duckdb && docker compose --env-file "$HOME/.config/platform/iceberg-spike.secrets" --profile local up -d --wait && docker compose --env-file "$HOME/.config/platform/iceberg-spike.secrets" --profile run run --rm runner {{target}}
 
 # Delta Lake spike (#248): remove the prefix delta-spike/ from the bucket of #94; the bucket itself stays
 delta-spike-clean:
-	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/platform/iceberg-spike.secrets" --profile run run --rm runner clean-ovh
+	cd spikes/delta-duckdb && docker compose --env-file "$HOME/.config/platform/iceberg-spike.secrets" --profile run run --rm runner clean-ovh
 
 # Delta Lake spike (#248): stop the spike containers and remove their volumes
 delta-spike-down:
-	cd docs/research/2026-12-23-delta-duckdb-ovhcloud && docker compose --env-file "$HOME/.config/platform/iceberg-spike.secrets" --profile local --profile run down -v
+	cd spikes/delta-duckdb && docker compose --env-file "$HOME/.config/platform/iceberg-spike.secrets" --profile local --profile run down -v
 
 # Pad C DNS zone (#123): a test domain for now, platform.cefero.nl later. The environments are <env>.hhs.<padc_zone>.
 padc_zone := "demo-platform.eu"
