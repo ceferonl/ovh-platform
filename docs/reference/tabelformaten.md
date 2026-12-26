@@ -131,7 +131,7 @@ Voor de keuze van een catalogus tellen deze uitkomsten:
 - Een weigering in de catalogus schermt de bucket niet af.
   Het platform geeft de lezer daarom een eigen sleutel die alleen leest, zie [Lakekeeper and OpenFGA](../04-architecture.md#lakekeeper-and-openfga).
 - Na een herstart gebruiken Lakekeeper en OpenFGA samen 94 tot 97 MiB.
-  In rust gebruikte Lakekeeper hooguit 50,70 MiB en OpenFGA hooguit 59,45 MiB.
+  In rust, in twee runs vlak na de toetsen, gebruikte Lakekeeper hooguit 50,70 MiB en OpenFGA hooguit 59,45 MiB.
 
 ## Wat het advies zou veranderen
 

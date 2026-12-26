@@ -196,6 +196,7 @@ Wacht na een wijziging tot GET, HEAD en LIST een tijd lukken, en de spike wachtt
 Of een ingetrokken recht direct stopt, is niet getest.
 Ga ervan uit dat een sleutel na het beperken van zijn policy nog een tijd kan lezen.
 [Een sleutel intrekken](ovhcloud-s3-toegang.md#een-sleutel-intrekken) geeft de gemeten tijden na het intrekken van een credential en na het verwijderen van een gebruiker.
+Het intrekken van alleen het credential stopte een sleutel in die meting niet.
 Verwijder bij een gelekte sleutel daarom de hele gebruiker, zoals dat runbook beschrijft.
 
 ## Checksums per client

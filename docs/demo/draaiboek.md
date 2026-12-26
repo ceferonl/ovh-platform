@@ -602,8 +602,7 @@ Verwijder voor RS-4 deze onderdelen in de Qlik-tenant, in deze volgorde.
 4. Verwijder de space `spike317`.
 5. Verwijder `~/.config/platform/qlik-tenant.conf` op de machine van de presentator.
 
-Is Qlik daarna opnieuw gekoppeld, verwijder dan ook de nieuwe gateway en de nieuwe verbinding.
-Die stappen staan onder [Qlik opnieuw koppelen](#qlik-opnieuw-koppelen).
+Is Qlik vóór RS-4 [opnieuw gekoppeld](#qlik-opnieuw-koppelen), verwijder dan bij stap 2 en 3 ook de nieuwe verbinding en de nieuwe gateway.
 
 ## Bouwblokken per usecase
 
