@@ -20,6 +20,7 @@
   - `docs/reference/ovhcloud-lakehouse.md`: redenen, valkuilen en metingen van de productieopzet op OVHcloud, van netwerk en secrets tot Atlantis
   - `docs/reference/ovhcloud-netwerkproeven.md`: twee netwerkproeven met dev en demo in één vRack, met keuze, valkuilen en open metingen
   - `docs/reference/ovhcloud-s3-toegang.md`: welke S3-toegang op OVHcloud werkt, en hoe snel een ingetrokken sleutel stopt
+  - `docs/reference/openlakeforge.md`: metingen aan OpenLakeForge met dbt op Trino, DuckDB en Polars, een atomaire Iceberg-commit op Lakekeeper, kind op rootless Podman en advies per onderdeel
   - `docs/reference/ontsluitingslaag.md`: platen en tekst van de stromen tussen bron en platform, met beslistabel
   - `docs/reference/pseudonimisering.md`: techniek, metingen, advies en voorwaarden voor pseudonimisering van HR-gegevens, die niet gebouwd is
   - `docs/reference/roadmap.md`: later werk per moment waarop het nodig wordt, met het gesloten issue

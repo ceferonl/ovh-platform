@@ -30,6 +30,8 @@ COMPOSE = SPIKE / "compose.yml"
 PROFILES = SPIKE / "dbt" / "profiles.yml"
 SCRIPT = SPIKE / "spike.sh"
 KIND_CONFIG = SPIKE / "kind-config.yaml"
+NOTE = REPO_ROOT / "docs" / "reference" / "openlakeforge.md"
+CHOICES = REPO_ROOT / "docs" / "reference" / "keuzes-nu-en-later.md"
 PIN = "6f96d68a3e0afe935805f47f24fb13b6bc18748f"
 PROJECT = "srdp-openlakeforge-spike"
 LIST_NODES = f"docker ps -aq --filter label=io.x-k8s.kind.cluster={PROJECT}"
@@ -1745,3 +1747,43 @@ def test_statistics_of_a_table_are_no_orphans() -> None:
         "b/t/a.stats",
         "b/t/p.stats",
     }
+
+
+def headings(path: Path) -> list[str]:
+    """Return the level-two headings of a Markdown file, without the marks."""
+    return [line.removeprefix("## ") for line in path.read_text().splitlines() if line.startswith("## ")]
+
+
+def question_numbers(path: Path) -> list[int]:
+    """Return the numbers of the headings that start with `Vraag <n>`."""
+    return [int(match.group(1)) for heading in headings(path) if (match := re.match(r"Vraag (\d+)\b", heading))]
+
+
+def test_note_answers_every_question() -> None:
+    """The note has one level-two heading per question of the issue, in order."""
+    assert question_numbers(NOTE) == [1, 2, 3, 4, 5]
+
+
+def test_note_names_the_pin() -> None:
+    """The note names the full commit that the spike measured."""
+    assert PIN in NOTE.read_text()
+
+
+def test_note_ends_with_the_advice() -> None:
+    """The last level-two heading of the note is the advice."""
+    assert headings(NOTE)[-1] == "Advies per onderdeel"
+
+
+def test_advice_judges_every_part() -> None:
+    """The advice table gives each of the eight parts one of the three verdicts."""
+    advice = NOTE.read_text().partition("\n## Advies per onderdeel\n")[2]
+    rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in advice.splitlines() if line[:1] == "|"]
+    assert rows[0] == ["Onderdeel", "Advies", "Reden", "Issue"]
+    assert len(rows[2:]) == 8
+    assert {verdict for _, verdict, _, _ in rows[2:]} <= {"overnemen", "later", "niet"}
+
+
+def test_choices_link_the_note() -> None:
+    """The row about the table format links the note."""
+    row = next(line for line in CHOICES.read_text().splitlines() if line.startswith("| Tabelformaat |"))
+    assert "openlakeforge.md" in row

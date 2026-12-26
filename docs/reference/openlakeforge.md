@@ -1,11 +1,148 @@
 # OpenLakeForge: wat past bij dit platform
 
-Deze pagina legt vast wat spike [#602](https://github.com/ceferonl/polder/issues/602) mat aan OpenLakeForge.
-De broncode staat vast op commit `6f96d68a3e0afe935805f47f24fb13b6bc18748f` van 24 december 2026.
+Deze pagina legt vast wat spike [#602](https://github.com/ceferonl/polder/issues/602) mat aan OpenLakeForge, een open source lakehouse op Kubernetes met Dagster, dbt, Iceberg en een keuze uit meer engines.
+De spike zoekt uit welke onderdelen wij kunnen overnemen, en niet of OpenLakeForge ons platform vervangt.
 Alle data is synthetisch.
 Een bewering met "gelezen, niet gedraaid" komt uit broncode of documentatie en is niet gemeten.
+De ruwe logs blijven op `demo-host`, in `.data/openlakeforge-spike-logs/`, en staan niet in git.
+Cijfers die naar zo'n log verwijzen, zijn vanuit deze repository dus niet na te rekenen.
+De bestandsnamen staan erbij voor wie de spike herhaalt.
 
-## Vraag 1
+## Korte uitkomst
+
+1. **Wisselen van engine werkt op de voorbeelddata.**
+   Hetzelfde dbt-project gaf op Trino, DuckDB en Polars dezelfde 24 Gold-tabellen.
+   Op 14 miljoen gemaakte orderregels bleven Trino en DuckDB gelijk, en week Polars bij 1 procent van de regels een cent af.
+2. **Een Gold-build met DuckDB en PyIceberg is één atomaire commit, ook op Lakekeeper.**
+   Een afgebroken build laat de tabel heel, en laat wel losse bestanden achter.
+   Onze eigen vervanging met `DELETE` en `INSERT` is net zo atomair.
+3. **DuckDB gebruikt minder geheugen dan Polars, zoals de maker meldt.**
+   Hoe groot het verschil is, staat niet vast.
+   Polars raakte bij 14 miljoen regels de limiet van 6 GiB, en DuckDB bleef op 3,1 GiB.
+4. **De promotie van een vaste revisie en het onderhoud werken, en de CLI geeft meer overzicht dan onze recepten.**
+   De promotie vroeg op deze host drie omwegen, en `olf jobs usage` gaf geen uitkomst.
+5. **Een verse installatie duurde 14 minuten en 26 seconden, en gebruikte in rust 6,6 GiB geheugen.**
+   Op schijf stond na alle proeven 42 GiB, en dat is meer dan na een verse installatie.
+
+Van de acht beoordeelde onderdelen nemen wij er één over, en dat is de omweg waarmee kind op `demo-host` start.
+Het [advies per onderdeel](#advies-per-onderdeel) geeft de redenen.
+
+## Versies en host
+
+De broncode staat vast op commit `6f96d68a3e0afe935805f47f24fb13b6bc18748f` van 24 december 2026.
+Release `v0.8.0` van 17 december mist de plugin `duckdb_iceberg` en de profielen voor DuckDB en Polars, en kan vraag 1 en 2 dus niet beantwoorden.
+
+Alle metingen zijn van 26 december 2026, op `demo-host`.
+Die host heeft 32 CPU's en Fedora 44 met rootless Podman 5.8.4, en `docker` praat via `DOCKER_HOST` met Podman.
+Er liep ook ander werk op.
+
+De spike heeft twee opstellingen:
+
+- Een Compose-project met Lakekeeper, PostgreSQL en een lokale S3-server, voor [vraag 2](#vraag-2-duckdb-met-pyiceberg-op-lakekeeper).
+- Een eigen kind-cluster met drie nodes en OpenLakeForge met preset `slim`, voor de andere vragen.
+  Dat cluster gebruikt Polaris als catalogus.
+  `olf`, de CLI van OpenLakeForge, koos zelf kind v0.32.0, Kubernetes v1.36.1, Terraform 1.16.4, Helm 3.18.6 en kubectl 1.31.4.
+
+De versies van de engines staan bij [vraag 1](#opstelling-van-de-vergelijking), en die van de proef met Lakekeeper bij [vraag 2](#opstelling).
+
+## Omwegen op deze host
+
+OpenLakeForge draaide twee keer vanaf nul, met alleen de stage `dev`.
+Beide pogingen waren een verse installatie, en in beide slaagde `order_revenue_pipeline`.
+In poging 1 waren twee ingrepen met de hand nodig, die daarna in de spikecode zijn gezet.
+Poging 2 liep zonder ingreep.
+
+### Tijd per fase
+
+De tijden zijn seconden, gemeten terwijl andere sessies de host ook belastten.
+
+| Fase | Poging 1 | Poging 2 |
+|---|---|---|
+| `up-toolchain` | 41 | 14 |
+| `up-cluster` | 77 | 31 |
+| `up-foundation` | 134 | 121 |
+| `up-prefetch` | 303 | 281 |
+| `up-platform` | 563, afgebroken op de limiet, daarna 93 | 230 |
+| `up-artifacts` | 135, mislukt, daarna 52 | 189 |
+| `sales_core_pipeline` | 86 | 85 |
+| `order_revenue_pipeline` | 59 | 47 |
+| Van start tot groen, met wachttijd | 29 minuten en 7 seconden | 16 minuten en 47 seconden |
+
+De 93 en 52 seconden van poging 1 zijn geen zuivere fasetijden.
+De 93 seconden kwamen na een reparatie met de hand in de nodes, en een deel van het platform stond er toen al.
+De 52 seconden kwamen nadat de image al met de hand was gebouwd.
+Gebruik voor de tijd per fase daarom poging 2.
+
+`sales_core_pipeline` gaat voor, omdat `order_revenue_pipeline` de tabellen van dat product leest.
+
+### Vooraf toegepast
+
+Deze twee omwegen zaten vanaf de eerste poging in de spike.
+De fouten zijn in deze runs dus niet opgetreden en ook niet nagebootst.
+
+- **Fase `up-cluster`: kind op rootless Podman.**
+  De [Stackable-spike](../research/2026-12-24-stackable-platform.md) kreeg op deze host `running kind with rootless provider requires setting systemd property "Delegate=yes"`.
+  `docker info` meldt via Podman `CPUShares=false`, terwijl de controller `cpu` wel gedelegeerd is.
+  Een klein script `docker` vooraan op `PATH` zet dat veld op `true`.
+- **Fase `up-foundation`: poort 80 en 443 zijn bezet door de demo.**
+  Volgens `tools/olf/olf/infra/deployment/local/foundation.py` stopt `olf` dan met `already in use; the local ingress publishes host ports 80 and 443 through kind` (gelezen, niet gedraaid).
+  Die controle geldt niet als het cluster al bestaat.
+  De spike maakt het cluster daarom zelf met `127.0.0.1:18480` en `127.0.0.1:18481`, en Terraform neemt het over.
+  `OLF_PORT_FORWARD=1` laat `olf` om de ingress heen werken.
+
+### Wat er misging en wat hielp
+
+Alle tijden in deze lijst zijn lokale tijd.
+
+- **Fase `up-platform`, poging 1: de sleutelringen van de kernel raakten op.**
+  Pods startten niet, met de fout `unable to join session keyring: unable to create session key: disk quota exceeded`.
+  Elke container maakt een sleutelring, en `kernel.keys.maxkeys` staat op 200 per gebruiker voor alle rootless containers samen.
+  Andere containers op de host stonden al op ongeveer 170, een stand die in de sessie is genoteerd en niet in de logs staat.
+  De fout stond in de events van het cluster, in de status van de pods en in de journals van de node en de host, maar de regels van de pods zijn achteraf overgenomen uit de uitvoer van de sessie.
+  Van 12:36:59 tot 12:45:18 konden daardoor ook twee containers van een andere toepassing op de host niet starten, met de fout ``crun: join keyctl `<container-id>`: Disk quota exceeded``.
+  Beide draaiden bij een controle om 13:31 weer.
+  De eerste van die fouten viel al in de fase `up-prefetch`.
+  De instelling `NoNewKeyring = true` voor containerd in `kind-config.yaml` laat de pods geen eigen sleutelring meer maken.
+  In poging 2 was 112 van de 200 de hoogste stand bij losse metingen, ook genoteerd in de sessie, zonder wijziging aan de host.
+- **Fase `up-artifacts`, poging 1: de image van de projectcode ontbrak na een geslaagde build.**
+  De fout was `failed to find image ghcr.io/openlakeforge/openlakeforge/project-code:local`.
+  `olf` zet zelf `DOCKER_BUILDKIT=1`, en op deze host bouwt BuildKit in een aparte buildx-container die de image niet teruggeeft.
+  Het script `docker` zet `DOCKER_BUILDKIT=0`, zodat Podman bouwt.
+  Vóór die aanpassing kwamen twee builds per ongeluk in de gedeelde buildx-container terecht.
+  Hun cache is daar blijven staan, omdat die container niet van de spike is.
+- **Fase `down`, na poging 1: `olf` legt niet al zijn images vast.**
+  Er was geen foutmelding, maar een image met de naam `olf.local/project-code` bleef achter.
+  Die naam staat niet in de lijst van `olf` met images op de host.
+  `spike.sh down` verwijdert die naam nu zelf, en dat is alleen met een nagebootste `docker` getest.
+
+### Wat `NoNewKeyring` verzwakt
+
+Dit punt is gelezen in runc v1.4.2 en containerd v2.3.1, niet apart getest.
+containerd geeft de instelling door als `--no-new-keyring` van runc.
+runc maakt dan geen nieuwe sessiesleutelring, en de container erft de ring van het proces dat hem start.
+Containers op dezelfde node verliezen zo hun eigen sessiesleutelring.
+Die scheiding is zwakker dan met de configuratie van OpenLakeForge zelf.
+De broncode van runc noemt de bescherming van een eigen ring zelf "marginal", omdat de rechten van de gebruiker de echte grens zijn.
+De instelling is een omweg voor deze gedeelde host en geen instelling voor productie.
+In productie past een hogere `kernel.keys.maxkeys` op de node beter.
+
+### Controle met de suite van OpenLakeForge
+
+`olf infra e2e run --env local --suite full --checks core --group data` is niet afgerond.
+De spike brak de suite na 9 minuten af, tijdens het onderhoud op Silver en Gold.
+Tot dat punt meldde de suite geen fout: pods, namespaces, alle productpijplijnen en de tabellen in Silver en Gold waren gecontroleerd.
+De drills en de overige groepen zijn niet gedraaid.
+
+### Herkomst van de binaries
+
+De eerste twee punten zijn gelezen in de broncode en niet apart getest.
+
+- Terraform komt van `releases.hashicorp.com`, Helm van `get.helm.sh`, kubectl van `dl.k8s.io` en kind van `github.com`.
+- `olf` vergelijkt elke download met een sha256 uit `release/component-catalog.yaml` en stopt bij een verschil.
+  Bij later gebruik controleert `olf` alleen of het bestand bestaat en uitvoerbaar is.
+- De providers van Terraform voor het platform staan vast in `.terraform.lock.hcl`, en Terraform meldde ze als `signed by HashiCorp`.
+
+## Vraag 1: hetzelfde dbt-project op drie engines
 
 De vraag is of hetzelfde dbt-project op Trino, DuckDB en Polars dezelfde Gold-tabellen bouwt.
 
@@ -21,9 +158,14 @@ De voorbeelddata bevat zo'n geval niet, zie [Waar de engines kunnen verschillen]
 Op 14 miljoen gemaakte orderregels bouwden Trino en DuckDB dezelfde tabellen, en week Polars op 1 procent van de regels een cent af.
 Dat staat bij [Vergelijking op gemaakte data](#vergelijking-op-gemaakte-data).
 
+- **Werkt:** wisselen met één instelling, en gelijke tabellen op de voorbeelddata.
+- **Vraagt een omweg:** het dbt-project heeft macro's van dbt, een eigen macro voor DuckDB en een eigen profiel per engine nodig, zie [de wijzigingen](#wat-het-dbt-project-ervoor-nodig-had).
+  Dat werk zat al in de vastgezette commit.
+- **Faalt:** gelijke bedragen op Polars zodra er een halve cent af te ronden is.
+
 ### Opstelling van de vergelijking
 
-De meting liep op 26 december 2026 op de Beelink, in het kind-cluster van poging 2, een verse installatie met preset `slim`.
+De meting liep in het kind-cluster van poging 2, een verse installatie met preset `slim`.
 De volgorde was Trino, DuckDB, Polars en nogmaals Trino, met per engine de vier productpijplijnen na elkaar.
 
 | Onderdeel | Versie |
@@ -111,7 +253,7 @@ De proef gebruikte de waarden waar, waar en onwaar.
 | Uitdrukking | Trino 484 | DuckDB 1.5.6 | Polars 2.1.0 |
 |---|---|---|---|
 | Het gemiddelde zelf | 0,7 | 0,6666666666666666 | 0,6666666666666667 |
-| `health_score` met drie tickets en de scores 5, 6 en 6 | 75,0 | 74,33333333333333 | 74,33333333333334 |
+| `health_score` met drie tickets en de NPS-scores 5, 6 en 6 | 75,0 | 74,33333333333333 | 74,33333333333334 |
 | `churn_risk` bij die score | `low` | `medium` | `medium` |
 
 - In Trino heeft het gemiddelde het type `decimal(2,1)`, dus één decimaal, en de cast naar `double` komt daarna.
@@ -212,7 +354,7 @@ Bij "gelezen, niet gedraaid" komt de noodzaak uit de commit van OpenLakeForge.
 - Drie modellen gebruikten SQL die niet op elke engine werkt, en de macro's van dbt lossen dat op zonder aparte versie per engine.
 - Buiten het dbt-project horen bij elke engine ook een profiel in `openlakeforge_runtime/dbt/profiles` en, bij DuckDB, de plugin uit vraag 2.
 
-## Vraag 2
+## Vraag 2: DuckDB met PyIceberg op Lakekeeper
 
 De vraag is of een Gold-build van OpenLakeForge met DuckDB en PyIceberg één atomaire commit is, en of dat met Lakekeeper werkt.
 
@@ -223,9 +365,16 @@ Dat gold voor de set `olf` met de versies van OpenLakeForge en voor de set `pold
 De transactie met `DELETE` en `INSERT` die polder al heeft, gaf bij een kill dezelfde uitkomst.
 Atomair vervangen is dus geen reden om over te stappen.
 
+De plugin is ook bruikbaar voor dbt met `LAKE_FORMAT=iceberg`, waar onze eigen dbt-plugin nu stopt met `NotImplementedError`.
+Lakekeeper vraagt daarvoor een andere [login](#login) dan Polaris, en die is hier niet gedraaid.
+
+- **Werkt:** bouwen, herbouwen, kolommen wijzigen, en een heel gebleven tabel na een fout, een kill of een botsende commit.
+- **Vraagt een omweg:** onderhoud dat de resten van een afgebroken build opruimt, en een extra stap voor ons [versieregister](#versieregister).
+- **Faalt:** lezen met DuckDB 1.5.6 als het warehouse alleen remote signing aanbiedt (HTTP 403), en een kolom van `DECIMAL` naar `VARCHAR` wijzigen.
+
 ### Opstelling
 
-De meting liep op 26 december 2026 op de Beelink, als verse installatie met `just spike-openlakeforge-run lakekeeper`.
+De meting liep als verse installatie met `just spike-openlakeforge-run lakekeeper`.
 Lakekeeper is v0.15.3 zonder login, met Postgres 17 als catalogus.
 De opslag is een lokale S3-server, `pgsty/silo` met release 2026-09-03.
 De hele run duurde 4 minuten en 9 seconden, inclusief het downloaden van de pakketten.
@@ -411,7 +560,7 @@ De plugin roept die functie niet aan, dus een tabel van dbt krijgt geen versie i
 `table_versions` geeft voor zo'n tabel een lege lijst.
 Een overstap vraagt daarom een extra stap na de commit van de plugin, die alleen het laatste snapshot registreert.
 
-## Vraag 3
+## Vraag 3: geheugen en bouwtijd per engine
 
 De vraag is of de verhoudingen in geheugen die de maker meldt ook op onze host gelden, en hoe lang een build per engine duurt.
 
@@ -425,10 +574,14 @@ De working set is een steekproef die de korte piek van Polars kan missen, dus oo
 Bij 14 miljoen orderregels raakte Polars de limiet van 6 GiB, en DuckDB bleef op 3,1 GiB.
 Trino kon de grootste tabel bij 14 miljoen regels niet bouwen in de standaardmaat `small`, in één poging.
 
+- **Werkt:** DuckDB en Polars bouwden alle tabellen bij 14 miljoen orderregels.
+- **Vraagt een omweg:** Trino had voor de grootste tabel de maat `medium` nodig.
+- **Faalt:** de grootste tabel op Trino in de maat `small`.
+  Polars slaagde daar wel, zonder geheugen over te houden.
+
 ### Opstelling van de meting
 
-De meting liep op 26 december 2026 op de Beelink, in hetzelfde kind-cluster en met dezelfde versies als bij vraag 1.
-De host heeft 32 CPU's.
+De meting liep in hetzelfde kind-cluster en met dezelfde versies als bij vraag 1.
 
 - De stap `load <regels>` maakt orders en orderregels, bouwt de image opnieuw en telt de regels daarna in Silver.
   Zonder die telling weigert `run` een meting.
@@ -570,7 +723,7 @@ De opstellingen verschillen op deze punten:
 
 | Punt | Maker, benchmark | Hier |
 |---|---|---|
-| Host | runner van GitHub met 4 vCPU en 16 GB | Beelink met 32 CPU's, gedeeld met ander werk |
+| Host | runner van GitHub met 4 vCPU en 16 GB | `demo-host` met 32 CPU's, gedeeld met ander werk |
 | Data | alle vijftien bestanden 100.000 keer herhaald, dus ook 800.000 producten | alleen orders en orderregels groot, en 8 producten |
 | Pijplijnen | alle vier | `sales_core_pipeline` en `order_revenue_pipeline` |
 | Limiet van de dbt-pod | 2 GiB, en 6 GiB volgens het bericht op LinkedIn | 6 GiB |
@@ -603,7 +756,7 @@ De stap `abort` verwijderde de dbt-pod met `--grace-period=0 --force` nadat het 
   De bestandstijden in `maintenance/orphans-detail.txt` bevestigen dat, en de tabel hierboven is ervoor gecorrigeerd.
 - De kill is één keer gedaan, vroeg in het schrijven, en andere momenten zijn hier niet gemeten.
 
-## Vraag 4
+## Vraag 4: promotie en de CLI
 
 De vraag is hoe OpenLakeForge een versie van `dev` naar `prod` brengt, en wat de CLI `olf` biedt naast onze `just`-recepten.
 
@@ -612,9 +765,13 @@ Een revisie activeren duurde 25 tot 26 seconden per stage, en ook teruggaan naar
 Het bouwen en publiceren vroeg op deze host drie omwegen.
 Bij de CLI missen wij vooral een controle vooraf, een statusoverzicht, een onderhoudsrun met proefstand en een vaste vergelijking tussen de actieve en de vastgelegde versie.
 
+- **Werkt:** promotie, teruggaan naar een vorige revisie, `olf infra status`, `olf infra doctor` en `olf infra maintenance run`.
+- **Vraagt een omweg:** bouwen en publiceren voor de promotie, en Python 3.12 voor een deel van `olf check all`.
+- **Faalt:** `olf jobs usage` in deze opstelling.
+
 ### Promotie van dev naar prod
 
-De proef liep op 26 december 2026 op de Beelink, in het bestaande kind-cluster van poging 2 en met de vastgezette commit.
+De proef liep in het bestaande kind-cluster van poging 2 en met de vastgezette commit.
 De registry was een tijdelijke container in het netwerk van kind, met een poort op alleen `127.0.0.1`.
 Er is niets naar een registry buiten de host gestuurd.
 
@@ -643,6 +800,8 @@ Er is niets naar een registry buiten de host gestuurd.
 De uitvoer staat in `promotion/` in de map met logs.
 
 #### Omwegen bij de promotie
+
+De opties van `registry:3` en het `HEAD`-verzoek met de header `Accept` zijn in de sessie genoteerd en staan niet in de logs.
 
 - **Clusternaam.**
   `olf infra project` heeft geen optie voor een andere clusternaam dan `openlakeforge-local`, en negeerde `KUBE_CONTEXT` met de fout `context "kind-openlakeforge-local" does not exist`.
@@ -679,7 +838,7 @@ De kolom "Bij ons" is gelezen in de Justfile, de chart en de workflows, en niet 
 
 ### CLI naast onze recepten
 
-De tijden zijn van één aanroep op de Beelink, op 26 december 2026.
+De tijden zijn van één aanroep.
 
 | Commando | Uitkomst | Wat onze recepten missen |
 |---|---|---|
@@ -705,7 +864,7 @@ De tijden zijn van één aanroep op de Beelink, op 26 december 2026.
 
 De uitvoer staat in `cli/` in de map met logs.
 
-## Vraag 5
+## Vraag 5: kosten van het geheel en onderhoud
 
 De vraag is wat het platform kost aan tijd, geheugen en schijf, en wat het onderhoud van de tabellen doet.
 
@@ -714,6 +873,10 @@ De schijf is ruimer gevuld dan na een verse installatie, want de builds met veel
 Van start tot een groene `order_revenue_pipeline` duurde 16 minuten en 47 seconden, met wachttijd en twee pijplijnen.
 Een tweede stage kostte in rust 1,9 GiB erbij.
 Het onderhoud draaide zonder fouten op alle 39 tabellen, en verwijderde niets omdat alles jonger was dan 7 dagen.
+
+- **Werkt:** de installatie en het onderhoud.
+- **Vraagt een omweg:** kind en de poorten, zie [Omwegen op deze host](#omwegen-op-deze-host).
+- **Faalt:** twee onderdelen stopten met exit 137 en [herstartten](#herstarts-van-platformonderdelen), zonder bekende oorzaak.
 
 ### Tijd
 
@@ -724,7 +887,7 @@ De langste fase was `up-prefetch` met 281 seconden, die de images ophaalt en in 
 ### Geheugen in rust
 
 De stap `costs` leest de working set uit de kubelet.
-De meting liep op 26 december 2026, zonder lopende pijplijn, met Trino in de maat `small` en een belasting van 9,2 op 32 CPU's.
+De meting liep zonder lopende pijplijn, met Trino in de maat `small` en een belasting van 9,2 op 32 CPU's.
 
 | Node | Working set (MiB) | RSS (MiB) |
 |---|---|---|
@@ -808,102 +971,45 @@ De kolom "Bij ons" en de rij "Planning" zijn gelezen, niet gedraaid.
 
 Twee onderdelen stopten tijdens deze proeven met exit 137, en Kubernetes startte ze opnieuw.
 `seaweedfs-filer-0`, een deel van de objectopslag, stopte om 15:04:25 UTC, en `local-path-provisioner` herstartte twee keer, de laatste keer na exit 137 om 15:24:10 UTC.
-Er is geen aanwijzing voor geheugentekort: Kubernetes geeft als reden `Error`, het kernellog toont geen OOM-regel en de filer gebruikte bij vier losse metingen 117 tot 175 MiB van zijn limiet van 512 MiB.
+Er is geen aanwijzing voor geheugentekort: Kubernetes geeft als reden `Error`, het kernellog toont geen OOM-regel en de filer gebruikte bij vijf losse metingen 106 tot 175 MiB van zijn limiet van 512 MiB.
+Geen van die metingen viel op het moment van de stop, dus een korte piek is niet uitgesloten.
 De oorzaak is niet uitgezocht.
 Het bewijs staat in `restarts/` in de map met logs.
 
-## Omwegen op deze host
+## Herhalen en opruimen
 
-OpenLakeForge met preset `slim` en alleen stage `dev` draaide op 26 december 2026 op de Beelink in een eigen kind-cluster.
-De host heeft Fedora 44 met rootless Podman 5.8.4, en `docker` praat via `DOCKER_HOST` met Podman.
-`olf` koos zelf kind v0.32.0, Kubernetes v1.36.1, Terraform 1.16.4, Helm 3.18.6 en kubectl 1.31.4.
-Beide pogingen waren een verse installatie, en in beide slaagde `order_revenue_pipeline`.
-In poging 1 waren twee ingrepen met de hand nodig, die daarna in de spikecode zijn gezet.
-Poging 2 liep zonder ingreep.
+| Doel | Recept |
+|---|---|
+| De kern herhalen: Lakekeeper, installatie, kosten, twee pijplijnen en onderhoud | `just spike-openlakeforge-run` |
+| Alleen vraag 2 | `just spike-openlakeforge-run lakekeeper` |
+| Eén stap, zoals een andere engine | `just spike-openlakeforge-run engine duckdb` |
+| Alles verwijderen, behalve de logs | `just spike-openlakeforge-down` |
 
-### Tijd per fase
+- De overige stappen staan in `spikes/openlakeforge/spike.sh`.
+  Eindigt een stap met exit 75, herhaal dan dezelfde stap.
+- De promotie heeft geen recept, en [de omwegen](#omwegen-bij-de-promotie) beschrijven hoe zij is gedaan.
+- `down` verwijdert het cluster, het Compose-project, de werkmap, het secretbestand, de kubeconfig en de images die `olf` vastlegde.
+  De image van de kind-node blijft staan.
 
-De tijden zijn seconden, gemeten terwijl andere sessies de host ook belastten.
+## Advies per onderdeel
 
-| Fase | Poging 1 | Poging 2 |
-|---|---|---|
-| `up-toolchain` | 41 | 14 |
-| `up-cluster` | 77 | 31 |
-| `up-foundation` | 134 | 121 |
-| `up-prefetch` | 303 | 281 |
-| `up-platform` | 563, afgebroken op de limiet, daarna 93 | 230 |
-| `up-artifacts` | 135, mislukt, daarna 52 | 189 |
-| `sales_core_pipeline` | 86 | 85 |
-| `order_revenue_pipeline` | 59 | 47 |
-| Van start tot groen, met wachttijd | 29 minuten en 7 seconden | 16 minuten en 47 seconden |
+Het advies geldt voor ons platform zoals het nu is: DuckLake als standaard, Iceberg met Lakekeeper als keuze, dlt en Dagster voor de keten, en dbt alleen op DuckLake.
+"Later" noemt de voorwaarde waaronder het onderdeel relevant wordt, en krijgt nu geen issue.
 
-De 93 en 52 seconden van poging 1 zijn geen zuivere fasetijden.
-De 93 seconden kwamen na een reparatie met de hand in de nodes, en een deel van het platform stond er toen al.
-De 52 seconden kwamen nadat de image al met de hand was gebouwd.
-Gebruik voor de tijd per fase daarom poging 2.
+| Onderdeel | Advies | Reden | Issue |
+|---|---|---|---|
+| `duckdb_iceberg` voor dbt op Iceberg | later | De plugin werkt met Lakekeeper en met de versies uit onze `uv.lock`, en vult het gat van dbt op Iceberg. Nu gebruikt geen keten dat. Voor `replace_table` levert zij niets op, want die is al atomair. **Voorwaarde:** een project wil dbt draaien met `LAKE_FORMAT=iceberg`. Test dan eerst de login, en bouw de registratie in het versieregister | geen |
+| dbt-polars | niet | Polars had in elke pijplijn een hogere geheugenpiek dan DuckDB, raakte de limiet van 6 GiB en rondt een halve cent anders af. Polars-assets in Dagster hebben wij al, zonder dbt | geen |
+| dbt-trino | niet | Trino gaf op onze proefdata dezelfde tabellen als DuckDB, en draait bij ons niet. De maat `small` faalde op de grootste tabel, en in de maat `medium` piekte de pod op 7,5 GiB. [Lakehouse](../architecture/lakehouse.md#engine-transformatie-en-onderhoud) wijst Trino als vaste engine al af. Komt Trino er om een andere reden, dan is deze adapter gemeten en bruikbaar | geen |
+| `floe.maintain_table` | later | Ons platform heeft geen onderhoud voor Iceberg, en Floe ruimde op Lakekeeper snapshots en wezen op. De functie voegt geen bestanden samen (gelezen, niet gedraaid). Tabellen van `replace_table` houden hun oude databestanden met deletebestanden in de huidige versie, en die ruimt Floe naar verwachting dus niet op. **Voorwaarde:** Iceberg wordt de standaard, of een omgeving blijft erop draaien. Vergelijk Floe dan met [het onderhoud van Trino](lake-op-objectopslag.md#opruimen-op-iceberg), en houd een wachttijd voor wezen aan | geen |
+| Promotie van een vaste revisie | later | Promotie en teruggaan werkten in 25 tot 26 seconden per stage. Wij promoveren al een vaste versie van de chart, met een cluster per omgeving. **Voorwaarde:** een team wil projectcode uitrollen zonder een release van het hele platform. Neem dan het idee over en niet de code, want `olf` hangt aan zijn eigen cluster en stages | geen |
+| `olf check` | niet | De controles horen bij de opbouw van de broncode van OpenLakeForge en eisen Python 3.12. `just ci` en de CI dekken lint, types en tests van onze code | geen |
+| `jobs.yml` met `olf jobs usage` | later | Het verbruik per run is niet gezien, want het commando gaf geen uitkomst. Limieten per job hebben wij al, in `src/srdp/resources/k8s.py`. **Voorwaarde:** runs op Kubernetes lopen tegen hun geheugenlimiet, en Prometheus bewaart het verbruik per pod | geen |
+| De kind-shim voor deze host | overnemen | Twee verse clusters met drie nodes startten ermee, zonder sudo en zonder herstart van de demo. Onze recepten `kind-up` en `local-deploy` hebben er een plek voor. Onze eigen chart is er nog niet mee getest. Neem `NoNewKeyring` alleen over voor een testcluster op een gedeelde host | nog aan te maken |
 
-`sales_core_pipeline` gaat voor, omdat `order_revenue_pipeline` de tabellen van dat product leest.
+Voor de onderdelen met "later" tellen ook deze grenzen uit de spike:
 
-### Vooraf toegepast
-
-Deze twee omwegen zaten vanaf de eerste poging in de spike.
-De fouten zijn in deze runs dus niet opgetreden en ook niet nagebootst.
-
-- **Fase `up-cluster`: kind op rootless Podman.**
-  De [Stackable-spike](../research/2026-12-24-stackable-platform.md) kreeg op deze host `running kind with rootless provider requires setting systemd property "Delegate=yes"`.
-  `docker info` meldt via Podman `CPUShares=false`, terwijl de controller `cpu` wel gedelegeerd is.
-  Een klein script `docker` vooraan op `PATH` zet dat veld op `true`.
-- **Fase `up-foundation`: poort 80 en 443 zijn bezet door de demo.**
-  Volgens `tools/olf/olf/infra/deployment/local/foundation.py` stopt `olf` dan met `already in use; the local ingress publishes host ports 80 and 443 through kind` (gelezen, niet gedraaid).
-  Die controle geldt niet als het cluster al bestaat.
-  De spike maakt het cluster daarom zelf met `127.0.0.1:18480` en `127.0.0.1:18481`, en Terraform neemt het over.
-  `OLF_PORT_FORWARD=1` laat `olf` om de ingress heen werken.
-
-### Wat er misging en wat hielp
-
-Alle tijden in deze lijst zijn lokale tijd.
-
-- **Fase `up-platform`, poging 1: de sleutelringen van de kernel raakten op.**
-  Pods startten niet, met de fout `unable to join session keyring: unable to create session key: disk quota exceeded`.
-  Elke container maakt een sleutelring, en `kernel.keys.maxkeys` staat op 200 per gebruiker voor alle rootless containers samen.
-  Andere containers op de host stonden al op ongeveer 170.
-  De fout stond in de events van het cluster, in de status van de pods en in de journals van de node en de host, maar de regels van de pods zijn achteraf overgenomen uit de uitvoer van de sessie.
-  Van 12:36 tot 12:45 startten ook containers van andere sessies niet, met de fout ``crun: join keyctl `<container-id>`: Disk quota exceeded``.
-  De eerste van die fouten viel al in de fase `up-prefetch`.
-  De instelling `NoNewKeyring = true` voor containerd in `kind-config.yaml` laat de pods geen eigen sleutelring meer maken.
-  In poging 2 was 112 van de 200 de hoogste stand bij losse metingen, zonder wijziging aan de host.
-- **Fase `up-artifacts`, poging 1: de image van de projectcode ontbrak na een geslaagde build.**
-  De fout was `failed to find image ghcr.io/openlakeforge/openlakeforge/project-code:local`.
-  `olf` zet zelf `DOCKER_BUILDKIT=1`, en op deze host bouwt BuildKit in een aparte buildx-container die de image niet teruggeeft.
-  Het script `docker` zet `DOCKER_BUILDKIT=0`, zodat Podman bouwt.
-- **Fase `down`, na poging 1: `olf` legt niet al zijn images vast.**
-  Er was geen foutmelding, maar een image met de naam `olf.local/project-code` bleef achter.
-  Die naam staat niet in de lijst van `olf` met images op de host.
-  `spike.sh down` verwijdert die naam nu zelf, en dat is alleen met een nagebootste `docker` getest.
-
-### Wat `NoNewKeyring` verzwakt
-
-Dit punt is gelezen in runc v1.4.2 en containerd v2.3.1, niet apart getest.
-containerd geeft de instelling door als `--no-new-keyring` van runc.
-runc maakt dan geen nieuwe sessiesleutelring, en de container erft de ring van het proces dat hem start.
-Containers op dezelfde node verliezen zo hun eigen sessiesleutelring.
-Die scheiding is zwakker dan met de configuratie van OpenLakeForge zelf.
-De broncode van runc noemt de bescherming van een eigen ring zelf "marginal", omdat de rechten van de gebruiker de echte grens zijn.
-De instelling is een omweg voor deze gedeelde host en geen instelling voor productie.
-In productie past een hogere `kernel.keys.maxkeys` op de node beter.
-
-### Controle met de suite van OpenLakeForge
-
-`olf infra e2e run --env local --suite full --checks core --group data` is niet afgerond.
-De spike brak de suite na 9 minuten af, tijdens het onderhoud op Silver en Gold.
-Tot dat punt meldde de suite geen fout: pods, namespaces, alle productpijplijnen en de tabellen in Silver en Gold waren gecontroleerd.
-De drills en de overige groepen zijn niet gedraaid.
-
-### Herkomst van de binaries
-
-De eerste twee punten zijn gelezen in de broncode en niet apart getest.
-
-- Terraform komt van `releases.hashicorp.com`, Helm van `get.helm.sh`, kubectl van `dl.k8s.io` en kind van `github.com`.
-- `olf` vergelijkt elke download met een sha256 uit `release/component-catalog.yaml` en stopt bij een verschil.
-  Bij later gebruik controleert `olf` alleen of het bestand bestaat en uitvoerbaar is.
-- De providers van Terraform voor het platform staan vast in `.terraform.lock.hcl`, en Terraform meldde ze als `signed by HashiCorp`.
+- Een afgebroken build laat wezen achter, en geen volgende build ruimt ze op.
+- Floe weigert onderhoud onder 7 dagen en 10 snapshots, dus een kortere bewaartijd kan niet via `maintain_table`.
+- DuckDB 1.5.6 las niet via remote signing, dus elke lezer heeft een eigen of een tijdelijke sleutel nodig.
+- Twee onderdelen van OpenLakeForge herstartten met exit 137, en dat is niet verklaard.
