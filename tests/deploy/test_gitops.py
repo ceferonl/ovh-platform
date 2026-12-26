@@ -34,8 +34,12 @@ from tests.deploy.test_integration_chart import (
 )
 
 from srdp.hub.catalog import ENTRIES, Component
+from srdp.setup.local_secrets import load_secrets
 from srdp.setup.okms_integration import COPIES
+from srdp.setup.okms_paths import GATEWAY_ENTRY_PATH, expected_paths
 from srdp.setup.okms_secrets import LAKE_SERVICES, LAKEKEEPER_SECRETS
+from srdp.setup.padc_env import MADE_BY_LABEL
+from srdp.setup.padc_oidc import OIDC_PATH
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GITOPS = REPO_ROOT / "deploy" / "gitops"
@@ -352,6 +356,28 @@ def test_externalsecrets_use_okms_store() -> None:
         assert spec["target"]["name"] == name
         if name not in KAFKA_SECRETS:
             assert spec["dataFrom"] == [{"extract": {"key": f"srdp/{name}"}}]
+
+
+def remote_paths(secret: dict) -> set[str]:
+    """Return the Secret Manager paths that an ExternalSecret reads."""
+    spec = secret["spec"]
+    return {i["remoteRef"]["key"] for i in spec.get("data", [])} | {
+        i["extract"]["key"] for i in spec.get("dataFrom", [])
+    }
+
+
+@pytest.mark.parametrize("env", PADC_ENVS)
+def test_made_by_label_marks_later_paths(env: str) -> None:
+    """Exactly the ExternalSecrets whose path padc-apply and padc-secrets do not complete name a later recipe."""
+    early = set(expected_paths(load_secrets())) - {GATEWAY_ENTRY_PATH, OIDC_PATH}
+    docs = [d for d in built_documents(ovhcloud(f"{env}/apps")) if d["kind"] == "ExternalSecret"]
+    assert docs
+    recipes = re.findall(r"^([a-z][a-z0-9-]*)[^\n:]*:(?!=)", (REPO_ROOT / "Justfile").read_text(), re.MULTILINE)
+    for doc in docs:
+        label = doc["metadata"].get("labels", {}).get(MADE_BY_LABEL)
+        late = remote_paths(doc) - early
+        assert bool(label) == bool(late), f"{doc['metadata']['name']}: label {label}, later paths {late}"
+        assert label is None or label in recipes, label
 
 
 def test_kafka_secrets_map_okms_fields() -> None:

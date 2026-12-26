@@ -465,6 +465,7 @@ The recipe does these steps.
 2. It runs `just padc-secrets <env>`.
 3. With `TF_VAR_mesh_router=true`, it runs `just padc-hub-plan`.
 4. It waits until Flux, the secrets and each HelmRelease are ready.
+   It does not wait for the secrets in [Secrets that come later](#secrets-that-come-later).
 5. It runs `just padc-oidc <env>`, which creates the OIDC client of oauth2-proxy in Zitadel.
    It also sets the identity provider Microsoft and gives the Entra user `hr-demo` the role `hr-reader`.
 6. It runs `just padc-openmetadata-setup <env>` if the environment has OpenMetadata, as [Pad C: OpenMetadata](#pad-c-openmetadata) describes.
@@ -569,6 +570,33 @@ Subscribe each App to these webhook events.
 The manifest also asks for Check run, Create, Delete, Issues, Pull request review, Pull request review comment and Push.
 The events handler of Atlantis v0.50.0 ignores these events, so this demo does not subscribe to them.
 Set the webhook URL of each App to `https://atlantis.<zone>/events` of its own server.
+
+### Secrets that come later
+
+Some ExternalSecrets read a path in Secret Manager that another recipe makes or completes after step 4.
+Each of them has the label `srdp-made-by`, with the name of that recipe as its value.
+`padc-up` asks External Secrets to read these paths, but it does not wait for them.
+It prints the name and the recipe of each one that is not ready, and then it continues.
+It still stops when an ExternalSecret without the label does not become ready, and the error names that ExternalSecret.
+
+| ExternalSecret | Namespace | Complete after |
+|:---|:---|:---|
+| `srdp-oauth2-proxy` | `srdp` | `just padc-oidc <env>`, which is step 5 of `padc-up` |
+| `integration-gateway-entry`, `integration-gateway-client` | `srdp` | `just padd-apply dev` |
+| `kafka-cdc-reader`, `kafka-publisher`, `kafka-lineage`, `kafka-subscriber` | `srdp` | `just padd-kafka-up dev --yes`, and only while Kafka is on |
+
+Stage and prod have no Kafka, so there the `kafka-` ExternalSecrets are never ready.
+External Secrets reads each path again every hour.
+To read a path immediately, run this command.
+
+```bash
+kubectl -n srdp annotate externalsecret <name> force-sync="$(date +%s)" --overwrite
+```
+
+Set the label on each new ExternalSecret whose path a later recipe makes.
+
+Before you rebuild an environment without pad D, set `TF_VAR_integration_api=false` in the secrets file, or remove the line.
+With `true`, step 1 reads `integration/api-address`, which exists only after `just padd-apply <env>`, and the apply fails.
 
 ### When the plan runs
 
