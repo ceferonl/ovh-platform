@@ -784,7 +784,7 @@ The APPLY key of dev also runs on the Atlantis server of nonprod, so that server
 The smaller pool of dev must be live before the cluster uses an address.
 Run `just padc-apply dev` before `just padd-apply dev`.
 A smaller pool does not move a dev port that already has an address in the top quarter.
-Issue #246 checks that no port of dev has an address in `10.10.12.0/22` before `just padd-apply dev`.
+Issue #246 checks that no port of dev has an address in `integration_range` before `just padd-apply dev`.
 Issue #246 ran these steps live on 2026-12-24.
 The target was the dev integration cluster in the project `platform-demo`.
 The run was a fresh install on Kubernetes 1.35.11 (MKS 1.35.11-1) in region RBX-A, with one node of flavor b3-8.
@@ -1776,7 +1776,7 @@ The OpenTofu root is `deploy/opentofu/ovhcloud/ops-lb/envs/dev`, with the state 
 The route is this.
 
 1. The laptop joins the mesh, and the mesh router replaces the source address with its own.
-2. The mesh router connects to port 443 of the load balancer at `10.10.15.253`.
+2. The mesh router connects to port 443 of the load balancer at `ops_lb_ip`, an output of `lakehouse/envs/dev`.
 3. The load balancer sends the connection to NodePort `30444` of a node of dev.
 4. The private Traefik on that node serves the request, and `oauth2-proxy` asks for a login.
 
@@ -1843,11 +1843,11 @@ Do these steps in this order.
     Merge `ops` last, in a separate change.
 11. Run `just padd-netcheck dev` again, which now checks the NodePort.
 
-Step 4 can fail because another port in demo already has `10.10.15.253`.
+Step 4 can fail because another port in demo already has the address in `ops_lb_ip`.
 
 1. Choose a free address in the integration pool.
 2. Change `ops_lb_ip` in `deploy/opentofu/ovhcloud/lakehouse/envs/dev/mesh.tf` through a pull request.
-   Change the tests that expect `10.10.15.253` in the same pull request.
+   Change the tests that expect the old address in the same pull request.
 3. Do "Build it the first time" again from step 2.
 
 `just padd-down dev` needs `just ops-lb-down dev` first.
@@ -2698,7 +2698,7 @@ The switch moved the data files to the new lake bucket.
 - The writers stood still from 11:14 to 11:29 UTC.
 - The copy held 1281 objects and 13552255 bytes, with equal checksums.
 - The 27 lake tables were equal before and after the switch.
-- The job `chain_job` of `hr` succeeded in run `f2836096-8ff5-4415-abcb-58e859e050be`.
+- The job `chain_job` of `hr` succeeded.
 - `just padc-s3-key-check dev` passed after the switch.
 
 Stage and prod did not run live.

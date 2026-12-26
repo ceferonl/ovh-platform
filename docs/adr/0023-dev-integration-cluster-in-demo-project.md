@@ -12,11 +12,11 @@ decision-makers: Corneel den Hartogh
 Dev cannot follow that decision today.
 OVHcloud limits each project to 1 gateway and 1 load balancer per region, and the data cluster of dev uses both.
 The integration cluster needs a gateway of its own (D8-10), and the second Traefik of path C needs a second load balancer.
-Support ticket CS17440251 asks for a higher quota, and [#264](https://github.com/ceferonl/srdp-hhs-demo/issues/264) tracks the answer.
+A support ticket asks for a higher quota, and [#264](https://github.com/ceferonl/srdp-hhs-demo/issues/264) tracks the answer.
 The date of that answer is unknown.
 
 The project `srdp-hhs-demo` is empty and has its own quota.
-The [network trial](../research/2026-12-23-netwerkproef-vrack.md) of #265 attached it to the vRack of dev, `pn-1407403`.
+The [network trial](../research/2026-12-23-netwerkproef-vrack.md) of #265 attached it to the vRack of dev.
 From demo, a VM reached the managed Postgres and the nodes of dev, through a gateway of demo with its own outgoing IP.
 The nodes of dev kept their addresses and stayed `Ready` during the trial.
 
@@ -48,14 +48,15 @@ Waiting stops path D for an unknown time.
 - This exception to D8-1 applies to dev only.
   Stage and prod keep one project per environment.
 - The exception ends with [#277](https://github.com/ceferonl/srdp-hhs-demo/issues/277).
-  That issue moves the cluster to the project of dev, returns demo to its own vRack `pn-1407245` and supersedes this ADR.
+  That issue moves the cluster to the project of dev, returns demo to its own vRack and supersedes this ADR.
 - D8-10 stays in force.
   The integration cluster uses a gateway in demo, so its outgoing IP differs from the outgoing IP of the data cluster.
 - The single load balancer of demo goes to the second Traefik of dev ([#236](https://github.com/ceferonl/srdp-hhs-demo/issues/236)).
   [#444](https://github.com/ceferonl/polder/issues/444) designed the public entry of the API gateway, which goes through the public Traefik of dev and uses no load balancer of demo ([spec](../specs/2026-12-25-issue-444-publieke-ingang-gateway-design.md)).
 - The integration cluster gets an address range that dev does not hand out.
-  The [subnet trial](../research/2026-12-23-subnetproef.md) ([#274](https://github.com/ceferonl/srdp-hhs-demo/issues/274)) chose one shared subnet `10.10.0.0/20` with separate pools.
-  Dev gets the smaller pool `10.10.0.2` to `10.10.11.254`, and demo gets addresses from `10.10.12.0` to `10.10.15.253`.
+  The [subnet trial](../research/2026-12-23-subnetproef.md) ([#274](https://github.com/ceferonl/srdp-hhs-demo/issues/274)) chose one shared `/20` subnet, `subnet_cidr`, with separate pools.
+  Dev gets a smaller pool that ends below `integration_range`, the top `/22` of the subnet.
+  Demo gets its gateway, `integration_gateway_ip`, and its pool, `integration_pool`, from that range.
   Dev still hands out the whole `/20`, so its smaller pool must be live before the integration cluster uses an address.
   [#275](https://github.com/ceferonl/srdp-hhs-demo/issues/275) builds this layout, and [#246](https://github.com/ceferonl/srdp-hhs-demo/issues/246) applies it in that order.
 

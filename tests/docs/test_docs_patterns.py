@@ -204,3 +204,9 @@ def test_exceptions_are_per_value(check):
             assert set(allowlist) == {"description", "regexes"}
             assert allowlist["description"]
             assert all(regex.startswith("^") and regex.endswith("$") for regex in allowlist["regexes"])
+
+
+@pytest.mark.usefixtures("gitleaks")
+def test_docs_hold_no_sensitive_pattern(check):
+    """The docs of this repository pass the check."""
+    assert check.scan(REPO_ROOT) == 0

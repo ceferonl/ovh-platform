@@ -129,10 +129,10 @@ The cluster ran in region `GRA11` (S3 region `gra`) with Kubernetes 1.36.6, prov
 `just prod-apply` took about 6 minutes and 50 seconds for 12 resources.
 The install used chart `0.1.0-rc.6` from `oci://ghcr.io/ceferonl/charts/srdp-chart` with the HHs images of the same version, and DuckLake on S3 without the `ducklake-data` volume.
 
-- The job `hhs_hr_chain_job` ended with `SUCCESS` in run `7939fb77-6548-4305-ace8-b4fe3b10bd23`, with 12 steps that ended in `STEP_SUCCESS`.
+- The job `hhs_hr_chain_job` ended with `SUCCESS`, with 12 steps that ended in `STEP_SUCCESS`.
   The recipe `prod-hhs-chain` failed at that commit, because the hardened image has no `env`.
   A hand-run of the same `python -c` call that the fixed recipe now runs started this run.
-  After the fix, `just prod-hhs-chain` started a second run, `b3996f10-18d5-43b4-9273-791fbd1b23c6`, and exited with 0.
+  After the fix, `just prod-hhs-chain` started a second run and exited with 0.
 - The OEAPI check returned `401` without a token, `403` without the role and `200` with the role.
 - The chart changes held on a fresh install.
   `prod-traefik-only`, `prod-full-hhs` and `prod-uninstall` worked the first time.
