@@ -22,6 +22,7 @@ Beide spikes draaiden op 24 december 2026 in regio GRA.
 
 `just spike-ducklake` en `just spike-iceberg-s3` draaien de spikes opnieuw, uit `spikes/ducklake-s3/` en `spikes/iceberg-s3/`.
 Beide maken resources op OVHcloud, die `just spike-ducklake-destroy` en `just spike-iceberg-s3-destroy` opruimen.
+Draai `just spike-ducklake-destroy` pas als [#399](https://github.com/ceferonl/polder/issues/399) klaar is, want die meting heeft de bucket nodig.
 
 ## Opruimen op DuckLake
 
@@ -70,8 +71,20 @@ De purge loopt op de achtergrond, en de map was na hooguit 10,2 seconden leeg.
 Deze valkuilen kwamen naar voren:
 
 - Een expire kan de kolomstatistieken meenemen, en `ANALYZE` daarna is niet getest.
-- De metadata-JSON-bestanden verdwijnen alleen met een purge, en elke commit voegt er een toe.
+- Elke commit voegt een metadata-JSON-bestand toe, en in de spike verdwenen die alleen met een purge.
+  De spike zette geen eigenschap die ze beperkt.
+  `write.metadata.delete-after-commit.enabled` met `write.metadata.previous-versions-max` is daarvoor de kandidaat, en die is niet getest.
 - PyArrow laat na een delete een leeg object `data/` achter.
+
+Het advies is Trino het onderhoud per tabel te laten draaien als geplande job, in deze volgorde:
+
+1. `optimize`
+2. `optimize_manifests`
+3. `expire_snapshots`
+4. `remove_orphan_files`
+5. `ANALYZE`, wat niet is getest
+
+Kies een engine voor het onderhoud vóór de overstap op Iceberg.
 
 Houd de ondergrens van `7d`, de standaard van Trino voor `expire_snapshots` en `remove_orphan_files`.
 Een sessie kan die ondergrens volgens de broncode zelf verlagen, dus laat de onderhoudsjob dat niet doen.
@@ -181,8 +194,9 @@ Wacht na een wijziging tot GET, HEAD en LIST een tijd lukken, en de spike wachtt
 Of een ingetrokken recht direct stopt, is niet getest.
 Ga ervan uit dat een sleutel na het beperken van zijn policy nog een tijd kan lezen.
 In [spike #164](https://github.com/ceferonl/polder/issues/164) las een ingetrokken credential nog ongeveer 1540 seconden.
-Het verwijderen van de hele gebruiker gaf daar na 34 en 177 seconden een weigering.
-Verwijder bij een gelekte sleutel daarom de hele gebruiker, zoals [het runbook](../12-leaked-s3-key.md) beschrijft.
+Het verwijderen van de hele gebruiker gaf daar na 34 en 177 seconden een weigering, met één meting per sleutel.
+In de oefening van [het runbook](../12-leaked-s3-key.md#do-not-only-revoke-the-credential) kwam de eerste `refused key` pas na 993 seconden.
+Verwijder bij een gelekte sleutel daarom de hele gebruiker, zoals dat runbook beschrijft.
 
 ## Checksums per client
 
@@ -203,9 +217,11 @@ Gemeten op 24 december 2026.
 Zonder de variabele geeft PyArrow `Value for x-amz-checksum-mode header is invalid`.
 De AWS SDK voor C++ stuurt `enabled`, en OVHcloud accepteert alleen `ENABLED`.
 PyArrow 21 had de instelling niet nodig ([spike #249](https://github.com/ceferonl/polder/issues/249)).
-De platformcode zet deze variabele niet, dus een deploy die met PyArrow 27 van OVHcloud leest, moet haar zelf zetten.
+De chart zet deze variabele in `values-iceberg.yaml` op de code locations, zie [dlt and dbt on Iceberg](../04-architecture.md#dlt-and-dbt-on-iceberg).
+Een deploy zonder dat bestand die met PyArrow 27 van OVHcloud leest, moet haar zelf zetten.
 Geef de variabelen nooit een lege waarde, want de AWS SDK voor Java weigert die.
 
 In #368 schreef elke client een klein bestand in één PUT, dus een multipart upload met de standaardchecksums van boto3 is niet gemeten.
+Houd daarom beide variabelen op `when_required` zolang die upload niet getest is.
 dlt zet bij een eigen endpoint zelf `when_required` voor het schrijven.
 Polars vraagt met virtual-hosted style, dus zet de bucket als eerste hostlabel in het endpoint.

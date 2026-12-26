@@ -54,7 +54,12 @@ Het valt af omdat het buiten Databricks Spark als schrijver vraagt en niet werkt
 delta-rs 1.7.0 weigert de eigenschappen ervan.
 Dit komt uit de [Delta-documentatie](https://docs.delta.io/latest/delta-uniform.html) en, voor delta-rs, uit een meting.
 
-Een valkuil voor wie Delta toch gebruikt is de URL-stijl.
+Wie Delta toch gebruikt, moet twee valkuilen kennen.
+
+`CREATE TABLE` werkt alleen als de tabel de naam van de `ATTACH` heeft.
+Een andere naam geeft `Not implemented Error: Delta CREATE TABLE must use the attached name`.
+
+De tweede valkuil is de URL-stijl.
 Met `URL_STYLE 'vhost'` in het `s3`-secret schrijft DuckDB wel Parquet en geen commitlog.
 De fout is dan `IO Error: DeltaKernel FileNotFoundError (11)`, en met `URL_STYLE 'path'` werkt alles.
 
