@@ -33,6 +33,15 @@ De SFTP-verbinding heeft een `connectTimeout` van 10 seconden, zodat een onberei
 UC3 zet `max.poll.interval.ms` niet, dus de standaard van 300 seconden geldt.
 Een langere retry-policy of een tragere levering moet daaronder blijven.
 
+### Login bij de broker
+
+Camel 4.22 Main laat `application.properties` voorgaan op de variabelen `CAMEL_COMPONENT_KAFKA_*`.
+Zo'n variabele verandert de login dus niet zolang het bestand dezelfde instelling zet.
+Daarom leest `application.properties` de broker, het protocol en de certificaten met placeholders `{{env:...}}`.
+De standaardwaarden zijn die van Compose, en de chart zet `KAFKA_SECURITY_PROTOCOL=SSL` met de variabelen `KAFKA_SSL_*`.
+De SASL-regels blijven in het bestand staan.
+Hun wachtwoord heeft een lege standaard, omdat Camel de placeholder ook bij `SSL` invult.
+
 Een configuratiefout probeert UC3 niet opnieuw, omdat een retry die niet oplost.
 Dat geldt voor HTTP 400, 401 en 403 van de API en voor een goud-event dat niet te lezen is.
 

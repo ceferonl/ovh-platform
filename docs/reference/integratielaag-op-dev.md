@@ -9,6 +9,7 @@ De bediening staat in [Kafka op dev](../06-deployment.md#kafka-on-dev) en [de pu
 Het doel op dev is dezelfde keten als op Compose.
 Een wijziging in de HR-bron gaat via Debezium en Kafka naar Bronze, Dagster maakt Gold, en UC3 levert een CSV-bestand op een SFTP-ontvanger.
 Het integratiecluster koppelt aan het dataplatform via Kafka, de publieke API en de managed Postgres.
+De monitoring-agent van het integratiecluster schrijft zijn metrics ook naar de ops-load-balancer van het dataplatform, zie [monitoring op dev](../06-deployment.md#pad-c-monitoring-on-dev).
 De DuckLake-catalogus en Dagster blijven voor dit cluster buiten bereik.
 
 ## Ontwerpkeuzes
@@ -16,7 +17,7 @@ De DuckLake-catalogus en Dagster blijven voor dit cluster buiten bereik.
 | Keuze | Reden |
 |---|---|
 | Debezium draait in een eigen Kafka Connect met onze image, op het integratiecluster, met mTLS. | De managed Connect schrijft JSON zonder schema, en zijn connector kan Flux niet uit git uitrollen. Zie [Debezium in een eigen Kafka Connect](kafka-keuzes.md#debezium-in-een-eigen-kafka-connect). |
-| Kafka is de managed Kafka van OVHcloud, met plan `production` en 3 nodes `b3-8` in RBX. | Zie [De keuze voor dev](kafka-keuzes.md#de-keuze-voor-dev). |
+| Kafka is de managed Kafka van OVHcloud, met plan `production` en 3 nodes `b3-8` in RBX. | Op 2026-12-23 was dit het kleinste plan in RBX, zie [Plannen en prijzen](kafka-keuzes.md#plannen-en-prijzen). Zie voor managed Kafka [De keuze voor dev](kafka-keuzes.md#de-keuze-voor-dev). |
 | Kafka staat alleen aan tijdens verificaties en demo's. Hij heeft een eigen OpenTofu-root `integration/envs/dev-kafka` met een eigen state. | Kafka kost € 609,26 per maand zolang hij bestaat (prijs van 2026-12-23). Met een eigen root raakt aan- en uitzetten het cluster niet. |
 | De workloads komen uit een eigen chart `integration-chart`, die Flux als HelmRelease uitrolt. | Een omgeving krijgt dan één chartversie met eigen waarden (#280). |
 | De gateway is Gravitee APIM CE, uit de upstream-chart `apim`, met een eigen HelmRelease. | Gravitee was bij de keuze (#97) de enige kandidaat met een open-source developer portal. |
@@ -25,7 +26,7 @@ De DuckLake-catalogus en Dagster blijven voor dit cluster buiten bereik.
 | De chart zet de SFTP-ontvanger en de SOAP-stub uit. Alleen de waarden van `integration-dev` zetten ze aan. | Dit zijn demo-onderdelen, en alleen dev heeft ze nodig. |
 | De SOAP-stub is een stilgezette CronJob, die alleen `just padd-soap-send dev` start. | Ook op Compose is hij een eenmalige afzender. De SOAP-koppeling draait zo in dev. |
 | Met Kafka aan leest `hr` de CDC-topics, en met Kafka uit de bron. De schakelaar is de aanwezigheid van de Kafka-Secrets. | Dev blijft zo bruikbaar als Kafka uit staat. |
-| De ExternalSecrets voor Kafka houden de standaard `deletionPolicy: Retain`, en `padd-kafka-down` verwijdert de Secrets zelf. | Een oud Secret blijft met `Retain` staan na de destroy. Niet bewezen is of de OVH-provider van External Secrets 2.15.0 `Delete` ondersteunt. |
+| De ExternalSecrets voor Kafka houden de standaard `deletionPolicy: Retain`, en `padd-kafka-down` verwijdert de Secrets zelf. | Een oud Secret blijft met `Retain` staan na de destroy. Een ExternalSecret zonder bron maakt het Secret niet opnieuw, dus het verwijderen zet de Kafka-modus echt uit. Niet bewezen is of de OVH-provider van External Secrets 2.15.0 `Delete` ondersteunt. |
 | Na een nieuwe Kafka herstart het recept de clients. Er is geen Reloader. | Een nieuwe Kafka-gebruiker krijgt een nieuw certificaat. De certificaten veranderen alleen bij `padd-kafka-up`, dus het recept weet wanneer een herstart nodig is. |
 | Elke `padd-kafka-up` begint een nieuwe CDC-generatie. Hij wist de tabellen `hr_cdc_*` in Bronze en de dlt-state, vóór de herstart van `hr`. | Een nieuwe Kafka begint op offset 0, en de lezer begint op het hoogste van zijn bewaarde offset en het begin van het topic. Zonder reset slaat hij de snapshot van Debezium over. Mislukt de reset, dan herstart het recept `hr` niet. |
 | `padd-kafka-down` verwijdert het replicatieslot van Debezium vóór de destroy. | Een slot zonder lezer houdt WAL vast op de managed Postgres, en de schijf loopt dan vol. |
@@ -55,7 +56,7 @@ Het verkeer van de edge naar Gravitee blijft binnen het integratiecluster en geb
 | De publieke Traefik van dev stuurt door naar het integratiecluster. | Er is geen tweede load balancer nodig. |
 | Een Traefik op het integratiecluster ontvangt het verkeer, en Gravitee krijgt zelf geen NodePort. | `/portal` en `/management` delen de Service `gravitee-apim-api` op poort 83. Een NodePort op die Service zet `/management` op het netwerk. |
 | De clusters gebruiken mTLS met een eigen CA uit OpenTofu. | Een NetworkPolicy werkt per adresbereik, en node-adressen wisselen. Het clientcertificaat beperkt de toegang tot de publieke Traefik. |
-| De NetworkPolicy van de edge laat het databereik zonder het integratiebereik toe, alleen op poort 8443. De Service heeft `externalTrafficPolicy: Local`. | Het integratiebereik is een deel van het gedeelde subnet, dus de regel is smaller dan het hele subnet. Ook de Postgres en de publieke load balancer van dev staan in dit subnet, en mTLS vangt dat op. `Local` houdt het bronadres, dat de NetworkPolicy nodig heeft. |
+| De NetworkPolicy van de edge laat het databereik zonder het integratiebereik toe, alleen op poort 8443. De Service heeft `externalTrafficPolicy: Local`, en de edge draait als DaemonSet. | Het integratiebereik is een deel van het gedeelde subnet, dus de regel is smaller dan het hele subnet. Ook de Postgres en de publieke load balancer van dev staan in dit subnet, en mTLS vangt dat op. `Local` houdt het bronadres, dat de NetworkPolicy nodig heeft. Met `Local` heeft elke node een eigen edge-pod nodig, want de EndpointSlice noemt alle node-adressen. |
 | De edge haalt `Cookie` weg op beide hosts, en `Authorization` op de portalhost. | Niemand op internet mag het wachtwoord van `admin` kunnen raden. Gravitee mag ook de SSO-cookie van het domein niet krijgen. |
 | De publieke Traefik begrenst per client-IP. De gateway krijgt gemiddeld 120 aanroepen per minuut met burst 60, en de portal 20 per seconde met burst 100. | Deze limiet geldt ook zonder token, en komt boven op de 60 per minuut per abonnement. Traefik ziet het client-IP door de PROXY-header van de load balancer. |
 | De node-adressen gaan van OpenTofu via Secret Manager naar een EndpointSlice op het datacluster. | De publieke load balancer van dev leest node-adressen op dezelfde manier. Na een nodewissel is `just padd-apply dev` nodig. |
@@ -70,10 +71,12 @@ UC3 merkt daar niets van, want het gebruikt de interne Service van de gateway.
 De route geeft het integratiecluster geen nieuw pad naar het datacluster.
 Het integratiecluster krijgt alleen de serverkant van de certificaten, in zijn eigen domein van Secret Manager.
 Het clientcertificaat staat in het domein van het dataplatform.
+Rechten in het tweede project gelden als rechten op het netwerk van dev (ADR 0023), en mTLS schermt de NodePort ook tegen die accounts af.
 De nieuwe namespace `gateway-edge` heeft default-deny voor uitgaand verkeer, met alleen DNS en de drie Services van Gravitee als uitzondering.
 
 Verhuist het integratiecluster naar het project van dev (#277), dan wisselt het adresbereik en blijft de opzet gelijk.
-De netwerkproef moet dan opnieuw.
+Op 2026-12-25 bereikte een tijdelijke pod in het datacluster de kubelet-poort 10250 op de node van het integratiecluster, zonder wijziging aan het netwerk.
+Die netwerkproef moet dan opnieuw, want [ADR 0022](../adr/0022-integratiecluster-per-omgeving.md#confirmation) laat open welke route twee subnetten in één project verbindt.
 
 Het alternatief was een eigen load balancer in het tweede project.
 Die kost € 8,03 per maand, berekend als € 6,06 voor flavor SMALL en € 1,97 voor het publieke IP-adres.
@@ -121,12 +124,12 @@ De duur van de Kafka-recepten, het geheugen en het verbruik van Postgres-verbind
 | Vraag | Uitkomst |
 |---|---|
 | Eerste start van de management-API van Gravitee | 83 s van containerstart tot `Ready`, zonder herstart. De startup probe staat 300 s toe, en de log noemt geen `DATABASECHANGELOGLOCK`. |
-| Verbindingen op Postgres | Van de 62 verbindingen zonder Kafka waren er 20 van Gravitee. Na `padd-kafka-down` waren er 71, waarvan 10 op de database `ods`. |
+| Verbindingen op Postgres | Gravitee gebruikte 20 verbindingen, gemeten zonder Kafka. Na `padd-kafka-down` waren er 71, waarvan 10 op de database `ods`. |
 | Standaardlogin van Gravitee | De management-API gaf 401 op `admin`/`admin` en op de drie andere standaardaccounts, vanuit een pod in `integration`. |
 | Eerste run van `chain_job` na de upgrade | Geslaagd in 2 min 17 s, zonder `OOMKilled`. |
 | Run van `chain_job` die de wijziging via CDC las | 3 min 1 s. |
 | Run van `chain_job` na het uitzetten van Kafka | 2 min 11 s. |
-| Geheugen van de node | 4006 Mi met Kafka aan, dat is 67 %. De grens voor een tweede node is 85 %. |
+| Grens voor een tweede node | 85 % van het geheugen van de node. De meting met Kafka aan staat in [de gemeten resultaten](../06-deployment.md#measured-results). |
 
 ### Kosten
 
@@ -216,10 +219,11 @@ De edge haalt de header `Authorization` op de portalhost dus weg.
 ### Portal, geheugen en certificaat
 
 De portal toont bij beide API's het publieke adres van de gateway.
+In de beelden is dat adres afgedekt.
 
-![OEAPI versie 1 in de portal, met het adres van de gateway](../images/ovhcloud-portal-oeapi-v1.png)
+![OEAPI versie 1 in de portal, met het adres van de gateway afgedekt](../images/ovhcloud-portal-oeapi-v1.png)
 
-![OEAPI versie 2 in de portal, met het adres van de gateway](../images/ovhcloud-portal-oeapi-v2.png)
+![OEAPI versie 2 in de portal, met het adres van de gateway afgedekt](../images/ovhcloud-portal-oeapi-v2.png)
 
 Het geheugen van de node ging van 3225 Mi (54 %) naar 3280 Mi (55 %), met Kafka uit.
 De edge gebruikte 13 Mi bij de start en 21 Mi na alle aanroepen.
