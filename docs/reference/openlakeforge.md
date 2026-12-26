@@ -19,7 +19,8 @@ De bestandsnamen staan erbij voor wie de spike herhaalt.
 3. **DuckDB gebruikt minder geheugen dan Polars, zoals de maker meldt.**
    Hoe groot het verschil is, staat niet vast.
    Polars raakte bij 14 miljoen regels de limiet van 6 GiB, en DuckDB bleef op 3,1 GiB.
-4. **De promotie van een vaste revisie en het onderhoud werken, en de CLI geeft meer overzicht dan onze recepten.**
+4. **De promotie van een vaste revisie werkt, het onderhoud draaide zonder fouten, en de CLI geeft meer overzicht dan onze recepten.**
+   Het onderhoud verwijderde in het cluster niets, en echte verwijdering is alleen gezien met Floe rechtstreeks op Lakekeeper, zonder de ondergrens.
    De promotie vroeg op deze host drie omwegen, en `olf jobs usage` gaf geen uitkomst.
 5. **Een verse installatie duurde 14 minuten en 26 seconden.**
    Na alle builds gebruikte het platform in rust 6,6 GiB geheugen en 42 GiB schijf.
@@ -118,7 +119,8 @@ Alle tijden in deze lijst zijn lokale tijd.
 - **Fase `down`, na poging 1: `olf` legt niet al zijn images vast.**
   Er was geen foutmelding, maar een image met de naam `olf.local/project-code` bleef achter.
   Die naam staat niet in de lijst van `olf` met images op de host.
-  `spike.sh down` verwijdert die naam nu zelf, en dat is alleen met een nagebootste `docker` getest.
+  `spike.sh down` verwijdert die naam nu zelf.
+  Bij het opruimen na poging 2 verwijderde `down` zo vijf van die namen.
 
 ### Wat `NoNewKeyring` verzwakt
 
@@ -814,7 +816,8 @@ De opties van `registry:3` en het `HEAD`-verzoek met de header `Accept` zijn in 
   Het zet in `DeploymentContext.for_provider.__func__.__kwdefaults__` de sleutels `cluster_name` en `kubeconfig_path` op de waarden van de spike, en roept daarna `main()` uit `olf.cli` aan.
   Start het met `uv run --project tools/olf --locked python <script> infra project …` in de broncodemap, met dezelfde omgeving als `olf_run` in `spike.sh`.
 - **Registry zonder TLS.**
-  De registry is de image `registry:3`, vastgezet op digest, gestart met `--network kind -p 127.0.0.1:18482:5000`.
+  De registry is de image `registry:3`, vastgezet op digest, gestart met `--name srdp-openlakeforge-spike-registry --network kind -p 127.0.0.1:18482:5000`.
+  `down` vindt de registry alleen onder die naam.
   `PROJECT_CODE_IMAGE_REPOSITORY=localhost:18482/project-code` en `PROJECT_CODE_IMAGE_TAG=dev` wijzen `olf` daarheen.
   Podman eist TLS bij `push` en `pull`, en de instellingen van de host mochten niet wijzigen.
   Een script `docker` vooraan op `PATH` stuurt alleen die twee opdrachten voor `localhost:18482/` naar de socket van Podman, met een `POST`.
@@ -991,12 +994,28 @@ Het bewijs staat in `restarts/` in de map met logs.
 | Eén stap, zoals een andere engine | `just spike-openlakeforge-run engine duckdb` |
 | Alles verwijderen, behalve de logs | `just spike-openlakeforge-down` |
 
+- Kijk vóór `up` in `/proc/key-users` op de host hoeveel sleutelringen jouw gebruiker heeft.
+  De vierde kolom geeft het aantal en de limiet, zoals `112/200`.
+  Begin niet als het aantal dicht bij de limiet ligt, want in poging 1 startten daardoor [containers van anderen](#wat-er-misging-en-wat-hielp) niet meer.
+- De host heeft naast `just`, `git` en `docker` met Compose ook `uv`, `jq`, `perl` en `openssl` nodig.
+  `olf` haalt kind, kubectl, Helm en Terraform zelf op.
 - De overige stappen staan in `spikes/openlakeforge/spike.sh`.
   Eindigt een stap met exit 75, herhaal dan dezelfde stap.
+  Dat geldt niet voor `e2e`, want die suite begint elke keer opnieuw en liep bij de limiet van 540 seconden nog.
   Wacht na exit 75 van `run` of `abort` eerst met de stap `pipeline <job>`, want die afgebroken meting telt niet.
+- Na `load` blijft de gemaakte data in de broncodemap en in het cluster staan, en een latere vergelijking gebruikt die dan zonder melding.
+  Zo ga je terug naar de voorbeelddata:
+  1. Draai `git checkout -- lakehouse_code/bronze` in `.data/openlakeforge-spike/src`.
+  2. Verwijder daar `lakehouse_code/jobs.yml`.
+  3. Verwijder `lines.checked` en `lines.requested` uit de map met logs, zodat `run` weer een telling eist.
+  4. Draai de stap `engine trino`.
+  5. Draai de pijplijnen opnieuw, met `sales_core_pipeline` als eerste.
 - De promotie heeft geen recept, en [de omwegen](#omwegen-bij-de-promotie) beschrijven hoe zij is gedaan.
-- `down` verwijdert het cluster, het Compose-project, de werkmap, het secretbestand, de kubeconfig en de images die `olf` vastlegde.
-  De image van de kind-node blijft staan.
+- `down` verwijdert het cluster, het Compose-project, de werkmap, het secretbestand, de kubeconfig, de images die `olf` vastlegde en de images met de naam `olf.local/project-code`.
+  Ook vergeet `down` welke data was geladen, dus na een nieuwe `up` weigert `run` tot `load` opnieuw heeft geteld.
+  De image van de kind-node blijft staan, net als de images van het Compose-project: Lakekeeper, silo, PostgreSQL en uv.
+  Twee keer `down` achter elkaar duurde 31 seconden en 1 seconde, beide met exit 0.
+  Daarna waren er geen containers, volumes en bestanden van de spike meer, behalve de logs.
 
 ## Advies per onderdeel
 

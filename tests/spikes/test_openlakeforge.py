@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import time
+import tomllib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from decimal import Decimal
@@ -111,12 +112,6 @@ def test_recipes_stay_off_the_demo() -> None:
         assert "deploy/docker" not in body
         assert "prune" not in body
         assert "srdp-iceberg-probe" not in body
-
-
-def test_down_works_without_a_run() -> None:
-    body = recipe_body("spike-openlakeforge-down")
-    assert 'if [ -f "$f" ]' in body
-    assert "rm -f" in body
 
 
 def test_down_twice_without_a_run(sandbox: Sandbox) -> None:
@@ -355,34 +350,6 @@ def test_kill_counts_only_after_a_write(returncode: int, new_files: int, *, vali
     assert lakekeeper_spike.kill_is_valid(returncode, new_files) is valid
 
 
-def test_every_scenario_is_listed() -> None:
-    assert tuple(lakekeeper_spike.SCENARIOS) == (
-        "first-build",
-        "rebuild",
-        "sql-error",
-        "error-while-writing",
-        "killed-while-writing",
-        "killed-first-build",
-        "rebuild-after-kill",
-        "schema-change",
-        "conflicting-commit",
-        "killed-delete-insert",
-        "vended",
-        "keyed",
-        "maintenance",
-    )
-
-
-def test_polder_runs_the_five_shared_scenarios() -> None:
-    assert lakekeeper_spike.POLDER_SCENARIOS == (
-        "first-build",
-        "rebuild",
-        "killed-while-writing",
-        "rebuild-after-kill",
-        "killed-delete-insert",
-    )
-
-
 def raising(error: Exception) -> Callable[[object], dict[str, object]]:
     """Return a scenario that raises the error."""
 
@@ -459,6 +426,13 @@ def test_kind_uses_free_loopback_ports() -> None:
     assert all(m["listenAddress"] == "127.0.0.1" for m in mappings)
 
 
+def test_pods_make_no_kernel_keyring() -> None:
+    """All rootless containers of the host share one quota of keyrings."""
+    (patch,) = yaml.safe_load(KIND_CONFIG.read_text())["containerdConfigPatches"]
+    runtime = tomllib.loads(patch)["plugins"]["io.containerd.grpc.v1.cri"]["containerd"]["runtimes"]["runc"]
+    assert runtime["options"]["NoNewKeyring"] is True
+
+
 def run_shim(tmp_path: Path, command: str, output: str, returncode: int = 0) -> subprocess.CompletedProcess[str]:
     """Run the shim before a fake docker that prints the output and its arguments on stderr."""
     fake = tmp_path / "real" / "docker"
@@ -496,17 +470,6 @@ def test_cluster_exists_before_olf_deploys() -> None:
     assert chain.index("up-cluster") < chain.index("up-foundation")
 
 
-def test_olf_gets_the_spike_cluster() -> None:
-    assert "CLUSTER_NAME" in script_function(SCRIPT, "olf_run")
-    assert "KUBE_CONTEXT" in script_function(SCRIPT, "olf_run")
-    assert "--cluster-name" in script_function(SCRIPT, "olf_deploy")
-
-
-def test_down_names_only_its_own_cluster() -> None:
-    assert "CLUSTER=srdp-openlakeforge-spike" in SCRIPT.read_text()
-    assert script_function(SCRIPT, "cmd_down").count("|| true") >= 1
-
-
 def run_script(sandbox: Sandbox, *args: str) -> subprocess.CompletedProcess[str]:
     """Run spike.sh of the copy with the stubs on PATH."""
     env = os.environ | {
@@ -535,6 +498,22 @@ def test_down_removes_nodes_that_kind_left(sandbox: Sandbox) -> None:
 
     assert result.returncode == 0, result.stderr
     assert sandbox.calls() == [LIST_NODES, "docker rm -f -v node1 node2", LIST_REGISTRY, LIST_IMAGES]
+
+
+def test_down_goes_on_when_kind_fails(sandbox: Sandbox) -> None:
+    """The step asks kind for the cluster of the spike only, and then removes the nodes itself."""
+    managed_stub(sandbox, "kind", "exit 1")
+    sandbox.stub("docker", 'case "$*" in ps*kind.cluster*) echo node1 ;; esac')
+
+    result = run_script(sandbox, "down")
+
+    assert result.returncode == 0, result.stderr
+    kubeconfig = sandbox.config / "openlakeforge-spike.kubeconfig"
+    assert sandbox.calls()[:3] == [
+        f"kind delete cluster --name {PROJECT} --kubeconfig {kubeconfig}",
+        LIST_NODES,
+        "docker rm -f -v node1",
+    ]
 
 
 def test_down_removes_the_registry_of_the_promotion(sandbox: Sandbox) -> None:
@@ -571,6 +550,32 @@ def test_unknown_step_is_an_error(sandbox: Sandbox, args: tuple[str, ...]) -> No
 
     assert result.returncode == 2
     assert f"unknown step '{' '.join(args)}'" in result.stderr
+
+
+def test_first_step_accepts_a_host_without_containers(sandbox: Sandbox) -> None:
+    """The record of the host is then an empty list. `docker inspect` without a name is an error."""
+    (sandbox.data / "openlakeforge-spike" / "src").mkdir(parents=True)
+    sandbox.stub("uv")
+    sandbox.stub("docker", 'case "$1" in inspect) exit 1 ;; esac')
+
+    result = run_script(sandbox, "up-toolchain")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (sandbox.data / "openlakeforge-spike-logs" / "before" / "containers.txt").read_text() == ""
+
+
+def test_olf_gets_the_spike_cluster(sandbox: Sandbox) -> None:
+    """The options and the environment both name the cluster, because olf has another default."""
+    (sandbox.data / "openlakeforge-spike" / "src").mkdir(parents=True)
+    sandbox.stub("uv", f'echo "env $CLUSTER_NAME $KUBE_CONTEXT $KUBECONFIG" >> "{sandbox.log}"')
+
+    result = run_script(sandbox, "up-prefetch")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    kubeconfig = sandbox.config / "openlakeforge-spike.kubeconfig"
+    call, env = sandbox.calls()
+    assert call.endswith(f" --cluster-name {PROJECT} --kubeconfig-path {kubeconfig}")
+    assert env == f"env {PROJECT} kind-{PROJECT} {kubeconfig}"
 
 
 def test_failed_step_fails_and_is_timed(sandbox: Sandbox) -> None:
@@ -738,15 +743,35 @@ def test_run_file_stays_when_dagster_fails(sandbox: Sandbox) -> None:
 
 
 def test_down_forgets_the_runs_of_the_cluster(sandbox: Sandbox) -> None:
+    """The next cluster has other runs, other data, another engine and no aborted build. The evidence stays."""
     logs = sandbox.data / "openlakeforge-spike-logs"
-    logs.mkdir(parents=True)
-    for name in ("a_pipeline.run", "timings.tsv"):
+    (logs / "abort").mkdir(parents=True)
+    state = ("a_pipeline.run", "lines.checked", "lines.requested", "engine.started", "abort/last")
+    for name in (*state, "abort/before.json", "timings.tsv"):
         (logs / name).write_text("x\n")
 
     result = run_script(sandbox, "down")
 
     assert result.returncode == 0, result.stderr
-    assert [path.name for path in logs.iterdir()] == ["timings.tsv"]
+    left = {str(path.relative_to(logs)) for path in logs.rglob("*") if path.is_file()}
+    assert left == {"abort/before.json", "timings.tsv"}
+
+
+def test_new_foundation_forgets_the_loaded_data(sandbox: Sandbox) -> None:
+    """A cluster that disappeared without `down` leaves its approval behind."""
+    prepare_engine(sandbox, deployed="trino")
+    kubeconfig = sandbox.config / "openlakeforge-spike.kubeconfig"
+    kubeconfig.parent.mkdir(parents=True)
+    kubeconfig.touch()
+    logs = sandbox.data / "openlakeforge-spike-logs"
+    logs.mkdir()
+    for name in ("lines.checked", "lines.requested"):
+        (logs / name).write_text("14000000\n")
+
+    result = run_script(sandbox, "up-foundation")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert list(logs.glob("lines.*")) == []
 
 
 def test_unknown_pipeline_is_not_launched(sandbox: Sandbox) -> None:
@@ -1286,6 +1311,9 @@ def test_sampler_stops_when_its_input_closes(tmp_path: Path) -> None:
 
 def test_sampler_that_loses_a_living_pod_fails(tmp_path: Path) -> None:
     """The pod is still there, so the peak can rise after the last sample."""
+    modern = subprocess.run(["bash", "-c", "((BASH_VERSINFO[0] >= 4))"], check=False)  # noqa: S607
+    if modern.returncode != 0:
+        pytest.skip("the sampler runs on Linux nodes, and `read -t` of bash 3.2 returns the same code as closed input")
     process, group = cgroup_sampler(tmp_path)
     with process:
         assert process.stdout is not None

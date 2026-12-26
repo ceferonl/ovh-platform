@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # Spike #602: OpenLakeForge with preset slim on its own kind cluster. Start it through `just spike-openlakeforge-run <step>`.
 # Reads OPENLAKEFORGE_SPIKE_KUBECONFIG. A step that needs more than 9 minutes ends with exit 75: repeat the same step.
+# `e2e` is the exception: it starts from the beginning each time, and it was still running at the limit.
 # After exit 75 of `run` or `abort`, wait with the step `pipeline <job>` first. Their unfinished attempt does not count.
 set -euo pipefail
 
@@ -101,17 +102,21 @@ olf_deploy() {
 # record_before: keep the state of the host from before the first cluster. A later attempt does not overwrite it.
 record_before() {
 	[ ! -d "$LOGS/before" ] || return 0
-	local new=$LOGS/before.new
+	local ids new=$LOGS/before.new
 	rm -rf "$new"
 	mkdir -p "$new"
 	date -u +%Y-%m-%dT%H:%M:%SZ >"$new/time.txt"
 	if command -v free >/dev/null; then free -m; else vm_stat; fi >"$new/memory.txt"
 	df -k "$HOME" >"$new/disk.txt"
 	docker images >"$new/images.txt"
-	# Containers of other sessions can disappear between the two commands.
-	docker ps -aq | xargs docker inspect --format '{{.Name}} {{.Id}} {{.State.StartedAt}}' >"$new/containers.txt" ||
-		echo "docker inspect missed a container that disappeared" >&2
-	[ -s "$new/containers.txt" ]
+	ids=$(docker ps -aq)
+	: >"$new/containers.txt"
+	if [ -n "$ids" ]; then
+		# Containers of other sessions can disappear between the two commands.
+		xargs docker inspect --format '{{.Name}} {{.Id}} {{.State.StartedAt}}' <<<"$ids" >"$new/containers.txt" ||
+			echo "docker inspect missed a container that disappeared" >&2
+		[ -s "$new/containers.txt" ]
+	fi
 	mv "$new" "$LOGS/before"
 }
 
@@ -148,8 +153,8 @@ cmd_up_cluster() {
 }
 
 cmd_up_foundation() {
-	# The profile of the spike puts the engine back on Trino.
-	rm -f "$LOGS/engine.started"
+	# The profile of the spike puts the engine back on Trino. A new cluster holds the example data.
+	rm -f "$LOGS/engine.started" "$LOGS/lines.checked" "$LOGS/lines.requested"
 	cp "$SPIKE/openlakeforge.yaml" "$SRC/openlakeforge.yaml"
 	git -C "$SRC" diff -- openlakeforge.yaml >"$LOGS/source-changes.diff"
 	olf_deploy foundation
@@ -578,8 +583,8 @@ cmd_down() {
 	if [ -n "$registry" ]; then
 		docker rm -f -v "$registry"
 	fi
-	# Dagster disappears with the cluster, and with it every run that a later call could wait on.
-	rm -f "$LOGS"/*.run
+	# The runs, the loaded data, the engine and the aborted build disappear with the cluster. The next one has others.
+	rm -f "$LOGS"/*.run "$LOGS/lines.checked" "$LOGS/lines.requested" "$LOGS/engine.started" "$LOGS/abort/last"
 	images=$(own_images)
 	if [ -n "$images" ]; then
 		# shellcheck disable=SC2086  # one argument per image

@@ -1453,7 +1453,7 @@ spike-openlakeforge-run *steps='lakekeeper up costs pipeline sales_core_pipeline
 	{{_spike_cube_docker}}
 	export DOCKER_BUILDKIT=0 COMPOSE_BAKE=false
 	set -a; . {{quote(spike_openlakeforge_secrets)}}; set +a
-	export OPENLAKEFORGE_SPIKE_KUBECONFIG={{quote(spike_openlakeforge_kubeconfig)}} OPENLAKEFORGE_SPIKE_SECRETS={{quote(spike_openlakeforge_secrets)}}
+	export OPENLAKEFORGE_SPIKE_KUBECONFIG={{quote(spike_openlakeforge_kubeconfig)}}
 	mkdir -p .data/openlakeforge-spike-logs
 	set -- {{steps}}
 	while [ "$#" -gt 0 ]; do
@@ -1485,7 +1485,7 @@ spike-openlakeforge-down:
 	    export "$var=${!var:-unused}"
 	done
 	if [ -f spikes/openlakeforge/spike.sh ]; then
-	    OPENLAKEFORGE_SPIKE_KUBECONFIG={{quote(spike_openlakeforge_kubeconfig)}} OPENLAKEFORGE_SPIKE_SECRETS="$f" bash spikes/openlakeforge/spike.sh down
+	    OPENLAKEFORGE_SPIKE_KUBECONFIG={{quote(spike_openlakeforge_kubeconfig)}} bash spikes/openlakeforge/spike.sh down
 	fi
 	{{_spike_openlakeforge_compose}} --profile run down -v --remove-orphans
 	work=.data/openlakeforge-spike
