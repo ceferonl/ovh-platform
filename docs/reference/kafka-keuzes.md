@@ -444,5 +444,5 @@ Flink:
 Stackable:
 
 - Alles wat een cluster vraagt: uitval van een node, Debezium ernaast, Trino op Iceberg en het geheugen.
-  Een herhaling met `just spike-stackable-run` vraagt [de omweg voor kind](openlakeforge.md#vooraf-toegepast) uit spike #602, die niet in dat recept zit.
-  Een hostinstelling met `Delegate=yes` en een herstart is daarvoor niet nodig.
+  Een herhaling met `just spike-stackable-run` kan [de omweg voor kind](openlakeforge.md#vooraf-toegepast) uit spike #602 gebruiken, maar die zit niet in dat recept en is met Stackable niet geprobeerd.
+  In spike #602 startte kind daarmee zonder hostinstelling en zonder herstart.

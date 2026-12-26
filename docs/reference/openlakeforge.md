@@ -12,7 +12,7 @@ De bestandsnamen staan erbij voor wie de spike herhaalt.
 
 1. **Wisselen van engine werkt op de voorbeelddata.**
    Hetzelfde dbt-project gaf op Trino, DuckDB en Polars dezelfde 24 Gold-tabellen.
-   Op 14 miljoen gemaakte orderregels bleven Trino en DuckDB gelijk, en week Polars bij 1 procent van de regels een cent af.
+   Op 14 miljoen gemaakte orderregels bleven Trino en DuckDB gelijk, en week Polars per bedragkolom bij ongeveer 1 procent van de regels een cent af.
 2. **Een Gold-build met DuckDB en PyIceberg is één atomaire commit, ook op Lakekeeper.**
    Een afgebroken build laat de tabel heel, en laat wel losse bestanden achter.
    Onze eigen vervanging met `DELETE` en `INSERT` is net zo atomair.
@@ -21,8 +21,9 @@ De bestandsnamen staan erbij voor wie de spike herhaalt.
    Polars raakte bij 14 miljoen regels de limiet van 6 GiB, en DuckDB bleef op 3,1 GiB.
 4. **De promotie van een vaste revisie en het onderhoud werken, en de CLI geeft meer overzicht dan onze recepten.**
    De promotie vroeg op deze host drie omwegen, en `olf jobs usage` gaf geen uitkomst.
-5. **Een verse installatie duurde 14 minuten en 26 seconden, en gebruikte in rust 6,6 GiB geheugen.**
-   Op schijf stond na alle proeven 42 GiB, en dat is meer dan na een verse installatie.
+5. **Een verse installatie duurde 14 minuten en 26 seconden.**
+   Na alle builds gebruikte het platform in rust 6,6 GiB geheugen en 42 GiB schijf.
+   Vlak na de installatie is dat niet gemeten.
 
 Van de acht beoordeelde onderdelen nemen wij er één over, en dat is de omweg waarmee kind op `demo-host` start.
 Het [advies per onderdeel](#advies-per-onderdeel) geeft de redenen.
@@ -98,12 +99,16 @@ Alle tijden in deze lijst zijn lokale tijd.
   Pods startten niet, met de fout `unable to join session keyring: unable to create session key: disk quota exceeded`.
   Elke container maakt een sleutelring, en `kernel.keys.maxkeys` staat op 200 per gebruiker voor alle rootless containers samen.
   Andere containers op de host stonden al op ongeveer 170, een stand die in de sessie is genoteerd en niet in de logs staat.
+  Bijna de helft daarvan kwam van achtergebleven testcontainers: het opruimen van 78 stuks bracht de stand later die dag van 175 naar 91, en [#603](https://github.com/ceferonl/polder/issues/603) heeft die oorzaak verholpen.
   De fout stond in de events van het cluster, in de status van de pods en in de journals van de node en de host, maar de regels van de pods zijn achteraf overgenomen uit de uitvoer van de sessie.
-  Van 12:36:59 tot 12:45:18 konden daardoor ook twee containers van een andere toepassing op de host niet starten, met de fout ``crun: join keyctl `<container-id>`: Disk quota exceeded``.
+  Ook andere containers op de host startten niet, met de fout ``crun: join keyctl `<container-id>`: Disk quota exceeded``.
+  Dat trof vanaf 12:36:59, nog in de fase `up-prefetch`, 41 testcontainers van andere sessies.
+  Van 12:41:37 tot 12:45:18 mislukten ook 22 startpogingen van een container van een andere toepassing, en een tweede container van die toepassing startte niet omdat hij op de eerste wacht.
   Beide draaiden bij een controle om 13:31 weer.
-  De eerste van die fouten viel al in de fase `up-prefetch`.
   De instelling `NoNewKeyring = true` voor containerd in `kind-config.yaml` laat de pods geen eigen sleutelring meer maken.
-  In poging 2 was 112 van de 200 de hoogste stand bij losse metingen, ook genoteerd in de sessie, zonder wijziging aan de host.
+  In poging 1 is die instelling met de hand in de draaiende nodes gezet, en daarna slaagde `up-platform` om 12:50.
+  Poging 2 bewijst minder, want een andere sessie ruimde van 12:52 tot 12:54 de 78 testcontainers op, en poging 2 begon pas om 13:02.
+  De hoogste stand was toen 112 van de 200, bij losse metingen die in de sessie zijn genoteerd.
 - **Fase `up-artifacts`, poging 1: de image van de projectcode ontbrak na een geslaagde build.**
   De fout was `failed to find image ghcr.io/openlakeforge/openlakeforge/project-code:local`.
   `olf` zet zelf `DOCKER_BUILDKIT=1`, en op deze host bouwt BuildKit in een aparte buildx-container die de image niet teruggeeft.
@@ -155,7 +160,7 @@ Drie modellen berekenen een percentage met een gemiddelde dat Trino op één dec
 Bij twee van de drie tickets op tijd geeft Trino 0,7, en DuckDB en Polars geven 0,667.
 Dat kan een account in een andere klasse van `churn_risk` zetten.
 De voorbeelddata bevat zo'n geval niet, zie [Waar de engines kunnen verschillen](#waar-de-engines-kunnen-verschillen).
-Op 14 miljoen gemaakte orderregels bouwden Trino en DuckDB dezelfde tabellen, en week Polars op 1 procent van de regels een cent af.
+Op 14 miljoen gemaakte orderregels bouwden Trino en DuckDB dezelfde tabellen, en week Polars per bedragkolom bij ongeveer 1 procent van de regels een cent af.
 Dat staat bij [Vergelijking op gemaakte data](#vergelijking-op-gemaakte-data).
 
 - **Werkt:** wisselen met één instelling, en gelijke tabellen op de voorbeelddata.
@@ -360,7 +365,7 @@ De vraag is of een Gold-build van OpenLakeForge met DuckDB en PyIceberg één at
 
 **Beide antwoorden zijn ja.**
 Een build van 5 miljoen rijen gaf precies één nieuw metadatabestand.
-Een build die halverwege een `SIGKILL` kreeg, liet het snapshot en de rijen van de tabel ongewijzigd.
+Een build die tijdens het schrijven een `SIGKILL` kreeg, liet het snapshot en de rijen van de tabel ongewijzigd.
 Dat gold voor de set `olf` met de versies van OpenLakeForge en voor de set `polder` met de directe pakketten uit onze `uv.lock`.
 De transactie met `DELETE` en `INSERT` die polder al heeft, gaf bij een kill dezelfde uitkomst.
 Atomair vervangen is dus geen reden om over te stappen.
@@ -868,7 +873,8 @@ De uitvoer staat in `cli/` in de map met logs.
 
 De vraag is wat het platform kost aan tijd, geheugen en schijf, en wat het onderhoud van de tabellen doet.
 
-**Een verse installatie duurde 14 minuten en 26 seconden, en in rust gebruikte het platform 6,6 GiB geheugen en 42 GiB schijf op de drie nodes.**
+**Een verse installatie duurde 14 minuten en 26 seconden. Na alle builds gebruikte het platform in rust 6,6 GiB geheugen en 42 GiB schijf op de drie nodes.**
+Vlak na de installatie zijn geheugen en schijf niet gemeten.
 De schijf is ruimer gevuld dan na een verse installatie, want de builds met veel data van vraag 3 staan er nog op.
 Van start tot een groene `order_revenue_pipeline` duurde 16 minuten en 47 seconden, met wachttijd en twee pijplijnen.
 Een tweede stage kostte in rust 1,9 GiB erbij.
@@ -1004,9 +1010,9 @@ Het advies geldt voor ons platform zoals het nu is: DuckLake als standaard, Iceb
 | dbt-trino | niet | Trino gaf op onze proefdata dezelfde tabellen als DuckDB, en draait bij ons niet. De maat `small` faalde op de grootste tabel, en in de maat `medium` piekte de pod op 7,5 GiB. [Lakehouse](../architecture/lakehouse.md#engine-transformatie-en-onderhoud) wijst Trino als vaste engine al af. Komt Trino er om een andere reden, dan is deze adapter gemeten en bruikbaar | geen |
 | `floe.maintain_table` | later | Ons platform heeft geen onderhoud voor Iceberg, en Floe ruimde op Lakekeeper snapshots en wezen op. De functie voegt geen bestanden samen (gelezen, niet gedraaid). Tabellen van `replace_table` houden hun oude databestanden met deletebestanden in de huidige versie, en die ruimt Floe naar verwachting dus niet op. **Voorwaarde:** Iceberg wordt de standaard, of een omgeving blijft erop draaien. Vergelijk Floe dan met [het onderhoud van Trino](lake-op-objectopslag.md#opruimen-op-iceberg), en houd een wachttijd voor wezen aan | geen |
 | Promotie van een vaste revisie | later | Promotie en teruggaan werkten in 25 tot 26 seconden per stage. Wij promoveren al een vaste versie van de chart, met een cluster per omgeving. **Voorwaarde:** een team wil projectcode uitrollen zonder een release van het hele platform. Neem dan het idee over en niet de code, want `olf` hangt aan zijn eigen cluster en stages | geen |
-| `olf check` | niet | De controles horen bij de opbouw van de broncode van OpenLakeForge en eisen Python 3.12. `just ci` en de CI dekken lint, types en tests van onze code | geen |
+| `olf check` | niet | De controles horen bij de opbouw van de broncode van OpenLakeForge, en een deel ervan eist Python 3.12. `just ci` en de CI dekken lint, types en tests van onze code | geen |
 | `jobs.yml` met `olf jobs usage` | later | Het verbruik per run is niet gezien, want het commando gaf geen uitkomst. Limieten per job hebben wij al, in `src/srdp/resources/k8s.py`. **Voorwaarde:** runs op Kubernetes lopen tegen hun geheugenlimiet, en Prometheus bewaart het verbruik per pod | geen |
-| De kind-shim voor deze host | overnemen | Twee verse clusters met drie nodes startten ermee, zonder sudo en zonder herstart van de demo. Onze recepten `kind-up` en `local-deploy` hebben er een plek voor. Onze eigen chart is er nog niet mee getest. Neem `NoNewKeyring` alleen over voor een testcluster op een gedeelde host | nog aan te maken |
+| De kind-shim voor deze host | overnemen | Twee verse clusters met drie nodes startten ermee, zonder sudo en zonder herstart van de demo. Onze recepten `kind-up` en `local-deploy` hebben er een plek voor. Onze eigen chart is er nog niet mee getest. `kind-up` heeft ook andere hostpoorten nodig, want de kind-config bindt 80 en 443, en die houdt de demo bezet. Een cluster kan bovendien de sleutelringen opmaken die andere containers op de host nodig hebben. Neem `NoNewKeyring` alleen over voor een testcluster op een gedeelde host | nog aan te maken |
 
 Voor de onderdelen met "later" tellen ook deze grenzen uit de spike:
 

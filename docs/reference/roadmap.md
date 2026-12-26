@@ -62,11 +62,13 @@ Beide onderwerpen zijn kandidaten voor een spike uit #446, en elk heeft een eige
 | Spike met [Quack on Demand](https://github.com/starlake-ai/qod), zodra SQL-clients of BI-tools direct op DuckLake moeten lezen | Rechten per tabel, rij en kolom boven DuckLake, zonder eigen bouw | Nog geen issue |
 | Spike met het [beheerde Lakehouse van OVHcloud](https://docs.ovhcloud.com/en/guides/public-cloud/data-analytics/lakehouse/lakehouse-getting-started) op Iceberg, zodra het uit de alpha is | Duidelijkheid of een beheerde dienst past bij de keuze voor Iceberg uit #382. DuckDB kan op Iceberg geen `CREATE OR REPLACE`, dus neem dat mee in de test | Nog geen issue |
 
-## 7. Iceberg wordt de standaard, of een omgeving blijft op Iceberg draaien
+## 7. Een voorwaarde uit de spike met OpenLakeForge treedt in
 
-De grenzen van beide onderwerpen staan in [het advies van spike #602](openlakeforge.md#advies-per-onderdeel).
+Elk onderwerp heeft een eigen moment, en de redenen staan in [het advies van spike #602](openlakeforge.md#advies-per-onderdeel).
 
 | Onderwerp | Wat het oplevert | Uitwerking |
 |---|---|---|
-| Onderhoud op Iceberg, met Floe of Trino | Tabellen groeien niet meer met elke vervanging | Nog geen issue |
-| dbt op Iceberg met de plugin `duckdb_iceberg`, zodra een project dat wil | Een team dat SQL kent, kan dbt ook op Iceberg gebruiken | Nog geen issue |
+| Onderhoud op Iceberg met Floe of Trino, zodra Iceberg de standaard wordt of een omgeving erop blijft draaien | De opslag groeit niet blijvend door met elke vervanging | Nog geen issue |
+| dbt op Iceberg met de plugin `duckdb_iceberg`, zodra een project dbt wil draaien met `LAKE_FORMAT=iceberg` | Een team dat SQL kent, kan dbt ook op Iceberg gebruiken | Nog geen issue |
+| Projectcode uitrollen als vaste revisie, zodra een team dat wil zonder een release van het hele platform | Een wijziging in projectcode staat sneller op een omgeving | Nog geen issue |
+| Geheugen per run naast de limiet tonen, zodra runs op Kubernetes tegen hun limiet lopen en Prometheus het verbruik per pod bewaart | Een limiet volgt uit gemeten verbruik | Nog geen issue |
