@@ -19,6 +19,7 @@ Everything SRDP builds can be traced to its source.
 
 - Pre-commit hooks run before each commit.
   They look for secrets and private keys and check code style, types and YAML.
+  They also look for IPv4 addresses, home paths, email addresses and cloud account numbers in the docs.
 - `just test` runs the tests that keep Docker Compose, the Helm chart and `srdp.toml` consistent.
 - Contributors and AI assistants follow a review checklist for injection, least privilege, state consistency and failure order.
 

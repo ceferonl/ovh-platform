@@ -18,6 +18,21 @@ Replace each sensitive value in the docs as this table shows.
 | Project, tenant or ticket number of a cloud account | a placeholder, such as `<project-id>` |
 | Open weakness of a running environment | nothing; report it as `SECURITY.md` describes |
 
+### Check
+
+The pre-commit hook `docs-patterns` searches for IPv4 addresses, home paths, email addresses and cloud account numbers.
+It reads `docs/`, `AGENTS.md`, `CLAUDE.md`, `README.md` and `DEMO-CHANGES.md`.
+It skips `docs/specs` and `docs/research` until issue #598 removes them.
+It does not find names or own domains, so check those yourself.
+It does not read text in images, so check each image yourself.
+
+- Run `uv run pre-commit run docs-patterns --all-files`.
+- For each hit, first change the text as the replacement table shows.
+- Add an exception to `.gitleaks-docs.toml` only when the value must stay.
+- Write each exception for a value, with `^` and `$`.
+- Give each exception a reason.
+- Do not write an exception for a file.
+
 ### Real domains in runbooks
 
 When a runbook needs a real domain, read the domain from the configuration.

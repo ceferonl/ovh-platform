@@ -119,6 +119,7 @@ We follow the [MADR](https://adr.github.io/madr/) format.
 CI runs on GitHub Actions, and the workflows live in `.github/workflows/`.
 
 - **`ci.yml`** runs the pre-commit hooks and the tests on every pull request and every push to `main`.
+  One hook fails on sensitive values in the docs, which you replace as the [replacement table](https://github.com/ceferonl/polder/blob/main/.github/instructions/names.instructions.md#replacement-table) shows.
 - **`images.yml`** builds and scans the platform images on pull requests and pushes to `main`, and publishes them to ghcr.io when a release is published.
 - **`docs.yml`** builds and deploys this documentation to GitHub Pages.
 - **`release.yml`** and **`publish.yml`** create a release from a version tag and publish the package to PyPI.
