@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Spike #602: the Compose stack and the recipes of the OpenLakeForge spike."""
 
+import contextlib
 import csv
 import importlib.util
 import json
@@ -1159,8 +1160,8 @@ def test_table_shows_every_measured_value() -> None:
     )
 
     assert table.splitlines()[2:] == [
-        "| `duckdb` | 1 | 900 | 700 | geen | 40.0 | 4.0 / 5.0 | betrouwbaar |",
-        "| `trino` | 2 | 900 | 700 | 2100 | 12.3 | 4.0 / 5.0 | betrouwbaar |",
+        "| `duckdb` | 1 | 900 | 700 | geen | 40,0 | 4,0 / 5,0 | betrouwbaar |",
+        "| `trino` | 2 | 900 | 700 | 2100 | 12,3 | 4,0 / 5,0 | betrouwbaar |",
     ]
 
 
@@ -1236,6 +1237,56 @@ def test_sampler_stops_when_its_input_closes(tmp_path: Path) -> None:
     assert process.returncode == 0
 
 
+def test_sampler_that_loses_a_living_pod_fails(tmp_path: Path) -> None:
+    """The pod is still there, so the peak can rise after the last sample."""
+    process, group = cgroup_sampler(tmp_path)
+    with process:
+        assert process.stdout is not None
+        process.stdout.readline()
+        (group / "memory.current").unlink()
+        assert process.wait(timeout=10) == 1
+
+
+def test_sampler_without_a_cgroup_fails(tmp_path: Path) -> None:
+    command = ["bash", "-c", "sleep() { :; }\n" + measure.NODE_SAMPLER, "sampler", str(tmp_path), "ab-cd"]
+
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)  # noqa: S603
+
+    assert result.returncode == 1
+    assert "no cgroup" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("dbt", "trino", "message"),
+    [
+        ("exit 0", "cat", None),
+        ("exit 3", "cat", "dbt .* exit 3"),
+        ("exit 0", "cat; exit 4", "trino .* exit 4"),
+        ("sleep 1", "exit 0", "trino .* too early"),
+    ],
+    ids=["complete", "dbt fails", "trino fails", "trino stops early"],
+)
+def test_broken_sampler_gives_no_measurement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dbt: str, trino: str, message: str | None
+) -> None:
+    """Half the samples would give a peak that is too low."""
+    kubectl = tmp_path / "kubectl"
+    kubectl.write_text(
+        """#!/bin/sh
+echo '{"items":[{"metadata":{"uid":"'"$4"'"},"spec":{"nodeName":"node1"}}]}'
+"""
+    )
+    docker = tmp_path / "docker"
+    docker.write_text(f"#!/bin/sh\nfor uid; do :; done\ncase $uid in\ndbt) {dbt} ;;\ntrino) {trino} ;;\nesac\n")
+    for stub in (kubectl, docker):
+        stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    expected = pytest.raises(measure.MeasureError, match=message) if message else contextlib.nullcontext()
+    with expected:
+        measure.sample(tmp_path / "run.json", "dbt", "trino", [str(kubectl)])
+
+
 def test_measurement_file_makes_the_table_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     write_samples(tmp_path / "duckdb-1.dbt.tsv", [(1, 500, 400, 300, 100)])
     monkeypatch.setattr(measure.os, "cpu_count", lambda: 32)
@@ -1247,7 +1298,7 @@ def test_measurement_file_makes_the_table_again(tmp_path: Path, monkeypatch: pyt
     assert saved["measurement"]["dbt_peak_mib"] == 500
     assert (saved["run_id"], saved["run_seconds"], saved["working_set_mib"]) == ("r-1", 50.0, 300)
     assert measure.markdown_table([measure.load(path)]).endswith(
-        "| `duckdb` | 1 | 500 | 300 | geen | 41.3 | 3.0 / 6.0 | betrouwbaar |"
+        "| `duckdb` | 1 | 500 | 300 | geen | 41,3 | 3,0 / 6,0 | betrouwbaar |"
     )
 
 
@@ -1362,6 +1413,17 @@ def test_run_refuses_a_false_measurement(sandbox: Sandbox, case: str) -> None:
     }[case]
     assert message in result.stdout
     assert "launchRun" not in sandbox.log.read_text()
+
+
+def test_failed_sampler_gives_no_measurement(sandbox: Sandbox) -> None:
+    logs = prepare_load(sandbox, 3000)
+    (logs / "lines.checked").write_text("3000\n")
+    sandbox.stub("uv", 'case "$*" in *"measure.py sample"*) exit 1 ;; esac')
+
+    result = run_script(sandbox, "run", "duckdb", "1")
+
+    assert result.returncode == 1
+    assert not [call for call in sandbox.calls() if "measure.py summarize" in call]
 
 
 def test_failed_run_gives_no_measurement(sandbox: Sandbox) -> None:

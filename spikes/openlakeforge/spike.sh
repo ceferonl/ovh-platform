@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # Spike #602: OpenLakeForge with preset slim on its own kind cluster. Start it through `just spike-openlakeforge-run <step>`.
 # Reads OPENLAKEFORGE_SPIKE_KUBECONFIG. A step that needs more than 9 minutes ends with exit 75: repeat the same step.
+# After exit 75 of `run` or `abort`, wait with the step `pipeline <job>` first. Their unfinished attempt does not count.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -47,6 +48,12 @@ stage_kubectl() {
 	local kubectl
 	kubectl=$(managed_tool kubectl) || return 1
 	STAGE_KUBECTL=("$kubectl" --kubeconfig "$KUBECONFIG_PATH" --context "kind-$CLUSTER" -n "$STAGE_NAMESPACE")
+}
+
+# trino_cli: put the command of the Trino CLI in TRINO_CLI.
+trino_cli() {
+	stage_kubectl || return 1
+	TRINO_CLI=("${STAGE_KUBECTL[@]}" exec deploy/trino-coordinator -- trino --user spike)
 }
 
 # with_limit <seconds> <grace> <command...>: send SIGINT to the process group of a command that runs too long, exit 75.
@@ -243,9 +250,8 @@ cmd_gold() {
 		echo "$LOGS/engine.started has no start of $1 but '$record', run the step engine $1 first" >&2
 		return 1
 	fi
-	stage_kubectl
-	uv run python "$SPIKE/gold_compare.py" read "$LOGS/gold-$1${2:+-$2}.json" "$since" -- \
-		"${STAGE_KUBECTL[@]}" exec deploy/trino-coordinator -- trino --user spike
+	trino_cli
+	uv run python "$SPIKE/gold_compare.py" read "$LOGS/gold-$1${2:+-$2}.json" "$since" -- "${TRINO_CLI[@]}"
 }
 
 # cmd_gold_compare [number]: compare the saved builds with the first one on Trino. Exit 1 means that something differs.
@@ -332,8 +338,8 @@ cmd_load_check() {
 	rm -f "$LOGS/lines.checked"
 	lines=$(cat "$LOGS/lines.requested")
 	cmd_pipeline sales_core_pipeline
-	count=$(k -n "$STAGE_NAMESPACE" exec deploy/trino-coordinator -- trino --user spike \
-		--execute "SELECT count(*) FROM lakehouse_dev.sales_silver.order_lines" | tr -d '"')
+	trino_cli
+	count=$("${TRINO_CLI[@]}" --execute "SELECT count(*) FROM lakehouse_dev.sales_silver.order_lines" | tr -d '"')
 	result load "order_lines=$count of $lines"
 	[ "$count" = "$lines" ]
 	echo "$lines" >"$LOGS/lines.checked"
@@ -425,15 +431,16 @@ table_files() {
 table_state() {
 	local files rows
 	files=$(table_files state)
-	stage_kubectl
-	rows=$(uv run python "$SPIKE/gold_compare.py" table "$ABORT_TABLE" -- "${STAGE_KUBECTL[@]}" \
-		exec deploy/trino-coordinator -- trino --user spike)
+	trino_cli
+	rows=$(uv run python "$SPIKE/gold_compare.py" table "$ABORT_TABLE" -- "${TRINO_CLI[@]}")
 	jq -cs 'add' <<<"$files$rows" >"$1"
 	result state "$(basename "$1" .json)" "$(cat "$1")"
 }
 
 # cmd_abort: delete the pod of a DuckDB build after its first new data file. Exit 1 when the kill fell before a file
 # or after the commit, because that proves nothing. Then repeat the step.
+# Exit 75 cannot resume, because the state after the kill was not read. Wait with `pipeline sales_core_pipeline`, and
+# then start a new abort.
 cmd_abort() {
 	local dir run code output
 	require_deployed_engine duckdb

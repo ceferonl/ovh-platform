@@ -415,11 +415,15 @@ Een overstap vraagt daarom een extra stap na de commit van de plugin, die alleen
 
 De vraag is of de verhoudingen in geheugen die de maker meldt ook op onze host gelden, en hoe lang een build per engine duurt.
 
-**De volgorde klopt, en de afstand is hier groter.**
+**De volgorde van de engines klopt.**
 DuckDB had bij beide volumes en in beide pijplijnen een lagere geheugenpiek dan Polars, zoals de maker meldt.
-Op ongeveer het volume van de maker had Polars 1,4 keer de piek van DuckDB, en de maker komt uit op 1,1 tot 1,2 keer.
+Dat geldt voor `memory.peak`, de piek die de kernel zelf bijhoudt.
+Of de afstand tussen de engines ook klopt, staat niet vast.
+Op het volume van de maker had de hoogste working set van Polars hier 1,6 keer de omvang van die van DuckDB, tegen 1,2 keer in de benchmark van de maker.
+Per run liep dat uiteen van 1,2 tot 1,6 keer.
+De working set is een steekproef die de korte piek van Polars kan missen, dus ook de verhouding van de maker kan te laag zijn.
 Bij 14 miljoen orderregels raakte Polars de limiet van 6 GiB, en DuckDB bleef op 3,1 GiB.
-Trino kon de grootste tabel bij 14 miljoen regels niet bouwen in de standaardmaat `small`.
+Trino kon de grootste tabel bij 14 miljoen regels niet bouwen in de standaardmaat `small`, in één poging.
 
 ### Opstelling van de meting
 
@@ -445,7 +449,8 @@ De host heeft 32 CPU's.
 - De Trino-pod is vóór elke run vervangen, omdat `memory.peak` nooit daalt.
   Een deel van dat geheugen is de heap van Java, die in de maat `small` hoogstens 2 GiB is, in een pod met een limiet van 4 GiB.
 
-De ruwe metingen staan per volume in `measurements/` in de map met logs, en `measurements` drukt de tabel opnieuw af.
+De ruwe metingen staan per volume in `measurements/` in de map met logs.
+`uv run python spikes/openlakeforge/measure.py table <json-bestanden>` drukt een tabel daaruit opnieuw af.
 
 ### Geheugen en bouwtijd bij 14 miljoen regels
 
@@ -455,17 +460,17 @@ De ruwe metingen staan per volume in `measurements/` in de map met logs, en `mea
 
 | Engine | Run | dbt-pod piek (MiB) | dbt-pod anon (MiB) | Trino-pod piek (MiB) | Bouwtijd (s) | Belasting voor / na | Oordeel |
 |---|---|---|---|---|---|---|---|
-| `duckdb` | 1 | 2156 | 2003 | geen | 26.6 | 8.5 / 6.6 | betrouwbaar |
-| `duckdb` | 2 | 2233 | 2118 | geen | 27.2 | 8.6 / 14.5 | betrouwbaar |
-| `duckdb` | 3 | 2259 | 2165 | geen | 28.8 | 29.4 / 28.0 | betrouwbaar |
-| `polars` | 1 | 3678 | 3427 | geen | 25.6 | 11.5 / 12.7 | betrouwbaar |
-| `polars` | 2 | 3571 | 3332 | geen | 25.1 | 7.5 / 7.7 | betrouwbaar |
-| `polars` | 3 | 3929 | 3090 | geen | 25.8 | 18.1 / 13.6 | betrouwbaar |
-| `trino` | 1 | 427 | 405 | 3204 | 45.8 | 14.0 / 13.3 | tijd onbetrouwbaar |
-| `trino` | 2 | 427 | 403 | 3307 | 52.3 | 13.2 / 10.9 | tijd onbetrouwbaar |
-| `trino` | 3 | 426 | 405 | 3020 | 34.8 | 10.9 / 14.6 | tijd onbetrouwbaar |
-| `trino` | 4 | 426 | 404 | 3067 | 33.6 | 12.2 / 11.7 | tijd onbetrouwbaar |
-| `trino` | 5 | 426 | 403 | 3049 | 34.3 | 20.2 / 18.6 | tijd onbetrouwbaar |
+| `duckdb` | 1 | 2156 | 2003 | geen | 26,6 | 8,5 / 6,6 | betrouwbaar |
+| `duckdb` | 2 | 2233 | 2118 | geen | 27,2 | 8,6 / 14,5 | betrouwbaar |
+| `duckdb` | 3 | 2259 | 2165 | geen | 28,8 | 29,4 / 28,0 | betrouwbaar |
+| `polars` | 1 | 3678 | 3427 | geen | 25,6 | 11,5 / 12,7 | betrouwbaar |
+| `polars` | 2 | 3571 | 3332 | geen | 25,1 | 7,5 / 7,7 | betrouwbaar |
+| `polars` | 3 | 3929 | 3090 | geen | 25,8 | 18,1 / 13,6 | betrouwbaar |
+| `trino` | 1 | 427 | 405 | 3204 | 45,8 | 14,0 / 13,3 | tijd onbetrouwbaar |
+| `trino` | 2 | 427 | 403 | 3307 | 52,3 | 13,2 / 10,9 | tijd onbetrouwbaar |
+| `trino` | 3 | 426 | 405 | 3020 | 34,8 | 10,9 / 14,6 | tijd onbetrouwbaar |
+| `trino` | 4 | 426 | 404 | 3067 | 33,6 | 12,2 / 11,7 | tijd onbetrouwbaar |
+| `trino` | 5 | 426 | 403 | 3049 | 34,3 | 20,2 / 18,6 | tijd onbetrouwbaar |
 
 - De langste bouwtijd van Trino is 1,6 keer de kortste, ook na de twee toegestane herhalingen.
   Run 3 tot en met 5 liggen binnen 2 seconden van elkaar, en waarom run 1 en 2 langer duurden is niet uitgezocht.
@@ -475,17 +480,17 @@ De ruwe metingen staan per volume in `measurements/` in de map met logs, en `mea
 
 | Engine | Run | dbt-pod piek (MiB) | dbt-pod anon (MiB) | Trino-pod piek (MiB) | Bouwtijd (s) | Belasting voor / na | Oordeel |
 |---|---|---|---|---|---|---|---|
-| `duckdb` | 1 | 3205 | 2434 | geen | 32.9 | 8.3 / 8.5 | betrouwbaar |
-| `duckdb` | 2 | 3041 | 2435 | geen | 33.7 | 6.6 / 8.6 | betrouwbaar |
-| `duckdb` | 3 | 3170 | 2438 | geen | 34.5 | 14.5 / 29.4 | betrouwbaar |
-| `polars` | 1 | 6144 | 6094 | geen | 26.7 | 10.2 / 11.5 | betrouwbaar |
-| `polars` | 2 | 6144 | 6105 | geen | 26.9 | 12.7 / 7.5 | betrouwbaar |
-| `polars` | 3 | 6144 | 6086 | geen | 27.6 | 7.7 / 18.1 | betrouwbaar |
-| `trino` | 1 | 491 | 467 | 7106 | 40.0 | 12.2 / 9.1 | betrouwbaar |
-| `trino` | 2 | 490 | 465 | 7665 | 42.5 | 8.3 / 10.3 | betrouwbaar |
-| `trino` | 3 | 491 | 467 | 7232 | 39.0 | 9.1 / 11.2 | betrouwbaar |
+| `duckdb` | 1 | 3205 | 2434 | geen | 32,9 | 8,3 / 8,5 | betrouwbaar |
+| `duckdb` | 2 | 3041 | 2435 | geen | 33,7 | 6,6 / 8,6 | betrouwbaar |
+| `duckdb` | 3 | 3170 | 2438 | geen | 34,5 | 14,5 / 29,4 | betrouwbaar |
+| `polars` | 1 | 6144 | 6094 | geen | 26,7 | 10,2 / 11,5 | betrouwbaar |
+| `polars` | 2 | 6144 | 6105 | geen | 26,9 | 12,7 / 7,5 | betrouwbaar |
+| `polars` | 3 | 6144 | 6086 | geen | 27,6 | 7,7 / 18,1 | betrouwbaar |
+| `trino` | 1 | 491 | 467 | 7106 | 40,0 | 12,2 / 9,1 | betrouwbaar |
+| `trino` | 2 | 490 | 465 | 7665 | 42,5 | 8,3 / 10,3 | betrouwbaar |
+| `trino` | 3 | 491 | 467 | 7232 | 39,0 | 9,1 / 11,2 | betrouwbaar |
 
-- In de maat `small` faalde `fct_order_lines` op Trino met `Query exceeded per-node memory limit of 1GB`.
+- In de maat `small` is `fct_order_lines` één keer geprobeerd, en die build faalde met `Query exceeded per-node memory limit of 1GB`.
   Die maat is de standaard van de preset `slim`.
 - In de maat `medium` mag een query 5 GB gebruiken, is de heap 8 GiB en de limiet van de pod 12 GiB.
   Het hoge cijfer van Trino hoort dus bij een grotere instelling, en zegt niet hoeveel Trino minimaal nodig heeft.
@@ -496,7 +501,8 @@ De ruwe metingen staan per volume in `measurements/` in de map met logs, en `mea
 
 ### De tijd van dbt zelf
 
-De bouwtijd bestaat vooral uit vaste voorbereiding.
+Bij DuckDB en Polars bestaat de bouwtijd vooral uit vaste voorbereiding.
+Bij Trino kan dbt zelf meer dan de helft zijn: in run 2 van `order_revenue_pipeline` duurden de modellen en tests samen 28,6 van de 52,3 seconden.
 Deze tabel geeft de som van de modellen die dbt meldt, in seconden, met de laagste en de hoogste run.
 
 | Pijplijn, 14 miljoen regels | DuckDB | Polars | Trino |
@@ -508,38 +514,58 @@ De cijfers staan in `dbt-times.log`.
 
 ### Naast de cijfers van de maker
 
-De maker noemt 1,32 GiB voor DuckDB en 1,48 GiB voor Polars, en geen cijfer voor Trino.
-De twee openbare benchmarkruns uit [OpenLakeForge #1944](https://github.com/OpenLakeForge/openlakeforge/issues/1944#issuecomment-7925701229) komen daar het dichtst bij, met 1,31 en 1,49 GiB.
-Of het bericht op LinkedIn precies deze runs gebruikte, is niet na te gaan.
+De maker noemt in [het bericht op LinkedIn](https://www.linkedin.com/posts/alexis-metwalli_dbt-apacheiceberg-polars-share-7541125512094474241-P2IN/) 1,32 GiB voor DuckDB en 1,48 GiB voor Polars, en geen cijfer voor Trino.
+Het bericht zegt niet hoe die pieken gemeten zijn.
+De twee openbare benchmarkruns uit [OpenLakeForge #1944](https://github.com/OpenLakeForge/openlakeforge/issues/1944#issuecomment-7925701229) komen er het dichtst bij, met 1,31 en 1,49 GiB.
+Het is waarschijnlijk niet dezelfde meting, want de limiet van de dbt-pod was in die runs 2 GiB en in het bericht 6 GiB.
 
-De resultaten van die runs laten zien dat "14 miljoen rijen" iets anders betekent dan in ons plan.
-Het zijn de rijen van alle vijftien bronbestanden samen, en `order_lines` telt er 2,1 miljoen.
-De meting met 2,1 miljoen regels is daarom de eerlijkste vergelijking.
+In die benchmark zijn "14 miljoen rijen" de rijen van alle vijftien bronbestanden samen, en `order_lines` telt er 2,1 miljoen.
+Daarom is hier ook met 2,1 miljoen regels gemeten.
 
-De maker meet de working set, dus `memory.current` min `inactive_file`, elke 2 seconden.
-De tabel geeft per engine de hoogste waarde over beide pijplijnen.
+De benchmark meet de working set, dus `memory.current` min `inactive_file`, met 2 seconden tussen de metingen (gelezen, niet gedraaid).
+Dat staat in [`_pod_peaks.py`](https://github.com/OpenLakeForge/openlakeforge-bench/blob/9e50342afc55ad18ca3f6f8751f92fcd184a766b/olf_bench/_pod_peaks.py) en de standaardwaarde van `etl` in [`cli.py`](https://github.com/OpenLakeForge/openlakeforge-bench/blob/9e50342afc55ad18ca3f6f8751f92fcd184a766b/olf_bench/cli.py#L65), op de commit van de run met DuckDB.
+De run met Polars draaide op een latere commit met dezelfde meetmethode.
+Onze working set volgt dezelfde formule, met 1 seconde tussen de metingen.
 
-| Engine | Maker, in het bericht | Maker, benchmark met 2,1 miljoen regels | Hier, 2,1 miljoen, working set | Hier, 2,1 miljoen, `memory.peak` | Hier, 14 miljoen, `memory.peak` |
-|---|---|---|---|---|---|
-| DuckDB | 1,32 GiB | 1,16 GiB | 1,17 GiB | 1,45 GiB | 3,13 GiB |
-| Polars | 1,48 GiB | 1,41 GiB | 1,86 GiB | 1,96 GiB | 6,00 GiB, de limiet |
-| Trino, Trino-pod | geen cijfer | geen cijfer | niet gemeten | niet gemeten | 3,23 GiB in `small`, 7,49 GiB in `medium` |
+De tabel vergelijkt alleen working sets, met per cel de laagste en de hoogste run bij 2,1 miljoen orderregels.
 
-- De 1,31 en 1,49 GiB van de maker horen bij de benchmark met 2,31 miljoen orderregels.
-- Bij DuckDB is de working set gelijk aan die van de maker.
-- Bij Polars is de working set hier hoger.
-  De piek van Polars duurt kort, dus een meting met tussenpozen kan hem missen: onze drie runs gaven 1,32, 1,83 en 1,86 GiB, terwijl `memory.peak` tussen 1,90 en 1,96 GiB lag.
-  Of dat ook het verschil met de maker verklaart, is niet gemeten.
+| Pijplijn | Engine | Benchmark van de maker, 2 runs (MiB) | Hier, 3 runs (MiB) |
+|---|---|---|---|
+| `sales_core_pipeline` | DuckDB | 1170 en 1186 | 1159 tot 1196 |
+| `sales_core_pipeline` | Polars | 1425 en 1449 | 1356 tot 1907 |
+| `order_revenue_pipeline` | DuckDB | 728 en 914 | 979 tot 1008 |
+| `order_revenue_pipeline` | Polars | 611 en 931 | 863 tot 1281 |
+
 - Bij beide partijen kwam het hoogste cijfer uit `sales_core_pipeline`.
+- DuckDB komt daar overeen met de maker: hoogstens 1,17 GiB hier en 1,16 GiB daar.
+- Polars gaf daar in drie runs 1356, 1876 en 1907 MiB.
+  De eerste ligt onder het cijfer van de maker, en de andere twee liggen erboven.
+  `memory.peak` lag in dezelfde runs veel dichter bij elkaar, op 1998, 2003 en 1945 MiB.
+  De spreiding past dus bij een korte piek die een steekproef soms mist.
+- De hoogste runs geven Polars 1,6 keer het geheugen van DuckDB, en de eerste runs 1,2 keer.
+  Een grotere afstand dan bij de maker is daarmee een waarneming en geen vastgestelde uitkomst.
+- In `order_revenue_pipeline` geeft de working set geen vaste volgorde, ook niet bij de maker.
+- De 1,31 en 1,49 GiB van de maker horen bij de benchmark met 2,31 miljoen orderregels.
+
+Dezelfde runs hier, met de piek van de kernel, de bouwtijd en de belasting:
+
+| Pijplijn, 2,1 miljoen regels | Engine | `memory.peak` (MiB) | Bouwtijd (s) | Hoogste belasting | Oordeel |
+|---|---|---|---|---|---|
+| `sales_core_pipeline` | DuckDB | 1335 tot 1482 | 26,3 tot 27,2 | 11,8 | betrouwbaar |
+| `sales_core_pipeline` | Polars | 1945 tot 2003 | 26,0 tot 27,8 | 12,0 | betrouwbaar |
+| `order_revenue_pipeline` | DuckDB | 1037 tot 1058 | 25,1 tot 25,3 | 8,6 | betrouwbaar |
+| `order_revenue_pipeline` | Polars | 1379 tot 1445 | 24,2 tot 26,1 | 14,0 | betrouwbaar |
+
+Trino is op dit volume niet gemeten.
 
 De opstellingen verschillen op deze punten:
 
-| Punt | Maker | Hier |
+| Punt | Maker, benchmark | Hier |
 |---|---|---|
 | Host | runner van GitHub met 4 vCPU en 16 GB | Beelink met 32 CPU's, gedeeld met ander werk |
 | Data | alle vijftien bestanden 100.000 keer herhaald, dus ook 800.000 producten | alleen orders en orderregels groot, en 8 producten |
 | Pijplijnen | alle vier | `sales_core_pipeline` en `order_revenue_pipeline` |
-| Limiet van de dbt-pod | 2 GiB in deze twee runs, terwijl het bericht 6 GiB noemt | 6 GiB |
+| Limiet van de dbt-pod | 2 GiB, en 6 GiB volgens het bericht op LinkedIn | 6 GiB |
 | Geheugen voor DuckDB zelf | 1 GiB, afgeleid uit die limiet | 5 GiB |
 
 ### Afgebroken DuckDB-build in de pod

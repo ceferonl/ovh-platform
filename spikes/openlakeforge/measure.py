@@ -27,6 +27,7 @@ POD_POLL_SECONDS = 0.5
 SAMPLE_COLUMNS = 5
 # Arguments: the cgroup root and the uid of a pod. Prints epoch, memory.peak, memory.current, anon and inactive_file
 # until the pod is gone or the input closes. `read` returns more than 128 after a second without input.
+# Exit 1 when there is no cgroup, or when the samples stop while the pod still has one.
 NODE_SAMPLER = r"""
 root=$1 uid=${2//-/_}
 for _ in {1..60}; do
@@ -34,12 +35,21 @@ for _ in {1..60}; do
 	[ -z "$group" ] || break
 	sleep 0.5
 done
+if [ -z "$group" ]; then
+	echo "no cgroup of pod $2" >&2
+	exit 1
+fi
 while read -r peak <"$group/memory.peak" && read -r current <"$group/memory.current" &&
 	stat=$(awk '$1 == "anon" { a = $2 } $1 == "inactive_file" { i = $2 } END { print a "\t" i }' "$group/memory.stat"); do
 	printf '%s\t%s\t%s\t%s\n' "$EPOCHSECONDS" "$peak" "$current" "$stat"
 	read -r -t 1 _
 	[ "$?" -gt 128 ] || exit 0
 done 2>/dev/null
+sleep 1
+if [ -d "$group" ]; then
+	echo "cannot read $group, but the pod is still there" >&2
+	exit 1
+fi
 """
 
 
@@ -122,6 +132,11 @@ def needs_repeat(ms: Sequence[Measurement]) -> bool:
     return max(seconds) > MAX_SPREAD * min(seconds)
 
 
+def _decimal(value: float) -> str:
+    """Return the value with one decimal and the comma of the note."""
+    return f"{value:.1f}".replace(".", ",")
+
+
 def markdown_table(ms: Sequence[Measurement], cpus: int | None = None) -> str:
     """Return a table with a line per measurement. Without `cpus` the CPUs of this host decide what is reliable."""
     limit = cpus or os.cpu_count() or 1
@@ -139,8 +154,8 @@ def markdown_table(ms: Sequence[Measurement], cpus: int | None = None) -> str:
         if not is_reliable(m, limit):
             verdict = "onbetrouwbaar"
         lines.append(
-            f"| `{m.engine}` | {m.run} | {m.dbt_peak_mib} | {m.dbt_anon_mib} | {trino} | {m.build_seconds:.1f} "
-            f"| {m.load_before:.1f} / {m.load_after:.1f} | {verdict} |"
+            f"| `{m.engine}` | {m.run} | {m.dbt_peak_mib} | {m.dbt_anon_mib} | {trino} | {_decimal(m.build_seconds)} "
+            f"| {_decimal(m.load_before)} / {_decimal(m.load_after)} | {verdict} |"
         )
     return "\n".join(lines)
 
@@ -203,12 +218,36 @@ def start_sampler(pod: Pod, samples: Path) -> subprocess.Popen[bytes]:
         return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=target)  # noqa: S603 - fixed command
 
 
+def require_complete(part: str, returncode: int) -> None:
+    """Refuse the samples of a sampler that failed, because their peak can be too low."""
+    if returncode != 0:
+        message = f"the sampler of the {part} pod stopped with exit {returncode}"
+        raise MeasureError(message)
+
+
+def sample_dbt(output: Path, dbt: str, kubectl: Sequence[str]) -> None:
+    """Sample the pod with dbt until it is gone."""
+    with start_sampler(wait_for_pod(kubectl, dbt), samples_file(output, "dbt")) as process:
+        process.wait()
+    require_complete("dbt", process.returncode)
+
+
 def sample(output: Path, dbt: str, trino: str | None, kubectl: Sequence[str]) -> None:
-    """Sample the pod with dbt until it is gone, and the pod of Trino over the same time."""
-    trino_process = start_sampler(wait_for_pod(kubectl, trino), samples_file(output, "trino")) if trino else None
-    start_sampler(wait_for_pod(kubectl, dbt), samples_file(output, "dbt")).wait()
-    if trino_process:
-        trino_process.communicate()
+    """Sample the pod with dbt until it is gone, and the pod of Trino over the same time.
+
+    Raises:
+        MeasureError: A sampler failed, or the one of Trino stopped before the one of dbt.
+    """
+    if trino is None:
+        sample_dbt(output, dbt, kubectl)
+        return
+    with start_sampler(wait_for_pod(kubectl, trino), samples_file(output, "trino")) as process:
+        sample_dbt(output, dbt, kubectl)
+        if process.poll() == 0:
+            message = "the sampler of the trino pod stopped too early"
+            raise MeasureError(message)
+        process.communicate()
+    require_complete("trino", process.returncode)
 
 
 def summarize(output: Path, facts: RunFacts) -> None:
