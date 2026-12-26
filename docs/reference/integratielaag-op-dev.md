@@ -227,11 +227,11 @@ De edge haalt de header `Authorization` op de portalhost dus weg.
 ### Portal, geheugen en certificaat
 
 De portal toont bij beide API's het publieke adres van de gateway.
-In de beelden is dat adres afgedekt.
+In de beelden staat `<domein>` in plaats van het echte domein.
 
-![OEAPI versie 1 in de portal, met het adres van de gateway afgedekt](../images/ovhcloud-portal-oeapi-v1.png)
+![OEAPI versie 1 in de portal, met `<domein>` in het adres van de gateway](../images/ovhcloud-portal-oeapi-v1.png)
 
-![OEAPI versie 2 in de portal, met het adres van de gateway afgedekt](../images/ovhcloud-portal-oeapi-v2.png)
+![OEAPI versie 2 in de portal, met `<domein>` in het adres van de gateway](../images/ovhcloud-portal-oeapi-v2.png)
 
 Het geheugen van de node ging van 3225 Mi (54 %) naar 3280 Mi (55 %), met Kafka uit.
 De edge gebruikte 13 Mi bij de start en 21 Mi na alle aanroepen.

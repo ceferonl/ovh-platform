@@ -16,11 +16,12 @@ De werking staat in [Integratie](../architecture/integration.md#gravitee).
 
 Het commando `just --evaluate domain` toont het domein.
 
-Voor dev zijn `https://gateway.dev.hhs.demo-platform.eu` en `https://portal.dev.hhs.demo-platform.eu` ingesteld als adressen van de gateway en de portal.
+Voor dev is `<domein>` de waarde van `global.domain` in `deploy/gitops/clusters/ovhcloud/dev/apps/srdp-values.yaml`.
+Daar zijn `https://gateway.<domein>` en `https://portal.<domein>` ingesteld als adressen van de gateway en de portal.
 Beide adressen werkten op 25 december 2026 in een test op dev, met een geldig certificaat.
 De [resultaten van die test](../reference/integratielaag-op-dev.md#test-van-de-publieke-ingang-op-25-december-2026) noemen de metingen.
 De lijst [Niet getest](../reference/integratielaag-op-dev.md#niet-getest) noemt wat niet getest is.
-De router staat daar op `https://api.dev.hhs.demo-platform.eu`.
+De router staat daar op `https://api.<domein>`.
 Inloggen op de portal kan daar niet van buiten.
 De sectie [Public entry of the gateway on dev](../06-deployment.md#public-entry-of-the-gateway-on-dev) beschrijft de ingang en het beheer ervan.
 

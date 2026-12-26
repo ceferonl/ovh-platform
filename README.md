@@ -3,7 +3,7 @@
 Deze demo is in voorbereiding.
 Hij laat zien hoe een open dataplatform op basis van SRDP (Dagster, DuckLake en FastAPI) HR-gegevens van een hogeschool kan ontsluiten.
 De demo gebruikt alleen synthetische gegevens.
-De demo is van Cefero Holding B.V.; meer op [www.cefero.nl](https://www.cefero.nl).
+De demo is van Cefero Holding B.V.
 
 > **Kopie van [srdp-hub/srdp](https://github.com/srdp-hub/srdp) @ `5512ad0`, geen fork.**
 > Demo met een fictieve HR-keten. Niet onderhouden, niet voor productie.
