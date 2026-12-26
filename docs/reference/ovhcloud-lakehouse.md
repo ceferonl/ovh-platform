@@ -11,7 +11,7 @@ Elke omgeving heeft een eigen project, en een apart hubproject bevat Headscale, 
 Het netwerk van de hub is niet gekoppeld aan dat van een omgeving, want een gekoppelde hub is een netwerkpad naar elke omgeving.
 Een omgeving bereikt Headscale en Atlantis daarom op hun publieke adres, via haar eigen gateway.
 
-- De regio is `RBX-A`, omdat het plan `standard` van MKS bij het ontwerp niet in `GRA11` bestond.
+- De clusters van de omgevingen staan in regio `RBX-A`, omdat het plan `standard` van MKS bij het ontwerp niet in `GRA11` bestond.
 - De subnetten van de omgevingen mogen elkaar niet overlappen, zodat een latere koppeling mogelijk blijft.
 - `modules/network` weigert ook een overlap met de twee reeksen die MKS zelf intern gebruikt.
 - De gateway heeft het eerste hostadres van het subnet en doet de NAT, zodat een omgeving één vast uitgaand adres heeft.
@@ -100,7 +100,9 @@ Zitadel speelt geen rol bij het toetreden tot de mesh, zodat het beheer ook werk
 
 Elke VM filtert zelf met nftables, omdat het account een eigen security group weigert.
 De schakelaar `security_groups_enabled` wacht op [#281](https://github.com/ceferonl/polder/issues/281).
-In die schakelaar betekent `null` de standaardgroep, en `[]` geen groep, waardoor de VM geen inkomend verkeer aanneemt.
+Staat zij uit, dan is `security_group_ids` van de VM `null`, en dat geeft de standaardgroep.
+Een lege lijst `[]` betekent geen groep, waardoor de VM geen inkomend verkeer aanneemt.
+De code gebruikt die waarde daarom niet.
 
 - De ruleset gebruikt geen `flush ruleset`, want dat wist ook de tabellen van `tailscaled`.
 - De regels laten geen dienst op IPv6 toe, omdat alle toegestane bronnen IPv4 zijn.
@@ -147,18 +149,45 @@ Een aparte sleutel voor plan en apply werkt daarom alleen als het plan de andere
   `padc-run` pakt niets uit wat terugkomt.
 - `padc-tofu` maakt per run een eigen werkmap met een eigen plugincache, zodat de plangebruiker geen provider van de applygebruiker kan vervangen.
   Na de run stopt het achtergebleven processen en verwijdert het de map.
+- Bij de installatie splitst een script de secrets van een omgeving per account.
+  Het stopt bij een regel die het niet kent, zodat een nieuwe sleutel niet ongemerkt bij het verkeerde account komt.
 - De systeemgebruikers staan in `cron.deny` en `at.deny`, zodat code uit een pull request geen taak voor later achterlaat.
 - De planbewaking komt van de VM, zodat een pull request haar niet kan aanpassen.
+
+- `padc-tofu` krijgt via `sudo` vaste argumenten en een schone omgeving, zodat geen variabele van Atlantis of de pull request de grens over gaat.
+  De dienst van Atlantis heeft daarom geen `NoNewPrivileges`, want dan weigert `sudo`.
+- Een pull request toont alleen de samenvatting van het plan, omdat de repository publiek is.
+
+### Servers en toegang
+
+Er zijn twee servers, een voor dev en stage en een voor prod.
+Elke server heeft een eigen GitHub App.
+Bij een gedeelde App staat op de server van dev en stage de sleutel van een App die ook bij de server van prod commando's mag geven.
+Code uit een plan die deze sleutel leest, kan dan prod aansturen.
+De scheiding van de gebruikers en de eigen App dichten elk een ander gat, dus beide zijn nodig.
+De Apps van Atlantis staan op geen enkele lijst met gebruikers, zodat zij geen server een commando kunnen geven.
+De sleutel van de App waarmee de agent werkt, blijft op de machine van de operator.
+
+- De hostnaam van een server ligt in de zone van een van zijn eigen omgevingen.
+  De DNS-sleutel van de server geldt dan alleen voor die zone.
+  Een sleutel op de bovenste zone kan de NS-delegaties wijzigen, en daarmee de namen van elke omgeving omleiden.
+  De server heeft de apply-sleutels van die omgeving al, dus de DNS-sleutel geeft hem geen extra macht.
+- Het certificaat komt via DNS-01, omdat de firewall poort 443 alleen opent voor de webhook-reeksen van GitHub.
+  Let's Encrypt bereikt de server daardoor niet.
+- Een script toetst de gebruiker van elk commando aan een lijst, omdat een App geen lid van een GitHub-team kan zijn.
+- Atlantis negeert een pull request uit een fork.
+- Een status van Atlantis is geen verplichte check op `main`.
+  Wordt hij dat ooit, zet hem dan vast op de App van zijn server, want anders kan de ene App de status van de andere zetten.
 
 ### Workflows
 
 Elke workflow definieert ook `import` en `state_rm`, en die falen altijd.
 Atlantis vult een ontbrekende fase namelijk aan met ingebouwde stappen, en die zouden als `atlantis` in de checkout draaien.
 
-Er zijn twee servers, elk met een eigen commando, App en configuratiebestand.
+Elke server heeft een eigen commando en een eigen configuratiebestand.
 Een pull request die `modules/` raakt, start zo geen dubbel plan.
 De serverconfiguratie van Atlantis kent geen `projects`, dus elke server wijst met `repo_config_file` naar zijn eigen bestand.
-De Apps van Atlantis staan niet op de lijst met gebruikers, zodat een eigen comment geen commando start.
+Een pull request kan de workflow van een omgeving niet wisselen, door `allowed_workflows` en de controle van de map in `padc-run`.
 
 ### Afbreken met een markeerbestand
 
@@ -169,7 +198,9 @@ Het markeerbestand moet een gewoon bestand zijn.
 Tar bewaart een symlink als link, en die kan in de checkout naar niets wijzen en in de werkmap wel.
 `padc-run` en `padc-tofu` zouden dan een ander antwoord geven op de vraag of dit een destroy is.
 
-Bij een destroy gelden twee regels in `src/srdp/setup/plan_guard.py`:
+De planbewaking `src/srdp/setup/plan_guard.py` draait alleen bij de apply, vlak voor `tofu apply`.
+Het plan in de pull request is dus nog niet gecontroleerd.
+Bij een destroy keurt zij het opgeslagen plan aan twee regels:
 
 1. Het plan bevat alleen delete, forget, no-op en het lezen van een databron.
    Forget mag, omdat een `removed`-blok met `destroy = false` dat geeft.
@@ -177,6 +208,12 @@ Bij een destroy gelden twee regels in `src/srdp/setup/plan_guard.py`:
 
 De controle van de goedkeurder voor prod zit in `padc-run`, omdat `sudo` de naam van de gebruiker wist voordat `padc-tofu` start.
 Zij geldt alleen voor de apply van een destroy.
+De eis `approved` van Atlantis past hier niet, want die geldt per repository en vraagt dan bij elke apply van prod een review.
+
+Het recept geeft het apply-commando niet zelf, zodat iemand eerst het plan leest.
+Zolang `DESTROY` op `main` staat, bouwt `just padc-up` niet op, want een later plan zou de nieuwe omgeving weer willen afbreken.
+Het plan van de tweede pull request, die `DESTROY` verwijdert, kan falen omdat er geen cluster is.
+Die pull request heeft geen apply nodig.
 
 Een aparte workflow voor het afbreken is afgewezen.
 Een project heeft één vaste workflow, en Atlantis kan niet op een bestand schakelen.
@@ -221,7 +258,9 @@ Stage en prod staan open in [#134](https://github.com/ceferonl/polder/issues/134
 
 ### Flux
 
-- Er zijn twee Kustomizations, `infra` en `apps`, omdat één Kustomization geen ClusterSecretStore kan toepassen in de run die de CRD's van External Secrets installeert.
+- Het datacluster heeft twee Kustomizations, `infra` en `apps`, omdat één Kustomization geen ClusterSecretStore kan toepassen in de run die de CRD's van External Secrets installeert.
+- Het integratiecluster heeft daarnaast `config` en `network`, en in dev `monitoring`.
+  `config` haalt de netwerkwaarden op voordat `network` ze invult, en `apps` volgt op `network`.
 - De HelmRelease gebruikt `chartRef` naar een HelmChart, omdat Flux de identiteit van de cosign-handtekening niet uit de HelmRelease overneemt.
 - `disableWait` staat aan, omdat de setup-Job na de installatie draait en de pods van Dagster op die Job wachten.
 - Flux zelf komt als Helm-release uit OpenTofu, zodat een plan geen Kubernetes-API nodig heeft voordat het cluster bestaat.
@@ -236,6 +275,8 @@ Stage en prod staan open in [#134](https://github.com/ceferonl/polder/issues/134
 - Traefik schrijft het Floating IP in de status van de Ingress, omdat een NodePort-Service geen adres van een load balancer heeft.
 - Er zijn twee instanties van external-dns.
   De optie `--ingress-class` filtert alleen de bron `ingress`, en de bron `traefik-proxy` filtert alleen op een annotatie.
+- Elke instantie heeft een eigen `txtOwnerId` en een `domainFilter`, als tweede grens naast de DNS-sleutel van de omgeving.
+- `policy: sync` haalt een record weg als zijn bron verdwijnt, zodat geen record naar een vrijgegeven adres wijst.
 - Beide instanties lezen alleen routes van de publieke Traefik, zodat een privéroute nooit een publiek record krijgt.
 - De private Traefik gebruikt DNS-01, omdat Let's Encrypt een interne load balancer niet bereikt.
 - Zijn certificaat is een wildcard, zodat de namen van de operatorroutes niet in de logs van Certificate Transparency staan.
@@ -381,6 +422,9 @@ Ze komen uit het ontwerp en zijn niet live getest:
 ## Metingen op dev
 
 Alle metingen zijn van december 2026.
+De omgeving van de metingen voor #131 staat in [PR #267](https://github.com/ceferonl/polder/pull/267).
+Daar is de chart eerst nieuw geïnstalleerd en daarna op hetzelfde cluster bijgewerkt, met chart `0.1.0-rc.5` en Kubernetes 1.35.11.
+De PR zegt niet welke meting voor of na de upgrade viel.
 "Niet vastgelegd" betekent dat het verslag niet zegt of het een nieuwe installatie of een upgrade was.
 
 ### 23 december: netwerk en ingang
@@ -388,12 +432,12 @@ Alle metingen zijn van december 2026.
 | Onderwerp | Installatie | Uitkomst |
 |---|---|---|
 | Kubernetes-API ([#124](https://github.com/ceferonl/polder/issues/124)) | nieuw, Kubernetes 1.35.11 | De API blijft publiek en krijgt geen privé-endpoint. Van buiten de IP-restrictie faalt TLS. Het adres van de gateway is genoeg om de nodes `Ready` te krijgen. |
-| Load balancer ([#131](https://github.com/ceferonl/polder/issues/131)) | niet vastgelegd | Met `disable_public_networking` maakt het cluster alleen interne load balancers. De annotatie `load-balancer-id` geeft `internal Service cannot share a load balancer`, ook met de interne annotatie op `"false"`. |
-| Nodewissel (#131) | niet vastgelegd | Een nieuwe node krijgt pas verkeer na een apply. De health monitor haalt een verdwenen node er vanzelf uit. |
-| Clientadres (#131) | niet vastgelegd | PROXY v2 met `externalTrafficPolicy: Local` bewaart het adres van de client. Met `Cluster` toonde een deel van het verkeer het adres van een pod. Traefik negeert de header van een pod. |
-| Postgres (#131) | niet vastgelegd | De beheerder van de managed Postgres kan rollen en databases maken. |
-| external-dns (#131) | niet vastgelegd | Werkt met een OAuth2-client en vraagt ook de actie `soa/get`. |
-| Certificaten (#131) | niet vastgelegd | Zonder DNS-record mislukt de aanvraag. Let's Encrypt weigert na vijf fouten per host per uur. Dev kreeg de certificaten na een herstart van Traefik. |
+| Load balancer ([#131](https://github.com/ceferonl/polder/issues/131)) | nieuw en daarna upgrade, Kubernetes 1.35.11 | Met `disable_public_networking` maakt het cluster alleen interne load balancers. De annotatie `load-balancer-id` geeft `internal Service cannot share a load balancer`, ook met de interne annotatie op `"false"`. |
+| Nodewissel (#131) | nieuw en daarna upgrade, Kubernetes 1.35.11 | Een nieuwe node krijgt pas verkeer na een apply. De health monitor haalt een verdwenen node er vanzelf uit. |
+| Clientadres (#131) | nieuw en daarna upgrade, Kubernetes 1.35.11 | PROXY v2 met `externalTrafficPolicy: Local` bewaart het adres van de client. Met `Cluster` toonde een deel van het verkeer het adres van een pod. Traefik negeert de header van een pod. |
+| Postgres (#131) | nieuw en daarna upgrade, Kubernetes 1.35.11 | De beheerder van de managed Postgres kan rollen en databases maken. |
+| external-dns (#131) | nieuw en daarna upgrade, Kubernetes 1.35.11 | Werkt met een OAuth2-client en vraagt ook de actie `soa/get`. |
+| Certificaten (#131) | nieuw en daarna upgrade, Kubernetes 1.35.11 | Zonder DNS-record mislukt de aanvraag. Let's Encrypt weigert na vijf fouten per host per uur. Dev kreeg de certificaten na een herstart van Traefik. |
 
 Dat na een MKS-upgrade alle leden op `ERROR` staan tot de volgende apply, is afgeleid en niet live getest.
 Of een nieuwe omgeving haar certificaten zonder herstart van Traefik krijgt, is ook niet getest.
@@ -442,3 +486,19 @@ Dat Headscale `extra_records_path` zonder herstart opnieuw leest, is offline get
 - Het wildcardcertificaat kwam via DNS-01.
 - Na een nodewissel werkt de operatorroute pas na beide recepten.
 - De resolver van een `tailscaled` in userspace gaf het extra DNS-record, en zijn SOCKS5-poort niet.
+
+### 25 december: OpenMetadata
+
+De controle na de merge van [#117](https://github.com/ceferonl/polder/issues/117) mat een nieuwe installatie van OpenMetadata 2.1.2 en OpenSearch 3.4.0.
+Dev draaide Kubernetes 1.35.11 en chart `0.1.0-rc.5`.
+Een upgrade is niet getest.
+
+- De catalogus bevatte alle 19 tabellen, met zes lineage-relaties naar de platinum-tabel.
+- Na het verwijderen van het volume van de index was de index leeg.
+  De job uit `cron-reindex` herstelde 74 indexen met 356 documenten, en de controle slaagde weer.
+- Een pod zonder toegestaan label kreeg een time-out op poort 9200 en 8585.
+  Met het juiste label werkte de verbinding.
+- Een token dat met de sleutel uit het image was ondertekend, gaf een 401.
+  Een echt token gaf een 200.
+- Met OpenMetadata uit bleef de keten slagen, en alleen de sensor van OpenMetadata faalde.
+- Op het publieke adres gaf de host van OpenMetadata een 404.

@@ -117,7 +117,8 @@ In pad C en op Scaleway installeert Flux het platform.
 Flux leest de manifesten uit deze repository en haalt de chart uit het register.
 Elk cluster met Flux volgt precies één map onder `deploy/gitops/clusters`.
 Flux controleert de handtekening van de chart voordat het die installeert.
-In pad C past de Kustomization `infra` eerst External Secrets toe, en `apps` daarna het platform.
+Op het datacluster van pad C past de Kustomization `infra` eerst External Secrets toe, en `apps` daarna het platform.
+Het integratiecluster heeft ook `config` en `network`, en in dev `monitoring`.
 Netwerkwaarden komen uit Secret Manager, omdat adressen niet in git staan.
 In pad B installeren de `just prod-*`-recepten de chart met Helm, en installeert Flux alleen External Secrets.
 Op Azure installeert `just azure-up` de chart met Helm.
@@ -171,8 +172,10 @@ Ook de Garage-stap draait dan nog, als die aanstaat.
 ### Een omgeving afbreken via Atlantis
 
 1. De pull request voegt het bestand `DESTROY` toe aan de map van de omgeving.
-2. Atlantis maakt daardoor een destroy-plan, en de planbewaking controleert het.
-3. Een comment past het plan toe, en voor prod moet dat een goedkeurder uit de vaste lijst zijn.
+2. Atlantis maakt daardoor een destroy-plan en toont de samenvatting in de pull request.
+   De planbewaking heeft dat plan dan nog niet gecontroleerd.
+3. Een comment start de apply, en voor prod moet die van een goedkeurder uit de vaste lijst komen.
+   De planbewaking controleert het opgeslagen plan vlak voor `tofu apply`, en stopt de apply bij een overtreding.
 4. Een tweede pull request verwijdert `DESTROY`, en tot die tijd weigert `just padc-up` de omgeving.
 
 [Destroy through Atlantis](../06-deployment.md#destroy-through-atlantis) beschrijft de stappen.
@@ -191,9 +194,10 @@ Een map zonder manifest is geen bruikbare back-up.
 - De chart rendert geen secret van het platform zelf, met de basiswaarden, de lokale waarden en een externe Postgres: `tests/deploy/test_chart.py:test_chart_renders_no_platform_secret`.
 - De setupstap ontneemt `PUBLIC` het recht om met de catalogusdatabase te verbinden, en geeft dat recht aan de schrijfrol en de leesrol: `tests/setup/test_bootstrap.py:test_only_the_target_roles_may_connect`.
 - De back-up maakt eerst de dump, dan de kopie van het lake en als laatste het manifest: `tests/backup/test_job.py:test_order_is_dump_then_lake_then_manifest`.
-- Een plan in Atlantis laadt alleen de sleutels van het plan-account, en die van het apply-account blijven buiten bereik: `tests/deploy/test_padc_scripts.py:test_padc_tofu_loads_own_account`.
-- Een plan dat opslag verwijdert, stopt als het markeerbestand `DESTROY` ontbreekt: `tests/setup/test_plan_guard.py:test_storage_delete_stops`.
-- Een destroy-plan verwijdert geen secret uit Secret Manager: `tests/setup/test_plan_guard.py:test_destroy_stops_secret_delete`.
+- Een plan in Atlantis laadt alleen het bestand met de sleutels van het plan-account: `tests/deploy/test_padc_scripts.py:test_padc_tofu_loads_own_account`.
+- De sleutelbestanden van plan en apply krijgen op de VM modus 600 en elk hun eigen gebruiker: `deploy/opentofu/ovhcloud/lakehouse/hub/tests/atlantis.tftest.hcl`, run `atlantis_env_files_per_server`.
+- Zonder het markeerbestand `DESTROY` stopt Atlantis de apply van een plan dat opslag verwijdert: `tests/deploy/test_padc_scripts.py:test_padc_tofu_storage_guard_without_marker` en `tests/setup/test_plan_guard.py:test_storage_delete_stops`.
+- Atlantis stopt de apply van een destroy-plan dat een secret uit Secret Manager verwijdert: `tests/deploy/test_padc_scripts.py:test_padc_tofu_destroy_stops_secret_delete` en `tests/setup/test_plan_guard.py:test_destroy_stops_secret_delete`.
 - Een destroy van prod vraagt een goedkeurder uit de vaste lijst: `tests/deploy/test_padc_scripts.py:test_padc_run_prod_destroy_needs_approver`.
 - Elke namespace van het integratiecluster weigert standaard uitgaand verkeer, behalve `flux-system` en `external-secrets`: `tests/deploy/test_gitops.py:test_every_namespace_denies_egress`.
 - De operatorroutes van de chart staan in pad C alleen op de private Traefik: `tests/deploy/test_gitops.py:test_leaf_chart_ops_routes_private`.
